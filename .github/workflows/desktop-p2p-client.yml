@@ -6,13 +6,6 @@ name: P2P desktop client
 
 on:
   workflow_dispatch:
-  push:
-    branches:
-      - main
-      - direct-transport-p2p
-    paths-ignore:
-      - "server/**"
-      - ".github/workflows/hbbs-p2p-build.yml"
 
 concurrency:
   group: p2p-desktop-client-${{ github.ref }}

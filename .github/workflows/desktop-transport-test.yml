@@ -1,8 +1,6 @@
 name: Direct Transport Desktop Test
 
 on:
-  push:
-    branches: [direct-transport]
   workflow_dispatch:
 
 jobs:

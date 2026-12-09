@@ -6,13 +6,6 @@ name: Build patched hbbs
 
 on:
   workflow_dispatch:
-  push:
-    branches:
-      - main
-      - direct-transport-p2p
-    paths:
-      - server/rustdesk-server/**
-      - .github/workflows/hbbs-p2p-build.yml
 
 permissions:
   contents: read
