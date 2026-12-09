@@ -350,7 +350,7 @@ class SolunarTheme {
 
   /// Builds a standalone light [ThemeData] configured with SolunarDesk tokens.
   static ThemeData lightTheme({
-    List<ThemeExtension<dynamic>> extraExtensions = const [],
+    Iterable<ThemeExtension<dynamic>>? extraExtensions,
   }) {
     return applyToTheme(
       ThemeData(useMaterial3: false, brightness: Brightness.light),
@@ -361,7 +361,7 @@ class SolunarTheme {
 
   /// Builds a standalone dark [ThemeData] configured with SolunarDesk tokens.
   static ThemeData darkTheme({
-    List<ThemeExtension<dynamic>> extraExtensions = const [],
+    Iterable<ThemeExtension<dynamic>>? extraExtensions,
   }) {
     return applyToTheme(
       ThemeData(useMaterial3: false, brightness: Brightness.dark),
@@ -376,20 +376,21 @@ class SolunarTheme {
   static ThemeData applyToTheme(
     ThemeData base, {
     required bool isDark,
-    List<ThemeExtension<dynamic>> extraExtensions = const [],
+    Iterable<ThemeExtension<dynamic>>? extraExtensions,
   }) {
     final c = isDark ? SolunarColors.dark : SolunarColors.light;
 
     final overrideTypes = <Object>{
       SolunarColors,
-      for (final ext in extraExtensions) ext.type,
+      if (extraExtensions != null)
+        for (final ext in extraExtensions) ext.type,
     };
-    final mergedExtensions = <ThemeExtension<dynamic>>[
-      for (final ext in base.extensions.values)
-        if (!overrideTypes.contains(ext.type)) ext,
-      c,
-      ...extraExtensions,
-    ];
+    Iterable<ThemeExtension<dynamic>> mergedExtensions = base.extensions.values
+        .where((ext) => !overrideTypes.contains(ext.type))
+        .followedBy(<SolunarColors>[c]);
+    if (extraExtensions != null) {
+      mergedExtensions = mergedExtensions.followedBy(extraExtensions);
+    }
 
     final colorScheme = isDark
         ? ColorScheme.dark(
