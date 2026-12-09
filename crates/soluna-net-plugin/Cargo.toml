@@ -1,0 +1,15 @@
+[package]
+name = "soluna-net-plugin"
+version = "0.1.0"
+edition = "2021"
+description = "Hot-swappable dynamic library (libsoluna_net) exporting SolunaDesk's transport core over C-ABI v1"
+license = "AGPL-3.0"
+
+[lib]
+name = "soluna_net"
+crate-type = ["cdylib"]
+
+[dependencies]
+soluna-protocol = { path = "../soluna-protocol" }
+soluna-transport = { path = "../soluna-transport" }
+hbb_common = { path = "../../libs/hbb_common" }

@@ -171,10 +171,20 @@ pub fn refresh_options() {
 
 #[inline]
 pub fn get_option<T: AsRef<str>>(key: T) -> String {
+    let k = key.as_ref();
+    if k == crate::net_kernel::OPTION_NET_KERNEL_INFO {
+        return crate::net_kernel::get_net_kernel_info_json();
+    }
+    if k == crate::net_kernel::OPTION_NET_PLUGIN_PATH {
+        return crate::net_kernel::get_configured_plugin_path();
+    }
+    if k == crate::net_kernel::OPTION_AUTO_MODE {
+        return crate::net_kernel::get_auto_mode_option();
+    }
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     {
         let map = OPTIONS.lock().unwrap();
-        if let Some(v) = map.get(key.as_ref()) {
+        if let Some(v) = map.get(k) {
             v.to_owned()
         } else {
             "".to_owned()
@@ -182,7 +192,7 @@ pub fn get_option<T: AsRef<str>>(key: T) -> String {
     }
     #[cfg(any(target_os = "android", target_os = "ios"))]
     {
-        Config::get_option(key.as_ref())
+        Config::get_option(k)
     }
 }
 
@@ -363,6 +373,18 @@ pub fn get_options() -> String {
     for (k, v) in options.iter() {
         m.insert(k.into(), v.to_owned().into());
     }
+    m.insert(
+        crate::net_kernel::OPTION_NET_KERNEL_INFO.into(),
+        crate::net_kernel::get_net_kernel_info_json().into(),
+    );
+    m.insert(
+        crate::net_kernel::OPTION_NET_PLUGIN_PATH.into(),
+        crate::net_kernel::get_configured_plugin_path().into(),
+    );
+    m.insert(
+        crate::net_kernel::OPTION_AUTO_MODE.into(),
+        crate::net_kernel::get_auto_mode_option().into(),
+    );
     serde_json::to_string(&m).unwrap_or_default()
 }
 
@@ -462,6 +484,45 @@ pub fn set_auth_option(key: String, value: String) -> hbb_common::ResultType<()>
 
 #[inline]
 pub fn set_option(key: String, value: String) {
+    if key == crate::net_kernel::OPTION_NET_KERNEL_INFO {
+        // Read-only computed net-kernel status JSON.
+        return;
+    }
+    if key == crate::net_kernel::OPTION_NET_PLUGIN_PATH {
+        if let Err(err) = crate::net_kernel::reload_net_plugin(&value) {
+            log::warn!("Failed to reload net-kernel plugin `{}`: {}", value, err);
+        }
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        {
+            let trimmed = value.trim();
+            let mut options = OPTIONS.lock().unwrap();
+            if trimmed.is_empty() {
+                options.remove(&key);
+            } else {
+                options.insert(key, trimmed.to_owned());
+            }
+            ipc::set_options(options.clone()).ok();
+        }
+        return;
+    }
+    if key == crate::net_kernel::OPTION_AUTO_MODE {
+        let enabled = value == "Y";
+        let _preset_main_opts = crate::net_kernel::set_auto_mode(enabled);
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        {
+            let mut options = OPTIONS.lock().unwrap();
+            options.insert(key, if enabled { "Y".to_owned() } else { "N".to_owned() });
+            for &(k, v) in _preset_main_opts {
+                if v.is_empty() {
+                    options.remove(k);
+                } else {
+                    options.insert(k.to_owned(), v.to_owned());
+                }
+            }
+            ipc::set_options(options.clone()).ok();
+        }
+        return;
+    }
     if key == "2fa"
         || key == keys::OPTION_ENABLE_TRUSTED_DEVICES
         || key == keys::OPTION_TRUSTED_DEVICE_EXPIRATION

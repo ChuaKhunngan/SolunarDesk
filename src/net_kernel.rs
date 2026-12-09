@@ -1,0 +1,309 @@
+//! Runtime net-kernel manager and Auto Mode preset controller for SolunarDesk.
+//!
+//! Wraps [`soluna_transport::LoadedNetPlugin`] with safe fallback to the built-in
+//! `soluna-transport` core, strict ABI & protocol version verification, and
+//! one-click Auto Mode preset wiring.
+
+use std::{
+    path::{Path, PathBuf},
+    sync::{Arc, RwLock},
+};
+
+use base::config::keys;
+use hbb_common::{
+    config::{Config, LocalConfig},
+    log,
+};
+use serde_derive::Serialize;
+use soluna_transport::{
+    plugin_loader::{default_plugin_filename, PLUGIN_ENV_VAR},
+    LoadedNetPlugin, NET_PLUGIN_ABI_VERSION, TRANSPORT_PROTOCOL_VERSION,
+};
+
+/// Read-only JSON status option key exposed through `main_get_option`.
+pub const OPTION_NET_KERNEL_INFO: &str = "solunar-net-kernel-info";
+/// Read/write option key for persisted external plugin path (`""` = built-in).
+pub const OPTION_NET_PLUGIN_PATH: &str = "solunar-net-plugin-path";
+/// Read/write option key for one-click Auto Mode preset (`"Y"` default, `""` disabled).
+pub const OPTION_AUTO_MODE: &str = "solunar-auto-mode";
+/// Local option recording dedicated input lane preference when Auto Mode is applied.
+pub const OPTION_DIRECT_INPUT_LANE: &str = "solunar-direct-input-lane";
+
+pub const BUILTIN_KERNEL_NAME: &str = "soluna-transport";
+pub const BUILTIN_KERNEL_VERSION: &str = "0.1.0";
+
+/// JSON payload returned by [`get_net_kernel_info_json`] and `solunar-net-kernel-info`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct NetKernelInfo {
+    /// `"builtin"` or `"plugin"`.
+    pub mode: String,
+    pub name: String,
+    pub version: String,
+    pub abi_version: u32,
+    pub protocol_version: u32,
+    pub path: String,
+    pub error: String,
+}
+
+impl NetKernelInfo {
+    fn builtin(path: impl Into<String>, error: impl Into<String>) -> Self {
+        Self {
+            mode: "builtin".to_owned(),
+            name: BUILTIN_KERNEL_NAME.to_owned(),
+            version: BUILTIN_KERNEL_VERSION.to_owned(),
+            abi_version: NET_PLUGIN_ABI_VERSION,
+            protocol_version: TRANSPORT_PROTOCOL_VERSION,
+            path: path.into(),
+            error: error.into(),
+        }
+    }
+
+    fn from_plugin(plugin: &LoadedNetPlugin) -> Self {
+        Self {
+            mode: "plugin".to_owned(),
+            name: plugin.name().to_owned(),
+            version: plugin.version().to_owned(),
+            abi_version: plugin.abi_version(),
+            protocol_version: plugin.protocol_version(),
+            path: plugin.path().display().to_string(),
+            error: String::new(),
+        }
+    }
+}
+
+struct KernelState {
+    plugin: Option<Arc<LoadedNetPlugin>>,
+    info: NetKernelInfo,
+}
+
+lazy_static::lazy_static! {
+    static ref KERNEL_STATE: RwLock<KernelState> = RwLock::new(init_kernel_state());
+}
+
+/// Resolution order:
+/// 1. Persisted config key `solunar-net-plugin-path`
+/// 2. Environment variable `SOLUNA_NET_PLUGIN`
+/// 3. Sibling `libsoluna_net.{dylib,so,dll}` (or `soluna_net.dll` on Windows) next to executable
+/// 4. Safe fallback to built-in `soluna-transport`
+fn init_kernel_state() -> KernelState {
+    let configured = Config::get_option(OPTION_NET_PLUGIN_PATH);
+    let configured_trimmed = configured.trim();
+    if !configured_trimmed.is_empty() {
+        return load_or_fallback(Path::new(configured_trimmed));
+    }
+
+    if let Ok(env_path) = std::env::var(PLUGIN_ENV_VAR) {
+        let trimmed = env_path.trim();
+        if !trimmed.is_empty() {
+            return load_or_fallback(Path::new(trimmed));
+        }
+    }
+
+    if let Some(sibling) = find_sibling_plugin_path() {
+        return load_or_fallback(&sibling);
+    }
+
+    KernelState {
+        plugin: None,
+        info: NetKernelInfo::builtin("", ""),
+    }
+}
+
+fn find_sibling_plugin_path() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let dir = exe.parent()?;
+    let primary = dir.join(default_plugin_filename());
+    if primary.is_file() {
+        return Some(primary);
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let alt = dir.join("libsoluna_net.dll");
+        if alt.is_file() {
+            return Some(alt);
+        }
+    }
+    None
+}
+
+fn load_or_fallback(path: &Path) -> KernelState {
+    match LoadedNetPlugin::load(path) {
+        Ok(plugin) => {
+            let info = NetKernelInfo::from_plugin(&plugin);
+            log::info!(
+                "Loaded external net-kernel plugin `{}` v{} (abi={}, proto={}) from {}",
+                info.name,
+                info.version,
+                info.abi_version,
+                info.protocol_version,
+                info.path
+            );
+            KernelState {
+                plugin: Some(Arc::new(plugin)),
+                info,
+            }
+        }
+        Err(err) => {
+            let err_msg = err.to_string();
+            log::warn!(
+                "Failed to load net-kernel plugin `{}`; falling back to built-in {}: {}",
+                path.display(),
+                BUILTIN_KERNEL_NAME,
+                err_msg
+            );
+            KernelState {
+                plugin: None,
+                info: NetKernelInfo::builtin(path.display().to_string(), err_msg),
+            }
+        }
+    }
+}
+
+/// Returns the currently active external plugin, or `None` when using built-in `soluna-transport`.
+pub fn active_plugin() -> Option<Arc<LoadedNetPlugin>> {
+    KERNEL_STATE
+        .read()
+        .ok()
+        .and_then(|state| state.plugin.clone())
+}
+
+/// Returns a snapshot of the current net-kernel metadata.
+pub fn get_net_kernel_info() -> NetKernelInfo {
+    KERNEL_STATE
+        .read()
+        .map(|state| state.info.clone())
+        .unwrap_or_else(|_| NetKernelInfo::builtin("", "net-kernel state lock poisoned"))
+}
+
+/// Returns the current net-kernel status serialized as JSON:
+/// `{mode, name, version, abi_version, protocol_version, path, error}`.
+pub fn get_net_kernel_info_json() -> String {
+    let info = get_net_kernel_info();
+    serde_json::to_string(&info).unwrap_or_else(|_| {
+        format!(
+            r#"{{"mode":"builtin","name":"{}","version":"{}","abi_version":{},"protocol_version":{},"path":"","error":""}}"#,
+            BUILTIN_KERNEL_NAME,
+            BUILTIN_KERNEL_VERSION,
+            NET_PLUGIN_ABI_VERSION,
+            TRANSPORT_PROTOCOL_VERSION
+        )
+    })
+}
+
+/// Returns the persisted `solunar-net-plugin-path` value (`""` when using built-in/default).
+pub fn get_configured_plugin_path() -> String {
+    Config::get_option(OPTION_NET_PLUGIN_PATH).trim().to_owned()
+}
+
+/// Hot-reload the net-kernel plugin from `path`, persisting `solunar-net-plugin-path`.
+///
+/// - Passing an empty/whitespace path resets to the built-in `soluna-transport`
+///   kernel, clears persisted path and error, and returns `Ok(info_json)`.
+/// - Passing a non-empty path attempts `LoadedNetPlugin::load` with strict ABI &
+///   protocol version checks. On success it activates the plugin and returns
+///   `Ok(info_json)`. On failure it safely falls back to built-in, records the
+///   human-readable error in kernel info, and returns `Err(error_message)`.
+pub fn reload_net_plugin(path: &str) -> Result<String, String> {
+    let trimmed = path.trim();
+    Config::set_option(OPTION_NET_PLUGIN_PATH.to_owned(), trimmed.to_owned());
+
+    if trimmed.is_empty() {
+        let info = NetKernelInfo::builtin("", "");
+        let json = serde_json::to_string(&info).unwrap_or_default();
+        if let Ok(mut guard) = KERNEL_STATE.write() {
+            guard.plugin = None;
+            guard.info = info;
+        }
+        log::info!("Reset net-kernel to built-in {}", BUILTIN_KERNEL_NAME);
+        return Ok(json);
+    }
+
+    let next_state = load_or_fallback(Path::new(trimmed));
+    let failed_err = if next_state.plugin.is_none() {
+        Some(next_state.info.error.clone())
+    } else {
+        None
+    };
+    let json = serde_json::to_string(&next_state.info).unwrap_or_default();
+    if let Ok(mut guard) = KERNEL_STATE.write() {
+        *guard = next_state;
+    }
+
+    match failed_err {
+        Some(err) => Err(err),
+        None => Ok(json),
+    }
+}
+
+/// Returns whether SolunarDesk Auto Mode is currently enabled (default: `true`).
+pub fn is_auto_mode_enabled() -> bool {
+    Config::get_option(OPTION_AUTO_MODE) != "N"
+}
+
+/// Returns `"Y"` when Auto Mode is enabled (including default unset state), or `""` when disabled.
+pub fn get_auto_mode_option() -> String {
+    if is_auto_mode_enabled() {
+        "Y".to_owned()
+    } else {
+        String::new()
+    }
+}
+
+/// Recommended main `Config` options applied when Auto Mode is enabled.
+pub fn auto_mode_main_preset() -> &'static [(&'static str, &'static str)] {
+    &[
+        // Keep UDP active for direct P2P hole-punching and KCP transport.
+        (keys::OPTION_DISABLE_UDP, ""),
+        // Use low-latency turbo KCP profile by default.
+        (keys::OPTION_ALLOW_KCP_CC, ""),
+        // Enable hardware codec & adaptive bitrate for smooth responsive streaming.
+        (keys::OPTION_ENABLE_HWCODEC, "Y"),
+        (keys::OPTION_ENABLE_ABR, "Y"),
+        // Enable LAN discovery for zero-hop local P2P connections.
+        (keys::OPTION_ENABLE_LAN_DISCOVERY, "Y"),
+    ]
+}
+
+/// Recommended `LocalConfig` options applied when Auto Mode is enabled.
+pub fn auto_mode_local_preset() -> &'static [(&'static str, &'static str)] {
+    &[
+        // Aggressive direct P2P punching across UDP, TCP, and IPv6.
+        (keys::OPTION_ENABLE_UDP_PUNCH, "Y"),
+        (keys::OPTION_ENABLE_TCP_PUNCH, "Y"),
+        (keys::OPTION_ENABLE_IPV6_PUNCH, "Y"),
+        // Use default fast relay fallback delay (no forced relay).
+        (keys::OPTION_RELAY_FALLBACK_DELAY, ""),
+        // Prefer dedicated encrypted keyboard/mouse sibling lane.
+        (OPTION_DIRECT_INPUT_LANE, "Y"),
+    ]
+}
+
+/// Enables or disables Auto Mode (`solunar-auto-mode`).
+///
+/// When `enabled` is `true`, persists `"Y"` and applies all recommended
+/// SolunarDesk preset settings (direct P2P punching, dedicated input lane,
+/// hardware decode, adaptive quality), returning the main config key/value
+/// pairs so desktop callers can also mirror them into the IPC options cache.
+/// When `enabled` is `false`, persists `"N"` without overwriting manual tweaks.
+pub fn set_auto_mode(enabled: bool) -> &'static [(&'static str, &'static str)] {
+    Config::set_option(
+        OPTION_AUTO_MODE.to_owned(),
+        if enabled { "Y" } else { "N" }.to_owned(),
+    );
+    if !enabled {
+        return &[];
+    }
+    apply_auto_mode_preset()
+}
+
+/// Applies the recommended SolunarDesk Auto Mode settings to both `LocalConfig`
+/// and `Config`, returning the main config pairs for IPC synchronization.
+pub fn apply_auto_mode_preset() -> &'static [(&'static str, &'static str)] {
+    for &(k, v) in auto_mode_local_preset() {
+        LocalConfig::set_option(k.to_owned(), v.to_owned());
+    }
+    for &(k, v) in auto_mode_main_preset() {
+        Config::set_option(k.to_owned(), v.to_owned());
+    }
+    auto_mode_main_preset()
+}

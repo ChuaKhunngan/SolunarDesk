@@ -81,3 +81,4 @@ mod kcp_stream;
 mod kcp_input_lane;
 mod direct_p2p;
 mod rendezvous_ports;
+pub mod net_kernel;

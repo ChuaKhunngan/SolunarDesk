@@ -38,6 +38,7 @@ import 'desktop/pages/remote_page.dart' as desktop_remote;
 import 'desktop/pages/file_manager_page.dart' as desktop_file_manager;
 import 'desktop/pages/view_camera_page.dart' as desktop_view_camera;
 import 'package:flutter_hbb/desktop/widgets/remote_toolbar.dart';
+import 'package:flutter_hbb/theme/solunar_theme.dart';
 import 'models/model.dart';
 import 'models/platform_model.dart';
 
@@ -369,7 +370,7 @@ class MyTheme {
     }),
   );
 
-  static ThemeData lightTheme = ThemeData(
+  static final ThemeData _baseLightTheme = ThemeData(
     // https://stackoverflow.com/questions/77537315/after-upgrading-to-flutter-3-16-the-app-bar-background-color-button-size-and
     useMaterial3: false,
     brightness: Brightness.light,
@@ -466,9 +467,15 @@ class MyTheme {
     extensions: <ThemeExtension<dynamic>>[
       ColorThemeExtension.light,
       TabbarTheme.light,
+      SolunarColors.light,
     ],
   );
-  static ThemeData darkTheme = ThemeData(
+
+  static ThemeData lightTheme = (isDesktop || isWebDesktop)
+      ? SolunarTheme.applyToTheme(_baseLightTheme, isDark: false)
+      : _baseLightTheme;
+
+  static final ThemeData _baseDarkTheme = ThemeData(
     useMaterial3: false,
     brightness: Brightness.dark,
     hoverColor: Color.fromARGB(255, 45, 46, 53),
@@ -573,8 +580,13 @@ class MyTheme {
     extensions: <ThemeExtension<dynamic>>[
       ColorThemeExtension.dark,
       TabbarTheme.dark,
+      SolunarColors.dark,
     ],
   );
+
+  static ThemeData darkTheme = (isDesktop || isWebDesktop)
+      ? SolunarTheme.applyToTheme(_baseDarkTheme, isDark: true)
+      : _baseDarkTheme;
 
   static ThemeMode getThemeModePreference() {
     return themeModeFromString(bind.mainGetLocalOption(key: kCommConfKeyTheme));

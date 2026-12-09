@@ -1379,6 +1379,9 @@ pub fn get_local_option(key: &str) -> String {
     // turned that path off whenever the rendezvous host was not rustdesk.com.
     if key == keys::OPTION_ENABLE_UDP_PUNCH || key == keys::OPTION_ENABLE_WEBRTC {
         if v.is_empty() {
+            if key == keys::OPTION_ENABLE_UDP_PUNCH && crate::net_kernel::is_auto_mode_enabled() {
+                return "Y".to_owned();
+            }
             if !is_public(&Config::get_rendezvous_server()) {
                 return "N".to_owned();
             }
@@ -2912,23 +2915,9 @@ pub async fn test_ipv6() -> Option<tokio::task::JoinHandle<()>> {
 // probe. The punch it replaces sent a zero-length datagram and called the hole open on whatever
 // arrived next - which the rendezvous NAT test's own leftover replies satisfied instantly, so the
 // retry loop below never actually ran and its success meant nothing.
-pub(crate) const PUNCH_PROBE: [u8; 4] = *b"RDP?";
-pub(crate) const PUNCH_ACK: [u8; 4] = *b"RDP!";
-pub(crate) const PUNCH_PACKET_LEN: usize = 12;
-
-pub(crate) fn punch_packet(tag: &[u8; 4], tid: u64) -> [u8; PUNCH_PACKET_LEN] {
-    let mut packet = [0u8; PUNCH_PACKET_LEN];
-    packet[..4].copy_from_slice(tag);
-    packet[4..].copy_from_slice(&tid.to_le_bytes());
-    packet
-}
-
-pub(crate) fn punch_tid(packet: &[u8], tag: &[u8; 4]) -> Option<u64> {
-    if packet.len() != PUNCH_PACKET_LEN || packet[..4] != tag[..] {
-        return None;
-    }
-    packet[4..].try_into().ok().map(u64::from_le_bytes)
-}
+pub(crate) use soluna_transport::punch_packet::{
+    punch_packet, punch_tid, PUNCH_ACK, PUNCH_PACKET_LEN, PUNCH_PROBE,
+};
 
 /// Punch until one of our own probes is acknowledged. Both ends run this identically - each
 /// probes, each answers the other's probes - and each returns only once a reply carrying its own

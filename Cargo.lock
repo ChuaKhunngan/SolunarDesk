@@ -7181,6 +7181,7 @@ dependencies = [
  "shared_memory",
  "shutdown_hooks",
  "softbuffer",
+ "soluna-transport",
  "stunclient",
  "sys-locale",
  "system_shutdown",
@@ -7953,6 +7954,31 @@ dependencies = [
  "web-sys",
  "windows-sys 0.52.0",
  "x11rb 0.13.1",
+]
+
+[[package]]
+name = "soluna-net-plugin"
+version = "0.1.0"
+dependencies = [
+ "hbb_common",
+ "soluna-protocol",
+ "soluna-transport",
+]
+
+[[package]]
+name = "soluna-protocol"
+version = "0.1.0"
+
+[[package]]
+name = "soluna-transport"
+version = "0.1.0"
+dependencies = [
+ "default-net",
+ "dlopen",
+ "hbb_common",
+ "igd-next",
+ "kcp-sys",
+ "soluna-protocol",
 ]
 
 [[package]]

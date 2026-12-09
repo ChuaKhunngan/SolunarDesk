@@ -2,24 +2,21 @@
 
 import 'dart:async';
 import 'dart:convert';
-import 'dart:math';
 
 import 'package:flutter/material.dart';
-import 'package:flutter_hbb/common/widgets/connection_page_title.dart';
 import 'package:flutter_hbb/consts.dart';
-import 'package:flutter_hbb/desktop/widgets/popup_menu.dart';
-import 'package:flutter_hbb/models/state_model.dart';
-import 'package:get/get.dart';
-import 'package:url_launcher/url_launcher_string.dart';
-import 'package:window_manager/window_manager.dart';
+import 'package:flutter_hbb/desktop/widgets/solunar_widgets.dart';
 import 'package:flutter_hbb/models/peer_model.dart';
+import 'package:flutter_hbb/models/state_model.dart';
+import 'package:flutter_hbb/theme/solunar_theme.dart';
+import 'package:get/get.dart';
+import 'package:window_manager/window_manager.dart';
 
 import '../../common.dart';
 import '../../common/formatter/id_formatter.dart';
-import '../../common/widgets/peer_tab_page.dart';
 import '../../common/widgets/autocomplete.dart';
+import '../../common/widgets/peer_tab_page.dart';
 import '../../models/platform_model.dart';
-import '../../desktop/widgets/material_mod_popup_menu.dart' as mod_menu;
 
 class OnlineStatusWidget extends StatefulWidget {
   const OnlineStatusWidget({Key? key, this.onSvcStatusChanged})
@@ -31,29 +28,16 @@ class OnlineStatusWidget extends StatefulWidget {
   State<OnlineStatusWidget> createState() => _OnlineStatusWidgetState();
 }
 
-/// State for the connection page.
+/// Status pill widget that also keeps [stateGlobal.svcStatus] synchronized.
 class _OnlineStatusWidgetState extends State<OnlineStatusWidget> {
   final _svcStopped = Get.find<RxBool>(tag: 'stop-service');
-  final _svcIsUsingPublicServer = true.obs;
   Timer? _updateTimer;
-
-  double get em => 14.0;
-  double? get height => bind.isIncomingOnly() ? null : em * 3;
-
-  void onUsePublicServerGuide() {
-    const url = "https://rustdesk.com/pricing";
-    canLaunchUrlString(url).then((can) {
-      if (can) {
-        launchUrlString(url);
-      }
-    });
-  }
 
   @override
   void initState() {
     super.initState();
-    _updateTimer = periodic_immediate(Duration(seconds: 1), () async {
-      updateStatus();
+    _updateTimer = periodic_immediate(const Duration(seconds: 1), () async {
+      await updateStatus();
     });
   }
 
@@ -65,129 +49,83 @@ class _OnlineStatusWidgetState extends State<OnlineStatusWidget> {
 
   @override
   Widget build(BuildContext context) {
-    final isIncomingOnly = bind.isIncomingOnly();
-    startServiceWidget() => Offstage(
-          offstage: !_svcStopped.value,
-          child: InkWell(
-                  onTap: () async {
-                    await start_service(true);
-                  },
-                  child: Text(translate("Start service"),
-                      style: TextStyle(
-                          decoration: TextDecoration.underline, fontSize: em)))
-              .marginOnly(left: em),
-        );
+    final c = SolunarColors.of(context);
+    return Obx(() {
+      widget.onSvcStatusChanged?.call();
+      final stopped = _svcStopped.value;
+      final status = stateGlobal.svcStatus.value;
 
-    setupServerWidget() => Flexible(
-          child: Offstage(
-            offstage: !(!_svcStopped.value &&
-                stateGlobal.svcStatus.value == SvcStatus.ready &&
-                _svcIsUsingPublicServer.value),
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.center,
-              children: [
-                Text(', ', style: TextStyle(fontSize: em)),
-                Flexible(
-                  child: InkWell(
-                    onTap: onUsePublicServerGuide,
-                    child: Row(
-                      children: [
-                        Flexible(
-                          child: Text(
-                            translate('setup_server_tip'),
-                            style: TextStyle(
-                                decoration: TextDecoration.underline,
-                                fontSize: em),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                )
-              ],
-            ),
+      String label;
+      SolunarStatusTone tone;
+      bool pulsing = false;
+
+      if (stopped) {
+        label = '仅呼出模式 · 已暂停被控';
+        tone = SolunarStatusTone.warn;
+      } else if (status == SvcStatus.ready) {
+        label = '已就绪 · P2P 直连可用';
+        tone = SolunarStatusTone.ok;
+        pulsing = true;
+      } else if (status == SvcStatus.connecting) {
+        label = translate('connecting_status');
+        tone = SolunarStatusTone.warn;
+      } else {
+        label = translate('not_ready_status');
+        tone = SolunarStatusTone.err;
+      }
+
+      return Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          SolunarStatusPill(
+            label: label,
+            tone: tone,
+            pulsing: pulsing,
           ),
-        );
-
-    basicWidget() => Row(
-          crossAxisAlignment: CrossAxisAlignment.center,
-          children: [
-            Container(
-              height: 8,
-              width: 8,
-              decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(4),
-                color: _svcStopped.value ||
-                        stateGlobal.svcStatus.value == SvcStatus.connecting
-                    ? kColorWarn
-                    : (stateGlobal.svcStatus.value == SvcStatus.ready
-                        ? Color.fromARGB(255, 50, 190, 166)
-                        : Color.fromARGB(255, 224, 79, 95)),
+          if (stopped && bind.isIncomingOnly()) ...[
+            const SizedBox(width: 8),
+            InkWell(
+              onTap: () async {
+                await start_service(true);
+              },
+              child: Text(
+                translate('Start service'),
+                style: TextStyle(
+                  color: c.link,
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                  decoration: TextDecoration.underline,
+                ),
               ),
-            ).marginSymmetric(horizontal: em),
-            Container(
-              width: isIncomingOnly ? 226 : null,
-              child: _buildConnStatusMsg(),
             ),
-            // stop
-            if (!isIncomingOnly) startServiceWidget(),
-            // ready && public
-            // No need to show the guide if is custom client.
-            if (!isIncomingOnly) setupServerWidget(),
           ],
-        );
-
-    return Container(
-      height: height,
-      child: Obx(() => isIncomingOnly
-          ? Column(
-              children: [
-                basicWidget(),
-                Align(
-                        child: startServiceWidget(),
-                        alignment: Alignment.centerLeft)
-                    .marginOnly(top: 2.0, left: 22.0),
-              ],
-            )
-          : basicWidget()),
-    ).paddingOnly(right: isIncomingOnly ? 8 : 0);
+        ],
+      );
+    });
   }
 
-  _buildConnStatusMsg() {
-    widget.onSvcStatusChanged?.call();
-    return Text(
-      _svcStopped.value
-          ? translate("Service is not running")
-          : stateGlobal.svcStatus.value == SvcStatus.connecting
-              ? translate("connecting_status")
-              : stateGlobal.svcStatus.value == SvcStatus.notReady
-                  ? translate("not_ready_status")
-                  : translate('Ready'),
-      style: TextStyle(fontSize: em),
-    );
-  }
-
-  updateStatus() async {
-    final status =
-        jsonDecode(await bind.mainGetConnectStatus()) as Map<String, dynamic>;
-    final statusNum = status['status_num'] as int;
-    if (statusNum == 0) {
-      stateGlobal.svcStatus.value = SvcStatus.connecting;
-    } else if (statusNum == -1) {
-      stateGlobal.svcStatus.value = SvcStatus.notReady;
-    } else if (statusNum == 1) {
-      stateGlobal.svcStatus.value = SvcStatus.ready;
-    } else {
-      stateGlobal.svcStatus.value = SvcStatus.notReady;
-    }
-    _svcIsUsingPublicServer.value = await bind.mainIsUsingPublicServer();
+  Future<void> updateStatus() async {
     try {
-      stateGlobal.videoConnCount.value = status['video_conn_count'] as int;
+      final status =
+          jsonDecode(await bind.mainGetConnectStatus()) as Map<String, dynamic>;
+      final statusNum = status['status_num'] as int;
+      if (statusNum == 0) {
+        stateGlobal.svcStatus.value = SvcStatus.connecting;
+      } else if (statusNum == -1) {
+        stateGlobal.svcStatus.value = SvcStatus.notReady;
+      } else if (statusNum == 1) {
+        stateGlobal.svcStatus.value = SvcStatus.ready;
+      } else {
+        stateGlobal.svcStatus.value = SvcStatus.notReady;
+      }
+      try {
+        stateGlobal.videoConnCount.value = status['video_conn_count'] as int;
+      } catch (_) {}
     } catch (_) {}
   }
 }
 
-/// Connection page for connecting to a remote peer.
+/// Connection page for connecting to a remote peer (right column of Home).
 class ConnectionPage extends StatefulWidget {
   const ConnectionPage({Key? key}) : super(key: key);
 
@@ -198,37 +136,41 @@ class ConnectionPage extends StatefulWidget {
 /// State for the connection page.
 class _ConnectionPageState extends State<ConnectionPage>
     with SingleTickerProviderStateMixin, WindowListener {
-  /// Controller for the id input bar.
   final _idController = IDTextEditingController();
-
   final RxBool _idInputFocused = false.obs;
   final FocusNode _idFocusNode = FocusNode();
   final TextEditingController _idEditingController = TextEditingController();
 
-  String selectedConnectionType = 'Connect';
-
   bool isWindowMinimized = false;
+  bool _showAllPeerTabs = false;
 
   final AllPeersLoader _allPeersLoader = AllPeersLoader();
 
   // https://github.com/flutter/flutter/issues/157244
   Iterable<Peer> _autocompleteOpts = [];
 
-  final _menuOpen = false.obs;
-
   @override
   void initState() {
     super.initState();
     _allPeersLoader.init(setState);
     _idFocusNode.addListener(onFocusChanged);
+    gFFI.recentPeersModel.addListener(_onPeersChanged);
+    gFFI.favoritePeersModel.addListener(_onPeersChanged);
     if (_idController.text.isEmpty) {
       WidgetsBinding.instance.addPostFrameCallback((_) async {
         final lastRemoteId = await bind.mainGetLastRemoteId();
-        if (lastRemoteId != _idController.id) {
+        if (mounted && lastRemoteId != _idController.id) {
           setState(() {
             _idController.id = lastRemoteId;
           });
         }
+        bind.mainLoadRecentPeers();
+        bind.mainLoadFavPeers();
+      });
+    } else {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        bind.mainLoadRecentPeers();
+        bind.mainLoadFavPeers();
       });
     }
     Get.put<TextEditingController>(_idEditingController);
@@ -236,8 +178,16 @@ class _ConnectionPageState extends State<ConnectionPage>
     windowManager.addListener(this);
   }
 
+  void _onPeersChanged() {
+    if (mounted) {
+      setState(() {});
+    }
+  }
+
   @override
   void dispose() {
+    gFFI.recentPeersModel.removeListener(_onPeersChanged);
+    gFFI.favoritePeersModel.removeListener(_onPeersChanged);
     _idController.dispose();
     windowManager.removeListener(this);
     _allPeersLoader.clear();
@@ -269,13 +219,11 @@ class _ConnectionPageState extends State<ConnectionPage>
 
   @override
   void onWindowEnterFullScreen() {
-    // Remove edge border by setting the value to zero.
     stateGlobal.resizeEdgeSize.value = 0;
   }
 
   @override
   void onWindowLeaveFullScreen() {
-    // Restore edge border to default edge size.
     stateGlobal.resizeEdgeSize.value = stateGlobal.isMaximized.isTrue
         ? kMaximizeEdgeSize
         : windowResizeEdgeSize;
@@ -293,372 +241,482 @@ class _ConnectionPageState extends State<ConnectionPage>
       if (_allPeersLoader.needLoad) {
         _allPeersLoader.getAllPeers();
       }
-
       final textLength = _idEditingController.value.text.length;
-      // Select all to facilitate removing text, just following the behavior of address input of chrome.
       _idEditingController.selection =
           TextSelection(baseOffset: 0, extentOffset: textLength);
     }
   }
 
+  void onConnect({
+    bool isFileTransfer = false,
+    bool isViewCamera = false,
+    bool isTerminal = false,
+    bool isTcpTunneling = false,
+  }) {
+    final id = _idController.id;
+    connect(
+      context,
+      id,
+      isFileTransfer: isFileTransfer,
+      isViewCamera: isViewCamera,
+      isTerminal: isTerminal,
+      isTcpTunneling: isTcpTunneling,
+    );
+  }
+
+  List<Peer> _mergedQuickPeers() {
+    final seen = <String>{};
+    final result = <Peer>[];
+    for (final peer in gFFI.favoritePeersModel.peers) {
+      if (peer.id.isNotEmpty && seen.add(peer.id)) {
+        result.add(peer);
+      }
+    }
+    for (final peer in gFFI.recentPeersModel.peers) {
+      if (peer.id.isNotEmpty && seen.add(peer.id)) {
+        result.add(peer);
+      }
+    }
+    return result;
+  }
+
   @override
   Widget build(BuildContext context) {
-    final isOutgoingOnly = bind.isOutgoingOnly();
     return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Expanded(
-            child: Column(
-          children: [
-            Row(
-              children: [
-                Flexible(child: _buildRemoteIDTextField(context)),
-              ],
-            ).marginOnly(top: 22),
-            SizedBox(height: 12),
-            Divider().paddingOnly(right: 12),
-            Expanded(child: PeerTabPage()),
-          ],
-        ).paddingOnly(left: 12.0)),
-        if (!isOutgoingOnly) const Divider(height: 1),
-        if (!isOutgoingOnly) OnlineStatusWidget()
+        _buildRemoteConnectCard(context),
+        const SizedBox(height: 16),
+        Expanded(child: _buildRecentDevicesCard(context)),
       ],
     );
   }
 
-  /// Callback for the connect button.
-  /// Connects to the selected peer.
-  void onConnect(
-      {bool isFileTransfer = false,
-      bool isViewCamera = false,
-      bool isTerminal = false,
-      bool isTcpTunneling = false}) {
-    var id = _idController.id;
-    connect(context, id,
-        isFileTransfer: isFileTransfer,
-        isViewCamera: isViewCamera,
-        isTerminal: isTerminal,
-        isTcpTunneling: isTcpTunneling);
-  }
-
-  MenuEntrySubMenu<String> _requestApprovalMenu(BuildContext context) {
-    MenuEntryButton<String> action(String title,
-            {bool isFileTransfer = false,
-            bool isViewCamera = false,
-            bool isTerminal = false,
-            bool isTcpTunneling = false}) =>
-        MenuEntryButton<String>(
-          childBuilder: (style) => Text(translate(title), style: style),
-          proc: () => connect(context, _idController.id,
-              loginMethod: 'request-approval',
-              isFileTransfer: isFileTransfer,
-              isViewCamera: isViewCamera,
-              isTerminal: isTerminal,
-              isTcpTunneling: isTcpTunneling),
-          padding: EdgeInsets.symmetric(horizontal: kDesktopMenuPadding.left),
-          dismissOnClicked: true,
-        );
-
-    return MenuEntrySubMenu<String>(
-      text: translate('Request approval'),
-      dismissParentOnCanceled: true,
-      padding: EdgeInsets.symmetric(horizontal: kDesktopMenuPadding.left),
-      arrowScale: MenuConfig.iconScale,
-      entries: [
-        action('Connect'),
-        action('Transfer file', isFileTransfer: true),
-        action('View camera', isViewCamera: true),
-        action('${translate('Terminal')} (beta)', isTerminal: true),
-        if (isDesktop) action('TCP tunneling', isTcpTunneling: true),
-      ],
-    );
-  }
-
-  /// UI for the remote ID TextField.
-  /// Search for a peer.
-  Widget _buildRemoteIDTextField(BuildContext context) {
-    var w = Container(
-      width: 320 + 20 * 2,
-      padding: const EdgeInsets.fromLTRB(20, 24, 20, 22),
-      decoration: BoxDecoration(
-          borderRadius: const BorderRadius.all(Radius.circular(13)),
-          border: Border.all(color: Theme.of(context).colorScheme.background)),
-      child: Ink(
-        child: Column(
-          children: [
-            getConnectionPageTitle(context, false).marginOnly(bottom: 15),
-            Row(
-              children: [
-                Expanded(
-                    child: RawAutocomplete<Peer>(
-                  optionsBuilder: (TextEditingValue textEditingValue) {
-                    if (textEditingValue.text == '') {
-                      _autocompleteOpts = const Iterable<Peer>.empty();
-                    } else if (_allPeersLoader.peers.isEmpty &&
-                        !_allPeersLoader.isPeersLoaded) {
-                      Peer emptyPeer = Peer(
-                        id: '',
-                        username: '',
-                        hostname: '',
-                        alias: '',
-                        platform: '',
-                        tags: [],
-                        hash: '',
-                        password: '',
-                        forceAlwaysRelay: false,
-                        rdpPort: '',
-                        rdpUsername: '',
-                        loginName: '',
-                        device_group_name: '',
-                        note: '',
-                      );
-                      _autocompleteOpts = [emptyPeer];
-                    } else {
-                      String textWithoutSpaces =
-                          textEditingValue.text.replaceAll(" ", "");
-                      if (int.tryParse(textWithoutSpaces) != null) {
-                        textEditingValue = TextEditingValue(
-                          text: textWithoutSpaces,
-                          selection: textEditingValue.selection,
-                        );
-                      }
-                      String textToFind = textEditingValue.text.toLowerCase();
-                      _autocompleteOpts = _allPeersLoader.peers
-                          .where((peer) =>
-                              peer.id.toLowerCase().contains(textToFind) ||
-                              peer.username
-                                  .toLowerCase()
-                                  .contains(textToFind) ||
-                              peer.hostname
-                                  .toLowerCase()
-                                  .contains(textToFind) ||
-                              peer.alias.toLowerCase().contains(textToFind))
-                          .toList();
-                      _allPeersLoader.queryOnlines(_autocompleteOpts);
-                    }
-                    return _autocompleteOpts;
-                  },
-                  focusNode: _idFocusNode,
-                  textEditingController: _idEditingController,
-                  fieldViewBuilder: (
-                    BuildContext context,
-                    TextEditingController fieldTextEditingController,
-                    FocusNode fieldFocusNode,
-                    VoidCallback onFieldSubmitted,
-                  ) {
-                    updateTextAndPreserveSelection(
-                        fieldTextEditingController, _idController.text);
-                    return Obx(() => TextField(
-                          autocorrect: false,
-                          enableSuggestions: false,
-                          keyboardType: TextInputType.visiblePassword,
-                          focusNode: fieldFocusNode,
-                          style: const TextStyle(
-                            fontFamily: 'WorkSans',
-                            fontSize: 22,
-                            height: 1.4,
-                          ),
-                          maxLines: 1,
-                          cursorColor:
-                              Theme.of(context).textTheme.titleLarge?.color,
-                          decoration: InputDecoration(
-                              filled: false,
-                              counterText: '',
-                              hintText: _idInputFocused.value
-                                  ? null
-                                  : translate('Enter Remote ID'),
-                              contentPadding: const EdgeInsets.symmetric(
-                                  horizontal: 15, vertical: 13)),
-                          controller: fieldTextEditingController,
-                          inputFormatters: [IDTextInputFormatter()],
-                          onChanged: (v) {
-                            _idController.id = v;
-                          },
-                          onSubmitted: (_) {
-                            onConnect();
-                          },
-                        ).workaroundFreezeLinuxMint());
-                  },
-                  onSelected: (option) {
-                    setState(() {
-                      _idController.id = option.id;
-                      FocusScope.of(context).unfocus();
-                    });
-                  },
-                  optionsViewBuilder: (BuildContext context,
-                      AutocompleteOnSelected<Peer> onSelected,
-                      Iterable<Peer> options) {
-                    options = _autocompleteOpts;
-                    double maxHeight = options.length * 50;
-                    if (options.length == 1) {
-                      maxHeight = 52;
-                    } else if (options.length == 3) {
-                      maxHeight = 146;
-                    } else if (options.length == 4) {
-                      maxHeight = 193;
-                    }
-                    maxHeight = maxHeight.clamp(0, 200);
-
-                    return Align(
-                      alignment: Alignment.topLeft,
-                      child: Container(
-                          decoration: BoxDecoration(
-                            boxShadow: [
-                              BoxShadow(
-                                color: Colors.black.withOpacity(0.3),
-                                blurRadius: 5,
-                                spreadRadius: 1,
-                              ),
-                            ],
-                          ),
-                          child: ClipRRect(
-                              borderRadius: BorderRadius.circular(5),
-                              child: Material(
-                                elevation: 4,
-                                child: ConstrainedBox(
-                                  constraints: BoxConstraints(
-                                    maxHeight: maxHeight,
-                                    maxWidth: 319,
-                                  ),
-                                  child: _allPeersLoader.peers.isEmpty &&
-                                          !_allPeersLoader.isPeersLoaded
-                                      ? Container(
-                                          height: 80,
-                                          child: Center(
-                                            child: CircularProgressIndicator(
-                                              strokeWidth: 2,
-                                            ),
-                                          ))
-                                      : Padding(
-                                          padding:
-                                              const EdgeInsets.only(top: 5),
-                                          child: ListView(
-                                            children: options
-                                                .map((peer) =>
-                                                    AutocompletePeerTile(
-                                                        onSelect: () =>
-                                                            onSelected(peer),
-                                                        peer: peer))
-                                                .toList(),
-                                          ),
-                                        ),
-                                ),
-                              ))),
-                    );
-                  },
-                )),
-              ],
-            ),
-            Padding(
-              padding: const EdgeInsets.only(top: 13.0),
-              child: Row(mainAxisAlignment: MainAxisAlignment.end, children: [
-                SizedBox(
-                  height: 28.0,
-                  child: ElevatedButton(
-                    onPressed: () {
-                      onConnect();
-                    },
-                    child: Text(translate("Connect")),
-                  ),
+  Widget _buildRemoteConnectCard(BuildContext context) {
+    final c = SolunarColors.of(context);
+    return SolunarCard(
+      padding: const EdgeInsets.all(20),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Text(
+                '控制远程设备',
+                style: TextStyle(
+                  fontSize: 16,
+                  fontWeight: FontWeight.w700,
+                  color: c.text,
                 ),
-                const SizedBox(width: 8),
-                Container(
-                  height: 28.0,
-                  width: 28.0,
-                  decoration: BoxDecoration(
-                    border: Border.all(color: Theme.of(context).dividerColor),
-                    borderRadius: BorderRadius.circular(8),
-                  ),
-                  child: Center(
-                    child: StatefulBuilder(
-                      builder: (context, setState) {
-                        var offset = Offset(0, 0);
-                        return Obx(() => InkWell(
-                              child: _menuOpen.value
-                                  ? Transform.rotate(
-                                      angle: pi,
-                                      child: Icon(IconFont.more, size: 14),
-                                    )
-                                  : Icon(IconFont.more, size: 14),
-                              onTapDown: (e) {
-                                offset = e.globalPosition;
-                              },
-                              onTap: () async {
-                                _menuOpen.value = true;
-                                final x = offset.dx;
-                                final y = offset.dy;
-                                await mod_menu
-                                    .showMenu(
-                                  context: context,
-                                  position: RelativeRect.fromLTRB(x, y, x, y),
-                                  items: [
-                                    (
-                                      'Transfer file',
-                                      () => onConnect(isFileTransfer: true)
-                                    ),
-                                    (
-                                      'View camera',
-                                      () => onConnect(isViewCamera: true)
-                                    ),
-                                    (
-                                      '${translate('Terminal')} (beta)',
-                                      () => onConnect(isTerminal: true)
-                                    ),
-                                    // `connect` routes this through the
-                                    // desktop path only; the peer card gates
-                                    // it the same way.
-                                    if (isDesktop)
-                                      (
-                                        'TCP tunneling',
-                                        () => onConnect(isTcpTunneling: true)
-                                      ),
-                                  ]
-                                      .map<MenuEntryBase<String>>(
-                                          (e) => MenuEntryButton<String>(
-                                            childBuilder: (TextStyle? style) =>
-                                                Text(
-                                              translate(e.$1),
-                                              style: style,
-                                            ),
-                                            proc: () => e.$2(),
-                                            padding: EdgeInsets.symmetric(
-                                                horizontal:
-                                                    kDesktopMenuPadding.left),
-                                            dismissOnClicked: true,
-                                          ))
-                                      .followedBy([
-                                        MenuEntryDivider<String>(),
-                                        _requestApprovalMenu(context),
-                                      ])
-                                      .map((e) => e.build(
-                                          context,
-                                          const MenuConfig(
-                                              commonColor: CustomPopupMenuTheme
-                                                  .commonColor,
-                                              height:
-                                                  CustomPopupMenuTheme.height,
-                                              dividerHeight:
-                                                  CustomPopupMenuTheme
-                                                      .dividerHeight)))
-                                      .expand((i) => i)
-                                      .toList(),
-                                  elevation: 8,
-                                )
-                                    .then((_) {
-                                  _menuOpen.value = false;
-                                });
-                              },
-                            ));
-                      },
+              ),
+              const Spacer(),
+              Text(
+                '输入对方 9 位设备码或局域网 IP',
+                style: TextStyle(
+                  fontSize: 12,
+                  color: c.muted,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          Row(
+            children: [
+              Expanded(child: _buildAutocompleteInput(context)),
+              const SizedBox(width: 10),
+              SolunarButton(
+                label: '连接',
+                trailingIcon: Icons.arrow_forward_rounded,
+                height: 40,
+                padding: const EdgeInsets.symmetric(horizontal: 22),
+                fontSize: 14,
+                onPressed: () => onConnect(),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildAutocompleteInput(BuildContext context) {
+    final c = SolunarColors.of(context);
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        return RawAutocomplete<Peer>(
+          optionsBuilder: (TextEditingValue textEditingValue) {
+            if (textEditingValue.text == '') {
+              _autocompleteOpts = const Iterable<Peer>.empty();
+            } else if (_allPeersLoader.peers.isEmpty &&
+                !_allPeersLoader.isPeersLoaded) {
+              final emptyPeer = Peer(
+                id: '',
+                username: '',
+                hostname: '',
+                alias: '',
+                platform: '',
+                tags: [],
+                hash: '',
+                password: '',
+                forceAlwaysRelay: false,
+                rdpPort: '',
+                rdpUsername: '',
+                loginName: '',
+                device_group_name: '',
+                note: '',
+              );
+              _autocompleteOpts = [emptyPeer];
+            } else {
+              final textWithoutSpaces =
+                  textEditingValue.text.replaceAll(' ', '');
+              if (int.tryParse(textWithoutSpaces) != null) {
+                textEditingValue = TextEditingValue(
+                  text: textWithoutSpaces,
+                  selection: textEditingValue.selection,
+                );
+              }
+              final textToFind = textEditingValue.text.toLowerCase();
+              _autocompleteOpts = _allPeersLoader.peers
+                  .where((peer) =>
+                      peer.id.toLowerCase().contains(textToFind) ||
+                      peer.username.toLowerCase().contains(textToFind) ||
+                      peer.hostname.toLowerCase().contains(textToFind) ||
+                      peer.alias.toLowerCase().contains(textToFind))
+                  .toList();
+              _allPeersLoader.queryOnlines(_autocompleteOpts);
+            }
+            return _autocompleteOpts;
+          },
+          focusNode: _idFocusNode,
+          textEditingController: _idEditingController,
+          fieldViewBuilder: (
+            BuildContext context,
+            TextEditingController fieldTextEditingController,
+            FocusNode fieldFocusNode,
+            VoidCallback onFieldSubmitted,
+          ) {
+            updateTextAndPreserveSelection(
+                fieldTextEditingController, _idController.text);
+            return Obx(() => SolunarTextField(
+                  controller: fieldTextEditingController,
+                  focusNode: fieldFocusNode,
+                  monospace: true,
+                  height: 40,
+                  fontSize: 14,
+                  keyboardType: TextInputType.visiblePassword,
+                  hintText: _idInputFocused.value
+                      ? null
+                      : '输入远端设备码，例如 619 304 821',
+                  inputFormatters: [IDTextInputFormatter()],
+                  onChanged: (v) {
+                    _idController.id = v;
+                  },
+                  onSubmitted: (_) => onConnect(),
+                ).workaroundFreezeLinuxMint());
+          },
+          onSelected: (option) {
+            setState(() {
+              _idController.id = option.id;
+              FocusScope.of(context).unfocus();
+            });
+          },
+          optionsViewBuilder: (
+            BuildContext context,
+            AutocompleteOnSelected<Peer> onSelected,
+            Iterable<Peer> options,
+          ) {
+            options = _autocompleteOpts;
+            double maxHeight = options.length * 50;
+            if (options.length == 1) {
+              maxHeight = 52;
+            } else if (options.length == 3) {
+              maxHeight = 146;
+            } else if (options.length == 4) {
+              maxHeight = 193;
+            }
+            maxHeight = maxHeight.clamp(0, 200);
+
+            return Align(
+              alignment: Alignment.topLeft,
+              child: Container(
+                margin: const EdgeInsets.only(top: 6),
+                decoration: BoxDecoration(
+                  color: c.surface,
+                  borderRadius: BorderRadius.circular(SolunarTheme.radiusMd),
+                  border: Border.all(color: c.border, width: 1),
+                  boxShadow: [
+                    BoxShadow(
+                      color: Colors.black.withOpacity(0.16),
+                      blurRadius: 16,
+                      offset: const Offset(0, 6),
+                    ),
+                  ],
+                ),
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(SolunarTheme.radiusMd),
+                  child: Material(
+                    color: c.surface,
+                    child: ConstrainedBox(
+                      constraints: BoxConstraints(
+                        maxHeight: maxHeight,
+                        maxWidth: constraints.maxWidth,
+                      ),
+                      child: _allPeersLoader.peers.isEmpty &&
+                              !_allPeersLoader.isPeersLoaded
+                          ? const SizedBox(
+                              height: 72,
+                              child: Center(
+                                child: SizedBox(
+                                  width: 20,
+                                  height: 20,
+                                  child:
+                                      CircularProgressIndicator(strokeWidth: 2),
+                                ),
+                              ),
+                            )
+                          : ListView(
+                              padding: const EdgeInsets.symmetric(vertical: 4),
+                              children: options
+                                  .map((peer) => AutocompletePeerTile(
+                                      onSelect: () => onSelected(peer),
+                                      peer: peer))
+                                  .toList(),
+                            ),
                     ),
                   ),
                 ),
-              ]),
+              ),
+            );
+          },
+        );
+      },
+    );
+  }
+
+  Widget _buildRecentDevicesCard(BuildContext context) {
+    final c = SolunarColors.of(context);
+    final peers = _mergedQuickPeers();
+
+    return SolunarCard(
+      padding: const EdgeInsets.all(20),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Text(
+                '常用与最近设备',
+                style: TextStyle(
+                  fontSize: 14,
+                  fontWeight: FontWeight.w700,
+                  color: c.text,
+                ),
+              ),
+              const SizedBox(width: 8),
+              Text(
+                '${peers.length} 台设备',
+                style: TextStyle(
+                  fontSize: 12,
+                  color: c.muted,
+                ),
+              ),
+              const Spacer(),
+              _buildViewToggle(context),
+            ],
+          ),
+          const SizedBox(height: 12),
+          Expanded(
+            child: _showAllPeerTabs
+                ? const PeerTabPage()
+                : _buildCompactPeerList(context, peers),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildViewToggle(BuildContext context) {
+    final c = SolunarColors.of(context);
+    Widget tabBtn(String label, bool active, VoidCallback onTap) {
+      return MouseRegion(
+        cursor: SystemMouseCursors.click,
+        child: GestureDetector(
+          onTap: onTap,
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 140),
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+            decoration: BoxDecoration(
+              color: active ? c.primarySoft : Colors.transparent,
+              borderRadius: BorderRadius.circular(SolunarTheme.radiusPill),
+            ),
+            child: Text(
+              label,
+              style: TextStyle(
+                fontSize: 11.5,
+                fontWeight: active ? FontWeight.w700 : FontWeight.w500,
+                color: active ? c.onPrimarySoft : c.muted,
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    return Container(
+      padding: const EdgeInsets.all(2),
+      decoration: BoxDecoration(
+        color: c.surface2,
+        borderRadius: BorderRadius.circular(SolunarTheme.radiusPill),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          tabBtn('极简列表', !_showAllPeerTabs, () {
+            if (_showAllPeerTabs) setState(() => _showAllPeerTabs = false);
+          }),
+          tabBtn('全部视图', _showAllPeerTabs, () {
+            if (!_showAllPeerTabs) setState(() => _showAllPeerTabs = true);
+          }),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildCompactPeerList(BuildContext context, List<Peer> peers) {
+    final c = SolunarColors.of(context);
+    if (peers.isEmpty) {
+      return Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(
+              width: 44,
+              height: 44,
+              decoration: BoxDecoration(
+                color: c.surface2,
+                shape: BoxShape.circle,
+              ),
+              child: Icon(
+                Icons.devices_rounded,
+                size: 22,
+                color: c.muted,
+              ),
+            ),
+            const SizedBox(height: 10),
+            Text(
+              '暂无最近或常用设备',
+              style: TextStyle(
+                fontSize: 13,
+                fontWeight: FontWeight.w600,
+                color: c.text,
+              ),
+            ),
+            const SizedBox(height: 4),
+            Text(
+              '在上方输入对方设备码即可一键建立 P2P 连接',
+              style: TextStyle(fontSize: 12, color: c.muted),
             ),
           ],
         ),
+      );
+    }
+
+    return ListView.separated(
+      itemCount: peers.length,
+      separatorBuilder: (_, __) => const SolunarDashedDivider(),
+      itemBuilder: (context, index) => _buildPeerRow(context, peers[index]),
+    );
+  }
+
+  Widget _buildPeerRow(BuildContext context, Peer peer) {
+    final c = SolunarColors.of(context);
+    final displayName = peer.alias.isNotEmpty
+        ? peer.alias
+        : (peer.hostname.isNotEmpty
+            ? peer.hostname
+            : (peer.username.isNotEmpty ? peer.username : peer.id));
+    final initial = displayName.isNotEmpty
+        ? displayName.characters.first.toUpperCase()
+        : '?';
+    final formattedId = formatID(peer.id);
+
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 11),
+      child: Row(
+        children: [
+          Container(
+            width: 36,
+            height: 36,
+            decoration: BoxDecoration(
+              color: peer.online ? c.primarySoft : c.surface2,
+              shape: BoxShape.circle,
+            ),
+            alignment: Alignment.center,
+            child: Text(
+              initial,
+              style: TextStyle(
+                fontSize: 13,
+                fontWeight: FontWeight.w700,
+                color: peer.online ? c.onPrimarySoft : c.muted,
+              ),
+            ),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  displayName,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.w700,
+                    color: c.text,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Row(
+                  children: [
+                    Text(
+                      formattedId,
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontFamily: 'monospace',
+                        color: c.muted,
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Text(
+                      peer.online ? '● 在线' : '○ 离线',
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w500,
+                        color: peer.online ? c.ok : c.muted,
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 10),
+          SolunarButton(
+            label: '连接',
+            variant: peer.online
+                ? SolunarButtonVariant.tonal
+                : SolunarButtonVariant.secondary,
+            height: 32,
+            fontSize: 12,
+            padding: const EdgeInsets.symmetric(horizontal: 14),
+            onPressed: () {
+              _idController.id = peer.id;
+              connect(context, peer.id);
+            },
+          ),
+        ],
       ),
     );
-    return Container(
-        constraints: const BoxConstraints(maxWidth: 600), child: w);
   }
 }

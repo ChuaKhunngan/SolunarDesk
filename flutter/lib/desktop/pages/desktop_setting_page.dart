@@ -14,12 +14,15 @@ import 'package:flutter_hbb/common/widgets/keyboard_shortcuts/page_body.dart';
 import 'package:flutter_hbb/desktop/pages/desktop_keyboard_shortcuts_page.dart';
 import 'package:flutter_hbb/desktop/pages/desktop_tab_page.dart';
 import 'package:flutter_hbb/desktop/widgets/remote_toolbar.dart';
+import 'package:flutter_hbb/desktop/widgets/solunar_widgets.dart';
+import 'package:flutter_hbb/desktop/widgets/tabbar_widget.dart';
 import 'package:flutter_hbb/mobile/widgets/dialog.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:flutter_hbb/models/printer_model.dart';
 import 'package:flutter_hbb/models/server_model.dart';
 import 'package:flutter_hbb/models/shortcut_model.dart';
 import 'package:flutter_hbb/models/state_model.dart';
+import 'package:flutter_hbb/theme/solunar_theme.dart';
 import 'package:get/get.dart';
 import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -28,8 +31,6 @@ import 'package:url_launcher/url_launcher_string.dart';
 import '../../common/widgets/dialog.dart';
 import '../../common/widgets/login.dart';
 
-const double _kTabWidth = 200;
-const double _kTabHeight = 42;
 const double _kCardFixedWidth = 540;
 const double _kCardLeftMargin = 15;
 const double _kContentHMargin = 15;
@@ -103,7 +104,9 @@ class DesktopSettingPage extends StatefulWidget {
         Rx<SettingsTabKey> selected =
             Get.find<Rx<SettingsTabKey>>(tag: _kSettingPageTabKeyTag);
         selected.value = page;
-        controller.jumpToPage(index);
+        if (controller.hasClients) {
+          controller.jumpToPage(index);
+        }
       } else {
         DesktopTabPage.onAddSetting(initialPage: page);
       }
@@ -128,11 +131,27 @@ class _DesktopSettingPageState extends State<DesktopSettingPage>
   final RxBool _canBeBlocked = false.obs;
   Timer? _videoConnTimer;
 
+  // Net-kernel hot-swap state (`solunar-net-kernel-info` + `solunar-net-plugin-path`)
+  final TextEditingController _pluginPathController = TextEditingController();
+  final ScrollController _mainScrollController = ScrollController();
+  String _kernelMode = 'builtin';
+  String _kernelName = 'soluna-transport';
+  String _kernelVersion = '0.1.0';
+  int _kernelAbiVersion = 1;
+  int _kernelProtoVersion = 1;
+  String _kernelActivePath = '';
+  String _kernelError = '';
+  String _kernelFeedback = '';
+  bool _kernelFeedbackOk = false;
+  bool _kernelLoading = false;
+  late bool _moreExpanded;
+
   _DesktopSettingPageState(SettingsTabKey initialTabkey) {
     var initialIndex = DesktopSettingPage.tabKeys.indexOf(initialTabkey);
     if (initialIndex == -1) {
       initialIndex = 0;
     }
+    _moreExpanded = initialTabkey != SettingsTabKey.general;
     selectedTab = DesktopSettingPage.tabKeys[initialIndex].obs;
     Get.put<Rx<SettingsTabKey>>(selectedTab, tag: _kSettingPageTabKeyTag);
     controller = PageController(initialPage: initialIndex);
@@ -159,8 +178,9 @@ class _DesktopSettingPageState extends State<DesktopSettingPage>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _loadNetKernelState();
     _videoConnTimer =
-        periodic_immediate(Duration(milliseconds: 1000), () async {
+        periodic_immediate(const Duration(milliseconds: 1000), () async {
       if (!mounted) {
         return;
       }
@@ -175,12 +195,130 @@ class _DesktopSettingPageState extends State<DesktopSettingPage>
   @override
   void dispose() {
     _videoConnTimer?.cancel();
+    _pluginPathController.dispose();
+    _mainScrollController.dispose();
     WidgetsBinding.instance.removeObserver(this);
     Get.delete<PageController>(tag: _kSettingPageControllerTag);
     Get.delete<Rx<SettingsTabKey>>(tag: _kSettingPageTabKeyTag);
     // Get.delete does not dispose a plain ChangeNotifier.
     controller.dispose();
     super.dispose();
+  }
+
+  Future<void> _loadNetKernelState({bool syncPathField = true}) async {
+    try {
+      final infoJson =
+          await bind.mainGetOption(key: kSolunarOptionNetKernelInfo);
+      final persistedPath =
+          await bind.mainGetOption(key: kSolunarOptionNetPluginPath);
+      if (infoJson.isNotEmpty) {
+        final decoded = jsonDecode(infoJson);
+        if (decoded is Map<String, dynamic>) {
+          _kernelMode = (decoded['mode'] ?? 'builtin').toString();
+          _kernelName = (decoded['name'] ?? 'soluna-transport').toString();
+          _kernelVersion = (decoded['version'] ?? '0.1.0').toString();
+          _kernelAbiVersion = (decoded['abi_version'] is int)
+              ? decoded['abi_version'] as int
+              : int.tryParse('${decoded['abi_version']}') ?? 1;
+          _kernelProtoVersion = (decoded['protocol_version'] is int)
+              ? decoded['protocol_version'] as int
+              : int.tryParse('${decoded['protocol_version']}') ?? 1;
+          _kernelActivePath = (decoded['path'] ?? '').toString();
+          _kernelError = (decoded['error'] ?? '').toString();
+        }
+      }
+      if (syncPathField) {
+        _pluginPathController.text =
+            persistedPath.isNotEmpty ? persistedPath : _kernelActivePath;
+      }
+      if (mounted) {
+        setState(() {});
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _loadExternalKernel() async {
+    final path = _pluginPathController.text.trim();
+    if (path.isEmpty) {
+      await _resetToBuiltinKernel();
+      return;
+    }
+    setState(() {
+      _kernelLoading = true;
+      _kernelFeedback = '';
+    });
+    try {
+      await bind.mainSetOption(key: kSolunarOptionNetPluginPath, value: path);
+      await _loadNetKernelState(syncPathField: false);
+      if (mounted) {
+        setState(() {
+          if (_kernelError.isEmpty && _kernelMode == 'plugin') {
+            _kernelFeedbackOk = true;
+            _kernelFeedback =
+                '✓ 已成功加载外部动态库 v$_kernelVersion（ABI v$_kernelAbiVersion / 协议 v$_kernelProtoVersion 校验通过），无需重启或重编客户端。';
+          } else {
+            _kernelFeedbackOk = false;
+            _kernelFeedback = '';
+          }
+        });
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _kernelLoading = false);
+      }
+    }
+  }
+
+  Future<void> _resetToBuiltinKernel() async {
+    setState(() {
+      _kernelLoading = true;
+      _kernelFeedback = '';
+    });
+    try {
+      await bind.mainSetOption(key: kSolunarOptionNetPluginPath, value: '');
+      _pluginPathController.text = '';
+      await _loadNetKernelState(syncPathField: false);
+      if (mounted) {
+        setState(() {
+          _kernelFeedbackOk = false;
+          _kernelFeedback = '已切回内置网络内核。';
+        });
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _kernelLoading = false);
+      }
+    }
+  }
+
+  Future<void> _restoreAutoRecommended() async {
+    await bind.mainSetOption(key: kSolunarOptionAutoMode, value: 'Y');
+    if (mounted) {
+      setState(() {});
+      showToast('已一键恢复自动推荐配置');
+    }
+  }
+
+  String _pathBasename(String path) {
+    if (path.isEmpty) return _kernelName;
+    final normalized = path.replaceAll('\\', '/');
+    final idx = normalized.lastIndexOf('/');
+    return idx >= 0 && idx + 1 < normalized.length
+        ? normalized.substring(idx + 1)
+        : normalized;
+  }
+
+  void _backToHome(BuildContext context) {
+    if (isWeb && Navigator.canPop(context)) {
+      Navigator.pop(context);
+      return;
+    }
+    try {
+      if (Get.isRegistered<DesktopTabController>()) {
+        final tabController = Get.find<DesktopTabController>();
+        tabController.jumpTo(0);
+      }
+    } catch (_) {}
   }
 
   List<_TabInfo> _settingTabs() {
@@ -220,38 +358,26 @@ class _DesktopSettingPageState extends State<DesktopSettingPage>
     return settingTabs;
   }
 
-  List<Widget> _children() {
-    final children = List<Widget>.empty(growable: true);
-    for (final tab in DesktopSettingPage.tabKeys) {
-      switch (tab) {
-        case SettingsTabKey.general:
-          children.add(const _General());
-          break;
-        case SettingsTabKey.safety:
-          children.add(const _Safety());
-          break;
-        case SettingsTabKey.network:
-          children.add(const _Network());
-          break;
-        case SettingsTabKey.display:
-          children.add(const _Display());
-          break;
-        case SettingsTabKey.account:
-          children.add(const _Account());
-          break;
-        case SettingsTabKey.printer:
-          children.add(const _Printer());
-          break;
-        case SettingsTabKey.about:
-          children.add(const _About());
-          break;
-      }
+  Widget _widgetForTab(SettingsTabKey tab) {
+    switch (tab) {
+      case SettingsTabKey.general:
+        return const _General();
+      case SettingsTabKey.safety:
+        return const _Safety();
+      case SettingsTabKey.network:
+        return const _Network();
+      case SettingsTabKey.display:
+        return const _Display();
+      case SettingsTabKey.account:
+        return const _Account();
+      case SettingsTabKey.printer:
+        return const _Printer();
+      case SettingsTabKey.about:
+        return const _About();
     }
-    return children;
   }
 
-  Widget _buildBlock({required List<Widget> children}) {
-    // check both mouseMoveTime and videoConnCount
+  Widget _buildBlock({required Widget child}) {
     return Obx(() {
       final videoConnBlock =
           _canBeBlocked.value && stateGlobal.videoConnCount > 0;
@@ -261,7 +387,7 @@ class _DesktopSettingPageState extends State<DesktopSettingPage>
           mask: false,
           use: canBeBlocked,
           child: preventMouseKeyBuilder(
-            child: Row(children: children),
+            child: child,
             block: videoConnBlock,
           ),
         ),
@@ -276,121 +402,482 @@ class _DesktopSettingPageState extends State<DesktopSettingPage>
   @override
   Widget build(BuildContext context) {
     super.build(context);
+    final c = SolunarColors.of(context);
     return Scaffold(
-      backgroundColor: Theme.of(context).colorScheme.background,
+      backgroundColor: c.bg,
       body: _buildBlock(
-        children: <Widget>[
-          SizedBox(
-            width: _kTabWidth,
-            child: Column(
-              children: [
-                _header(context),
-                Flexible(child: _listView(tabs: _settingTabs())),
-              ],
-            ),
-          ),
-          const VerticalDivider(width: 1),
-          Expanded(
-            child: Container(
-              color: Theme.of(context).scaffoldBackgroundColor,
-              child: PageView(
-                controller: controller,
-                physics: NeverScrollableScrollPhysics(),
-                children: _children(),
+        child: SingleChildScrollView(
+          controller: _mainScrollController,
+          padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 22),
+          child: Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 780),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  _buildHeader(context),
+                  const SizedBox(height: 18),
+                  _buildNetKernelCard(context),
+                  const SizedBox(height: 16),
+                  _buildTransportTweaksCard(context),
+                  const SizedBox(height: 16),
+                  _buildMoreAdvancedSection(context),
+                  const SizedBox(height: 24),
+                ],
               ),
             ),
-          )
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildHeader(BuildContext context) {
+    final c = SolunarColors.of(context);
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.center,
+      children: [
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                '高级配置',
+                style: TextStyle(
+                  fontSize: 20,
+                  fontWeight: FontWeight.w800,
+                  color: c.text,
+                ),
+              ),
+              const SizedBox(height: 4),
+              Text(
+                '日常使用建议在主界面开启「自动模式」；仅在需要自定义内核或微调参数时修改以下选项',
+                style: TextStyle(fontSize: 12, color: c.muted),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(width: 12),
+        SolunarButton(
+          label: '返回主界面',
+          variant: SolunarButtonVariant.secondary,
+          height: 32,
+          fontSize: 12,
+          onPressed: () => _backToHome(context),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildNetKernelCard(BuildContext context) {
+    final c = SolunarColors.of(context);
+    final isPlugin = _kernelMode == 'plugin';
+    final activeTitle = isPlugin
+        ? '外部 ${_pathBasename(_kernelActivePath)}'
+        : '内置 $_kernelName';
+
+    Widget statTile(String label, String value, {Color? valueColor}) {
+      return Expanded(
+        child: Container(
+          padding: const EdgeInsets.all(12),
+          decoration: BoxDecoration(
+            color: c.surface2,
+            borderRadius: BorderRadius.circular(SolunarTheme.radiusMd),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(label, style: TextStyle(fontSize: 11.5, color: c.muted)),
+              const SizedBox(height: 4),
+              Text(
+                value,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w700,
+                  color: valueColor ?? c.text,
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    return SolunarCard(
+      padding: const EdgeInsets.all(20),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Wrap(
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: 8,
+            runSpacing: 6,
+            children: [
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    '网络内核（可热替换）',
+                    style: TextStyle(
+                      fontSize: 14,
+                      fontWeight: FontWeight.w700,
+                      color: c.text,
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  SolunarProBadge(label: isPlugin ? '外部插件' : '内置内核'),
+                ],
+              ),
+              Text(
+                '$_kernelName v$_kernelVersion · proto=$_kernelProtoVersion · abi=$_kernelAbiVersion',
+                style: TextStyle(
+                  fontSize: 11.5,
+                  fontFamily: 'monospace',
+                  color: c.muted,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 14),
+          Row(
+            children: [
+              statTile('当前生效', activeTitle),
+              const SizedBox(width: 10),
+              statTile(
+                '协议校验',
+                _kernelError.isEmpty
+                    ? '✓ 成对匹配 (v$_kernelProtoVersion)'
+                    : '✗ 校验失败已回退',
+                valueColor: _kernelError.isEmpty ? c.ok : c.err,
+              ),
+              const SizedBox(width: 10),
+              statTile('支持特性', '激进打洞 · 键鼠独立通道'),
+            ],
+          ),
+          const SizedBox(height: 14),
+          Text(
+            '外部内核动态库路径（可选）',
+            style: TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.w600,
+              color: c.text,
+            ),
+          ),
+          const SizedBox(height: 6),
+          Row(
+            children: [
+              Expanded(
+                child: SolunarTextField(
+                  controller: _pluginPathController,
+                  monospace: true,
+                  height: 38,
+                  fontSize: 12.5,
+                  hintText: '留空使用内置内核，或填入 libsoluna_net.dylib / .dll / .so 路径',
+                  onSubmitted: (_) => _loadExternalKernel(),
+                ),
+              ),
+              const SizedBox(width: 8),
+              SolunarButton(
+                label: '加载外部内核',
+                variant: SolunarButtonVariant.primary,
+                height: 38,
+                fontSize: 12.5,
+                onPressed: _kernelLoading ? null : _loadExternalKernel,
+              ),
+              const SizedBox(width: 8),
+              SolunarButton(
+                label: '恢复内置',
+                variant: SolunarButtonVariant.secondary,
+                height: 38,
+                fontSize: 12.5,
+                onPressed: _kernelLoading ? null : _resetToBuiltinKernel,
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          if (_kernelError.isNotEmpty)
+            SolunarInfoBanner(
+              text: '外部内核加载失败（已安全回退至内置内核）：$_kernelError',
+              tone: SolunarStatusTone.err,
+            )
+          else
+            Text(
+              _kernelFeedback.isNotEmpty
+                  ? _kernelFeedback
+                  : '替换外部动态库时会自动校验 ABI 与协议版本，校验失败将安全回退至内置内核。',
+              style: TextStyle(
+                fontSize: 12,
+                color: _kernelFeedbackOk ? c.ok : c.muted,
+              ),
+            ),
         ],
       ),
     );
   }
 
-  Widget _header(BuildContext context) {
-    final settingsText = Text(
-      translate('Settings'),
-      textAlign: TextAlign.left,
-      style: const TextStyle(
-        color: _accentColor,
-        fontSize: _kTitleFontSize,
-        fontWeight: FontWeight.w400,
+  Widget _buildTransportTweaksCard(BuildContext context) {
+    final c = SolunarColors.of(context);
+    final incomingOnly = bind.isIncomingOnly();
+    final outgoingOnly = bind.isOutgoingOnly();
+    final hideServer = bind.isDisableSettings() ||
+        bind.mainGetBuildinOption(key: kOptionHideServerSetting) == 'Y';
+
+    Widget toggleRow({
+      required String title,
+      required String subtitle,
+      required String optionKey,
+      required bool isServer,
+    }) {
+      final value = isServer
+          ? mainGetBoolOptionSync(optionKey)
+          : mainGetLocalBoolOptionSync(optionKey);
+      final fixed = isOptionFixed(optionKey);
+      return Row(
+        children: [
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  title,
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w700,
+                    color: c.text,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  subtitle,
+                  style: TextStyle(fontSize: 12, color: c.muted),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 12),
+          SolunarSwitch(
+            value: value,
+            enabled: !fixed,
+            onChanged: (next) async {
+              if (isServer) {
+                await mainSetBoolOption(optionKey, next);
+                if (optionKey == kOptionEnableHwcodec && next) {
+                  bind.mainCheckHwcodec();
+                }
+              } else {
+                await mainSetLocalBoolOption(optionKey, next);
+              }
+              if (mounted) setState(() {});
+            },
+          ),
+        ],
+      );
+    }
+
+    final rows = <Widget>[];
+    if (!isWeb && !incomingOnly) {
+      rows.add(toggleRow(
+        title: 'UDP P2P 打洞直连',
+        subtitle: '优先尝试激进 UDP 穿透建立低延迟点对点连接',
+        optionKey: kOptionEnableUdpPunch,
+        isServer: false,
+      ));
+      rows.add(toggleRow(
+        title: 'TCP P2P 打洞直连',
+        subtitle: '在 UDP 受限网络环境下补充 TCP 穿透能力',
+        optionKey: kOptionEnableTcpPunch,
+        isServer: false,
+      ));
+      rows.add(toggleRow(
+        title: 'IPv6 P2P 直连',
+        subtitle: '双方均支持 IPv6 时直接点对点传输，减少中继跳数',
+        optionKey: kOptionEnableIpv6Punch,
+        isServer: false,
+      ));
+    }
+    if (!isWeb && (bind.mainHasHwcodec() || bind.mainHasVram())) {
+      rows.add(toggleRow(
+        title: '硬件编解码加速',
+        subtitle: '使用 GPU 硬解/硬编降低端到端延迟与 CPU 占用',
+        optionKey: kOptionEnableHwcodec,
+        isServer: true,
+      ));
+    }
+    if (!isWeb && !outgoingOnly) {
+      rows.add(toggleRow(
+        title: '自适应码率 (ABR)',
+        subtitle: '弱网波动时自动调节发送窗口与码率，减少缓冲膨胀',
+        optionKey: kOptionEnableAbr,
+        isServer: true,
+      ));
+    }
+
+    return SolunarCard(
+      padding: const EdgeInsets.all(20),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Text(
+                '连接与传输微调',
+                style: TextStyle(
+                  fontSize: 14,
+                  fontWeight: FontWeight.w700,
+                  color: c.text,
+                ),
+              ),
+              const Spacer(),
+              MouseRegion(
+                cursor: SystemMouseCursors.click,
+                child: GestureDetector(
+                  onTap: _restoreAutoRecommended,
+                  child: Text(
+                    '一键恢复自动推荐',
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                      color: c.link,
+                      decoration: TextDecoration.underline,
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          if (rows.isNotEmpty) ...[
+            const SizedBox(height: 14),
+            for (int i = 0; i < rows.length; i++) ...[
+              if (i > 0) const SolunarDashedDivider(verticalPadding: 12),
+              rows[i],
+            ],
+          ],
+          if (!hideServer) ...[
+            const SolunarDashedDivider(verticalPadding: 14),
+            Row(
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        '信令与中继服务器 (hbbs / hbbr)',
+                        style: TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w700,
+                          color: c.text,
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        '留空将自动协商默认服务器；可点击配置自建信令与中继节点',
+                        style: TextStyle(fontSize: 12, color: c.muted),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 12),
+                SolunarButton(
+                  label: '配置服务器',
+                  variant: SolunarButtonVariant.tonal,
+                  height: 32,
+                  fontSize: 12,
+                  icon: Icons.dns_outlined,
+                  onPressed: () =>
+                      showServerSettings(gFFI.dialogManager, setState),
+                ),
+              ],
+            ),
+          ],
+        ],
       ),
     );
-    return Row(
-      children: [
-        if (isWeb)
-          IconButton(
-            onPressed: () {
-              if (Navigator.canPop(context)) {
-                Navigator.pop(context);
-              }
-            },
-            icon: Icon(Icons.arrow_back),
-          ).marginOnly(left: 5),
-        if (isWeb)
-          SizedBox(
-            height: 62,
-            child: Align(
-              alignment: Alignment.center,
-              child: settingsText,
-            ),
-          ).marginOnly(left: 20),
-        if (!isWeb)
-          SizedBox(
-            height: 62,
-            child: settingsText,
-          ).marginOnly(left: 20, top: 10),
-        const Spacer(),
-      ],
-    );
   }
 
-  Widget _listView({required List<_TabInfo> tabs}) {
-    final scrollController = ScrollController();
-    return ListView(
-      controller: scrollController,
-      children: tabs.map((tab) => _listItem(tab: tab)).toList(),
-    );
-  }
+  Widget _buildMoreAdvancedSection(BuildContext context) {
+    final c = SolunarColors.of(context);
+    final tabs = _settingTabs();
 
-  Widget _listItem({required _TabInfo tab}) {
-    return Obx(() {
-      bool selected = tab.key == selectedTab.value;
-      return SizedBox(
-        width: _kTabWidth,
-        height: _kTabHeight,
-        child: InkWell(
-          onTap: () {
-            if (selectedTab.value != tab.key) {
-              int index = DesktopSettingPage.tabKeys.indexOf(tab.key);
-              if (index == -1) {
-                return;
-              }
-              controller.jumpToPage(index);
-            }
-            selectedTab.value = tab.key;
-          },
-          child: Row(children: [
-            Container(
-              width: 4,
-              height: _kTabHeight * 0.7,
-              color: selected ? _accentColor : null,
+    return SolunarCollapsibleSection(
+      title: '更多高级选项（常规 / 安全 / 网络 / 显示 / 账户 / 关于）',
+      subtitle: '收纳原有全部细碎设置，默认折叠不干扰日常使用',
+      initiallyExpanded: _moreExpanded,
+      onExpansionChanged: (expanded) {
+        _moreExpanded = expanded;
+      },
+      contentPadding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Obx(() {
+            final current = selectedTab.value;
+            return Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: tabs.map((tab) {
+                final active = tab.key == current;
+                return MouseRegion(
+                  cursor: SystemMouseCursors.click,
+                  child: GestureDetector(
+                    onTap: () {
+                      selectedTab.value = tab.key;
+                      final idx = DesktopSettingPage.tabKeys.indexOf(tab.key);
+                      if (idx != -1 && controller.hasClients) {
+                        controller.jumpToPage(idx);
+                      }
+                    },
+                    child: AnimatedContainer(
+                      duration: const Duration(milliseconds: 120),
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 12, vertical: 7),
+                      decoration: BoxDecoration(
+                        color: active ? c.primary : c.surface2,
+                        borderRadius:
+                            BorderRadius.circular(SolunarTheme.radiusPill),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            active ? tab.selected : tab.unselected,
+                            size: 15,
+                            color: active ? c.onPrimary : c.muted,
+                          ),
+                          const SizedBox(width: 6),
+                          Text(
+                            translate(tab.label),
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              fontWeight:
+                                  active ? FontWeight.w700 : FontWeight.w600,
+                              color: active ? c.onPrimary : c.text,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                );
+              }).toList(),
+            );
+          }),
+          const SizedBox(height: 14),
+          Container(
+            height: 560,
+            decoration: BoxDecoration(
+              color: c.bg,
+              borderRadius: BorderRadius.circular(SolunarTheme.radiusMd),
+              border: Border.all(color: c.border, width: 1),
             ),
-            Icon(
-              selected ? tab.selected : tab.unselected,
-              color: selected ? _accentColor : null,
-              size: 20,
-            ).marginOnly(left: 13, right: 10),
-            Text(
-              translate(tab.label),
-              style: TextStyle(
-                  color: selected ? _accentColor : null,
-                  fontWeight: FontWeight.w400,
-                  fontSize: _kContentFontSize),
-            ),
-          ]),
-        ),
-      );
-    });
+            clipBehavior: Clip.antiAlias,
+            child: Obx(() => _widgetForTab(selectedTab.value)),
+          ),
+        ],
+      ),
+    );
   }
 }
 

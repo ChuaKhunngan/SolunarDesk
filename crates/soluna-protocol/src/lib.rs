@@ -1,0 +1,219 @@
+//! Zero-dependency paired wire protocol shared by:
+//! - `soluna-transport` (client & host transport core)
+//! - `soluna-net-plugin` (hot-swappable `cdylib` transport plugin)
+//! - `server/rustdesk-server` (`hbbs` rendezvous signaling server)
+
+/// Paired transport wire protocol version shared by client, host, and server.
+pub const TRANSPORT_PROTOCOL_VERSION: u32 = 1;
+
+/// C-ABI version for `libsoluna_net` dynamic plugin loading.
+pub const NET_PLUGIN_ABI_VERSION: u32 = 1;
+
+pub mod plugin_abi;
+
+/// Protobuf unknown field numbers carried inside rendezvous/punch messages.
+/// Client, host, and `hbbs` must agree on these exact field numbers.
+pub mod fields {
+    /// Direct LAN / gateway endpoint list carried in punch messages.
+    pub const DIRECT_FIELD: u32 = 20;
+    /// Observed egress IP returned by `hbbs` in NAT test responses.
+    pub const EGRESS_FIELD: u32 = 21;
+    /// Comma-separated public IPs `hbbs` has observed for the other peer.
+    pub const IPS_FIELD: u32 = 22;
+    /// Comma-separated relay ports this client can reach.
+    pub const REACH_FIELD: u32 = 23;
+    /// Peer id on a NAT test / punch request so `hbbs` files the source address under that id.
+    pub const SENDER_FIELD: u32 = 24;
+}
+
+/// Default rendezvous and relay port groups probed when no explicit port is configured.
+pub mod ports {
+    /// Office UDP often allows 3478, 8443, and 443 while blocking 2111x; home answers 21116.
+    pub const RENDEZVOUS_CANDIDATES: &[u16] = &[21116, 31116, 3478, 8443, 443];
+    /// `hbbr` listens on 21117; 31117 is the alternate redirect for restricted networks.
+    pub const RELAY_CANDIDATES: &[u16] = &[31117, 21117];
+}
+
+/// Paired UDP hole-punching probe/ack wire format.
+pub mod punch {
+    pub const PUNCH_PROBE: [u8; 4] = *b"RDP?";
+    pub const PUNCH_ACK: [u8; 4] = *b"RDP!";
+    pub const PUNCH_PACKET_LEN: usize = 12;
+
+    pub fn punch_packet(tag: &[u8; 4], tid: u64) -> [u8; PUNCH_PACKET_LEN] {
+        let mut packet = [0u8; PUNCH_PACKET_LEN];
+        packet[..4].copy_from_slice(tag);
+        packet[4..].copy_from_slice(&tid.to_le_bytes());
+        packet
+    }
+
+    pub fn punch_tid(packet: &[u8], tag: &[u8; 4]) -> Option<u64> {
+        if packet.len() != PUNCH_PACKET_LEN || packet[..4] != tag[..] {
+            return None;
+        }
+        packet[4..].try_into().ok().map(u64::from_le_bytes)
+    }
+}
+
+/// Paired NAT port-mapping classification and compact 32-bit `upnp_port` hint encoding.
+pub mod port_hint {
+    #[repr(u8)]
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum MappingClass {
+        /// One sample, or deltas that are not a single step. Spray a short window.
+        Unknown = 0,
+        /// Every sample mapped to the same port.
+        Cone = 1,
+        /// Each new destination (or socket) took the same positive step.
+        Sequential = 2,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct PortHint {
+        pub port: u16,
+        pub stride: u16,
+        pub allocated_after: u16,
+        pub class: MappingClass,
+    }
+
+    impl PortHint {
+        pub const fn plain(port: u16) -> Self {
+            Self {
+                port,
+                stride: 0,
+                allocated_after: 0,
+                class: MappingClass::Unknown,
+            }
+        }
+    }
+
+    impl Default for PortHint {
+        fn default() -> Self {
+            Self::plain(0)
+        }
+    }
+
+    /// Low 16 bits are the port, so an older peer that truncates with `as u16` still
+    /// aims at the right port and simply does not spray.
+    ///
+    /// ```text
+    /// 15                         0  port
+    /// 23                       16  stride (0–255)
+    /// 28                     24  allocations after `port` (0–31)
+    /// 30                     29  class (0 unknown, 1 cone, 2 sequential)
+    /// ```
+    pub fn pack_port_hint(hint: PortHint) -> i32 {
+        let stride = (hint.stride as u32) & 0xff;
+        let after = (hint.allocated_after as u32) & 0x1f;
+        let class = (hint.class as u32) & 0x3;
+        (hint.port as u32 | (stride << 16) | (after << 24) | (class << 29)) as i32
+    }
+
+    pub fn unpack_port_hint(raw: i32) -> PortHint {
+        let u = raw as u32;
+        let class = match (u >> 29) & 0x3 {
+            1 => MappingClass::Cone,
+            2 => MappingClass::Sequential,
+            _ => MappingClass::Unknown,
+        };
+        PortHint {
+            port: (u & 0xffff) as u16,
+            stride: ((u >> 16) & 0xff) as u16,
+            allocated_after: ((u >> 24) & 0x1f) as u16,
+            class,
+        }
+    }
+
+    /// `ports` is in allocation order. Two or more equal ports are cone. A single
+    /// repeated positive step (1–32) is sequential. Anything else, including a
+    /// single sample, is unknown.
+    pub fn classify_mappings(ports: &[u16]) -> (MappingClass, u16) {
+        let ports: Vec<u16> = ports.iter().copied().filter(|p| *p > 0).collect();
+        if ports.len() < 2 {
+            return (MappingClass::Unknown, 0);
+        }
+        if ports.windows(2).all(|w| w[0] == w[1]) {
+            return (MappingClass::Cone, 0);
+        }
+        let mut stride = 0u16;
+        for pair in ports.windows(2) {
+            if pair[1] <= pair[0] {
+                return (MappingClass::Unknown, 0);
+            }
+            let step = pair[1] - pair[0];
+            if step == 0 || step > 32 {
+                return (MappingClass::Unknown, 0);
+            }
+            if stride == 0 {
+                stride = step;
+            } else if step != stride {
+                return (MappingClass::Unknown, 0);
+            }
+        }
+        (MappingClass::Sequential, stride)
+    }
+}
+
+/// Dedicated encrypted keyboard/mouse sibling lane handshake constants.
+pub mod input_lane {
+    pub const MAX_INPUT_RECORD: usize = 64 * 1024;
+    pub const HELLO: &[u8] = b"rd-input-lane-v1";
+    pub const READY: &[u8] = b"rd-input-ready-v1";
+    pub const INITIATOR_PK: &[u8; 32] = b"rustdesk direct input client v1!";
+    pub const RESPONDER_PK: &[u8; 32] = b"rustdesk direct input server v1!";
+}
+
+#[cfg(test)]
+mod tests {
+    use super::port_hint::*;
+    use super::punch::*;
+
+    #[test]
+    fn port_hint_pack_unpack_roundtrip() {
+        let hint = PortHint {
+            port: 51820,
+            stride: 3,
+            allocated_after: 5,
+            class: MappingClass::Sequential,
+        };
+        let packed = pack_port_hint(hint);
+        assert_eq!((packed as u16), 51820);
+        assert_eq!(unpack_port_hint(packed), hint);
+    }
+
+    #[test]
+    fn punch_packet_roundtrip() {
+        let tid = 0x0102_0304_0506_0708;
+        let pkt = punch_packet(&PUNCH_PROBE, tid);
+        assert_eq!(punch_tid(&pkt, &PUNCH_PROBE), Some(tid));
+        assert_eq!(punch_tid(&pkt, &PUNCH_ACK), None);
+    }
+
+    /// Guard against client/server protocol drift: verify that the vendored
+    /// `hbbs` server declares the exact same protobuf extension field numbers
+    /// as `soluna-protocol`.
+    #[test]
+    fn hbbs_extension_fields_match_protocol() {
+        let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let hbbs_src = manifest_dir.join("../../server/rustdesk-server/src/rendezvous_server.rs");
+        let content = std::fs::read_to_string(&hbbs_src)
+            .expect("vendored hbbs rendezvous_server.rs should exist");
+
+        let expected = [
+            ("DIRECT_FIELD", super::fields::DIRECT_FIELD),
+            ("EGRESS_FIELD", super::fields::EGRESS_FIELD),
+            ("IPS_FIELD", super::fields::IPS_FIELD),
+            ("REACH_FIELD", super::fields::REACH_FIELD),
+            ("SENDER_FIELD", super::fields::SENDER_FIELD),
+        ];
+        for (name, num) in expected {
+            let needle = format!("const {name}: u32 = {num};");
+            assert!(
+                content.contains(&needle),
+                "hbbs server field mismatch: expected `{needle}` in {}",
+                hbbs_src.display()
+            );
+        }
+    }
+}
