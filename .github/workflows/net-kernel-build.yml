@@ -1,0 +1,158 @@
+name: Build Net Kernel (soluna-net-plugin)
+
+# Standalone, fast-turnaround workflow for SolunarDesk's modular transport core:
+# runs paired protocol/transport tests and builds hot-swappable libsoluna_net
+# dynamic libraries without touching Flutter or vcpkg.
+
+on:
+  workflow_dispatch:
+    inputs:
+      build_macos:
+        description: "Build macOS arm64 (libsoluna_net.dylib)"
+        type: boolean
+        default: true
+      build_windows:
+        description: "Build Windows x86_64 (soluna_net.dll)"
+        type: boolean
+        default: true
+      build_linux:
+        description: "Build Linux x86_64 (libsoluna_net.so)"
+        type: boolean
+        default: true
+
+concurrency:
+  group: solunar-net-kernel-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  actions: write
+
+env:
+  CARGO_PROFILE_RELEASE_LTO: thin
+  CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "4"
+
+jobs:
+  test-transport:
+    name: Test soluna-protocol & soluna-transport
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    steps:
+      - name: Checkout source code
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          persist-credentials: false
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9 # v1
+        with:
+          toolchain: stable
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
+        with:
+          key: net-kernel-test
+          cache-on-failure: true
+
+      - name: Run protocol & transport unit tests
+        run: cargo test -p soluna-protocol -p soluna-transport
+
+  build-macos:
+    name: Build libsoluna_net (macos-aarch64)
+    if: ${{ inputs.build_macos }}
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9 # v1
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
+        with:
+          key: net-kernel-macos-aarch64
+          cache-on-failure: true
+      - name: Build soluna-net-plugin
+        run: cargo build -p soluna-net-plugin --release
+      - name: Stage plugin and checksum
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/soluna-net-plugin"
+          cp target/release/libsoluna_net.dylib "$RUNNER_TEMP/soluna-net-plugin/libsoluna_net.dylib"
+          cd "$RUNNER_TEMP/soluna-net-plugin"
+          shasum -a 256 libsoluna_net.dylib | tee libsoluna_net.dylib.sha256.txt
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: soluna-net-plugin-macos-aarch64
+          if-no-files-found: error
+          path: |
+            ${{ runner.temp }}/soluna-net-plugin/libsoluna_net.dylib
+            ${{ runner.temp }}/soluna-net-plugin/libsoluna_net.dylib.sha256.txt
+
+  build-windows:
+    name: Build libsoluna_net (windows-x86_64)
+    if: ${{ inputs.build_windows }}
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9 # v1
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
+        with:
+          key: net-kernel-windows-x86_64
+          cache-on-failure: true
+      - name: Build soluna-net-plugin
+        run: cargo build -p soluna-net-plugin --release
+      - name: Stage plugin and checksum
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/soluna-net-plugin"
+          cp target/release/soluna_net.dll "$RUNNER_TEMP/soluna-net-plugin/soluna_net.dll"
+          cd "$RUNNER_TEMP/soluna-net-plugin"
+          sha256sum soluna_net.dll | tee soluna_net.dll.sha256.txt
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: soluna-net-plugin-windows-x86_64
+          if-no-files-found: error
+          path: |
+            ${{ runner.temp }}/soluna-net-plugin/soluna_net.dll
+            ${{ runner.temp }}/soluna-net-plugin/soluna_net.dll.sha256.txt
+
+  build-linux:
+    name: Build libsoluna_net (linux-x86_64)
+    if: ${{ inputs.build_linux }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9 # v1
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
+        with:
+          key: net-kernel-linux-x86_64
+          cache-on-failure: true
+      - name: Build soluna-net-plugin
+        run: cargo build -p soluna-net-plugin --release
+      - name: Stage plugin and checksum
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/soluna-net-plugin"
+          cp target/release/libsoluna_net.so "$RUNNER_TEMP/soluna-net-plugin/libsoluna_net.so"
+          cd "$RUNNER_TEMP/soluna-net-plugin"
+          sha256sum libsoluna_net.so | tee libsoluna_net.so.sha256.txt
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: soluna-net-plugin-linux-x86_64
+          if-no-files-found: error
+          path: |
+            ${{ runner.temp }}/soluna-net-plugin/libsoluna_net.so
+            ${{ runner.temp }}/soluna-net-plugin/libsoluna_net.so.sha256.txt

@@ -1,12 +1,28 @@
-name: P2P desktop client
+name: Build Desktop Client (SolunarDesk)
 
-# Windows x86_64, macOS aarch64, and a Linux x86_64 deb of this branch,
-# plus hot-swappable soluna-net-plugin dynamic libraries for each target.
-# Artifacts only. upload-artifact is false, so flutter-build's release steps
-# (softprops/action-gh-release, gh release, update metadata) stay skipped.
+# Selectively build Windows x86_64, macOS aarch64, and/or Linux x86_64 desktop
+# clients with optional thin-LTO fast build mode. Net kernel plugins are built
+# independently via `Build Net Kernel (soluna-net-plugin)`.
 
 on:
   workflow_dispatch:
+    inputs:
+      build_macos:
+        description: "Build macOS arm64 client"
+        type: boolean
+        default: true
+      build_windows:
+        description: "Build Windows x86_64 client"
+        type: boolean
+        default: true
+      build_linux:
+        description: "Build Linux x86_64 client"
+        type: boolean
+        default: true
+      fast_build:
+        description: "Fast CI build (thin LTO + 4 codegen-units; disable for final release)"
+        type: boolean
+        default: true
 
 concurrency:
   group: p2p-desktop-client-${{ github.ref }}
@@ -28,61 +44,7 @@ jobs:
       experimental-direct-transport: true
       desktop-test-artifacts: true
       p2p-client: true
-
-  build-net-plugin:
-    name: Build soluna-net-plugin (${{ matrix.target }})
-    runs-on: ${{ matrix.os }}
-    permissions:
-      contents: read
-      actions: write
-    timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - target: macos-aarch64
-            os: macos-26
-            lib_file: libsoluna_net.dylib
-          - target: linux-x86_64
-            os: ubuntu-22.04
-            lib_file: libsoluna_net.so
-          - target: windows-x86_64
-            os: windows-2022
-            lib_file: soluna_net.dll
-    steps:
-      - name: Checkout source code
-        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
-        with:
-          persist-credentials: false
-
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9 # v1
-        with:
-          toolchain: stable
-
-      - name: Build soluna-net-plugin
-        run: cargo build -p soluna-net-plugin --release
-
-      - name: Stage plugin artifact and checksum
-        shell: bash
-        run: |
-          set -euo pipefail
-          src="target/release/${{ matrix.lib_file }}"
-          test -f "$src"
-          mkdir -p "$RUNNER_TEMP/soluna-net-plugin"
-          cp "$src" "$RUNNER_TEMP/soluna-net-plugin/${{ matrix.lib_file }}"
-          cd "$RUNNER_TEMP/soluna-net-plugin"
-          if command -v sha256sum >/dev/null 2>&1; then
-            sha256sum "${{ matrix.lib_file }}" | tee "${{ matrix.lib_file }}.sha256.txt"
-          else
-            shasum -a 256 "${{ matrix.lib_file }}" | tee "${{ matrix.lib_file }}.sha256.txt"
-          fi
-
-      - name: Upload soluna-net-plugin artifact
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with:
-          name: soluna-net-plugin-${{ matrix.target }}
-          if-no-files-found: error
-          path: |
-            ${{ runner.temp }}/soluna-net-plugin/${{ matrix.lib_file }}
-            ${{ runner.temp }}/soluna-net-plugin/${{ matrix.lib_file }}.sha256.txt
+      build-windows: ${{ inputs.build_windows }}
+      build-macos: ${{ inputs.build_macos }}
+      build-linux: ${{ inputs.build_linux }}
+      fast-build: ${{ inputs.fast_build }}
