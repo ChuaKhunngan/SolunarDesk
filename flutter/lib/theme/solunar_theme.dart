@@ -380,13 +380,16 @@ class SolunarTheme {
   }) {
     final c = isDark ? SolunarColors.dark : SolunarColors.light;
 
-    final mergedExtensions = <Object, ThemeExtension<dynamic>>{
-      ...base.extensions,
-      SolunarColors: c,
+    final overrideTypes = <Object>{
+      SolunarColors,
+      for (final ext in extraExtensions) ext.type,
     };
-    for (final ext in extraExtensions) {
-      mergedExtensions[ext.type] = ext;
-    }
+    final mergedExtensions = <ThemeExtension<dynamic>>[
+      for (final ext in base.extensions.values)
+        if (!overrideTypes.contains(ext.type)) ext,
+      c,
+      ...extraExtensions,
+    ];
 
     final colorScheme = isDark
         ? ColorScheme.dark(
@@ -525,7 +528,7 @@ class SolunarTheme {
           side: BorderSide(color: c.border, width: 1),
         ),
       ),
-      extensions: mergedExtensions.values.toList(growable: false),
+      extensions: mergedExtensions,
     );
   }
 }
