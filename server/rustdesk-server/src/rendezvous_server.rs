@@ -1419,7 +1419,13 @@ impl RendezvousServer {
             if relay_server != self.inner.local_ip {
                 relay_server = self.negotiate(&id, &reach, &relay_server).await;
             }
+            // Peers carrying DIRECT_FIELD or an explicit UDP punch port already run
+            // LAN-first UDP/KCP punching (direct_p2p), which probes all real local
+            // interfaces and avoids legacy FetchLocalAddr TCP deadlocks (e.g. wrong
+            // virtual NIC IP or Windows inbound TCP firewall blocks).
             let same_intranet: bool = !ws
+                && direct.is_none()
+                && ph.udp_port == 0
                 && (peer_is_lan && is_lan || {
                     match (peer_addr, addr) {
                         (SocketAddr::V4(a), SocketAddr::V4(b)) => a.ip() == b.ip(),

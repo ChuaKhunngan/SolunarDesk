@@ -816,14 +816,19 @@ pub async fn get_rendezvous_server(ms_timeout: u64) -> (String, Vec<String>, boo
         }
     }
     let raw = Config::get_option("custom-rendezvous-server");
-    if !raw.is_empty() && !crate::rendezvous_ports::has_explicit_port(&raw) {
+    let resolved_custom = !raw.is_empty() && !crate::rendezvous_ports::has_explicit_port(&raw);
+    if resolved_custom {
         a = crate::rendezvous_ports::resolve_one(raw).await;
     }
     let mut b: Vec<String> = b
         .drain(..)
         .map(|x| socket_client::check_port(x, config::RENDEZVOUS_PORT))
         .collect();
-    let c = if b.contains(&a) {
+    let c = if resolved_custom {
+        let host = crate::rendezvous_ports::host_of(&a);
+        b.retain(|x| x != &a && crate::rendezvous_ports::host_of(x) != host);
+        true
+    } else if b.contains(&a) {
         b = b.drain(..).filter(|x| x != &a).collect();
         true
     } else {
