@@ -1,0 +1,106 @@
+name: Build patched hbbs
+
+# Static musl hbbs for the Debian 11 VPS. Artifact only: no tags, no releases.
+# contents stays read-only. actions: write is required to store the artifact
+# and cannot publish a release.
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+      - direct-transport-p2p
+    paths:
+      - server/rustdesk-server/**
+      - .github/workflows/hbbs-p2p-build.yml
+
+permissions:
+  contents: read
+  actions: write
+
+concurrency:
+  group: hbbs-p2p-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: hbbs musl
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+    steps:
+      - name: Checkout this repo
+        uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-musl
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
+        with:
+          workspaces: server/rustdesk-server
+          cache-on-failure: true
+
+      - name: Install cross
+        run: |
+          set -euo pipefail
+          curl -fsSL -o /tmp/cross.tar.gz \
+            https://github.com/cross-rs/cross/releases/download/v0.2.5/cross-x86_64-unknown-linux-gnu.tar.gz
+          tar -xzf /tmp/cross.tar.gz -C /tmp
+          sudo install -m 755 /tmp/cross /usr/local/bin/cross
+          sudo install -m 755 /tmp/cross-util /usr/local/bin/cross-util
+          cross --version
+          docker version
+
+      # The musl cross image has no libssl or libsqlite. These crates are already
+      # in Cargo.lock; selecting vendored/bundled makes the link fully static.
+      - name: Select static OpenSSL and SQLite
+        working-directory: server/rustdesk-server
+        run: |
+          set -euo pipefail
+          cargo add 'openssl@=0.10.68' --features vendored
+          cargo add 'libsqlite3-sys@=0.24.2' --features bundled
+          # hbbs's build script compiles hbb_common for the host. That copy of
+          # openssl-sys does not inherit the normal dependency's vendored feature,
+          # and the cross image has no libssl. Vendor it for the build script too.
+          cargo add --build 'openssl@=0.10.68' --features vendored
+
+      - name: Build hbbs
+        working-directory: server/rustdesk-server
+        env:
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUSTFLAGS: -C target-feature=+crt-static
+        run: cross build --locked --release --target x86_64-unknown-linux-musl --bin hbbs
+
+      - name: Smoke test and checksum
+        working-directory: server/rustdesk-server
+        run: |
+          set -euo pipefail
+          bin=target/x86_64-unknown-linux-musl/release/hbbs
+          test -x "$bin"
+          info="$(file "$bin")"
+          echo "$info"
+          echo "$info" | grep -Eq 'statically linked|static-pie linked'
+          ldd_out="$(ldd "$bin" 2>&1 || true)"
+          echo "$ldd_out"
+          echo "$ldd_out" | grep -Eq 'not a dynamic executable|statically linked'
+          if echo "$ldd_out" | grep -Eq '=>'; then
+            echo "binary links shared libraries"
+            exit 1
+          fi
+          "$bin" --help > /tmp/hbbs-help.txt
+          grep -q hbbs /tmp/hbbs-help.txt
+          cp "$bin" "$RUNNER_TEMP/hbbs"
+          (
+            cd "$RUNNER_TEMP"
+            sha256sum hbbs | tee hbbs.sha256.txt
+          )
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: hbbs-p2p-linux-x86_64-musl
+          if-no-files-found: error
+          path: |
+            ${{ runner.temp }}/hbbs
+            ${{ runner.temp }}/hbbs.sha256.txt

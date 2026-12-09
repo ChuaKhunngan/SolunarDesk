@@ -1,0 +1,36 @@
+name: P2P desktop client
+
+# Windows x86_64, macOS aarch64, and a Linux x86_64 deb of this branch.
+# Artifacts only. upload-artifact is false, so flutter-build's release steps
+# (softprops/action-gh-release, gh release, update metadata) stay skipped.
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+      - direct-transport-p2p
+    paths-ignore:
+      - "server/**"
+      - ".github/workflows/hbbs-p2p-build.yml"
+
+concurrency:
+  group: p2p-desktop-client-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  actions: write
+
+jobs:
+  build-desktop:
+    permissions:
+      contents: read
+      actions: write
+    uses: ./.github/workflows/flutter-build.yml
+    with:
+      upload-artifact: false
+      publish-update-metadata: false
+      experimental-direct-transport: true
+      desktop-test-artifacts: true
+      p2p-client: true
