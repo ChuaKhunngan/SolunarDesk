@@ -396,8 +396,6 @@ class SolunarTheme {
             onSecondary: c.onPrimary,
             surface: c.surface,
             onSurface: c.text,
-            background: c.bg,
-            onBackground: c.text,
             error: c.err,
             onError: c.onPrimary,
           )
@@ -408,8 +406,6 @@ class SolunarTheme {
             onSecondary: c.onPrimary,
             surface: c.surface,
             onSurface: c.text,
-            background: c.bg,
-            onBackground: c.text,
             error: c.err,
             onError: c.onPrimary,
           );
@@ -430,7 +426,7 @@ class SolunarTheme {
         elevation: 0,
         shadowColor: Colors.transparent,
       ),
-      dialogTheme: DialogTheme(
+      dialogTheme: base.dialogTheme.copyWith(
         backgroundColor: c.surface,
         elevation: isDark ? 18 : 12,
         shape: RoundedRectangleBorder(

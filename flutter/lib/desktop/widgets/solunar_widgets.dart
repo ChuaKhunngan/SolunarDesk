@@ -843,6 +843,7 @@ class SolunarTextField extends StatelessWidget {
     this.inputFormatters,
     this.textInputAction,
     this.keyboardType,
+    this.selectAllOnFocus,
   }) : super(key: key);
 
   final TextEditingController? controller;
@@ -860,6 +861,11 @@ class SolunarTextField extends StatelessWidget {
   final List<TextInputFormatter>? inputFormatters;
   final TextInputAction? textInputAction;
   final TextInputType? keyboardType;
+
+  /// Accepted for Flutter 3.44+ compatibility when CI source patches inject
+  /// `selectAllOnFocus` on desktop text fields (omitted from `TextField` to
+  /// remain compatible with Flutter 3.24.5).
+  final bool? selectAllOnFocus;
 
   @override
   Widget build(BuildContext context) {

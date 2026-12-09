@@ -370,7 +370,7 @@ class MyTheme {
     }),
   );
 
-  static final ThemeData _baseLightTheme = ThemeData(
+  static ThemeData lightTheme = ThemeData(
     // https://stackoverflow.com/questions/77537315/after-upgrading-to-flutter-3-16-the-app-bar-background-color-button-size-and
     useMaterial3: false,
     brightness: Brightness.light,
@@ -470,12 +470,7 @@ class MyTheme {
       SolunarColors.light,
     ],
   );
-
-  static ThemeData lightTheme = (isDesktop || isWebDesktop)
-      ? SolunarTheme.applyToTheme(_baseLightTheme, isDark: false)
-      : _baseLightTheme;
-
-  static final ThemeData _baseDarkTheme = ThemeData(
+  static ThemeData darkTheme = ThemeData(
     useMaterial3: false,
     brightness: Brightness.dark,
     hoverColor: Color.fromARGB(255, 45, 46, 53),
@@ -584,9 +579,13 @@ class MyTheme {
     ],
   );
 
-  static ThemeData darkTheme = (isDesktop || isWebDesktop)
-      ? SolunarTheme.applyToTheme(_baseDarkTheme, isDark: true)
-      : _baseDarkTheme;
+  static ThemeData get effectiveLightTheme => (isDesktop || isWebDesktop)
+      ? SolunarTheme.applyToTheme(lightTheme, isDark: false)
+      : lightTheme;
+
+  static ThemeData get effectiveDarkTheme => (isDesktop || isWebDesktop)
+      ? SolunarTheme.applyToTheme(darkTheme, isDark: true)
+      : darkTheme;
 
   static ThemeMode getThemeModePreference() {
     return themeModeFromString(bind.mainGetLocalOption(key: kCommConfKeyTheme));
