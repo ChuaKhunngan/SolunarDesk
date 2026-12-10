@@ -503,9 +503,50 @@ class _IncomingModalState extends State<_IncomingModal> {
   }
 }
 
-class _SetPasswordModal extends StatelessWidget {
+class _SetPasswordModal extends StatefulWidget {
   const _SetPasswordModal({required this.state});
   final SolunarAppState state;
+
+  @override
+  State<_SetPasswordModal> createState() => _SetPasswordModalState();
+}
+
+class _SetPasswordModalState extends State<_SetPasswordModal> {
+  final _pwCtrl = TextEditingController();
+  final _confirmCtrl = TextEditingController();
+  String? _errorText;
+  bool _saving = false;
+
+  @override
+  void dispose() {
+    _pwCtrl.dispose();
+    _confirmCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _submit() async {
+    final pw = _pwCtrl.text.trim();
+    final confirm = _confirmCtrl.text.trim();
+    if (pw.length < 6) {
+      setState(() => _errorText = '固定密码长度至少为 6 位');
+      return;
+    }
+    if (pw != confirm) {
+      setState(() => _errorText = '两次输入的密码不一致');
+      return;
+    }
+    setState(() {
+      _errorText = null;
+      _saving = true;
+    });
+    final ok = await widget.state.savePermanentPassword(pw);
+    if (!mounted) return;
+    if (ok) {
+      Navigator.of(context).pop();
+    } else {
+      setState(() => _saving = false);
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -515,9 +556,12 @@ class _SetPasswordModal extends StatelessWidget {
       subtitle: '用于无人值守设备或常用主机免确认直连',
       children: [
         TextField(
+          controller: _pwCtrl,
           obscureText: true,
+          style: TextStyle(fontSize: 13, color: c.textPrimary),
           decoration: InputDecoration(
-            hintText: '输入新固定密码（至少 8 位）',
+            hintText: '输入新固定密码（至少 6 位）',
+            hintStyle: TextStyle(fontSize: 12.5, color: c.textTertiary),
             filled: true,
             fillColor: c.bgInput,
             contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
@@ -533,9 +577,13 @@ class _SetPasswordModal extends StatelessWidget {
         ),
         const SizedBox(height: 10),
         TextField(
+          controller: _confirmCtrl,
           obscureText: true,
+          onSubmitted: (_) => _submit(),
+          style: TextStyle(fontSize: 13, color: c.textPrimary),
           decoration: InputDecoration(
             hintText: '再次确认密码',
+            hintStyle: TextStyle(fontSize: 12.5, color: c.textTertiary),
             filled: true,
             fillColor: c.bgInput,
             contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
@@ -549,6 +597,13 @@ class _SetPasswordModal extends StatelessWidget {
             ),
           ),
         ),
+        if (_errorText != null) ...[
+          const SizedBox(height: 8),
+          Text(
+            _errorText!,
+            style: TextStyle(fontSize: 12, color: c.statusDanger),
+          ),
+        ],
         const SizedBox(height: 16),
         Row(
           mainAxisAlignment: MainAxisAlignment.end,
@@ -561,13 +616,10 @@ class _SetPasswordModal extends StatelessWidget {
             ),
             const SizedBox(width: 8),
             SolunarButton(
-              label: '保存密码',
+              label: _saving ? '保存中...' : '保存密码',
               small: true,
               variant: SolunarButtonVariant.primary,
-              onPressed: () {
-                Navigator.of(context).pop();
-                state.showToast('固定访问密码已更新');
-              },
+              onPressed: _saving ? () {} : _submit,
             ),
           ],
         ),

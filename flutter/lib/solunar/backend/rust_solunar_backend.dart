@@ -79,6 +79,10 @@ class RustSolunarBackend extends SolunarBackend {
         key: 'temporary-password-length',
         value: length.toString(),
       );
+      await bind.mainSetOption(
+        key: kOptionAllowNumericOneTimePassword,
+        value: numericOnly ? 'Y' : '',
+      );
       await bind.mainUpdateTemporaryPassword();
       final updated = await bind.mainGetTemporaryPassword();
       return BackendResult.ok(updated);
@@ -127,7 +131,19 @@ class RustSolunarBackend extends SolunarBackend {
         value: config.publicKey.trim(),
       );
       await bind.mainSetOption(
-        key: 'enable-udp-punch',
+        key: kOptionAllowWebSocket,
+        value: config.useWebSocket ? 'Y' : '',
+      );
+      await bind.mainSetOption(
+        key: kOptionAllowInsecureTLSFallback,
+        value: config.insecureTls ? 'Y' : '',
+      );
+      await bind.mainSetOption(
+        key: kOptionDisableUdp,
+        value: config.disableUdp ? 'Y' : '',
+      );
+      await bind.mainSetOption(
+        key: kOptionEnableUdpPunch,
         value: config.disableUdp ? 'N' : 'Y',
       );
       await bind.mainCheckConnectStatus();
@@ -157,6 +173,7 @@ class RustSolunarBackend extends SolunarBackend {
   }
 
   /// Hot-reload external `libsoluna_net` plugin (empty path resets to builtin).
+  @override
   Future<BackendResult<Map<String, dynamic>>> reloadNetPlugin(
     String pluginPath,
   ) async {
@@ -204,6 +221,15 @@ class RustSolunarBackend extends SolunarBackend {
       return const BackendResult.ok();
     } catch (e) {
       return BackendResult.error('同步设置失败: $e');
+    }
+  }
+
+  @override
+  Future<String?> readSetting(String key) async {
+    try {
+      return await bind.mainGetOption(key: key);
+    } catch (_) {
+      return null;
     }
   }
 

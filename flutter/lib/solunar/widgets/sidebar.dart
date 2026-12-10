@@ -69,14 +69,28 @@ class SolunarSidebar extends StatelessWidget {
                   icon: Icons.folder_outlined,
                   label: '文件传输',
                   active: state.currentView == AppView.files,
-                  onTap: () => state.setView(AppView.files),
+                  unimplemented: state.isLiveBackend,
+                  onTap: () {
+                    if (state.isLiveBackend) {
+                      state.showToast('「独立文件传输页」暂未生效（请在远程会话窗口中使用）');
+                    } else {
+                      state.setView(AppView.files);
+                    }
+                  },
                 ),
                 const SizedBox(height: 2),
                 _SidebarNavItem(
                   icon: Icons.terminal_rounded,
                   label: '远程终端',
                   active: state.currentView == AppView.terminal,
-                  onTap: () => state.setView(AppView.terminal),
+                  unimplemented: state.isLiveBackend,
+                  onTap: () {
+                    if (state.isLiveBackend) {
+                      state.showToast('「独立远程终端页」暂未生效（请在远程会话窗口中使用）');
+                    } else {
+                      state.setView(AppView.terminal);
+                    }
+                  },
                 ),
                 const SizedBox(height: 2),
                 _SidebarNavItem(
@@ -340,12 +354,14 @@ class _SidebarNavItem extends StatefulWidget {
     required this.label,
     required this.active,
     required this.onTap,
+    this.unimplemented = false,
   });
 
   final IconData icon;
   final String label;
   final bool active;
   final VoidCallback onTap;
+  final bool unimplemented;
 
   @override
   State<_SidebarNavItem> createState() => _SidebarNavItemState();
@@ -379,14 +395,17 @@ class _SidebarNavItemState extends State<_SidebarNavItem> {
             children: [
               Icon(widget.icon, size: 16, color: fg),
               const SizedBox(width: 10),
-              Text(
-                widget.label,
-                style: TextStyle(
-                  fontSize: 13,
-                  fontWeight: FontWeight.w500,
-                  color: fg,
+              Expanded(
+                child: Text(
+                  widget.label,
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w500,
+                    color: fg,
+                  ),
                 ),
               ),
+              if (widget.unimplemented) const SolunarUnimplementedTag(),
             ],
           ),
         ),

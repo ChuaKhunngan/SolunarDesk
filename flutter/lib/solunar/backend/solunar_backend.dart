@@ -127,11 +127,18 @@ abstract class SolunarBackend {
       const BackendResult.unimplemented('远程终端');
 
   // ---------------------------------------------------------------------------
-  // 6. Settings Persistence
+  // 6. Settings Persistence & Net Kernel
   // ---------------------------------------------------------------------------
 
   Future<BackendResult<void>> syncSetting(String key, Object value) async =>
       const BackendResult.unimplemented('设置项同步');
+
+  Future<String?> readSetting(String key) async => null;
+
+  Future<BackendResult<Map<String, dynamic>>> reloadNetPlugin(
+    String pluginPath,
+  ) async =>
+      const BackendResult.unimplemented('热重载网络内核');
 
   /// Optional live runtime snapshot (real server status, real peers, net kernel).
   /// Returns null in pure mock mode.

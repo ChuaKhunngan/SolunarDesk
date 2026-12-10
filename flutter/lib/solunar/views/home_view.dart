@@ -429,9 +429,14 @@ class _DeviceCardState extends State<_DeviceCard> {
                               SolunarButton(
                                 label: '文件',
                                 small: true,
+                                unimplemented: widget.state.isLiveBackend,
                                 onPressed: () {
-                                  widget.state.setView(AppView.files);
-                                  widget.state.showToast('已打开 ${d.name} 文件传输');
+                                  if (widget.state.isLiveBackend) {
+                                    widget.state.showToast('「卡片快捷文件传输」暂未生效');
+                                  } else {
+                                    widget.state.setView(AppView.files);
+                                    widget.state.showToast('已打开 ${d.name} 文件传输');
+                                  }
                                 },
                               ),
                             ],
@@ -625,9 +630,15 @@ class _DeviceMenuButton extends StatelessWidget {
         side: BorderSide(color: c.borderDefault),
       ),
       onSelected: (v) {
+        if (v == 'connect') {
+          onConnect();
+          return;
+        }
+        if (state.isLiveBackend) {
+          state.showToast('该快捷菜单项暂未生效，请先点击「连接桌面」');
+          return;
+        }
         switch (v) {
-          case 'connect':
-            onConnect();
           case 'file':
             state.setView(AppView.files);
           case 'terminal':
@@ -640,17 +651,39 @@ class _DeviceMenuButton extends StatelessWidget {
             state.showToast('执行操作：$v (${device.id})');
         }
       },
-      itemBuilder: (_) => const [
-        PopupMenuItem(value: 'connect', child: Text('连接桌面')),
-        PopupMenuItem(value: 'file', child: Text('文件传输')),
-        PopupMenuItem(value: 'terminal', child: Text('打开远程终端')),
-        PopupMenuItem(value: 'tunnel', child: Text('TCP 隧道')),
-        PopupMenuItem(value: 'camera', child: Text('查看摄像头')),
-        PopupMenuDivider(),
-        PopupMenuItem(value: 'wol', child: Text('网络唤醒 (WoL)')),
-        PopupMenuItem(value: 'fav', child: Text('加入 / 取消收藏')),
-        PopupMenuItem(value: 'rename', child: Text('编辑别名与标签')),
-      ],
+      itemBuilder: (_) {
+        Widget label(String text, {bool unimplemented = false}) {
+          if (!unimplemented) return Text(text);
+          return Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Text(text),
+              const SizedBox(width: 8),
+              const SolunarUnimplementedTag(),
+            ],
+          );
+        }
+
+        final live = state.isLiveBackend;
+        return [
+          PopupMenuItem(value: 'connect', child: label('连接桌面')),
+          PopupMenuItem(
+              value: 'file', child: label('文件传输', unimplemented: live)),
+          PopupMenuItem(
+              value: 'terminal', child: label('打开远程终端', unimplemented: live)),
+          PopupMenuItem(
+              value: 'tunnel', child: label('TCP 隧道', unimplemented: live)),
+          PopupMenuItem(
+              value: 'camera', child: label('查看摄像头', unimplemented: live)),
+          const PopupMenuDivider(),
+          PopupMenuItem(
+              value: 'wol', child: label('网络唤醒 (WoL)', unimplemented: live)),
+          PopupMenuItem(
+              value: 'fav', child: label('加入 / 取消收藏', unimplemented: live)),
+          PopupMenuItem(
+              value: 'rename', child: label('编辑别名与标签', unimplemented: live)),
+        ];
+      },
     );
   }
 }

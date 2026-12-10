@@ -127,6 +127,7 @@ class SolunarAppState extends ChangeNotifier {
     await backend.initialize();
     await _syncFromBackend();
     if (isLiveBackend) {
+      await _loadPersistedSettings();
       _livePollTimer = Timer.periodic(
         const Duration(seconds: 2),
         (_) => _syncFromBackend(),
@@ -136,6 +137,228 @@ class SolunarAppState extends ChangeNotifier {
       latestTelemetry = snapshot;
       notifyListeners();
     });
+  }
+
+  static const Map<String, ({String key, bool defaultTrue})> _generalOptionKeys = {
+    '关闭多个标签页前确认': (key: 'enable-confirm-closing-tabs', defaultTrue: true),
+    '允许远程工具栏停靠到任意窗口边缘': (key: 'allow-multi-edge-toolbar-dock', defaultTrue: false),
+    '自适应码率': (key: 'enable-abr', defaultTrue: true),
+    '在新标签页中打开连接': (key: 'enable-open-new-connections-in-tabs', defaultTrue: true),
+    '端口转发复用同一连接': (key: 'enable-port-forward-mux', defaultTrue: true),
+    '使用纹理渲染': (key: 'use-texture-render', defaultTrue: false),
+    '启动时检查软件更新': (key: 'enable-check-update', defaultTrue: true),
+    '启用 TCP 打洞': (key: 'enable-tcp-punch', defaultTrue: true),
+    '启用 UDP 打洞': (key: 'enable-udp-punch', defaultTrue: true),
+    '启用 IPv6 P2P 连接': (key: 'enable-ipv6-punch', defaultTrue: true),
+    '启用 WebRTC P2P 连接': (key: 'enable-webrtc', defaultTrue: false),
+    '在会话之间同步剪贴板': (key: 'allow-sync-clipboard-between-sessions', defaultTrue: false),
+    '主控会话期间保持屏幕常亮': (key: 'keep-awake-during-outgoing-sessions', defaultTrue: true),
+    '连接结束时询问备注': (key: 'allow-ask-for-note', defaultTrue: false),
+    '在主工具栏显示显示器切换按钮': (key: 'allow-monitor-switch-main-toolbar', defaultTrue: false),
+  };
+
+  static const Map<String, ({String key, bool defaultTrue})> _securityPermKeys = {
+    '允许键盘与鼠标': (key: 'enable-keyboard', defaultTrue: true),
+    '允许剪贴板': (key: 'enable-clipboard', defaultTrue: true),
+    '允许文件传输': (key: 'enable-file-transfer', defaultTrue: true),
+    '允许音频': (key: 'enable-audio', defaultTrue: true),
+    '允许摄像头': (key: 'enable-camera', defaultTrue: true),
+    '允许终端': (key: 'enable-terminal', defaultTrue: true),
+    '允许 TCP 隧道': (key: 'enable-tunnel', defaultTrue: true),
+    '允许远程重启': (key: 'enable-remote-restart', defaultTrue: true),
+    '允许录制会话': (key: 'enable-record-session', defaultTrue: true),
+    '允许隐私模式': (key: 'enable-privacy-mode', defaultTrue: true),
+    '允许远程修改配置': (key: 'allow-remote-config-modification', defaultTrue: false),
+  };
+
+  static const Map<String, ({String key, bool defaultTrue, bool inverted})>
+      _securityExtraKeys = {
+    '禁止局域网发现': (key: 'enable-lan-discovery', defaultTrue: true, inverted: true),
+    '允许直接 IP 访问': (key: 'direct-server', defaultTrue: false, inverted: false),
+    '用户无操作时自动关闭接入会话': (
+      key: 'allow-auto-disconnect',
+      defaultTrue: false,
+      inverted: false
+    ),
+    '接入会话期间保持屏幕常亮': (
+      key: 'keep-awake-during-incoming-sessions',
+      defaultTrue: true,
+      inverted: false
+    ),
+  };
+
+  static const Map<String, ({String key, bool defaultTrue})> _displayOptionKeys = {
+    '仅查看模式': (key: 'view_only', defaultTrue: false),
+    '在工具栏显示显示器': (key: 'show_monitors_toolbar', defaultTrue: false),
+    '折叠工具栏': (key: 'collapse_toolbar', defaultTrue: false),
+    '显示远程光标': (key: 'show_remote_cursor', defaultTrue: false),
+    '跟随远程光标': (key: 'follow_remote_cursor', defaultTrue: false),
+    '跟随远程窗口焦点': (key: 'follow_remote_window', defaultTrue: false),
+    '缩放光标': (key: 'zoom-cursor', defaultTrue: false),
+    '显示画质监控': (key: 'show_quality_monitor', defaultTrue: false),
+    '静音': (key: 'disable_audio', defaultTrue: false),
+    '允许文件复制粘贴': (key: 'enable-file-copy-paste', defaultTrue: true),
+    '禁用剪贴板': (key: 'disable_clipboard', defaultTrue: false),
+    '会话结束后锁定屏幕': (key: 'lock_after_session_end', defaultTrue: false),
+    '隐私模式': (key: 'privacy_mode', defaultTrue: false),
+    '真彩色 (4:4:4)': (key: 'i444', defaultTrue: false),
+    '反转鼠标滚轮': (key: 'reverse_mouse_wheel', defaultTrue: false),
+    '交换鼠标左右键': (key: 'swap-left-right-mouse', defaultTrue: false),
+    '以独立窗口显示各显示器': (
+      key: 'displays_as_individual_windows',
+      defaultTrue: false
+    ),
+    '使用所有显示器进行远程会话': (
+      key: 'use_all_my_displays_for_the_remote_session',
+      defaultTrue: false
+    ),
+    '断开连接时保留终端会话': (key: 'terminal-persistent', defaultTrue: false),
+    '允许终端应用复制到剪贴板': (
+      key: 'allow-terminal-clipboard-write',
+      defaultTrue: false
+    ),
+  };
+
+  static bool _decodeBoolOption(String? raw, {required bool defaultTrue}) {
+    if (raw == null || raw.isEmpty) return defaultTrue;
+    return raw == 'Y' || raw == 'true' || raw == '1';
+  }
+
+  static String _encodeBoolOption(bool value, {required bool defaultTrue}) {
+    if (defaultTrue) return value ? 'Y' : 'N';
+    return value ? 'Y' : '';
+  }
+
+  Future<void> _loadPersistedSettings() async {
+    Future<void> readMap(
+      Map<String, bool> target,
+      Map<String, ({String key, bool defaultTrue})> mapping,
+    ) async {
+      for (final entry in mapping.entries) {
+        final raw = await backend.readSetting(entry.value.key);
+        if (raw != null) {
+          target[entry.key] = _decodeBoolOption(
+            raw,
+            defaultTrue: entry.value.defaultTrue,
+          );
+        }
+      }
+    }
+
+    final hwRaw = await backend.readSetting('enable-hwcodec');
+    if (hwRaw != null) {
+      hwCodecEnabled = _decodeBoolOption(hwRaw, defaultTrue: true);
+    }
+    final recRaw = await backend.readSetting('allow-auto-record-outgoing');
+    if (recRaw != null) {
+      autoRecordSession = _decodeBoolOption(recRaw, defaultTrue: false);
+    }
+    await readMap(generalOtherOptions, _generalOptionKeys);
+    await readMap(securityPerms, _securityPermKeys);
+    for (final entry in _securityExtraKeys.entries) {
+      final raw = await backend.readSetting(entry.value.key);
+      if (raw != null) {
+        final decoded = _decodeBoolOption(
+          raw,
+          defaultTrue: entry.value.defaultTrue,
+        );
+        securityExtra[entry.key] = entry.value.inverted ? !decoded : decoded;
+      }
+    }
+    await readMap(displayOtherOptions, _displayOptionKeys);
+
+    final accessMode = await backend.readSetting('access-mode');
+    if (accessMode == 'full' || accessMode == 'view' || accessMode == 'custom') {
+      permPreset = accessMode!;
+    }
+    final approveMode = await backend.readSetting('approve-mode');
+    if (approveMode == 'password') {
+      acceptSessionMode = '仅通过密码接受会话';
+    } else if (approveMode == 'click') {
+      acceptSessionMode = '仅通过点击接受会话';
+    } else if (approveMode != null) {
+      acceptSessionMode = '通过密码或点击接受会话';
+    }
+    final verifyMethod = await backend.readSetting('verification-method');
+    if (verifyMethod == 'use-temporary-password') {
+      pwMode = 'otp';
+    } else if (verifyMethod == 'use-permanent-password') {
+      pwMode = 'permanent';
+    } else if (verifyMethod == 'use-both-passwords') {
+      pwMode = 'both';
+    }
+    final otpLenRaw = await backend.readSetting('temporary-password-length');
+    final parsedLen = int.tryParse(otpLenRaw ?? '');
+    if (parsedLen == 6 || parsedLen == 8 || parsedLen == 10) {
+      otpLength = parsedLen!;
+    }
+    final otpNumRaw =
+        await backend.readSetting('allow-numeric-one-time-password');
+    if (otpNumRaw != null) {
+      otpNumericOnly = _decodeBoolOption(otpNumRaw, defaultTrue: false);
+    }
+
+    final wsRaw = await backend.readSetting('allow-websocket');
+    if (wsRaw != null) {
+      netUseWebSocket = _decodeBoolOption(wsRaw, defaultTrue: false);
+    }
+    final tlsRaw = await backend.readSetting('allow-insecure-tls-fallback');
+    if (tlsRaw != null) {
+      netInsecureTls = _decodeBoolOption(tlsRaw, defaultTrue: false);
+    }
+    final noUdpRaw = await backend.readSetting('disable-udp');
+    if (noUdpRaw != null) {
+      netDisableUdp = _decodeBoolOption(noUdpRaw, defaultTrue: false);
+    }
+
+    final viewStyle = await backend.readSetting('view_style');
+    if (viewStyle == 'adaptive') {
+      defaultViewStyle = '自适应比例';
+    } else if (viewStyle == 'original') {
+      defaultViewStyle = '原始比例';
+    }
+    final scrollStyle = await backend.readSetting('scroll_style');
+    if (scrollStyle == 'scrollbar') {
+      defaultScrollStyle = 'Scrollbar';
+    } else if (scrollStyle == 'scrolledge') {
+      defaultScrollStyle = 'ScrollEdge';
+    } else if (scrollStyle == 'scrollauto') {
+      defaultScrollStyle = 'ScrollAuto';
+    }
+    final quality = await backend.readSetting('image_quality');
+    if (quality == 'best') {
+      defaultQuality = '画质优先';
+    } else if (quality == 'balanced') {
+      defaultQuality = '均衡';
+    } else if (quality == 'low') {
+      defaultQuality = '响应优先';
+    } else if (quality == 'custom') {
+      defaultQuality = '自定义';
+    }
+    final codec = await backend.readSetting('codec-preference');
+    if (codec != null && codec.isNotEmpty) {
+      final upper = codec.toUpperCase();
+      if (const ['VP8', 'VP9', 'AV1', 'H264', 'H265'].contains(upper)) {
+        defaultCodec = upper;
+      } else if (codec == 'auto') {
+        defaultCodec = 'Auto';
+      }
+    }
+    final trackpadRaw = await backend.readSetting('trackpad-speed');
+    final parsedTrackpad = double.tryParse(trackpadRaw ?? '');
+    if (parsedTrackpad != null) {
+      trackpadSpeed = parsedTrackpad.clamp(10, 500);
+    }
+    final kbMode = await backend.readSetting('keyboard_mode');
+    if (kbMode == 'legacy') {
+      keyboardMode = 'Legacy mode（兼容模式）';
+    } else if (kbMode == 'translate') {
+      keyboardMode = 'Translate mode（字符翻译）';
+    } else if (kbMode == 'map') {
+      keyboardMode = 'Map mode（键位映射）';
+    }
+
+    notifyListeners();
   }
 
   Future<void> _syncFromBackend() async {
@@ -712,14 +935,184 @@ class SolunarAppState extends ChangeNotifier {
 
   void setOtpLength(int len) {
     otpLength = len;
+    if (isLiveBackend) {
+      refreshOtp();
+      showToast('一次性密码长度已设为 $len 位');
+      return;
+    }
     _oneTimePw = _generateOtp();
     showToast('一次性密码长度已设为 $len 位');
   }
 
   void setOtpNumericOnly(bool val) {
     otpNumericOnly = val;
+    if (isLiveBackend) {
+      refreshOtp();
+      showToast(val ? '已切换为纯数字一次性密码' : '已切换为字母数字组合密码');
+      return;
+    }
     _oneTimePw = _generateOtp();
     showToast(val ? '已切换为纯数字一次性密码' : '已切换为字母数字组合密码');
+  }
+
+  Future<bool> savePermanentPassword(String password) async {
+    final trimmed = password.trim();
+    if (trimmed.length < 6) {
+      showToast('固定密码长度至少为 6 位');
+      return false;
+    }
+    if (backend.isSupported(BackendFeature.permanentPassword)) {
+      final res = await backend.setPermanentPassword(trimmed);
+      if (res.isError) {
+        showToast(res.message ?? '设置固定密码失败');
+        return false;
+      }
+      showToast('固定访问密码已保存');
+      return true;
+    }
+    showToast('固定访问密码已更新');
+    return true;
+  }
+
+  void setHwCodec(bool val) {
+    hwCodecEnabled = val;
+    backend.syncSetting(
+      'enable-hwcodec',
+      _encodeBoolOption(val, defaultTrue: true),
+    );
+    showToast(val ? '已启用硬件编解码' : '已关闭硬件编解码');
+  }
+
+  void setAutoRecord(bool val) {
+    autoRecordSession = val;
+    backend.syncSetting(
+      'allow-auto-record-outgoing',
+      _encodeBoolOption(val, defaultTrue: false),
+    );
+    showToast(val ? '已开启会话自动录屏' : '已关闭自动录屏');
+  }
+
+  void toggleGeneralOption(String label, bool val) {
+    generalOtherOptions[label] = val;
+    final meta = _generalOptionKeys[label];
+    if (meta != null) {
+      backend.syncSetting(
+        meta.key,
+        _encodeBoolOption(val, defaultTrue: meta.defaultTrue),
+      );
+    }
+    showToast('$label：${val ? "已开启" : "已关闭"}');
+  }
+
+  void setAcceptSessionMode(String mode) {
+    acceptSessionMode = mode;
+    final rustVal = mode == '仅通过密码接受会话'
+        ? 'password'
+        : mode == '仅通过点击接受会话'
+            ? 'click'
+            : '';
+    backend.syncSetting('approve-mode', rustVal);
+    showToast('会话接受方式：$mode');
+  }
+
+  void setPwMode(String mode, String title) {
+    pwMode = mode;
+    final rustVal = mode == 'otp'
+        ? 'use-temporary-password'
+        : mode == 'permanent'
+            ? 'use-permanent-password'
+            : 'use-both-passwords';
+    backend.syncSetting('verification-method', rustVal);
+    showToast('已切换：$title');
+  }
+
+  void toggleSecurityExtra(String label, bool val) {
+    final meta = _securityExtraKeys[label];
+    if (meta == null) {
+      showToast('「$label」暂未生效');
+      return;
+    }
+    securityExtra[label] = val;
+    final effective = meta.inverted ? !val : val;
+    backend.syncSetting(
+      meta.key,
+      _encodeBoolOption(effective, defaultTrue: meta.defaultTrue),
+    );
+    showToast('$label：${val ? "已开启" : "已关闭"}');
+  }
+
+  void setDefaultViewStyle(String v) {
+    defaultViewStyle = v;
+    backend.syncSetting('view_style', v == '自适应比例' ? 'adaptive' : 'original');
+    showToast('已切换：$v');
+  }
+
+  void setDefaultScrollStyle(String v) {
+    defaultScrollStyle = v;
+    backend.syncSetting('scroll_style', v.toLowerCase());
+    showToast('默认滚动样式：$v');
+  }
+
+  void setDefaultQuality(String v) {
+    defaultQuality = v;
+    final rustVal = v == '画质优先'
+        ? 'best'
+        : v == '响应优先'
+            ? 'low'
+            : v == '自定义'
+                ? 'custom'
+                : 'balanced';
+    backend.syncSetting('image_quality', rustVal);
+    showToast('已切换：$v');
+  }
+
+  void setDefaultCodec(String v) {
+    defaultCodec = v;
+    backend.syncSetting('codec-preference', v.toLowerCase());
+    showToast('默认编解码器：$v');
+  }
+
+  void setTrackpadSpeed(double v) {
+    trackpadSpeed = v;
+    backend.syncSetting('trackpad-speed', v.round().toString());
+    showToast('触控板速度：${v.round()}%');
+  }
+
+  void setKeyboardMode(String v) {
+    keyboardMode = v;
+    final rustVal = v.startsWith('Legacy')
+        ? 'legacy'
+        : v.startsWith('Translate')
+            ? 'translate'
+            : 'map';
+    backend.syncSetting('keyboard_mode', rustVal);
+    showToast('键盘模式：$v');
+  }
+
+  void toggleDisplayOption(String label, bool val) {
+    displayOtherOptions[label] = val;
+    final meta = _displayOptionKeys[label];
+    if (meta != null) {
+      backend.syncSetting(
+        meta.key,
+        _encodeBoolOption(val, defaultTrue: meta.defaultTrue),
+      );
+    }
+    showToast('$label：${val ? "已开启" : "已关闭"}');
+  }
+
+  Future<void> reloadNetKernel() async {
+    final res = await backend.reloadNetPlugin('');
+    if (res.isUnimplemented) {
+      showToast('「热重载网络内核」暂未生效');
+      return;
+    }
+    if (res.isError) {
+      showToast(res.message ?? '热重载网络内核失败');
+      return;
+    }
+    await _syncFromBackend();
+    showToast('已热重载网络内核：$kernelLabel');
   }
 
   String _generateOtp() {
@@ -732,14 +1125,29 @@ class SolunarAppState extends ChangeNotifier {
 
   void setPermPreset(String preset) {
     permPreset = preset;
+    backend.syncSetting('access-mode', preset);
     if (preset == 'full') {
       for (final k in securityPerms.keys) {
         securityPerms[k] = true;
+        final meta = _securityPermKeys[k];
+        if (meta != null) {
+          backend.syncSetting(
+            meta.key,
+            _encodeBoolOption(true, defaultTrue: meta.defaultTrue),
+          );
+        }
       }
       showToast('已切换为完全控制权限');
     } else if (preset == 'view') {
       for (final k in securityPerms.keys) {
         securityPerms[k] = false;
+        final meta = _securityPermKeys[k];
+        if (meta != null) {
+          backend.syncSetting(
+            meta.key,
+            _encodeBoolOption(false, defaultTrue: meta.defaultTrue),
+          );
+        }
       }
       showToast('已切换为仅查看屏幕模式');
     } else {
@@ -750,6 +1158,14 @@ class SolunarAppState extends ChangeNotifier {
   void toggleSecurityPerm(String key, bool val) {
     securityPerms[key] = val;
     permPreset = 'custom';
+    backend.syncSetting('access-mode', 'custom');
+    final meta = _securityPermKeys[key];
+    if (meta != null) {
+      backend.syncSetting(
+        meta.key,
+        _encodeBoolOption(val, defaultTrue: meta.defaultTrue),
+      );
+    }
     notifyListeners();
   }
 

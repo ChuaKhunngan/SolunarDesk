@@ -152,12 +152,14 @@ class _SettingRow extends StatelessWidget {
     this.hint,
     required this.trailing,
     this.showDivider = true,
+    this.unimplemented = false,
   });
 
   final String title;
   final String? hint;
   final Widget trailing;
   final bool showDivider;
+  final bool unimplemented;
 
   @override
   Widget build(BuildContext context) {
@@ -176,11 +178,21 @@ class _SettingRow extends StatelessWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(title,
-                    style: TextStyle(
-                        fontSize: 13,
-                        fontWeight: FontWeight.w500,
-                        color: c.textPrimary)),
+                Row(
+                  children: [
+                    Flexible(
+                      child: Text(title,
+                          style: TextStyle(
+                              fontSize: 13,
+                              fontWeight: FontWeight.w500,
+                              color: c.textPrimary)),
+                    ),
+                    if (unimplemented) ...[
+                      const SizedBox(width: 8),
+                      const SolunarUnimplementedTag(),
+                    ],
+                  ],
+                ),
                 if (hint != null) ...[
                   const SizedBox(height: 2),
                   Text(hint!,
@@ -190,7 +202,10 @@ class _SettingRow extends StatelessWidget {
             ),
           ),
           const SizedBox(width: 20),
-          trailing,
+          Opacity(
+            opacity: unimplemented ? 0.65 : 1.0,
+            child: trailing,
+          ),
         ],
       ),
     );
@@ -338,22 +353,21 @@ class _GeneralPane extends StatelessWidget {
             ),
             _SettingRow(
               title: '界面语言',
+              unimplemented: true,
               trailing: _SettingDropdown(
                 value: state.appLanguage,
                 options: const ['简体中文', 'English', '日本語'],
-                onChanged: (v) {
-                  state.appLanguage = v;
-                  state.showToast('界面语言：$v');
-                },
+                onChanged: (_) => state.showToast('「界面语言切换」暂未生效'),
               ),
             ),
             _SettingRow(
               title: '后台服务控制',
-              hint: '运行中 · 支持系统开机自启与锁屏界面连接',
+              hint: '运行中 · 可通过左栏「允许被控」开关启停服务',
               trailing: SolunarButton(
                 label: '重启服务',
                 small: true,
-                onPressed: () => state.showToast('已重启后台服务'),
+                unimplemented: true,
+                onPressed: () => state.showToast('「重启后台服务」暂未生效'),
               ),
             ),
             _SettingRow(
@@ -362,10 +376,7 @@ class _GeneralPane extends StatelessWidget {
               showDivider: false,
               trailing: SolunarSwitch(
                 value: state.hwCodecEnabled,
-                onChanged: (v) {
-                  state.hwCodecEnabled = v;
-                  state.showToast(v ? '已启用硬件编解码' : '已关闭硬件编解码');
-                },
+                onChanged: state.setHwCodec,
               ),
             ),
           ],
@@ -375,13 +386,11 @@ class _GeneralPane extends StatelessWidget {
           children: [
             _SettingRow(
               title: '音频输出设备',
+              unimplemented: true,
               trailing: _SettingDropdown(
                 value: state.audioOutputDevice,
                 options: const ['系统默认输出', 'Mac Studio 扬声器', '外接音频接口'],
-                onChanged: (v) {
-                  state.audioOutputDevice = v;
-                  state.showToast('音频输出：$v');
-                },
+                onChanged: (_) => state.showToast('「音频输出设备选择」暂未生效'),
               ),
             ),
             _SettingRow(
@@ -390,10 +399,7 @@ class _GeneralPane extends StatelessWidget {
               showDivider: false,
               trailing: SolunarSwitch(
                 value: state.autoRecordSession,
-                onChanged: (v) {
-                  state.autoRecordSession = v;
-                  state.showToast(v ? '已开启会话自动录屏' : '已关闭自动录屏');
-                },
+                onChanged: state.setAutoRecord,
               ),
             ),
           ],
@@ -403,10 +409,7 @@ class _GeneralPane extends StatelessWidget {
           children: [
             _ToggleGrid(
               items: state.generalOtherOptions,
-              onToggle: (k, v) {
-                state.generalOtherOptions[k] = v;
-                state.showToast('$k：${v ? "已开启" : "已关闭"}');
-              },
+              onToggle: state.toggleGeneralOption,
             ),
           ],
         ),
@@ -475,10 +478,7 @@ class _SecurityPane extends StatelessWidget {
                   '仅通过密码接受会话',
                   '仅通过点击接受会话',
                 ],
-                onChanged: (v) {
-                  state.acceptSessionMode = v;
-                  state.showToast('会话接受方式：$v');
-                },
+                onChanged: state.setAcceptSessionMode,
               ),
             ),
             // 3-way Password Mode Radio Group
@@ -552,12 +552,10 @@ class _SecurityPane extends StatelessWidget {
               title: '启用双因素验证',
               hint: '连接本机时需额外输入验证器 (TOTP) 动态码',
               showDivider: false,
+              unimplemented: true,
               trailing: SolunarSwitch(
                 value: state.enable2fa,
-                onChanged: (v) {
-                  state.enable2fa = v;
-                  state.showToast(v ? '已启用 2FA 双因素验证' : '已关闭 2FA');
-                },
+                onChanged: (_) => state.showToast('「双因素验证 (2FA)」暂未生效'),
               ),
             ),
           ],
@@ -573,7 +571,8 @@ class _SecurityPane extends StatelessWidget {
               trailing: SolunarButton(
                 label: '修改 ID',
                 small: true,
-                onPressed: () => state.showToast('打开修改本机设备 ID 设置'),
+                unimplemented: true,
+                onPressed: () => state.showToast('「修改本机设备 ID」暂未生效'),
               ),
             ),
           ],
@@ -586,12 +585,13 @@ class _SecurityPane extends StatelessWidget {
               _SettingRow(
                 title: state.securityExtra.keys.elementAt(i),
                 showDivider: i != state.securityExtra.length - 1,
+                unimplemented: state.securityExtra.keys.elementAt(i) == '启用 IP 白名单' ||
+                    state.securityExtra.keys.elementAt(i) == '启用 ID 白名单',
                 trailing: SolunarSwitch(
                   value: state.securityExtra.values.elementAt(i),
                   onChanged: (v) {
                     final k = state.securityExtra.keys.elementAt(i);
-                    state.securityExtra[k] = v;
-                    state.showToast('$k：${v ? "已开启" : "已关闭"}');
+                    state.toggleSecurityExtra(k, v);
                   },
                 ),
               ),
@@ -622,10 +622,7 @@ class _SecurityPane extends StatelessWidget {
           MouseRegion(
             cursor: SystemMouseCursors.click,
             child: GestureDetector(
-              onTap: () {
-                state.pwMode = mode;
-                state.showToast('已切换：$title');
-              },
+              onTap: () => state.setPwMode(mode, title),
               child: Row(
                 children: [
                   Container(
@@ -794,21 +791,21 @@ class _NetworkPaneState extends State<_NetworkPane> {
           children: [
             _SettingRow(
               title: '当前活跃网络模块',
-              hint: '支持热切换，无需重启客户端',
+              hint: '当前内核：${state.kernelLabel}',
               trailing: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   SolunarButton(
                     label: '热重载',
                     small: true,
-                    onPressed: () => state.showToast('已热重载当前网络模块'),
+                    onPressed: () => state.reloadNetKernel(),
                   ),
                   const SizedBox(width: 6),
                   SolunarButton(
                     label: '加载外部模块',
                     small: true,
-                    onPressed: () =>
-                        state.showToast('打开文件选择器以加载第三方模块 (.dylib / .dll)'),
+                    unimplemented: true,
+                    onPressed: () => state.showToast('「选择外部动态库文件」暂未生效'),
                   ),
                 ],
               ),
@@ -861,13 +858,15 @@ class _NetworkPaneState extends State<_NetworkPane> {
                   SolunarButton(
                     label: '导入',
                     small: true,
-                    onPressed: () => state.showToast('已从剪贴板导入服务器配置'),
+                    unimplemented: true,
+                    onPressed: () => state.showToast('「从剪贴板导入服务器配置」暂未生效'),
                   ),
                   const SizedBox(width: 6),
                   SolunarButton(
                     label: '导出',
                     small: true,
-                    onPressed: () => state.showToast('已导出服务器配置到剪贴板'),
+                    unimplemented: true,
+                    onPressed: () => state.showToast('「导出服务器配置」暂未生效'),
                   ),
                   const SizedBox(width: 6),
                   SolunarButton(
@@ -915,6 +914,7 @@ class _NetworkPaneState extends State<_NetworkPane> {
             _SettingRow(
               title: 'SOCKS5 / HTTP(S) 代理',
               hint: 'Socks5/Http(s) proxy',
+              unimplemented: true,
               trailing: _monoField(c, _proxyCtrl,
                   hint: '例如 socks5://127.0.0.1:7890'),
             ),
@@ -1093,10 +1093,7 @@ class _DisplayPane extends StatelessWidget {
               trailing: SolunarSegment(
                 options: const ['原始比例', '自适应比例'],
                 selected: state.defaultViewStyle,
-                onSelected: (v) {
-                  state.defaultViewStyle = v;
-                  state.showToast('已切换：$v');
-                },
+                onSelected: state.setDefaultViewStyle,
               ),
             ),
             _SettingRow(
@@ -1105,10 +1102,7 @@ class _DisplayPane extends StatelessWidget {
               trailing: SolunarSegment(
                 options: const ['ScrollAuto', 'Scrollbar', 'ScrollEdge'],
                 selected: state.defaultScrollStyle,
-                onSelected: (v) {
-                  state.defaultScrollStyle = v;
-                  state.showToast('默认滚动样式：$v');
-                },
+                onSelected: state.setDefaultScrollStyle,
               ),
             ),
             _SettingRow(
@@ -1116,22 +1110,17 @@ class _DisplayPane extends StatelessWidget {
               trailing: SolunarSegment(
                 options: const ['画质优先', '均衡', '响应优先', '自定义'],
                 selected: state.defaultQuality,
-                onSelected: (v) {
-                  state.defaultQuality = v;
-                  state.showToast('已切换：$v');
-                },
+                onSelected: state.setDefaultQuality,
               ),
             ),
             _SettingRow(
               title: '默认帧率模式 (Frame rate mode)',
               hint: '按场景自动在 VFR（省流按需帧）与 CFR（恒定帧率）间切换',
+              unimplemented: true,
               trailing: SolunarSegment(
                 options: const ['随场景自动', '可变帧率 (VFR)', '固定帧率 (CFR)'],
                 selected: state.defaultFpsModeSetting,
-                onSelected: (v) {
-                  state.defaultFpsModeSetting = v;
-                  state.showToast('默认帧率模式：$v');
-                },
+                onSelected: (_) => state.showToast('「VFR / CFR 帧率模式」暂未生效'),
               ),
             ),
             _SettingRow(
@@ -1140,10 +1129,7 @@ class _DisplayPane extends StatelessWidget {
               trailing: SolunarSegment(
                 options: const ['Auto', 'VP8', 'VP9', 'AV1', 'H264', 'H265'],
                 selected: state.defaultCodec,
-                onSelected: (v) {
-                  state.defaultCodec = v;
-                  state.showToast('默认编解码器：$v');
-                },
+                onSelected: state.setDefaultCodec,
               ),
             ),
           ],
@@ -1165,10 +1151,7 @@ class _DisplayPane extends StatelessWidget {
                         max: 500,
                         value: state.trackpadSpeed,
                         activeColor: c.accentPrimary,
-                        onChanged: (v) {
-                          state.trackpadSpeed = v;
-                          state.showToast('触控板速度：${v.round()}%');
-                        },
+                        onChanged: state.setTrackpadSpeed,
                       ),
                     ),
                     SizedBox(
@@ -1197,10 +1180,7 @@ class _DisplayPane extends StatelessWidget {
                   'Legacy mode（兼容模式）',
                   'Translate mode（字符翻译）',
                 ],
-                onChanged: (v) {
-                  state.keyboardMode = v;
-                  state.showToast('键盘模式：$v');
-                },
+                onChanged: state.setKeyboardMode,
               ),
             ),
           ],
@@ -1211,10 +1191,7 @@ class _DisplayPane extends StatelessWidget {
           children: [
             _ToggleGrid(
               items: state.displayOtherOptions,
-              onToggle: (k, v) {
-                state.displayOtherOptions[k] = v;
-                state.showToast('$k：${v ? "已开启" : "已关闭"}');
-              },
+              onToggle: state.toggleDisplayOption,
             ),
           ],
         ),
@@ -1244,13 +1221,15 @@ class _AboutPane extends StatelessWidget {
               SolunarButton(
                 label: '打开日志',
                 small: true,
-                onPressed: () => state.showToast('已打开本地日志目录'),
+                unimplemented: true,
+                onPressed: () => state.showToast('「打开本地日志目录」暂未生效'),
               ),
               const SizedBox(width: 8),
               SolunarButton(
                 label: '检查更新',
                 small: true,
-                onPressed: () => state.showToast('当前已是最新版本'),
+                unimplemented: true,
+                onPressed: () => state.showToast('「在线检查更新」暂未生效'),
               ),
             ],
           ),
