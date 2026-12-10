@@ -39,40 +39,47 @@ class SolunarSidebar extends StatelessWidget {
             padding: const EdgeInsets.fromLTRB(12, 14, 12, 12),
             child: Column(
               children: [
-                _LocalHostCard(
-                  state: state,
-                  onOpenSetPassword: onOpenSetPassword,
-                ),
-                if (state.activeSystemNotice != null) ...[
-                  const SizedBox(height: 10),
-                  _SystemNoticeCard(
-                    notice: state.activeSystemNotice!,
-                    state: state,
+                Expanded(
+                  child: SingleChildScrollView(
+                    child: Column(
+                      children: [
+                        _LocalHostCard(
+                          state: state,
+                          onOpenSetPassword: onOpenSetPassword,
+                        ),
+                        if (state.activeSystemNotice != null) ...[
+                          const SizedBox(height: 10),
+                          _SystemNoticeCard(
+                            notice: state.activeSystemNotice!,
+                            state: state,
+                          ),
+                        ],
+                        const SizedBox(height: 14),
+                        _ControlSwitchCard(
+                          icon: Icons.shield_outlined,
+                          title: '允许被控',
+                          description: state.allowControl
+                              ? '已开启 · 他人可通过本机 ID 发起连接'
+                              : '已暂停 · 拒绝所有新的远程接入请求',
+                          value: state.allowControl,
+                          onChanged: state.setAllowControl,
+                        ),
+                        const SizedBox(height: 10),
+                        _ControlSwitchCard(
+                          icon: Icons.bolt_rounded,
+                          isSolarAccent: true,
+                          title: '自动模式',
+                          description: state.autoNetworkMode
+                              ? '已开启 · 自动使用推荐网络模块与传输参数'
+                              : '手动模式 · 使用「设置 → 网络」中的自定义配置',
+                          value: state.autoNetworkMode,
+                          onChanged: (v) => state.setAutoNetworkMode(v),
+                        ),
+                      ],
+                    ),
                   ),
-                ],
-                const SizedBox(height: 14),
-                _ControlSwitchCard(
-                  icon: Icons.shield_outlined,
-                  title: '允许被控',
-                  description: state.allowControl
-                      ? '已开启 · 他人可通过本机 ID 发起连接'
-                      : '已暂停 · 拒绝所有新的远程接入请求',
-                  value: state.allowControl,
-                  onChanged: state.setAllowControl,
                 ),
-                const SizedBox(height: 10),
-                _ControlSwitchCard(
-                  icon: Icons.bolt_rounded,
-                  isSolarAccent: true,
-                  title: '自动模式',
-                  description: state.autoNetworkMode
-                      ? '已开启 · 自动使用推荐网络模块与传输参数'
-                      : '手动模式 · 使用「设置 → 网络」中的自定义配置',
-                  value: state.autoNetworkMode,
-                  onChanged: (v) => state.setAutoNetworkMode(v),
-                ),
-                const Spacer(),
-                Divider(color: c.borderSubtle, height: 20),
+                Divider(color: c.borderSubtle, height: 18),
                 _SidebarNavItem(
                   icon: Icons.folder_outlined,
                   label: '文件传输',

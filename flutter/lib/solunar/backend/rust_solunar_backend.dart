@@ -41,12 +41,18 @@ class RustSolunarBackend extends SolunarBackend {
     try {
       final rawId = await bind.mainGetMyId();
       final otp = await bind.mainGetTemporaryPassword();
+      // Keep rendezvous service running even when incoming control is paused.
       final stopped = await mainGetBoolOption(kOptionStopService);
+      if (stopped) {
+        await bind.mainSetOption(key: kOptionStopService, value: '');
+      }
+      final allowRaw = await bind.mainGetOption(key: 'solunar-allow-control');
+      final allowControl = allowRaw != 'N';
       return BackendResult.ok(
         HostIdentity(
           deviceId: _formatId(rawId),
           oneTimePassword: otp,
-          allowControl: !stopped,
+          allowControl: allowControl,
         ),
       );
     } catch (e) {
@@ -58,13 +64,10 @@ class RustSolunarBackend extends SolunarBackend {
   Future<BackendResult<void>> setAllowControl(bool enabled) async {
     try {
       await bind.mainSetOption(
-        key: kOptionStopService,
-        value: enabled ? '' : 'Y',
+        key: 'solunar-allow-control',
+        value: enabled ? 'Y' : 'N',
       );
-      final currentlyStopped = await mainGetBoolOption(kOptionStopService);
-      if (currentlyStopped == enabled) {
-        gFFI.serverModel.toggleService();
-      }
+      await bind.mainSetOption(key: kOptionStopService, value: '');
       return const BackendResult.ok();
     } catch (e) {
       return BackendResult.error('切换被控状态失败: $e');

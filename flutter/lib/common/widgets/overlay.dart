@@ -1,3 +1,4 @@
+import 'dart:ui' show ImageFilter;
 import 'package:auto_size_text/auto_size_text.dart';
 import 'package:debounce_throttle/debounce_throttle.dart';
 import 'package:flutter/material.dart';
@@ -585,34 +586,68 @@ class QualityMonitor extends StatelessWidget {
   Widget build(BuildContext context) => ChangeNotifierProvider.value(
       value: qualityMonitorModel,
       child: Consumer<QualityMonitorModel>(
-          builder: (context, qualityMonitorModel, child) => qualityMonitorModel
-                  .show
-              ? Container(
-                  constraints: BoxConstraints(maxWidth: 200),
-                  padding: const EdgeInsets.all(8),
-                  color: MyTheme.canvasColor.withAlpha(150),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      _row("Speed", qualityMonitorModel.data.speed ?? '-'),
-                      _row("FPS", qualityMonitorModel.data.fps ?? '-'),
-                      // let delay be 0 if fps is 0
-                      _row(
-                          "Delay",
-                          "${qualityMonitorModel.data.delay == null ? '-' : (qualityMonitorModel.data.fps ?? "").replaceAll(' ', '').replaceAll('0', '').isEmpty ? 0 : qualityMonitorModel.data.delay}ms",
-                          rightColor: Colors.green),
-                      _row("Target Bitrate",
-                          "${qualityMonitorModel.data.targetBitrate ?? '-'}kb"),
-                      _row(
-                          "Codec", qualityMonitorModel.data.codecFormat ?? '-'),
-                      _row("Chroma", qualityMonitorModel.data.chroma ?? '-'),
-                      if (qualityMonitorModel.webrtcTransport != null)
-                        _row("Transport",
-                            qualityMonitorModel.webrtcTransport!),
-                    ],
+          builder: (context, qualityMonitorModel, child) {
+            if (!qualityMonitorModel.show) return const SizedBox.shrink();
+            final d = qualityMonitorModel.data;
+            final fpsStr = (d.fps ?? '-').trim();
+            final delayVal = d.delay == null
+                ? '-'
+                : (fpsStr.replaceAll(' ', '').replaceAll('0', '').isEmpty
+                    ? '0'
+                    : '${d.delay}');
+            final parts = <String>[
+              '${fpsStr}fps',
+              '${delayVal}ms',
+              if ((d.codecFormat ?? '').isNotEmpty) d.codecFormat!,
+              if ((d.chroma ?? '').isNotEmpty) d.chroma!,
+              if ((d.speed ?? '').isNotEmpty) d.speed!,
+              if (qualityMonitorModel.webrtcTransport != null)
+                qualityMonitorModel.webrtcTransport!,
+            ];
+            return Padding(
+              padding: const EdgeInsets.only(top: 10, left: 12),
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(99),
+                child: BackdropFilter(
+                  filter: ImageFilter.blur(sigmaX: 12, sigmaY: 12),
+                  child: Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                    decoration: BoxDecoration(
+                      color: const Color(0xC8080A10),
+                      borderRadius: BorderRadius.circular(99),
+                      border: Border.all(
+                        color: Colors.white.withOpacity(0.14),
+                      ),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Container(
+                          width: 6,
+                          height: 6,
+                          decoration: const BoxDecoration(
+                            shape: BoxShape.circle,
+                            color: Color(0xFF34D399),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Text(
+                          parts.join(' · '),
+                          style: const TextStyle(
+                            fontFamily: 'monospace',
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w500,
+                            color: Color(0xE6EEF1F8),
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
-                )
-              : const SizedBox.shrink()));
+                ),
+              ),
+            );
+          }));
 }
 
 class BlockableOverlayState extends OverlayKeyState {

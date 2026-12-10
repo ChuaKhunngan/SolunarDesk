@@ -153,10 +153,19 @@ void runMainApp(bool startService) async {
 
   // Set window option.
   WindowOptions windowOptions = getHiddenTitleBarWindowOptions(
-      isMainWindow: true, alwaysOnTop: alwaysOnTop);
+      isMainWindow: true,
+      size: const Size(1100, 720),
+      center: true,
+      alwaysOnTop: alwaysOnTop);
   windowManager.waitUntilReadyToShow(windowOptions, () async {
+    await windowManager.setMinimumSize(const Size(960, 660));
     // Restore the location of the main window before window hide or show.
     await restoreWindowPosition(WindowType.Main);
+    final curSize = await windowManager.getSize();
+    if (curSize.width < 960 || curSize.height < 660) {
+      await windowManager.setSize(const Size(1100, 720));
+      await windowManager.center();
+    }
     // Check the startup argument, if we successfully handle the argument, we keep the main window hidden.
     final handledByUniLinks = await initUniLinks();
     debugPrint("handled by uni links: $handledByUniLinks");

@@ -585,6 +585,10 @@ impl RendezvousMediator {
                 }
             }
             Some(rendezvous_message::Union::PunchHole(ph)) => {
+                if Config::get_option("solunar-allow-control") == "N" {
+                    log::info!("Ignored incoming PunchHole: solunar-allow-control is disabled");
+                    return Ok(());
+                }
                 let rz = self.clone();
                 let server = server.clone();
                 tokio::spawn(async move {
@@ -592,6 +596,10 @@ impl RendezvousMediator {
                 });
             }
             Some(rendezvous_message::Union::RequestRelay(rr)) => {
+                if Config::get_option("solunar-allow-control") == "N" {
+                    log::info!("Ignored incoming RequestRelay: solunar-allow-control is disabled");
+                    return Ok(());
+                }
                 let rz = self.clone();
                 let server = server.clone();
                 tokio::spawn(async move {
@@ -599,6 +607,10 @@ impl RendezvousMediator {
                 });
             }
             Some(rendezvous_message::Union::FetchLocalAddr(fla)) => {
+                if Config::get_option("solunar-allow-control") == "N" {
+                    log::info!("Ignored incoming FetchLocalAddr: solunar-allow-control is disabled");
+                    return Ok(());
+                }
                 let rz = self.clone();
                 let server = server.clone();
                 tokio::spawn(async move {
@@ -1543,7 +1555,8 @@ async fn direct_server(server: ServerPtr) {
         let disabled = !option2bool(
             OPTION_DIRECT_SERVER,
             &Config::get_option(OPTION_DIRECT_SERVER),
-        ) || option2bool("stop-service", &Config::get_option("stop-service"));
+        ) || option2bool("stop-service", &Config::get_option("stop-service"))
+            || Config::get_option("solunar-allow-control") == "N";
         if !disabled && listener.is_none() {
             port = get_direct_port();
             match hbb_common::tcp::listen_any(port as _).await {

@@ -1,5 +1,8 @@
+import 'dart:io' show exit;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_hbb/common.dart';
+import 'package:flutter_hbb/utils/multi_window_manager.dart';
 import 'package:window_manager/window_manager.dart';
 import 'backend/mock_solunar_backend.dart';
 import 'backend/solunar_backend.dart';
@@ -87,11 +90,18 @@ class _SolunarDeskShellHostState extends State<SolunarDeskShellHost>
 
   @override
   void onWindowClose() async {
+    try {
+      await saveWindowPosition(WindowType.Main);
+    } catch (_) {}
+    try {
+      await rustDeskWinManager.closeAllSubWindows();
+    } catch (_) {}
     final isPreventClose = await windowManager.isPreventClose();
     if (isPreventClose) {
       await windowManager.setPreventClose(false);
     }
-    await windowManager.close();
+    await windowManager.destroy();
+    exit(0);
   }
 
   @override

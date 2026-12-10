@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:async';
+import 'dart:ui' show ImageFilter;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -325,30 +326,30 @@ class ToolbarState {
 }
 
 class _ToolbarTheme {
-  static const Color blueColor = MyTheme.button;
-  static const Color hoverBlueColor = MyTheme.accent;
-  static Color inactiveColor = Colors.grey[800]!;
-  static Color hoverInactiveColor = Colors.grey[850]!;
+  static const Color blueColor = Color(0xFF7C5DF0);
+  static const Color hoverBlueColor = Color(0xFF9378FF);
+  static Color inactiveColor = const Color(0xFF252A3A);
+  static Color hoverInactiveColor = const Color(0xFF343B52);
 
-  static const Color redColor = Colors.redAccent;
-  static const Color hoverRedColor = Colors.red;
+  static const Color redColor = Color(0xFFEF5350);
+  static const Color hoverRedColor = Color(0xFFE53935);
   // kMinInteractiveDimension
   static const double height = 20.0;
   static const double dividerHeight = 12.0;
 
   static const double buttonSize = 32;
-  static const double buttonHMargin = 2;
-  static const double buttonVMargin = 6;
-  static const double iconRadius = 8;
-  static const double elevation = 3;
+  static const double buttonHMargin = 3;
+  static const double buttonVMargin = 5;
+  static const double iconRadius = 10;
+  static const double elevation = 0;
 
   static double dividerSpaceToAction = isWindows ? 8 : 14;
 
-  static double menuBorderRadius = isWindows ? 5.0 : 7.0;
+  static double menuBorderRadius = 12.0;
   static EdgeInsets menuPadding = isWindows
-      ? EdgeInsets.fromLTRB(4, 12, 4, 12)
-      : EdgeInsets.fromLTRB(6, 14, 6, 14);
-  static const double menuButtonBorderRadius = 3.0;
+      ? EdgeInsets.fromLTRB(4, 10, 4, 10)
+      : EdgeInsets.fromLTRB(6, 12, 6, 12);
+  static const double menuButtonBorderRadius = 6.0;
 
   static Color borderColor(BuildContext context) =>
       MyTheme.color(context).border3 ?? MyTheme.border;
@@ -772,28 +773,34 @@ class _RemoteToolbarState extends State<RemoteToolbar> {
       return Offstage(
         offstage: _dragging.isTrue,
         child: Material(
-          elevation: _ToolbarTheme.elevation,
-          shadowColor: MyTheme.color(context).shadow,
+          elevation: 0,
+          color: const Color(0xD80C0F18),
           borderRadius: borderRadius,
-          child: _DraggableShowHide(
-            id: widget.id,
-            ffi: widget.ffi,
-            sessionId: widget.ffi.sessionId,
-            dragging: _dragging,
-            fraction: _fraction,
-            edge: _edge,
-            previewEdge: _previewEdge,
-            previewFraction: _previewFraction,
-            toolbarSize: _toolbarSize,
-            markDragEpoch: _markToolbarDragEpoch,
-            syncDockingOptionsAfterDragIfNeeded:
-                _syncDockingOptionsAfterDragIfNeeded,
-            isHorizontal: isHorizontal,
-            multiEdgeEnabled: _multiEdgeEnabled.value,
-            toolbarState: widget.state,
-            setFullscreen: _setFullscreen,
-            setMinimize: _minimize,
-            borderRadius: borderRadius,
+          child: Container(
+            decoration: BoxDecoration(
+              borderRadius: borderRadius,
+              border: Border.all(color: Colors.white.withOpacity(0.14)),
+            ),
+            child: _DraggableShowHide(
+              id: widget.id,
+              ffi: widget.ffi,
+              sessionId: widget.ffi.sessionId,
+              dragging: _dragging,
+              fraction: _fraction,
+              edge: _edge,
+              previewEdge: _previewEdge,
+              previewFraction: _previewFraction,
+              toolbarSize: _toolbarSize,
+              markDragEpoch: _markToolbarDragEpoch,
+              syncDockingOptionsAfterDragIfNeeded:
+                  _syncDockingOptionsAfterDragIfNeeded,
+              isHorizontal: isHorizontal,
+              multiEdgeEnabled: _multiEdgeEnabled.value,
+              toolbarState: widget.state,
+              setFullscreen: _setFullscreen,
+              setMinimize: _minimize,
+              borderRadius: borderRadius,
+            ),
           ),
         ),
       );
@@ -857,40 +864,126 @@ class _RemoteToolbarState extends State<RemoteToolbar> {
     }
     if (!isWeb) toolbarItems.add(_RecordMenu());
     toolbarItems.add(_CloseMenu(id: widget.id, ffi: widget.ffi));
-    final toolbarBorderRadius = BorderRadius.all(Radius.circular(4.0));
+    final toolbarBorderRadius = isHorizontal
+        ? BorderRadius.circular(99.0)
+        : BorderRadius.circular(14.0);
     // innerAxis: how the toolbar icons themselves flow.
     // outerAxis: how the toolbar block and the handle stack against each other
     // (perpendicular to the dock edge, so the handle hangs off the interior face).
     final innerAxis = isHorizontal ? Axis.horizontal : Axis.vertical;
     final outerAxis = isHorizontal ? Axis.vertical : Axis.horizontal;
     final spacer = isHorizontal
-        ? SizedBox(width: _ToolbarTheme.buttonHMargin * 2)
-        : SizedBox(height: _ToolbarTheme.buttonHMargin * 2);
-    final toolbarMaterial = Material(
-      elevation: _ToolbarTheme.elevation,
-      shadowColor: MyTheme.color(context).shadow,
-      borderRadius: toolbarBorderRadius,
-      color: Theme.of(context)
-          .menuBarTheme
-          .style
-          ?.backgroundColor
-          ?.resolve(MaterialState.values.toSet()),
-      child: SingleChildScrollView(
-        scrollDirection: innerAxis,
-        child: Theme(
-          data: themeData(),
-          child: _ToolbarTheme.borderWrapper(
-              context,
-              Flex(
-                direction: innerAxis,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  spacer,
-                  ...toolbarItems,
-                  spacer,
-                ],
+        ? const SizedBox(width: 8)
+        : const SizedBox(height: 8);
+    final Widget? statusPill = isHorizontal
+        ? ChangeNotifierProvider.value(
+            value: widget.ffi.qualityMonitorModel,
+            child: Consumer<QualityMonitorModel>(
+              builder: (_, qm, __) {
+                final peerLabel =
+                    pi.hostname.isNotEmpty ? pi.hostname : widget.id;
+                final fps = (qm.data.fps ?? '').trim();
+                final delay = qm.data.delay;
+                final metricParts = <String>[];
+                if (fps.isNotEmpty) metricParts.add('${fps}fps');
+                if (delay != null) metricParts.add('${delay}ms');
+                final metricText =
+                    metricParts.isEmpty ? '已连接' : metricParts.join(' · ');
+                return Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Container(
+                      width: 7,
+                      height: 7,
+                      decoration: const BoxDecoration(
+                        shape: BoxShape.circle,
+                        color: Color(0xFF34D399),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 130),
+                      child: Text(
+                        peerLabel,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                          color: Color(0xFFEEF1F8),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Text(
+                      metricText,
+                      style: const TextStyle(
+                        fontFamily: 'monospace',
+                        fontSize: 11,
+                        fontWeight: FontWeight.w600,
+                        color: Color(0xFF34D399),
+                      ),
+                    ),
+                    Container(
+                      width: 1,
+                      height: 16,
+                      margin: const EdgeInsets.symmetric(horizontal: 8),
+                      color: Colors.white.withOpacity(0.14),
+                    ),
+                  ],
+                );
+              },
+            ),
+          )
+        : null;
+    final toolbarMaterial = Container(
+      decoration: BoxDecoration(
+        borderRadius: toolbarBorderRadius,
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withOpacity(0.45),
+            blurRadius: 24,
+            offset: const Offset(0, 8),
+          ),
+        ],
+      ),
+      child: ClipRRect(
+        borderRadius: toolbarBorderRadius,
+        child: BackdropFilter(
+          filter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
+          child: Material(
+            elevation: 0,
+            color: const Color(0xE00C0F18),
+            borderRadius: toolbarBorderRadius,
+            child: SingleChildScrollView(
+              scrollDirection: innerAxis,
+              child: Theme(
+                data: themeData(),
+                child: Container(
+                  padding: isHorizontal
+                      ? const EdgeInsets.symmetric(horizontal: 6, vertical: 2)
+                      : const EdgeInsets.symmetric(horizontal: 2, vertical: 6),
+                  decoration: BoxDecoration(
+                    borderRadius: toolbarBorderRadius,
+                    border: Border.all(
+                      color: Colors.white.withOpacity(0.14),
+                      width: 1,
+                    ),
+                  ),
+                  child: Flex(
+                    direction: innerAxis,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      spacer,
+                      if (statusPill != null) statusPill,
+                      ...toolbarItems,
+                      spacer,
+                    ],
+                  ),
+                ),
               ),
-              toolbarBorderRadius),
+            ),
+          ),
         ),
       ),
     );
@@ -901,10 +994,16 @@ class _RemoteToolbarState extends State<RemoteToolbar> {
     final children = (edge == _ToolbarEdge.top || edge == _ToolbarEdge.left)
         ? [toolbarMaterial, handle]
         : [handle, toolbarMaterial];
-    return Flex(
-      direction: outerAxis,
-      mainAxisSize: MainAxisSize.min,
-      children: children,
+    return Padding(
+      padding: EdgeInsets.only(
+        top: edge == _ToolbarEdge.top ? 10 : 0,
+        bottom: edge == _ToolbarEdge.bottom ? 10 : 0,
+      ),
+      child: Flex(
+        direction: outerAxis,
+        mainAxisSize: MainAxisSize.min,
+        children: children,
+      ),
     );
   }
 
