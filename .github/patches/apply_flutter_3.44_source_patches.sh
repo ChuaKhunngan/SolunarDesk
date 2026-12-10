@@ -39,6 +39,7 @@ readonly NO_MATCHES=0
 readonly SINGLE_MATCH=1
 readonly THEME_MATCHES=2
 readonly CONNECTION_PAGE=flutter/lib/desktop/pages/connection_page.dart
+readonly SOLUNAR_WIDGETS=flutter/lib/desktop/widgets/solunar_widgets.dart
 
 has_exact_count() {
   local -r expected_count="$1"
@@ -98,6 +99,10 @@ validate_patch_inputs() {
     echo "Flutter 3.44 source patch input is missing or unreadable: $CONNECTION_PAGE" >&2
     return 1
   fi
+  if [[ ! -f "$SOLUNAR_WIDGETS" || ! -r "$SOLUNAR_WIDGETS" ]]; then
+    echo "Flutter 3.44 source patch input is missing or unreadable: $SOLUNAR_WIDGETS" >&2
+    return 1
+  fi
 }
 
 # The lock diff reverses only once applied, so a restored pubspec.lock is not taken as patched.
@@ -124,7 +129,8 @@ is_complete_patch_state() {
       flutter/lib/common.dart &&
     has_exact_count "$SINGLE_MATCH" 'selectAllOnFocus: isDesktop ? false : null,' \
       flutter/lib/common/widgets/dialog.dart &&
-    has_exact_count "$SINGLE_MATCH" 'selectAllOnFocus: isDesktop ? false : null,' "$CONNECTION_PAGE"
+    has_exact_count "$SINGLE_MATCH" 'selectAllOnFocus: isDesktop ? false : null,' "$CONNECTION_PAGE" &&
+    has_exact_count "$SINGLE_MATCH" 'selectAllOnFocus: selectAllOnFocus,' "$SOLUNAR_WIDGETS"
 }
 
 is_unpatched_state() {
@@ -142,7 +148,9 @@ is_unpatched_state() {
       flutter/lib/common/widgets/dialog.dart &&
     has_exact_count "$NO_MATCHES" 'selectAllOnFocus' flutter/lib/common/widgets/dialog.dart &&
     has_exact_count "$SINGLE_MATCH" 'controller: fieldTextEditingController,' "$CONNECTION_PAGE" &&
-    has_exact_count "$NO_MATCHES" 'selectAllOnFocus' "$CONNECTION_PAGE"
+    has_exact_count "$NO_MATCHES" 'selectAllOnFocus' "$CONNECTION_PAGE" &&
+    has_exact_count "$SINGLE_MATCH" 'keyboardType: keyboardType,' "$SOLUNAR_WIDGETS" &&
+    has_exact_count "$NO_MATCHES" 'selectAllOnFocus: selectAllOnFocus,' "$SOLUNAR_WIDGETS"
 }
 
 if ! validate_patch_inputs; then
@@ -182,6 +190,8 @@ sed -i 's/inputFormatters: inputFormatters,/inputFormatters: inputFormatters,\
 # Flutter 3.44 then applies the focus selection policy even while the field stays focused.
 sed -i 's/controller: fieldTextEditingController,/controller: fieldTextEditingController,\
                           selectAllOnFocus: isDesktop ? false : null,/' "$CONNECTION_PAGE"
+sed -i 's/keyboardType: keyboardType,/keyboardType: keyboardType,\
+        selectAllOnFocus: selectAllOnFocus,/' "$SOLUNAR_WIDGETS"
 
 # Fail loudly if any expected substitution did not produce the complete state.
 if ! is_complete_patch_state; then
@@ -190,4 +200,4 @@ if ! is_complete_patch_state; then
 fi
 
 git --no-pager diff -- flutter/lib/common.dart flutter/pubspec.yaml \
-  flutter/lib/common/widgets/dialog.dart "$CONNECTION_PAGE"
+  flutter/lib/common/widgets/dialog.dart "$CONNECTION_PAGE" "$SOLUNAR_WIDGETS"
