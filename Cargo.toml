@@ -102,7 +102,6 @@ ringbuf = "0.3"
 
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 mac_address = "1.1"
-sciter-rs = { git = "https://github.com/rustdesk-org/rust-sciter", branch = "dyn" }
 sys-locale = "0.3"
 enigo = { path = "libs/enigo", features = [ "with_serde" ] }
 clipboard = { path = "libs/clipboard" }
@@ -304,8 +303,3 @@ rpath = true
 
 [profile.dev]
 debug = 1
-
-# sciter-rs transmutes OR'ed flags into fieldless enums; rustc's debug-build
-# enum check aborts on them (release builds never had the check).
-[profile.dev.package.sciter-rs]
-debug-assertions = false

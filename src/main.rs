@@ -29,8 +29,8 @@ fn main() -> std::process::ExitCode {
     // Preserve command failures, notably verified macOS offline update failures,
     // as a non-zero process exit status for CLI callers.
     let exit_code = match crate::core_main::core_main() {
-        Some(crate::core_main::CoreMainAction::StartUi(mut args)) => {
-            ui::start(&mut args);
+        Some(crate::core_main::CoreMainAction::StartUi(_args)) => {
+            eprintln!("Legacy Sciter UI has been removed; launch SolunarDesk via the Flutter shell.");
             std::process::ExitCode::SUCCESS
         }
         Some(crate::core_main::CoreMainAction::ExitFailure(err)) => {
