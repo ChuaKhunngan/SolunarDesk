@@ -399,6 +399,7 @@ class _ConnectionPageState extends State<ConnectionPage>
                 fieldTextEditingController, _idController.text);
             return Obx(() => SolunarTextField(
                   controller: fieldTextEditingController,
+                  selectAllOnFocus: isDesktop ? false : null,
                   focusNode: fieldFocusNode,
                   monospace: true,
                   height: 40,

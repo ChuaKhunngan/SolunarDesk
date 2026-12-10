@@ -882,6 +882,7 @@ class SolunarTextField extends StatelessWidget {
         inputFormatters: inputFormatters,
         textInputAction: textInputAction,
         keyboardType: keyboardType,
+        selectAllOnFocus: selectAllOnFocus,
         style: TextStyle(
           color: c.text,
           fontSize: fontSize,

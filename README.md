@@ -33,12 +33,12 @@ This project is an independent fork derived from [RustDesk](https://github.com/r
 
 ## 🖥️ Target Platforms
 
-Primary focus during early development:
+SolunarDesk targets modern 64-bit operating systems:
 - **Host (Controlled)**: Windows 10/11 (`x86_64`)
 - **Client (Controller)**: Windows 10/11 (`x86_64`) and macOS 14+ (`Apple Silicon / arm64`)
 - **Signaling Server**: Linux (`x86_64-unknown-linux-musl` static binary)
 
-Linux desktop and mobile builds are deferred until the Windows/macOS core stabilizes.
+Legacy 32-bit Windows (`i686` / Sciter), Windows 7/8, and Intel `x86_64` macOS are intentionally dropped. Linux desktop and mobile builds are deferred until the Windows/macOS core stabilizes.
 
 ## 🗺️ Roadmap
 
