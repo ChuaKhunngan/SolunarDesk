@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import '../state/app_state.dart';
 import '../theme/solunar_theme.dart';
 import '../widgets/common_widgets.dart';
+import '../widgets/modals.dart';
 
 class SettingsView extends StatelessWidget {
   const SettingsView({
@@ -1225,12 +1226,21 @@ class _AboutPane extends StatelessWidget {
                 onPressed: () => state.showToast('「打开本地日志目录」暂未生效'),
               ),
               const SizedBox(width: 8),
-              SolunarButton(
-                label: '检查更新',
-                small: true,
-                unimplemented: true,
-                onPressed: () => state.showToast('「在线检查更新」暂未生效'),
-              ),
+              if (state.availableUpdate != null)
+                SolunarButton(
+                  label: '更新 ${state.availableUpdate!.tagName}',
+                  small: true,
+                  variant: SolunarButtonVariant.primary,
+                  onPressed: () => showUpdateModal(context, state),
+                )
+              else
+                SolunarButton(
+                  label: state.checkingUpdates ? '检查中...' : '检查更新',
+                  small: true,
+                  onPressed: state.checkingUpdates
+                      ? () {}
+                      : () => state.checkForUpdates(manual: true),
+                ),
             ],
           ),
         ),

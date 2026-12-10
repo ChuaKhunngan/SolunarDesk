@@ -89,10 +89,27 @@ class SolunarAppState extends ChangeNotifier {
   StreamSubscription<TelemetrySnapshot>? _telemetrySub;
   Timer? _livePollTimer;
 
+  static const String appVersion = '0.1.0';
+
   /// Real backend runtime status (-1 connecting, 0 offline, 1 ready).
   int serverConnectStatus = 0;
   String kernelLabel = '内置内核 soluna-transport v0.1.0';
   bool isLiveBackend = false;
+
+  /// Active platform permission / portable-install notice (macOS / Windows).
+  SystemNotice? _rawSystemNotice;
+  final Set<SystemNoticeKind> _dismissedNotices = {};
+  SystemNotice? get activeSystemNotice {
+    final n = _rawSystemNotice;
+    if (n == null) return null;
+    if (n.dismissible && _dismissedNotices.contains(n.kind)) return null;
+    return n;
+  }
+
+  /// GitHub Releases update state (strictly ChuaKhunngan/SolunarDesk).
+  UpdateReleaseInfo? availableUpdate;
+  bool updatePillDismissed = false;
+  bool checkingUpdates = false;
 
   SolunarAppState({SolunarBackend? backend})
       : backend = backend ?? MockSolunarBackend() {
@@ -128,6 +145,9 @@ class SolunarAppState extends ChangeNotifier {
     await _syncFromBackend();
     if (isLiveBackend) {
       await _loadPersistedSettings();
+      if (generalOtherOptions['启动时检查软件更新'] ?? true) {
+        unawaited(checkForUpdates(manual: false));
+      }
       _livePollTimer = Timer.periodic(
         const Duration(seconds: 2),
         (_) => _syncFromBackend(),
@@ -404,6 +424,10 @@ class SolunarAppState extends ChangeNotifier {
       }
       if (live.publicKey != serverPublicKey) {
         serverPublicKey = live.publicKey;
+        changed = true;
+      }
+      if (live.systemNotice?.kind != _rawSystemNotice?.kind) {
+        _rawSystemNotice = live.systemNotice;
         changed = true;
       }
       final nextDevices = live.peers.map((p) {
@@ -1099,6 +1123,78 @@ class SolunarAppState extends ChangeNotifier {
       );
     }
     showToast('$label：${val ? "已开启" : "已关闭"}');
+  }
+
+  Future<void> triggerSystemNoticeAction() async {
+    final notice = activeSystemNotice;
+    if (notice == null) return;
+    final res = await backend.performSystemNoticeAction(notice.kind);
+    if (res.isError) {
+      showToast(res.message ?? '操作执行失败');
+      return;
+    }
+    if (notice.kind == SystemNoticeKind.macScreenRecording ||
+        notice.kind == SystemNoticeKind.macAccessibility ||
+        notice.kind == SystemNoticeKind.macInputMonitoring) {
+      showToast('已打开系统设置，请在列表中勾选 SolunarDesk');
+    } else if (notice.kind == SystemNoticeKind.winInstallPortable ||
+        notice.kind == SystemNoticeKind.winUpgradeInstalled) {
+      showToast('正在启动 SolunarDesk 安装程序...');
+    } else {
+      showToast('正在安装 SolunarDesk 后台服务...');
+    }
+    await _syncFromBackend();
+  }
+
+  void dismissSystemNotice() {
+    final notice = activeSystemNotice;
+    if (notice == null || !notice.dismissible) return;
+    _dismissedNotices.add(notice.kind);
+    notifyListeners();
+  }
+
+  Future<void> checkForUpdates({bool manual = false}) async {
+    if (checkingUpdates) return;
+    checkingUpdates = true;
+    notifyListeners();
+    final res = await backend.checkForUpdates(currentVersion: appVersion);
+    checkingUpdates = false;
+    if (res.isError) {
+      if (manual) {
+        showToast(res.message ?? '检查更新失败');
+      } else {
+        notifyListeners();
+      }
+      return;
+    }
+    if (res.data != null) {
+      availableUpdate = res.data;
+      updatePillDismissed = false;
+      if (manual) {
+        showToast('发现新版本 ${res.data!.tagName}');
+      } else {
+        notifyListeners();
+      }
+    } else {
+      availableUpdate = null;
+      if (manual) {
+        showToast('当前已是最新版本 (v$appVersion)');
+      } else {
+        notifyListeners();
+      }
+    }
+  }
+
+  void dismissUpdatePill() {
+    updatePillDismissed = true;
+    notifyListeners();
+  }
+
+  Future<void> openUpdateRelease() async {
+    final info = availableUpdate;
+    final url = info?.releaseUrl ??
+        'https://github.com/ChuaKhunngan/SolunarDesk/releases';
+    await backend.openExternalUrl(url);
   }
 
   Future<void> reloadNetKernel() async {

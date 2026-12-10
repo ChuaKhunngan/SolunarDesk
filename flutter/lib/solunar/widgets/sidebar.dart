@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import '../backend/backend_models.dart';
 import '../state/app_state.dart';
 import '../theme/solunar_theme.dart';
 import 'common_widgets.dart';
@@ -42,6 +43,13 @@ class SolunarSidebar extends StatelessWidget {
                   state: state,
                   onOpenSetPassword: onOpenSetPassword,
                 ),
+                if (state.activeSystemNotice != null) ...[
+                  const SizedBox(height: 10),
+                  _SystemNoticeCard(
+                    notice: state.activeSystemNotice!,
+                    state: state,
+                  ),
+                ],
                 const SizedBox(height: 14),
                 _ControlSwitchCard(
                   icon: Icons.shield_outlined,
@@ -97,6 +105,7 @@ class SolunarSidebar extends StatelessWidget {
                   icon: Icons.settings_outlined,
                   label: '偏好设置',
                   active: state.currentView == AppView.settings,
+                  showBadgeDot: state.availableUpdate != null,
                   onTap: () => state.setView(AppView.settings),
                 ),
               ],
@@ -348,6 +357,113 @@ class _ControlSwitchCard extends StatelessWidget {
   }
 }
 
+class _SystemNoticeCard extends StatelessWidget {
+  const _SystemNoticeCard({
+    required this.notice,
+    required this.state,
+  });
+
+  final SystemNotice notice;
+  final SolunarAppState state;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.solunar;
+    final isPermission = notice.kind == SystemNoticeKind.macScreenRecording ||
+        notice.kind == SystemNoticeKind.macAccessibility ||
+        notice.kind == SystemNoticeKind.macInputMonitoring;
+
+    return Container(
+      padding: const EdgeInsets.all(11),
+      decoration: BoxDecoration(
+        color: c.accentSolarSoft,
+        borderRadius: BorderRadius.circular(11),
+        border: Border.all(
+          color: c.accentSolar.withOpacity(c.isDark ? 0.38 : 0.45),
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(
+                isPermission
+                    ? Icons.verified_user_outlined
+                    : Icons.system_update_alt_rounded,
+                size: 14,
+                color: c.accentSolar,
+              ),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  notice.title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w700,
+                    color: c.textPrimary,
+                  ),
+                ),
+              ),
+              if (notice.stepLabel != null)
+                Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+                  decoration: BoxDecoration(
+                    color: c.accentSolar.withOpacity(0.18),
+                    borderRadius: BorderRadius.circular(4),
+                  ),
+                  child: Text(
+                    notice.stepLabel!,
+                    style: TextStyle(
+                      fontFamily: SolunarTheme.monoFont,
+                      fontSize: 10,
+                      fontWeight: FontWeight.w700,
+                      color: c.accentSolar,
+                    ),
+                  ),
+                ),
+              if (notice.dismissible)
+                GestureDetector(
+                  onTap: state.dismissSystemNotice,
+                  child: Padding(
+                    padding: const EdgeInsets.only(left: 4),
+                    child: Icon(
+                      Icons.close_rounded,
+                      size: 14,
+                      color: c.textTertiary,
+                    ),
+                  ),
+                ),
+            ],
+          ),
+          const SizedBox(height: 5),
+          Text(
+            notice.subtitle,
+            style: TextStyle(
+              fontSize: 11,
+              height: 1.38,
+              color: c.textSecondary,
+            ),
+          ),
+          const SizedBox(height: 8),
+          Align(
+            alignment: Alignment.centerRight,
+            child: SolunarButton(
+              label: notice.actionLabel,
+              small: true,
+              variant: SolunarButtonVariant.primary,
+              onPressed: () => state.triggerSystemNoticeAction(),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 class _SidebarNavItem extends StatefulWidget {
   const _SidebarNavItem({
     required this.icon,
@@ -355,6 +471,7 @@ class _SidebarNavItem extends StatefulWidget {
     required this.active,
     required this.onTap,
     this.unimplemented = false,
+    this.showBadgeDot = false,
   });
 
   final IconData icon;
@@ -362,6 +479,7 @@ class _SidebarNavItem extends StatefulWidget {
   final bool active;
   final VoidCallback onTap;
   final bool unimplemented;
+  final bool showBadgeDot;
 
   @override
   State<_SidebarNavItem> createState() => _SidebarNavItemState();
@@ -406,6 +524,15 @@ class _SidebarNavItemState extends State<_SidebarNavItem> {
                 ),
               ),
               if (widget.unimplemented) const SolunarUnimplementedTag(),
+              if (widget.showBadgeDot)
+                Container(
+                  width: 7,
+                  height: 7,
+                  decoration: BoxDecoration(
+                    color: c.accentPrimary,
+                    shape: BoxShape.circle,
+                  ),
+                ),
             ],
           ),
         ),

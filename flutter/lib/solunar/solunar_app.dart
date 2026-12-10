@@ -177,6 +177,7 @@ class _SolunarShell extends StatelessWidget {
                         state: state,
                         onShowIncomingDemo: () =>
                             showIncomingModal(context, state),
+                        onOpenUpdate: () => showUpdateModal(context, state),
                       ),
                     Expanded(
                       child: Row(

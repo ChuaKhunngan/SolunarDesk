@@ -209,6 +209,52 @@ class LivePeerRecord {
   final bool isFavorite;
 }
 
+enum SystemNoticeKind {
+  macScreenRecording,
+  macAccessibility,
+  macInputMonitoring,
+  macInstallDaemon,
+  winInstallPortable,
+  winInstallDaemon,
+  winUpgradeInstalled,
+}
+
+@immutable
+class SystemNotice {
+  const SystemNotice({
+    required this.kind,
+    required this.title,
+    required this.subtitle,
+    required this.actionLabel,
+    this.stepLabel,
+    this.dismissible = false,
+  });
+
+  final SystemNoticeKind kind;
+  final String title;
+  final String subtitle;
+  final String actionLabel;
+  final String? stepLabel;
+  final bool dismissible;
+}
+
+@immutable
+class UpdateReleaseInfo {
+  const UpdateReleaseInfo({
+    required this.tagName,
+    required this.version,
+    required this.notes,
+    required this.releaseUrl,
+    this.publishedAt = '',
+  });
+
+  final String tagName;
+  final String version;
+  final String notes;
+  final String releaseUrl;
+  final String publishedAt;
+}
+
 @immutable
 class LiveRuntimeSnapshot {
   const LiveRuntimeSnapshot({
@@ -220,6 +266,7 @@ class LiveRuntimeSnapshot {
     required this.autoMode,
     required this.kernelLabel,
     required this.peers,
+    this.systemNotice,
   });
 
   /// -1 = connecting, 0 = disconnected, 1 = ready/online
@@ -231,4 +278,5 @@ class LiveRuntimeSnapshot {
   final bool autoMode;
   final String kernelLabel;
   final List<LivePeerRecord> peers;
+  final SystemNotice? systemNotice;
 }

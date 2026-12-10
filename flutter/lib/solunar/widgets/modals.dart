@@ -39,6 +39,14 @@ Future<void> showSetPasswordModal(BuildContext context, SolunarAppState state) {
   );
 }
 
+Future<void> showUpdateModal(BuildContext context, SolunarAppState state) {
+  return showDialog(
+    context: context,
+    barrierColor: Colors.black.withOpacity(0.58),
+    builder: (ctx) => _UpdateModal(state: state),
+  );
+}
+
 class _ModalShell extends StatelessWidget {
   const _ModalShell({
     required this.title,
@@ -620,6 +628,72 @@ class _SetPasswordModalState extends State<_SetPasswordModal> {
               small: true,
               variant: SolunarButtonVariant.primary,
               onPressed: _saving ? () {} : _submit,
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+}
+
+class _UpdateModal extends StatelessWidget {
+  const _UpdateModal({required this.state});
+  final SolunarAppState state;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.solunar;
+    final info = state.availableUpdate;
+    if (info == null) {
+      return const SizedBox.shrink();
+    }
+    return _ModalShell(
+      title: '发现 SolunarDesk 新版本',
+      subtitle: '当前版本 v${SolunarAppState.appVersion}  →  最新版本 ${info.tagName}',
+      children: [
+        Container(
+          constraints: const BoxConstraints(maxHeight: 200),
+          width: double.infinity,
+          padding: const EdgeInsets.all(12),
+          decoration: BoxDecoration(
+            color: c.bgInput,
+            borderRadius: BorderRadius.circular(9),
+            border: Border.all(color: c.borderSubtle),
+          ),
+          child: SingleChildScrollView(
+            child: Text(
+              info.notes,
+              style: TextStyle(
+                fontSize: 12,
+                height: 1.5,
+                color: c.textSecondary,
+              ),
+            ),
+          ),
+        ),
+        const SizedBox(height: 16),
+        Row(
+          mainAxisAlignment: MainAxisAlignment.end,
+          children: [
+            SolunarButton(
+              label: '暂不提醒',
+              small: true,
+              variant: SolunarButtonVariant.ghost,
+              onPressed: () {
+                state.dismissUpdatePill();
+                Navigator.of(context).pop();
+              },
+            ),
+            const SizedBox(width: 8),
+            SolunarButton(
+              label: '前往 GitHub 下载',
+              icon: Icons.open_in_new_rounded,
+              small: true,
+              variant: SolunarButtonVariant.primary,
+              onPressed: () {
+                state.openUpdateRelease();
+                Navigator.of(context).pop();
+              },
             ),
           ],
         ),

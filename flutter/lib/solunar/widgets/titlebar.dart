@@ -10,10 +10,12 @@ class SolunarTitlebar extends StatelessWidget {
     super.key,
     required this.state,
     required this.onShowIncomingDemo,
+    this.onOpenUpdate,
   });
 
   final SolunarAppState state;
   final VoidCallback onShowIncomingDemo;
+  final VoidCallback? onOpenUpdate;
 
   @override
   Widget build(BuildContext context) {
@@ -125,6 +127,44 @@ class SolunarTitlebar extends StatelessWidget {
               onPressed: onShowIncomingDemo,
             ),
             const SizedBox(width: 2),
+          ],
+
+          if (state.availableUpdate != null &&
+              !state.updatePillDismissed &&
+              onOpenUpdate != null) ...[
+            MouseRegion(
+              cursor: SystemMouseCursors.click,
+              child: GestureDetector(
+                onTap: onOpenUpdate,
+                child: Container(
+                  height: 26,
+                  padding: const EdgeInsets.symmetric(horizontal: 9),
+                  decoration: BoxDecoration(
+                    color: c.accentPrimarySoft,
+                    borderRadius: BorderRadius.circular(99),
+                    border: Border.all(color: c.borderAccent),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(Icons.arrow_upward_rounded,
+                          size: 12, color: c.accentPrimary),
+                      const SizedBox(width: 4),
+                      Text(
+                        state.availableUpdate!.tagName,
+                        style: TextStyle(
+                          fontFamily: SolunarTheme.monoFont,
+                          fontSize: 11,
+                          fontWeight: FontWeight.w600,
+                          color: c.accentPrimary,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(width: 6),
           ],
 
           // Theme Toggle (Lunar / Solar)

@@ -1,9 +1,11 @@
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:flutter_hbb/utils/multi_window_manager.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import 'backend_models.dart';
 import 'solunar_backend.dart';
@@ -287,9 +289,215 @@ class RustSolunarBackend extends SolunarBackend {
         autoMode: autoRaw != 'N' && autoRaw != 'false',
         kernelLabel: kernelLabel,
         peers: merged.values.toList(),
+        systemNotice: _detectSystemNotice(),
       );
     } catch (_) {
       return null;
     }
+  }
+
+  SystemNotice? _detectSystemNotice() {
+    try {
+      final isOutgoingOnly = bind.isOutgoingOnly();
+      if (isWindows && !bind.isDisableInstallation()) {
+        if (!bind.mainIsInstalled()) {
+          return const SystemNotice(
+            kind: SystemNoticeKind.winInstallPortable,
+            title: '便携模式运行中',
+            subtitle: '安装到 SolunarDesk 后支持开机自启、UAC 与锁屏被控',
+            actionLabel: '一键安装',
+            dismissible: true,
+          );
+        }
+        if (!isOutgoingOnly &&
+            !mainGetBoolOptionSync(kOptionStopService) &&
+            !bind.mainIsInstalledDaemon(prompt: false)) {
+          return const SystemNotice(
+            kind: SystemNoticeKind.winInstallDaemon,
+            title: '后台服务未安装',
+            subtitle: '安装 SolunarDesk 服务以启用系统级被控',
+            actionLabel: '安装服务',
+            dismissible: false,
+          );
+        }
+        if (bind.mainIsInstalledLowerVersion()) {
+          return const SystemNotice(
+            kind: SystemNoticeKind.winUpgradeInstalled,
+            title: '检测到更高便携版本',
+            subtitle: '已安装版本低于当前程序，可一键覆盖升级',
+            actionLabel: '升级安装',
+            dismissible: true,
+          );
+        }
+      } else if (isMacOS) {
+        if (!(isOutgoingOnly || bind.mainIsCanScreenRecording(prompt: false))) {
+          return const SystemNotice(
+            kind: SystemNoticeKind.macScreenRecording,
+            title: '需要屏幕录制权限',
+            subtitle: '授予「屏幕录制」权限后才能被远端查看桌面',
+            actionLabel: '去授权',
+            stepLabel: '1/3',
+            dismissible: false,
+          );
+        }
+        if (!isOutgoingOnly && !bind.mainIsProcessTrusted(prompt: false)) {
+          return const SystemNotice(
+            kind: SystemNoticeKind.macAccessibility,
+            title: '需要辅助功能权限',
+            subtitle: '授予「辅助功能」权限后才能响应远端键鼠控制',
+            actionLabel: '去授权',
+            stepLabel: '2/3',
+            dismissible: false,
+          );
+        }
+        if (!bind.mainIsCanInputMonitoring(prompt: false)) {
+          return const SystemNotice(
+            kind: SystemNoticeKind.macInputMonitoring,
+            title: '需要输入监控权限',
+            subtitle: '授予「输入监控」权限以启用快捷键与输入转发',
+            actionLabel: '去授权',
+            stepLabel: '3/3',
+            dismissible: false,
+          );
+        }
+        if (!isOutgoingOnly &&
+            !mainGetBoolOptionSync(kOptionStopService) &&
+            bind.mainIsInstalled() &&
+            !bind.mainIsInstalledDaemon(prompt: false)) {
+          return const SystemNotice(
+            kind: SystemNoticeKind.macInstallDaemon,
+            title: '后台服务未就绪',
+            subtitle: '安装 SolunarDesk 守护服务以支持开机自启',
+            actionLabel: '安装服务',
+            dismissible: true,
+          );
+        }
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  @override
+  Future<BackendResult<void>> performSystemNoticeAction(
+    SystemNoticeKind kind,
+  ) async {
+    try {
+      switch (kind) {
+        case SystemNoticeKind.macScreenRecording:
+          bind.mainIsCanScreenRecording(prompt: true);
+          await launchUrl(Uri.parse(
+            'x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture',
+          ));
+          break;
+        case SystemNoticeKind.macAccessibility:
+          bind.mainIsProcessTrusted(prompt: true);
+          await launchUrl(Uri.parse(
+            'x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility',
+          ));
+          break;
+        case SystemNoticeKind.macInputMonitoring:
+          bind.mainIsCanInputMonitoring(prompt: true);
+          await launchUrl(Uri.parse(
+            'x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent',
+          ));
+          break;
+        case SystemNoticeKind.macInstallDaemon:
+          bind.mainIsInstalledDaemon(prompt: true);
+          break;
+        case SystemNoticeKind.winInstallPortable:
+          await rustDeskWinManager.closeAllSubWindows();
+          bind.mainGotoInstall();
+          break;
+        case SystemNoticeKind.winInstallDaemon:
+          await rustDeskWinManager.closeAllSubWindows();
+          await start_service(true);
+          break;
+        case SystemNoticeKind.winUpgradeInstalled:
+          await rustDeskWinManager.closeAllSubWindows();
+          bind.mainUpdateMe();
+          break;
+      }
+      return const BackendResult.ok();
+    } catch (e) {
+      return BackendResult.error('执行引导操作失败: $e');
+    }
+  }
+
+  static const String _githubLatestReleaseApi =
+      'https://api.github.com/repos/ChuaKhunngan/SolunarDesk/releases/latest';
+  static const String _githubReleasesFallbackUrl =
+      'https://github.com/ChuaKhunngan/SolunarDesk/releases';
+
+  static List<int> _parseSemver(String raw) {
+    final clean = raw.trim().replaceFirst(RegExp(r'^[vV]'), '').split('-').first;
+    final parts = clean.split('.');
+    return List<int>.generate(
+      3,
+      (i) => i < parts.length ? (int.tryParse(parts[i]) ?? 0) : 0,
+    );
+  }
+
+  static bool _isNewerVersion(String latest, String current) {
+    final a = _parseSemver(latest);
+    final b = _parseSemver(current);
+    for (int i = 0; i < 3; i++) {
+      if (a[i] > b[i]) return true;
+      if (a[i] < b[i]) return false;
+    }
+    return false;
+  }
+
+  @override
+  Future<BackendResult<UpdateReleaseInfo?>> checkForUpdates({
+    required String currentVersion,
+  }) async {
+    final client = HttpClient();
+    client.connectionTimeout = const Duration(seconds: 8);
+    try {
+      final req = await client.getUrl(Uri.parse(_githubLatestReleaseApi));
+      req.headers.set(HttpHeaders.userAgentHeader, 'SolunarDesk/$currentVersion');
+      req.headers.set(HttpHeaders.acceptHeader, 'application/vnd.github+json');
+      final res = await req.close().timeout(const Duration(seconds: 10));
+      if (res.statusCode == 404) {
+        // Repo has no published Release yet — treat cleanly as up to date.
+        return const BackendResult.ok(null);
+      }
+      if (res.statusCode != 200) {
+        return BackendResult.error('检查更新失败 (HTTP ${res.statusCode})');
+      }
+      final body = await res.transform(utf8.decoder).join();
+      final json = jsonDecode(body) as Map<String, dynamic>;
+      final tagName = (json['tag_name'] ?? '').toString().trim();
+      if (tagName.isEmpty) return const BackendResult.ok(null);
+      if (!_isNewerVersion(tagName, currentVersion)) {
+        return const BackendResult.ok(null);
+      }
+      final htmlUrl = (json['html_url'] ?? '').toString().trim();
+      final safeUrl = htmlUrl.startsWith('https://github.com/ChuaKhunngan/SolunarDesk')
+          ? htmlUrl
+          : _githubReleasesFallbackUrl;
+      final notes = (json['body'] ?? '').toString().trim();
+      final publishedAt = (json['published_at'] ?? '').toString().trim();
+      return BackendResult.ok(
+        UpdateReleaseInfo(
+          tagName: tagName,
+          version: tagName.replaceFirst(RegExp(r'^[vV]'), ''),
+          notes: notes.isEmpty ? '点击下方按钮前往 SolunarDesk GitHub Releases 查看完整更新说明。' : notes,
+          releaseUrl: safeUrl,
+          publishedAt: publishedAt,
+        ),
+      );
+    } catch (e) {
+      return BackendResult.error('连接 GitHub Releases 失败: $e');
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+  @override
+  Future<void> openExternalUrl(String url) async {
+    try {
+      await launchUrl(Uri.parse(url));
+    } catch (_) {}
   }
 }

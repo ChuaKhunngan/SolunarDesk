@@ -140,6 +140,22 @@ abstract class SolunarBackend {
   ) async =>
       const BackendResult.unimplemented('热重载网络内核');
 
+  // ---------------------------------------------------------------------------
+  // 7. Platform Permissions, Portable Install & GitHub Updates
+  // ---------------------------------------------------------------------------
+
+  Future<BackendResult<void>> performSystemNoticeAction(
+    SystemNoticeKind kind,
+  ) async =>
+      const BackendResult.unimplemented('系统权限与安装引导');
+
+  Future<BackendResult<UpdateReleaseInfo?>> checkForUpdates({
+    required String currentVersion,
+  }) async =>
+      const BackendResult.ok(null);
+
+  Future<void> openExternalUrl(String url) async {}
+
   /// Optional live runtime snapshot (real server status, real peers, net kernel).
   /// Returns null in pure mock mode.
   Future<LiveRuntimeSnapshot?> fetchLiveSnapshot() async => null;
