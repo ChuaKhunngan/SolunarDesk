@@ -4,10 +4,15 @@ version = "1.1.17"
 authors = ["rustdesk <info@rustdesk.com>"]
 edition = "2021"
 build = "build.rs"
-default-run = "hbbs"
+default-run = "solunar-signal"
+autobins = false
 
 [[bin]]
-name = "hbbr"
+name = "solunar-signal"
+path = "src/main.rs"
+
+[[bin]]
+name = "solunar-relay"
 path = "src/hbbr.rs"
 
 [[bin]]

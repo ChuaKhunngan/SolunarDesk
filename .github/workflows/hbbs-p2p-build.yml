@@ -1,4 +1,4 @@
-name: Build patched hbbs
+name: Build solunar-signal (P2P server)
 
 # Static musl hbbs for the Debian 11 VPS. Artifact only: no tags, no releases.
 # contents stays read-only. actions: write is required to store the artifact
@@ -17,7 +17,7 @@ concurrency:
 
 jobs:
   build:
-    name: hbbs musl
+    name: solunar-signal musl
     runs-on: ubuntu-22.04
     timeout-minutes: 90
     steps:
@@ -59,17 +59,17 @@ jobs:
           # and the cross image has no libssl. Vendor it for the build script too.
           cargo add --build 'openssl@=0.10.68' --features vendored
 
-      - name: Build hbbs
+      - name: Build solunar-signal
         working-directory: server/rustdesk-server
         env:
           CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUSTFLAGS: -C target-feature=+crt-static
-        run: cross build --locked --release --target x86_64-unknown-linux-musl --bin hbbs
+        run: cross build --locked --release --target x86_64-unknown-linux-musl --bin solunar-signal
 
       - name: Smoke test and checksum
         working-directory: server/rustdesk-server
         run: |
           set -euo pipefail
-          bin=target/x86_64-unknown-linux-musl/release/hbbs
+          bin=target/x86_64-unknown-linux-musl/release/solunar-signal
           test -x "$bin"
           info="$(file "$bin")"
           echo "$info"
@@ -81,19 +81,19 @@ jobs:
             echo "binary links shared libraries"
             exit 1
           fi
-          "$bin" --help > /tmp/hbbs-help.txt
-          grep -q hbbs /tmp/hbbs-help.txt
-          cp "$bin" "$RUNNER_TEMP/hbbs"
+          "$bin" --help > /tmp/solunar-signal-help.txt
+          grep -q solunar-signal /tmp/solunar-signal-help.txt
+          cp "$bin" "$RUNNER_TEMP/solunar-signal"
           (
             cd "$RUNNER_TEMP"
-            sha256sum hbbs | tee hbbs.sha256.txt
+            sha256sum solunar-signal | tee solunar-signal.sha256.txt
           )
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: hbbs-p2p-linux-x86_64-musl
+          name: solunar-signal-linux-x86_64-musl
           if-no-files-found: error
           path: |
-            ${{ runner.temp }}/hbbs
-            ${{ runner.temp }}/hbbs.sha256.txt
+            ${{ runner.temp }}/solunar-signal
+            ${{ runner.temp }}/solunar-signal.sha256.txt
