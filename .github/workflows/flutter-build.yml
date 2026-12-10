@@ -514,7 +514,7 @@ jobs:
         job:
           - {
               target: aarch64-apple-darwin,
-              os: macos-15,
+              os: macos-latest,
               extra-build-args: "--screencapturekit",
               extra-cargo-features: ",screencapturekit",
               arch: aarch64,
