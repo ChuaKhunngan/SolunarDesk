@@ -13,6 +13,9 @@ import 'solunar_backend.dart';
 /// Production Rust FFI backend bridging the new SolunarDesk Flutter shell
 /// to the existing `librustdesk` + `soluna-transport` core.
 class RustSolunarBackend extends SolunarBackend {
+  DateTime _lastOnlineQuery = DateTime.fromMillisecondsSinceEpoch(0);
+  Set<String> _lastQueriedPeerIds = {};
+
   @override
   String get backendName => 'Solunar Rust Core (FFI)';
 
@@ -255,7 +258,11 @@ class RustSolunarBackend extends SolunarBackend {
   Future<BackendResult<void>> syncSetting(String key, Object value) async {
     try {
       final strVal = value is bool ? (value ? 'Y' : '') : value.toString();
-      await bind.mainSetOption(key: key, value: strVal);
+      if (key == 'lang') {
+        await bind.mainSetLocalOption(key: 'lang', value: strVal);
+      } else {
+        await bind.mainSetOption(key: key, value: strVal);
+      }
       return const BackendResult.ok();
     } catch (e) {
       return BackendResult.error('同步设置失败: $e');
@@ -289,6 +296,26 @@ class RustSolunarBackend extends SolunarBackend {
 
       await bind.mainLoadRecentPeers();
       await bind.mainLoadFavPeers();
+
+      final Set<String> allPeerIds = {};
+      for (final p in gFFI.recentPeersModel.peers) {
+        if (p.id.isNotEmpty) allPeerIds.add(p.id);
+      }
+      for (final p in gFFI.favoritePeersModel.peers) {
+        if (p.id.isNotEmpty) allPeerIds.add(p.id);
+      }
+      final now = DateTime.now();
+      final idsChanged = allPeerIds.length != _lastQueriedPeerIds.length ||
+          !allPeerIds.containsAll(_lastQueriedPeerIds);
+      if (allPeerIds.isNotEmpty &&
+          (idsChanged ||
+              now.difference(_lastOnlineQuery) >= const Duration(seconds: 6))) {
+        _lastOnlineQuery = now;
+        _lastQueriedPeerIds = allPeerIds;
+        try {
+          bind.queryOnlines(ids: allPeerIds.toList(growable: false));
+        } catch (_) {}
+      }
 
       final Map<String, LivePeerRecord> merged = {};
       final Map<String, bool> savedPwCache = {};

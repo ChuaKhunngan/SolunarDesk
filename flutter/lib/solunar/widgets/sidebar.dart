@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../backend/backend_models.dart';
+import '../i18n/solunar_i18n.dart';
 import '../state/app_state.dart';
 import '../theme/solunar_theme.dart';
 import 'common_widgets.dart';
@@ -57,10 +58,10 @@ class SolunarSidebar extends StatelessWidget {
                         const SizedBox(height: 14),
                         _ControlSwitchCard(
                           icon: Icons.shield_outlined,
-                          title: '允许被控',
+                          title: st('允许被控'),
                           description: state.allowControl
-                              ? '已开启 · 他人可通过本机 ID 发起连接'
-                              : '已暂停 · 拒绝所有新的远程接入请求',
+                              ? st('已开启 · 他人可通过本机 ID 发起连接')
+                              : st('已暂停 · 拒绝所有新的远程接入请求'),
                           value: state.allowControl,
                           onChanged: state.setAllowControl,
                         ),
@@ -68,10 +69,10 @@ class SolunarSidebar extends StatelessWidget {
                         _ControlSwitchCard(
                           icon: Icons.bolt_rounded,
                           isSolarAccent: true,
-                          title: '自动模式',
+                          title: st('自动模式'),
                           description: state.autoNetworkMode
-                              ? '已开启 · 自动使用推荐网络模块与传输参数'
-                              : '手动模式 · 使用「设置 → 网络」中的自定义配置',
+                              ? st('已开启 · 自动使用推荐网络模块与传输参数')
+                              : st('手动模式 · 使用「设置 → 网络」中的自定义配置'),
                           value: state.autoNetworkMode,
                           onChanged: (v) => state.setAutoNetworkMode(v),
                         ),
@@ -82,7 +83,7 @@ class SolunarSidebar extends StatelessWidget {
                 Divider(color: c.borderSubtle, height: 18),
                 _SidebarNavItem(
                   icon: Icons.folder_outlined,
-                  label: '文件传输',
+                  label: st('文件传输'),
                   active: state.currentView == AppView.files,
                   unimplemented: state.isLiveBackend,
                   onTap: () {
@@ -96,7 +97,7 @@ class SolunarSidebar extends StatelessWidget {
                 const SizedBox(height: 2),
                 _SidebarNavItem(
                   icon: Icons.terminal_rounded,
-                  label: '远程终端',
+                  label: st('远程终端'),
                   active: state.currentView == AppView.terminal,
                   unimplemented: state.isLiveBackend,
                   onTap: () {
@@ -110,7 +111,7 @@ class SolunarSidebar extends StatelessWidget {
                 const SizedBox(height: 2),
                 _SidebarNavItem(
                   icon: Icons.settings_outlined,
-                  label: '偏好设置',
+                  label: st('偏好设置'),
                   active: state.currentView == AppView.settings,
                   showBadgeDot: state.availableUpdate != null,
                   onTap: () => state.setView(AppView.settings),
@@ -170,13 +171,13 @@ class _LocalHostCard extends StatelessWidget {
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Text('本机桌面',
+              Text(st('本机桌面'),
                   style: TextStyle(
                       fontSize: 11,
                       fontWeight: FontWeight.w600,
                       color: c.textTertiary)),
               Text(
-                state.allowControl ? '● 允许被控' : '● 已暂停被控',
+                state.allowControl ? st('● 允许被控') : st('● 已暂停被控'),
                 style: TextStyle(
                   fontSize: 11,
                   fontWeight: FontWeight.w600,
@@ -295,10 +296,10 @@ class _LocalHostCard extends StatelessWidget {
                   Expanded(
                     child: Text(
                       isClickOnly
-                          ? '仅通过点击确认接入'
+                          ? st('仅通过点击确认接入')
                           : state.hasPermanentPassword
-                              ? '已启用固定密码'
-                              : '尚未设置固定密码',
+                              ? st('已启用固定密码')
+                              : st('尚未设置固定密码'),
                       style: TextStyle(
                         fontSize: 12,
                         color: (!isClickOnly && !state.hasPermanentPassword)
@@ -321,7 +322,7 @@ class _LocalHostCard extends StatelessWidget {
                     AppView.settings,
                     targetSettings: SettingsTab.security,
                   ),
-                  child: Text(modeLabel,
+                  child: Text(st(modeLabel),
                       style: TextStyle(fontSize: 11, color: c.textTertiary)),
                 ),
               ),
@@ -331,7 +332,9 @@ class _LocalHostCard extends StatelessWidget {
                   child: GestureDetector(
                     onTap: onOpenSetPassword,
                     child: Text(
-                      state.hasPermanentPassword ? '修改固定密码' : '设置固定密码',
+                      state.hasPermanentPassword
+                          ? st('修改固定密码')
+                          : st('设置固定密码'),
                       style: TextStyle(
                         fontSize: 11,
                         fontWeight: FontWeight.w600,
@@ -349,7 +352,7 @@ class _LocalHostCard extends StatelessWidget {
                       targetSettings: SettingsTab.security,
                     ),
                     child: Text(
-                      '密码设置',
+                      st('密码设置'),
                       style: TextStyle(
                         fontSize: 11,
                         fontWeight: FontWeight.w600,
@@ -489,7 +492,7 @@ class _SystemNoticeCard extends StatelessWidget {
               const SizedBox(width: 6),
               Expanded(
                 child: Text(
-                  notice.title,
+                  st(notice.title),
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
@@ -533,7 +536,7 @@ class _SystemNoticeCard extends StatelessWidget {
           ),
           const SizedBox(height: 5),
           Text(
-            notice.subtitle,
+            st(notice.subtitle),
             style: TextStyle(
               fontSize: 11,
               height: 1.38,
@@ -544,7 +547,7 @@ class _SystemNoticeCard extends StatelessWidget {
           Align(
             alignment: Alignment.centerRight,
             child: SolunarButton(
-              label: notice.actionLabel,
+              label: st(notice.actionLabel),
               small: true,
               variant: SolunarButtonVariant.primary,
               onPressed: () => state.triggerSystemNoticeAction(),

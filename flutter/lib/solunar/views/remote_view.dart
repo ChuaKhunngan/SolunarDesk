@@ -104,7 +104,7 @@ class _RemoteViewState extends State<RemoteView> {
                                     )
                                   ],
                                 ),
-                                child: const Column(
+                                child: Column(
                                   mainAxisSize: MainAxisSize.min,
                                   crossAxisAlignment: CrossAxisAlignment.start,
                                   children: [
@@ -113,10 +113,10 @@ class _RemoteViewState extends State<RemoteView> {
                                       style: TextStyle(
                                         fontFamily: SolunarTheme.monoFont,
                                         fontSize: 12,
-                                        color: Color(0xFF5D677E),
+                                        color: const Color(0xFF5D677E),
                                       ),
                                     ),
-                                    SizedBox(height: 6),
+                                    const SizedBox(height: 6),
                                     Text(
                                       'pub async fn start_stream(peer: &str, cfg: StreamConfig) -> Result<Session> {\n'
                                       '  let link = SolunarQuic::punch_zero_rtt(peer).await?;\n'
@@ -127,7 +127,7 @@ class _RemoteViewState extends State<RemoteView> {
                                         fontFamily: SolunarTheme.monoFont,
                                         fontSize: 12.5,
                                         height: 1.75,
-                                        color: Color(0xFFC8D2EB),
+                                        color: const Color(0xFFC8D2EB),
                                       ),
                                     ),
                                   ],
@@ -169,7 +169,7 @@ class _RemoteViewState extends State<RemoteView> {
                                           const SizedBox(width: 7),
                                           Text(
                                             s.perfOverlaySummary,
-                                            style: const TextStyle(
+                                            style: TextStyle(
                                               fontFamily: SolunarTheme.monoFont,
                                               fontSize: 11,
                                               color: Color(0xE0EEF1F8),
@@ -402,7 +402,7 @@ class _RemoteViewState extends State<RemoteView> {
               const SizedBox(width: 7),
               Text(
                 s.hudMetricSummary,
-                style: const TextStyle(
+                style: TextStyle(
                   fontFamily: SolunarTheme.monoFont,
                   fontSize: 11,
                   fontWeight: FontWeight.w600,

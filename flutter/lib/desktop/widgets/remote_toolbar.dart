@@ -26,6 +26,7 @@ import './popup_menu.dart';
 import './kb_layout_type_chooser.dart';
 import 'package:flutter_hbb/utils/scale.dart';
 import 'package:flutter_hbb/common/widgets/custom_scale_base.dart';
+import 'package:flutter_hbb/solunar/i18n/solunar_i18n.dart';
 
 enum _ToolbarEdge { top, right, bottom, left }
 
@@ -864,6 +865,40 @@ class _RemoteToolbarState extends State<RemoteToolbar> {
     }
     if (!isWeb) toolbarItems.add(_RecordMenu());
     toolbarItems.add(_CloseMenu(id: widget.id, ffi: widget.ffi));
+    if (isHorizontal) {
+      toolbarItems.add(
+        Container(
+          width: 1,
+          height: 16,
+          margin: const EdgeInsets.symmetric(horizontal: 4),
+          color: Colors.white.withOpacity(0.14),
+        ),
+      );
+      toolbarItems.add(
+        Obx(() => _IconMenuButton(
+              iconData: widget.state.fullscreen.isTrue
+                  ? Icons.fullscreen_exit_rounded
+                  : Icons.fullscreen_rounded,
+              tooltip: widget.state.fullscreen.isTrue
+                  ? 'Exit Fullscreen'
+                  : 'Fullscreen',
+              onPressed: () => _setFullscreen(!widget.state.fullscreen.value),
+              color: Colors.transparent,
+              hoverColor: Colors.white.withOpacity(0.10),
+            )),
+      );
+      toolbarItems.add(
+        _IconMenuButton(
+          iconData: edge == _ToolbarEdge.bottom
+              ? Icons.keyboard_arrow_down_rounded
+              : Icons.keyboard_arrow_up_rounded,
+          tooltip: st('折叠'),
+          onPressed: () => collapse.value = true,
+          color: Colors.transparent,
+          hoverColor: Colors.white.withOpacity(0.10),
+        ),
+      );
+    }
     final toolbarBorderRadius = isHorizontal
         ? BorderRadius.circular(99.0)
         : BorderRadius.circular(14.0);
@@ -888,7 +923,7 @@ class _RemoteToolbarState extends State<RemoteToolbar> {
                 if (fps.isNotEmpty) metricParts.add('${fps}fps');
                 if (delay != null) metricParts.add('${delay}ms');
                 final metricText =
-                    metricParts.isEmpty ? '已连接' : metricParts.join(' · ');
+                    metricParts.isEmpty ? st('已连接') : metricParts.join(' · ');
                 return Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
@@ -988,9 +1023,15 @@ class _RemoteToolbarState extends State<RemoteToolbar> {
       ),
     );
     final handle = _buildDraggableCollapse(context, edge, isHorizontal);
-    // The handle hangs off the interior face of the toolbar (away from the
-    // docked edge), centered along that face by the Flex's default cross-axis
-    // alignment, so the icons themselves sit flush against the docked edge.
+    if (isHorizontal) {
+      return Padding(
+        padding: EdgeInsets.only(
+          top: edge == _ToolbarEdge.top ? 10 : 0,
+          bottom: edge == _ToolbarEdge.bottom ? 10 : 0,
+        ),
+        child: toolbarMaterial,
+      );
+    }
     final children = (edge == _ToolbarEdge.top || edge == _ToolbarEdge.left)
         ? [toolbarMaterial, handle]
         : [handle, toolbarMaterial];
@@ -1044,14 +1085,12 @@ class _PinMenu extends StatelessWidget {
   Widget build(BuildContext context) {
     return Obx(
       () => _IconMenuButton(
-        assetName: state.pin ? "assets/pinned.svg" : "assets/unpinned.svg",
+        iconData: state.pin ? Icons.push_pin_rounded : Icons.push_pin_outlined,
         tooltip: state.pin ? 'Unpin Toolbar' : 'Pin Toolbar',
         onPressed: state.switchPin,
-        color:
-            state.pin ? _ToolbarTheme.blueColor : _ToolbarTheme.inactiveColor,
-        hoverColor: state.pin
-            ? _ToolbarTheme.hoverBlueColor
-            : _ToolbarTheme.hoverInactiveColor,
+        isActive: state.pin,
+        color: Colors.transparent,
+        hoverColor: Colors.white.withOpacity(0.10),
       ),
     );
   }
@@ -1415,9 +1454,10 @@ class _ControlMenu extends StatelessWidget {
   Widget build(BuildContext context) {
     return _IconSubmenuButton(
         tooltip: 'Control Actions',
-        svg: "assets/actions.svg",
-        color: _ToolbarTheme.blueColor,
-        hoverColor: _ToolbarTheme.hoverBlueColor,
+        iconData: Icons.tune_rounded,
+        label: st('操作'),
+        color: Colors.transparent,
+        hoverColor: Colors.white.withOpacity(0.10),
         ffi: ffi,
         menuChildrenGetter: (_) => toolbarControls(context, id, ffi).map((e) {
               if (e.divider) {
@@ -1918,10 +1958,11 @@ class _DisplayMenuState extends State<_DisplayMenu> {
 
     return _IconSubmenuButton(
       tooltip: 'Display Settings',
-      svg: "assets/display.svg",
+      iconData: Icons.desktop_windows_outlined,
+      label: st('显示'),
       ffi: widget.ffi,
-      color: _ToolbarTheme.blueColor,
-      hoverColor: _ToolbarTheme.hoverBlueColor,
+      color: Colors.transparent,
+      hoverColor: Colors.white.withOpacity(0.10),
       menuChildrenGetter: menuChildrenGetter,
     );
   }
@@ -2679,10 +2720,11 @@ class _KeyboardMenu extends StatelessWidget {
 
     return _IconSubmenuButton(
         tooltip: 'Keyboard Settings',
-        svg: "assets/keyboard_mouse.svg",
+        iconData: Icons.keyboard_outlined,
+        label: st('键鼠'),
         ffi: ffi,
-        color: _ToolbarTheme.blueColor,
-        hoverColor: _ToolbarTheme.hoverBlueColor,
+        color: Colors.transparent,
+        hoverColor: Colors.white.withOpacity(0.10),
         menuChildrenGetter: (_) => [
               keyboardMode(),
               localKeyboardType(),
@@ -2947,22 +2989,24 @@ class _ChatMenuState extends State<_ChatMenu> {
       return _IconSubmenuButton(
           tooltip: 'Chat',
           key: chatButtonKey,
-          svg: 'assets/chat.svg',
+          iconData: Icons.chat_bubble_outline_rounded,
+          label: st('聊天'),
           ffi: widget.ffi,
-          color: _ToolbarTheme.blueColor,
-          hoverColor: _ToolbarTheme.hoverBlueColor,
+          color: Colors.transparent,
+          hoverColor: Colors.white.withOpacity(0.10),
           menuChildrenGetter: (_) => [textChat(), voiceCall()]);
     }
   }
 
   buildTextChatButton() {
     return _IconMenuButton(
-      assetName: 'assets/message_24dp_5F6368.svg',
+      iconData: Icons.chat_bubble_outline_rounded,
+      label: st('聊天'),
       tooltip: 'Text chat',
       key: chatButtonKey,
       onPressed: _textChatOnPressed,
-      color: _ToolbarTheme.blueColor,
-      hoverColor: _ToolbarTheme.hoverBlueColor,
+      color: Colors.transparent,
+      hoverColor: Colors.white.withOpacity(0.10),
     );
   }
 
@@ -3089,17 +3133,16 @@ class _RecordMenu extends StatelessWidget {
         (recordingModel.start || ffi.permissions['recording'] != false);
     if (!visible) return Offstage();
     return _IconMenuButton(
-      assetName: 'assets/rec.svg',
+      iconData: Icons.fiber_manual_record_rounded,
+      label: recordingModel.start ? st('停止') : st('录屏'),
+      isDanger: true,
+      isActive: recordingModel.start,
       tooltip: recordingModel.start
           ? 'Stop session recording'
           : 'Start session recording',
       onPressed: () => recordingModel.toggle(),
-      color: recordingModel.start
-          ? _ToolbarTheme.redColor
-          : _ToolbarTheme.blueColor,
-      hoverColor: recordingModel.start
-          ? _ToolbarTheme.hoverRedColor
-          : _ToolbarTheme.hoverBlueColor,
+      color: Colors.transparent,
+      hoverColor: const Color(0x26F87171),
     );
   }
 }
@@ -3113,7 +3156,8 @@ class _CloseMenu extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return _IconMenuButton(
-      assetName: 'assets/close.svg',
+      label: st('断开'),
+      isDanger: true,
       tooltip: 'Close',
       onPressed: () async {
         if (await showConnEndAuditDialogCloseCanceled(ffi: ffi)) {
@@ -3121,8 +3165,8 @@ class _CloseMenu extends StatelessWidget {
         }
         closeConnection(id: id);
       },
-      color: _ToolbarTheme.redColor,
-      hoverColor: _ToolbarTheme.hoverRedColor,
+      color: Colors.transparent,
+      hoverColor: const Color(0x26F87171),
     );
   }
 }
@@ -3130,6 +3174,10 @@ class _CloseMenu extends StatelessWidget {
 class _IconMenuButton extends StatefulWidget {
   final String? assetName;
   final Widget? icon;
+  final IconData? iconData;
+  final String? label;
+  final bool isDanger;
+  final bool isActive;
   final String tooltip;
   final Color color;
   final Color hoverColor;
@@ -3142,6 +3190,10 @@ class _IconMenuButton extends StatefulWidget {
     Key? key,
     this.assetName,
     this.icon,
+    this.iconData,
+    this.label,
+    this.isDanger = false,
+    this.isActive = false,
     required this.tooltip,
     required this.color,
     required this.hoverColor,
@@ -3161,6 +3213,76 @@ class _IconMenuButtonState extends State<_IconMenuButton> {
 
   @override
   Widget build(BuildContext context) {
+    final isSolunarPill = widget.iconData != null || widget.label != null;
+    if (isSolunarPill) {
+      final fg = widget.isDanger
+          ? const Color(0xFFF87171)
+          : widget.isActive
+              ? const Color(0xFF7C8CFF)
+              : (hover ? const Color(0xFFEEF1F8) : const Color(0xFFD0D6E4));
+      final bg = widget.isActive
+          ? (widget.isDanger
+              ? const Color(0x29F87171)
+              : const Color(0x297C8CFF))
+          : (hover
+              ? (widget.isDanger
+                  ? const Color(0x24F87171)
+                  : Colors.white.withOpacity(0.10))
+              : Colors.transparent);
+      final pill = MenuItemButton(
+        style: ButtonStyle(
+          minimumSize: const MaterialStatePropertyAll(Size(0, 28)),
+          backgroundColor: const MaterialStatePropertyAll(Colors.transparent),
+          padding: const MaterialStatePropertyAll(EdgeInsets.zero),
+          overlayColor: const MaterialStatePropertyAll(Colors.transparent),
+        ),
+        onHover: (value) => setState(() => hover = value),
+        onPressed: widget.onPressed,
+        child: Tooltip(
+          message: translate(widget.tooltip),
+          child: Container(
+            height: 28,
+            padding: EdgeInsets.symmetric(
+              horizontal: widget.label != null ? 8 : 6,
+            ),
+            decoration: BoxDecoration(
+              color: bg,
+              borderRadius: BorderRadius.circular(7),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (widget.iconData != null)
+                  Icon(
+                    widget.iconData,
+                    size: widget.iconData == Icons.fiber_manual_record_rounded
+                        ? 10
+                        : 15,
+                    color: fg,
+                  ),
+                if (widget.iconData != null && widget.label != null)
+                  const SizedBox(width: 5),
+                if (widget.label != null)
+                  Text(
+                    widget.label!,
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight:
+                          widget.isDanger ? FontWeight.w600 : FontWeight.w500,
+                      color: fg,
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ),
+      ).marginSymmetric(horizontal: 1, vertical: 2);
+      if (widget.topLevel) {
+        return MenuBar(children: [pill]);
+      }
+      return pill;
+    }
+
     assert(widget.assetName != null || widget.icon != null);
     final icon = widget.icon ??
         SvgPicture.asset(
@@ -3212,6 +3334,8 @@ class _IconSubmenuButton extends StatefulWidget {
   final String tooltip;
   final String? svg;
   final Widget? icon;
+  final IconData? iconData;
+  final String? label;
   final Color color;
   final Color hoverColor;
   final List<Widget> Function(_IconSubmenuButtonState state) menuChildrenGetter;
@@ -3223,6 +3347,8 @@ class _IconSubmenuButton extends StatefulWidget {
     Key? key,
     this.svg,
     this.icon,
+    this.iconData,
+    this.label,
     required this.tooltip,
     required this.color,
     required this.hoverColor,
@@ -3246,6 +3372,57 @@ class _IconSubmenuButtonState extends State<_IconSubmenuButton> {
 
   @override
   Widget build(BuildContext context) {
+    final isSolunarPill = widget.iconData != null || widget.label != null;
+    if (isSolunarPill) {
+      final fg = hover ? const Color(0xFFEEF1F8) : const Color(0xFFD0D6E4);
+      final bg = hover ? Colors.white.withOpacity(0.10) : Colors.transparent;
+      final button = SubmenuButton(
+        menuStyle: widget.menuStyle ?? _ToolbarTheme.defaultMenuStyle(context),
+        style: _ToolbarTheme.defaultMenuButtonStyle.copyWith(
+          minimumSize: const MaterialStatePropertyAll(Size(0, 28)),
+        ),
+        onHover: (value) => setState(() => hover = value),
+        child: Tooltip(
+          message: translate(widget.tooltip),
+          child: Container(
+            height: 28,
+            padding: EdgeInsets.symmetric(
+              horizontal: widget.label != null ? 8 : 6,
+            ),
+            decoration: BoxDecoration(
+              color: bg,
+              borderRadius: BorderRadius.circular(7),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (widget.iconData != null)
+                  Icon(widget.iconData, size: 15, color: fg),
+                if (widget.iconData != null && widget.label != null)
+                  const SizedBox(width: 5),
+                if (widget.label != null)
+                  Text(
+                    widget.label!,
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w500,
+                      color: fg,
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ),
+        menuChildren: widget
+            .menuChildrenGetter(this)
+            .map((e) => _buildPointerTrackWidget(e, widget.ffi))
+            .toList(),
+      );
+      return MenuBar(children: [
+        button.marginSymmetric(horizontal: 1, vertical: 2),
+      ]);
+    }
+
     assert(widget.svg != null || widget.icon != null);
     final icon = widget.icon ??
         SvgPicture.asset(

@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../i18n/solunar_i18n.dart';
 import '../state/app_state.dart';
 import '../theme/solunar_theme.dart';
 import 'common_widgets.dart';
@@ -177,8 +178,8 @@ class _ConnectModalState extends State<_ConnectModal> {
   Widget build(BuildContext context) {
     final c = context.solunar;
     return _ModalShell(
-      title: '连接到远程设备',
-      subtitle: '输入 9 位 Solunar ID 或局域网 IP 地址，或点击下方常用设备',
+      title: st('连接到远程设备'),
+      subtitle: st('输入 9 位 Solunar ID 或局域网 IP 地址，或点击下方常用设备'),
       children: [
         TextField(
           controller: _ctrl,
@@ -190,7 +191,7 @@ class _ConnectModalState extends State<_ConnectModal> {
             color: c.textPrimary,
           ),
           decoration: InputDecoration(
-            hintText: '例如：719 304 821 或 192.168.1.24',
+            hintText: st('例如：719 304 821 或 192.168.1.24'),
             hintStyle: TextStyle(fontSize: 13.5, color: c.textTertiary),
             filled: true,
             fillColor: c.bgInput,
@@ -213,7 +214,7 @@ class _ConnectModalState extends State<_ConnectModal> {
             runSpacing: 6,
             crossAxisAlignment: WrapCrossAlignment.center,
             children: [
-              Text('快速填入',
+              Text(st('快速填入'),
                   style: TextStyle(fontSize: 11.5, color: c.textTertiary)),
               for (final peer in widget.state.devices.take(3))
                 ActionChip(
@@ -230,7 +231,7 @@ class _ConnectModalState extends State<_ConnectModal> {
           ),
         ],
         const SizedBox(height: 14),
-        Text('连接方式', style: TextStyle(fontSize: 11.5, color: c.textTertiary)),
+        Text(st('连接方式'), style: TextStyle(fontSize: 11.5, color: c.textTertiary)),
         const SizedBox(height: 8),
         GridView.count(
           shrinkWrap: true,
@@ -275,7 +276,7 @@ class _ConnectModalState extends State<_ConnectModal> {
                           mainAxisSize: MainAxisSize.min,
                           children: [
                             Text(
-                              m.$2,
+                              st(m.$2),
                               style: TextStyle(
                                 fontSize: 11.5,
                                 fontWeight: active
@@ -305,14 +306,14 @@ class _ConnectModalState extends State<_ConnectModal> {
           mainAxisAlignment: MainAxisAlignment.end,
           children: [
             SolunarButton(
-              label: '取消',
+              label: st('取消'),
               small: true,
               variant: SolunarButtonVariant.ghost,
               onPressed: () => Navigator.of(context).pop(),
             ),
             const SizedBox(width: 8),
             SolunarButton(
-              label: '发起连接',
+              label: st('发起连接'),
               small: true,
               variant: SolunarButtonVariant.primary,
               onPressed: _submit,
@@ -370,8 +371,8 @@ class _AuthModalState extends State<_AuthModal> {
   Widget build(BuildContext context) {
     final c = context.solunar;
     return _ModalShell(
-      title: '身份验证',
-      subtitle: '目标设备：${widget.targetId} · E2E 加密通道',
+      title: st('身份验证'),
+      subtitle: st('目标设备：{id} · E2E 加密通道', {'id': widget.targetId}),
       children: [
         TextField(
           controller: _pwCtrl,
@@ -380,7 +381,7 @@ class _AuthModalState extends State<_AuthModal> {
           onSubmitted: (_) => _connectNow(),
           style: TextStyle(fontFamily: SolunarTheme.monoFont, fontSize: 14, color: c.textPrimary),
           decoration: InputDecoration(
-            hintText: '输入一次性密码或固定密码',
+            hintText: st('输入一次性密码或固定密码'),
             filled: true,
             fillColor: c.bgInput,
             contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
@@ -405,7 +406,7 @@ class _AuthModalState extends State<_AuthModal> {
         if (_hasSavedPw) ...[
           const SizedBox(height: 8),
           Text(
-            '此设备已记住密码，留空点击「立即连接」将使用已保存密码，或输入新密码覆盖',
+            st('此设备已记住密码，留空点击「立即连接」将使用已保存密码，或输入新密码覆盖'),
             style: TextStyle(fontSize: 11.5, color: c.accentPrimary),
           ),
         ],
@@ -420,12 +421,12 @@ class _AuthModalState extends State<_AuthModal> {
                   activeColor: c.accentPrimary,
                   onChanged: (v) => setState(() => _remember = v ?? true),
                 ),
-                Text('记住此设备密码', style: TextStyle(fontSize: 12, color: c.textSecondary)),
+                Text(st('记住此设备密码'), style: TextStyle(fontSize: 12, color: c.textSecondary)),
               ],
             ),
             TextButton(
               onPressed: () => _connectNow(emptyPassword: true),
-              child: Text('免密直接连接',
+              child: Text(st('免密直接连接'),
                   style: TextStyle(fontSize: 12, color: c.accentPrimary)),
             ),
           ],
@@ -435,14 +436,14 @@ class _AuthModalState extends State<_AuthModal> {
           mainAxisAlignment: MainAxisAlignment.end,
           children: [
             SolunarButton(
-              label: '取消',
+              label: st('取消'),
               small: true,
               variant: SolunarButtonVariant.ghost,
               onPressed: () => Navigator.of(context).pop(),
             ),
             const SizedBox(width: 8),
             SolunarButton(
-              label: '立即连接',
+              label: st('立即连接'),
               small: true,
               variant: SolunarButtonVariant.primary,
               onPressed: () => _connectNow(),
@@ -631,15 +632,15 @@ class _SetPasswordModalState extends State<_SetPasswordModal> {
   Widget build(BuildContext context) {
     final c = context.solunar;
     return _ModalShell(
-      title: '设置固定访问密码',
-      subtitle: '用于无人值守设备或常用主机免确认直连',
+      title: st('设置固定访问密码'),
+      subtitle: st('用于无人值守设备或常用主机免确认直连'),
       children: [
         TextField(
           controller: _pwCtrl,
           obscureText: true,
           style: TextStyle(fontSize: 13, color: c.textPrimary),
           decoration: InputDecoration(
-            hintText: '输入新固定密码（至少 6 位）',
+            hintText: st('输入新固定密码（至少 6 位）'),
             hintStyle: TextStyle(fontSize: 12.5, color: c.textTertiary),
             filled: true,
             fillColor: c.bgInput,
@@ -661,7 +662,7 @@ class _SetPasswordModalState extends State<_SetPasswordModal> {
           onSubmitted: (_) => _submit(),
           style: TextStyle(fontSize: 13, color: c.textPrimary),
           decoration: InputDecoration(
-            hintText: '再次确认密码',
+            hintText: st('再次确认密码'),
             hintStyle: TextStyle(fontSize: 12.5, color: c.textTertiary),
             filled: true,
             fillColor: c.bgInput,
@@ -688,14 +689,14 @@ class _SetPasswordModalState extends State<_SetPasswordModal> {
           mainAxisAlignment: MainAxisAlignment.end,
           children: [
             SolunarButton(
-              label: '取消',
+              label: st('取消'),
               small: true,
               variant: SolunarButtonVariant.ghost,
               onPressed: () => Navigator.of(context).pop(),
             ),
             const SizedBox(width: 8),
             SolunarButton(
-              label: _saving ? '保存中...' : '保存密码',
+              label: _saving ? st('保存中...') : st('保存密码'),
               small: true,
               variant: SolunarButtonVariant.primary,
               onPressed: _saving ? () {} : _submit,
@@ -719,8 +720,8 @@ class _UpdateModal extends StatelessWidget {
       return const SizedBox.shrink();
     }
     return _ModalShell(
-      title: '发现 SolunarDesk 新版本',
-      subtitle: '当前版本 v${SolunarAppState.appVersion}  →  最新版本 ${info.tagName}',
+      title: st('发现 SolunarDesk 新版本'),
+      subtitle: 'v${SolunarAppState.appVersion}  →  ${info.tagName}',
       children: [
         Container(
           constraints: const BoxConstraints(maxHeight: 200),
@@ -747,7 +748,7 @@ class _UpdateModal extends StatelessWidget {
           mainAxisAlignment: MainAxisAlignment.end,
           children: [
             SolunarButton(
-              label: '暂不提醒',
+              label: st('暂不提醒'),
               small: true,
               variant: SolunarButtonVariant.ghost,
               onPressed: () {
@@ -757,7 +758,7 @@ class _UpdateModal extends StatelessWidget {
             ),
             const SizedBox(width: 8),
             SolunarButton(
-              label: '前往 GitHub 下载',
+              label: st('前往 GitHub 下载'),
               icon: Icons.open_in_new_rounded,
               small: true,
               variant: SolunarButtonVariant.primary,

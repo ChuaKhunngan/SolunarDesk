@@ -1,0 +1,444 @@
+/// SolunarDesk 6-language i18n dictionary:
+/// 简体中文 (zh-CN), 繁體中文 (zh-TW), English (en), 日本語 (ja), 한국어 (ko), Español (es).
+///
+/// Design: canonical `zh-CN` strings are used as keys so `zh-CN` returns zero-overhead
+/// identity and any unmapped string degrades gracefully instead of showing raw keys.
+class SolunarI18n {
+  SolunarI18n._();
+
+  static const List<String> supportedLanguages = [
+    '简体中文',
+    '繁體中文',
+    'English',
+    '日本語',
+    '한국어',
+    'Español',
+  ];
+
+  static String _langCode = 'zh-CN';
+  static String get langCode => _langCode;
+
+  static String get displayName => _codeToDisplay[_langCode] ?? '简体中文';
+
+  static const Map<String, String> _displayToCode = {
+    '简体中文': 'zh-CN',
+    '繁體中文': 'zh-TW',
+    'English': 'en',
+    '日本語': 'ja',
+    '한국어': 'ko',
+    'Español': 'es',
+  };
+
+  static const Map<String, String> _codeToDisplay = {
+    'zh-CN': '简体中文',
+    'zh-TW': '繁體中文',
+    'en': 'English',
+    'ja': '日本語',
+    'ko': '한국어',
+    'es': 'Español',
+  };
+
+  /// RustDesk native `lang` option code for remote session windows/dialogs.
+  static String rustLangCode(String displayOrCode) {
+    final code = _displayToCode[displayOrCode] ?? displayOrCode;
+    return switch (code) {
+      'zh-CN' => 'cn',
+      'zh-TW' => 'tw',
+      'en' => 'en',
+      'ja' => 'ja',
+      'ko' => 'ko',
+      'es' => 'es',
+      _ => 'cn',
+    };
+  }
+
+  static String displayFromCode(String? raw) {
+    if (raw == null || raw.isEmpty) return '简体中文';
+    final lower = raw.toLowerCase();
+    if (lower == 'cn' || lower == 'zh-cn' || lower == 'zh_cn') return '简体中文';
+    if (lower == 'tw' || lower == 'zh-tw' || lower == 'zh_tw') return '繁體中文';
+    if (lower == 'en' || lower.startsWith('en-')) return 'English';
+    if (lower == 'ja' || lower == 'jp') return '日本語';
+    if (lower == 'ko' || lower == 'kr') return '한국어';
+    if (lower == 'es') return 'Español';
+    return _codeToDisplay[raw] ?? (supportedLanguages.contains(raw) ? raw : '简体中文');
+  }
+
+  static void setLanguage(String displayOrCode) {
+    _langCode = _displayToCode[displayOrCode] ??
+        (_codeToDisplay.containsKey(displayOrCode) ? displayOrCode : 'zh-CN');
+  }
+
+  static String tr(String zh, [Map<String, String>? args]) {
+    String out = zh;
+    if (_langCode != 'zh-CN') {
+      final entry = _dict[zh];
+      if (entry != null) {
+        final idx = switch (_langCode) {
+          'zh-TW' => 0,
+          'en' => 1,
+          'ja' => 2,
+          'ko' => 3,
+          'es' => 4,
+          _ => -1,
+        };
+        if (idx >= 0 && idx < entry.length && entry[idx].isNotEmpty) {
+          out = entry[idx];
+        }
+      }
+    }
+    if (args != null && args.isNotEmpty) {
+      args.forEach((k, v) {
+        out = out.replaceAll('{$k}', v);
+      });
+    }
+    return out;
+  }
+
+  // Value order per key: [zh-TW, en, ja, ko, es]
+  static const Map<String, List<String>> _dict = {
+    // Common & badges
+    '未生效': ['未生效', 'WIP', '未実装', '미구현', 'WIP'],
+    '取消': ['取消', 'Cancel', 'キャンセル', '취소', 'Cancelar'],
+    '应用': ['套用', 'Apply', '適用', '적용', 'Aplicar'],
+    '关闭': ['關閉', 'Close', '閉じる', '닫기', 'Cerrar'],
+    '最小化': ['最小化', 'Minimize', '最小化', '최소화', 'Minimizar'],
+    '最大化 / 还原': ['最大化 / 還原', 'Maximize / Restore', '最大化 / 元に戻す', '최대화 / 복원', 'Maximizar / Restaurar'],
+    '在线': ['線上', 'Online', 'オンライン', '온라인', 'En línea'],
+    '离线': ['離線', 'Offline', 'オフライン', '오프라인', 'Desconectado'],
+    '已连接': ['已連線', 'Connected', '接続済み', '연결됨', 'Conectado'],
+    '读取中...': ['讀取中...', 'Loading...', '読み込み中...', '불러오는 중...', 'Cargando...'],
+
+    // Titlebar & navigation
+    '控制台': ['控制台', 'Console', 'コンソール', '콘솔', 'Consola'],
+    '偏好设置': ['偏好設定', 'Settings', '設定', '설정', 'Ajustes'],
+    '文件传输': ['檔案傳輸', 'File Transfer', 'ファイル転送', '파일 전송', 'Transferencia'],
+    '远程终端': ['遠端終端機', 'Terminal', 'ターミナル', '터미널', 'Terminal'],
+    '服务器与传输状态': ['伺服器與傳輸狀態', 'Server & Transport Status', 'サーバーと転送状態', '서버 및 전송 상태', 'Estado del servidor y transporte'],
+    '查看服务器与传输状态': ['檢視伺服器與傳輸狀態', 'View server & transport status', 'サーバー状態を表示', '서버 및 전송 상태 보기', 'Ver estado del servidor'],
+    '● 已就绪': ['● 已就緒', '● Ready', '● 準備完了', '● 준비됨', '● Listo'],
+    '● 就绪': ['● 就緒', '● Ready', '● 準備完了', '● 준비됨', '● Listo'],
+    '● 连接中': ['● 連線中', '● Connecting', '● 接続中', '● 연결 중', '● Conectando'],
+    '● 未连接': ['● 未連線', '● Offline', '● 未接続', '● 연결 안 됨', '● Desconectado'],
+    '信令已就绪': ['信令已就緒', 'Signal Ready', 'シグナル準備完了', '시그널 준비됨', 'Señal lista'],
+    '正在连接信令...': ['正在連線信令...', 'Connecting...', '接続中...', '연결 중...', 'Conectando...'],
+    '未连接服务器': ['未連線伺服器', 'Disconnected', '未接続', '서버 미연결', 'Sin conexión'],
+    '信令服务器': ['信令伺服器', 'Signal Server', 'シグナルサーバー', '시그널 서버', 'Servidor de señal'],
+    '中继服务器': ['中繼伺服器', 'Relay Server', 'リレーサーバー', '릴레이 서버', 'Servidor relay'],
+    '当前网络内核': ['目前網路核心', 'Active Net Kernel', 'ネットワークカーネル', '네트워크 커널', 'Núcleo de red'],
+    '默认节点': ['預設節點', 'Default Node', 'デフォルトノード', '기본 노드', 'Nodo predeterminado'],
+    '自动协商': ['自動協商', 'Auto', '自動ネゴシエーション', '자동 협상', 'Automático'],
+    '已开启': ['已開啟', 'Enabled', 'オン', '켜짐', 'Activado'],
+    '手动配置': ['手動設定', 'Manual', '手動設定', '수동 설정', 'Manual'],
+    '配置网络与模块 →': ['設定網路與模組 →', 'Configure Network & Modules →', 'ネットワークとモジュールを設定 →', '네트워크 및 모듈 설정 →', 'Configurar red y módulos →'],
+    '当前：Lunar 深色（点击切换至 Solar 浅色）': ['目前：Lunar 深色（點擊切換至 Solar 淺色）', 'Theme: Lunar Dark (click for Solar Light)', '現在：Lunar ダーク（クリックでライトへ）', '현재: Lunar 다크 (클릭하여 라이트로 전환)', 'Tema: Lunar Oscuro (clic para Claro)'],
+    '当前：Solar 浅色（点击切换至跟随系统）': ['目前：Solar 淺色（點擊切換至跟隨系統）', 'Theme: Solar Light (click for Follow System)', '現在：Solar ライト（クリックでシステム追従へ）', '현재: Solar 라이트 (클릭하여 시스템 설정 따르기)', 'Tema: Solar Claro (clic para Seguir sistema)'],
+    '当前：跟随系统（点击切换至 Lunar 深色）': ['目前：跟隨系統（點擊切換至 Lunar 深色）', 'Theme: Follow System (click for Lunar Dark)', '現在：システムに合わせる（クリックでダークへ）', '현재: 시스템 설정 따르기 (클릭하여 다크로 전환)', 'Tema: Seguir sistema (clic para Oscuro)'],
+
+    // Sidebar — Local Host Card & Switches
+    '本机桌面': ['本機桌面', 'This Desktop', 'このデスクトップ', '이 데스크톱', 'Este escritorio'],
+    '● 允许被控': ['● 允許被控', '● Accepting', '● 接続許可中', '● 제어 허용됨', '● Aceptando'],
+    '● 已暂停被控': ['● 已暫停被控', '● Paused', '● 一時停止中', '● 일시 중지됨', '● Pausado'],
+    '复制本机 ID': ['複製本機 ID', 'Copy Device ID', 'デバイス ID をコピー', '기기 ID 복사', 'Copiar ID'],
+    '显示/隐藏一次性密码': ['顯示/隱藏一次性密碼', 'Show / Hide One-Time Password', 'ワンタイムパスワードを表示/非表示', '일회용 비밀번호 표시/숨기기', 'Mostrar/ocultar contraseña temporal'],
+    '刷新一次性密码': ['重新整理一次性密碼', 'Refresh One-Time Password', 'ワンタイムパスワードを更新', '일회용 비밀번호 새로고침', 'Actualizar contraseña temporal'],
+    '复制一次性密码': ['複製一次性密碼', 'Copy One-Time Password', 'ワンタイムパスワードをコピー', '일회용 비밀번호 복사', 'Copiar contraseña temporal'],
+    '仅通过点击确认接入': ['僅透過點擊確認接入', 'Accept via click only', 'クリック承認のみ', '클릭 승인만 허용', 'Aceptar solo con clic'],
+    '已启用固定密码': ['已啟用固定密碼', 'Permanent password active', '固定パスワード有効', '고정 비밀번호 활성화됨', 'Contraseña fija activa'],
+    '尚未设置固定密码': ['尚未設定固定密碼', 'Permanent password not set', '固定パスワード未設定', '고정 비밀번호 미설정', 'Sin contraseña fija'],
+    '仅点击确认': ['僅點擊確認', 'Click only', 'クリックのみ', '클릭만 허용', 'Solo clic'],
+    '仅一次性密码': ['僅一次性密碼', 'One-time only', '一時パスワードのみ', '일회용만 사용', 'Solo temporal'],
+    '仅固定密码': ['僅固定密碼', 'Permanent only', '固定パスワードのみ', '고정 비밀번호만', 'Solo fija'],
+    '一次性 + 固定密码': ['一次性 + 固定密碼', 'One-time + Permanent', '一時 + 固定パスワード', '일회용 + 고정 비밀번호', 'Temporal + Fija'],
+    '设置固定密码': ['設定固定密碼', 'Set Permanent Password', '固定パスワードを設定', '고정 비밀번호 설정', 'Establecer fija'],
+    '修改固定密码': ['修改固定密碼', 'Change Password', 'パスワードを変更', '비밀번호 변경', 'Cambiar fija'],
+    '密码设置': ['密碼設定', 'Password Settings', 'パスワード設定', '비밀번호 설정', 'Ajustes de clave'],
+    '允许被控': ['允許被控', 'Allow Control', 'リモート制御を許可', '원격 제어 허용', 'Permitir control'],
+    '已开启 · 他人可通过本机 ID 发起连接': ['已開啟 · 他人可透過本機 ID 發起連線', 'On · Peers can connect using this ID', 'オン · この ID で接続を受け付けます', '켜짐 · 이 ID로 원격 연결을 허용합니다', 'Activado · Pueden conectarse con este ID'],
+    '已暂停 · 拒绝所有新的远程接入请求': ['已暫停 · 拒絕所有新的遠端接入請求', 'Paused · Rejecting all new incoming requests', '一時停止 · 新規の受信接続を拒否します', '일시 중지됨 · 새 원격 연결 요청 거부', 'Pausado · Rechazando nuevas conexiones'],
+    '自动模式': ['自動模式', 'Auto Mode', '自動モード', '자동 모드', 'Modo automático'],
+    '已开启 · 自动使用推荐网络模块与传输参数': ['已開啟 · 自動使用推薦網路模組與傳輸參數', 'On · Using recommended net kernel & transport', 'オン · 推奨ネットワークモジュールを使用中', '켜짐 · 권장 네트워크 모듈과 전송 설정 사용', 'Activado · Usando núcleo de red recomendado'],
+    '手动模式 · 使用「设置 → 网络」中的自定义配置': ['手動模式 · 使用「設定 → 網路」中的自訂設定', 'Manual · Using custom config in Settings → Network', '手動 ·「設定 → ネットワーク」の構成を使用', '수동 ·「설정 → 네트워크」의 사용자 설정 사용', 'Manual · Usando ajustes de Red personalizados'],
+
+    // System Notice Cards (macOS permissions & Windows portable install)
+    '便携模式运行中': ['可攜模式執行中', 'Running in Portable Mode', 'ポータブルモードで実行中', '포터블 모드로 실행 중', 'Modo portátil activo'],
+    '安装到 SolunarDesk 后支持开机自启、UAC 与锁屏被控': ['安裝至 SolunarDesk 後支援開機自啟、UAC 與鎖屏被控', 'Install SolunarDesk for auto-start, UAC & lock-screen control', 'インストールすると自動起動・UAC・ロック画面制御に対応します', '설치하면 자동 시작, UAC 및 잠금 화면 제어가 가능합니다', 'Instala SolunarDesk para inicio automático, UAC y pantalla de bloqueo'],
+    '一键安装': ['一鍵安裝', 'Install Now', 'インストール', '지금 설치', 'Instalar'],
+    '后台服务未安装': ['背景服務未安裝', 'Background Service Not Installed', 'バックグラウンドサービス未インストール', '백그라운드 서비스 미설치', 'Servicio no instalado'],
+    '安装 SolunarDesk 服务以启用系统级被控': ['安裝 SolunarDesk 服務以啟用系統級被控', 'Install SolunarDesk service for system-level control', 'システムレベルの制御のためサービスをインストールします', '시스템 수준 제어를 위해 서비스를 설치하세요', 'Instala el servicio para control a nivel de sistema'],
+    '安装服务': ['安裝服務', 'Install Service', 'サービスをインストール', '서비스 설치', 'Instalar servicio'],
+    '检测到更高便携版本': ['偵測到更高可攜版本', 'Newer Portable Version Detected', '新しいポータブル版を検出', '더 높은 포터블 버전 감지됨', 'Nueva versión portátil detectada'],
+    '已安装版本低于当前程序，可一键覆盖升级': ['已安裝版本低於目前程式，可一鍵覆蓋升級', 'Installed version is older; upgrade in one click', 'インストール版が古いためワンクリックで更新できます', '설치된 버전이 이전 버전입니다. 원클릭 업그레이드 가능', 'La versión instalada es anterior; actualiza en un clic'],
+    '升级安装': ['升級安裝', 'Upgrade', 'アップグレード', '업그레이드', 'Actualizar'],
+    '需要屏幕录制权限': ['需要螢幕錄製權限', 'Screen Recording Required', '画面収録の権限が必要です', '화면 기록 권한 필요', 'Se requiere grabación de pantalla'],
+    '授予「屏幕录制」权限后才能被远端查看桌面': ['授予「螢幕錄製」權限後才能被遠端檢視桌面', 'Grant Screen Recording so peers can view your desktop', 'リモート表示のため「画面収録」を許可してください', '원격 화면 보기를 위해 화면 기록 권한을 허용하세요', 'Concede Grabación de pantalla para ver tu escritorio'],
+    '需要辅助功能权限': ['需要輔助使用權限', 'Accessibility Required', 'アクセシビリティ権限が必要です', '손쉬운 사용 권한 필요', 'Se requiere Accesibilidad'],
+    '授予「辅助功能」权限后才能响应远端键鼠控制': ['授予「輔助使用」權限後才能回應遠端鍵鼠控制', 'Grant Accessibility for remote mouse & keyboard input', 'リモート操作のため「アクセシビリティ」を許可してください', '원격 키보드/마우스 제어를 위해 손쉬운 사용을 허용하세요', 'Concede Accesibilidad para control remoto de teclado y ratón'],
+    '需要输入监控权限': ['需要輸入監控權限', 'Input Monitoring Required', '入力監視の権限が必要です', '입력 모니터링 권한 필요', 'Se requiere supervisión de entrada'],
+    '授予「输入监控」权限以启用快捷键与输入转发': ['授予「輸入監控」權限以啟用快速鍵與輸入轉發', 'Grant Input Monitoring for shortcuts & input forwarding', 'ショートカット転送のため「入力監視」を許可してください', '단축키 및 입력 전달을 위해 입력 모니터링을 허용하세요', 'Concede Supervisión de entrada para atajos y teclado'],
+    '去授权': ['前往授權', 'Grant', '許可する', '권한 허용', 'Conceder'],
+    '后台服务未就绪': ['背景服務未就緒', 'Daemon Service Not Ready', 'デーモンサービス未準備', '백그라운드 데몬 미준비', 'Servicio demonio no listo'],
+    '安装 SolunarDesk 守护服务以支持开机自启': ['安裝 SolunarDesk 守護服務以支援開機自啟', 'Install SolunarDesk daemon to enable auto-start', '自動起動のためデーモンサービスをインストールします', '자동 시작을 위해 SolunarDesk 데몬을 설치하세요', 'Instala el servicio demonio para inicio automático'],
+
+    // HomeView
+    '最近': ['最近', 'Recent', '最近', '최근', 'Recientes'],
+    '收藏': ['收藏', 'Favorites', 'お気に入り', '즐겨찾기', 'Favoritos'],
+    '切换卡片 / 列表视图': ['切換卡片 / 清單檢視', 'Toggle Grid / List View', 'グリッド / リスト切替', '카드 / 목록 보기 전환', 'Cambiar vista cuadrícula / lista'],
+    '发起连接': ['發起連線', 'Connect', '接続', '연결하기', 'Conectar'],
+    '暂无收藏设备': ['暫無收藏裝置', 'No Favorite Devices', 'お気に入りデバイスがありません', '즐겨찾는 기기가 없습니다', 'Sin dispositivos favoritos'],
+    '暂无最近连接记录': ['暫無最近連線記錄', 'No Recent Connections', '最近の接続履歴がありません', '최근 연결 기록이 없습니다', 'Sin conexiones recientes'],
+    '点击下方按钮或按 ⌘K / Ctrl+K 输入远端设备码即可建立连接；若使用自建信令服务器，可在「偏好设置 → 网络」配置。': [
+      '點擊下方按鈕或按 ⌘K / Ctrl+K 輸入遠端裝置碼即可建立連線；若使用自建信令伺服器，可在「偏好設定 → 網路」設定。',
+      'Click below or press ⌘K / Ctrl+K to enter a remote ID. Configure a self-hosted signal server in Settings → Network.',
+      '下のボタンまたは ⌘K / Ctrl+K でリモート ID を入力して接続します。自前サーバーは「設定 → ネットワーク」で設定できます。',
+      '아래 버튼을 누르거나 ⌘K / Ctrl+K로 원격 ID를 입력해 연결하세요. 자체 시그널 서버는「설정 → 네트워크」에서 설정할 수 있습니다.',
+      'Haz clic abajo o pulsa ⌘K / Ctrl+K para introducir un ID remoto. Configura tu servidor en Ajustes → Red.',
+    ],
+    '{count} 台设备在线 · 双击卡片快速连接，点击 ⋮ 查看全部操作': [
+      '{count} 台裝置線上 · 雙擊卡片快速連線，點擊 ⋮ 檢視全部操作',
+      '{count} online · Double-click a card to connect, click ⋮ for more',
+      '{count} 台オンライン · ダブルクリックで接続、⋮ でメニュー表示',
+      '{count}대 온라인 · 카드를 더블클릭해 연결, ⋮ 눌러 전체 메뉴 보기',
+      '{count} en línea · Doble clic para conectar, clic en ⋮ para más',
+    ],
+    '连接桌面': ['連線桌面', 'Connect', '接続', '데스크톱 연결', 'Conectar'],
+    '文件': ['檔案', 'Files', 'ファイル', '파일', 'Archivos'],
+    '加入收藏': ['加入收藏', 'Add to Favorites', 'お気に入りに追加', '즐겨찾기 추가', 'Añadir a favoritos'],
+    '取消收藏': ['取消收藏', 'Remove Favorite', 'お気に入り解除', '즐겨찾기 해제', 'Quitar de favoritos'],
+    '已收藏': ['已收藏', 'Favorited', 'お気に入り', '즐겨찾기', 'Favorito'],
+    '最近连接': ['最近連線', 'Recent', '最近の接続', '최근 연결', 'Reciente'],
+    '输入密码连接': ['輸入密碼連線', 'Connect with Password', 'パスワードを入力して接続', '비밀번호 입력 후 연결', 'Conectar con contraseña'],
+    '清除已保存密码': ['清除已儲存密碼', 'Forget Saved Password', '保存済みパスワードを削除', '저장된 비밀번호 삭제', 'Olvidar contraseña guardada'],
+    '打开远程终端': ['開啟遠端終端機', 'Open Terminal', 'ターミナルを開く', '원격 터미널 열기', 'Abrir terminal'],
+    'TCP 隧道': ['TCP 隧道', 'TCP Tunnel', 'TCP トンネル', 'TCP 터널', 'Túnel TCP'],
+    '查看摄像头': ['檢視攝影機', 'View Camera', 'カメラを表示', '카메라 보기', 'Ver cámara'],
+    '网络唤醒 (WoL)': ['網路喚醒 (WoL)', 'Wake on LAN', 'Wake on LAN', 'Wake on LAN', 'Wake on LAN'],
+    '编辑别名与标签': ['編輯別名與標籤', 'Edit Alias & Tags', 'エイリアスとタグを編集', '별칭 및 태그 편집', 'Editar alias y etiquetas'],
+
+    // Modals
+    '连接到远程设备': ['連線到遠端裝置', 'Connect to Remote Device', 'リモートデバイスに接続', '원격 기기에 연결', 'Conectar a dispositivo remoto'],
+    '输入 9 位 Solunar ID 或局域网 IP 地址，或点击下方常用设备': [
+      '輸入 9 位 Solunar ID 或區域網路 IP 位址，或點擊下方常用裝置',
+      'Enter a 9-digit Solunar ID or LAN IP, or pick a recent peer below',
+      '9桁の Solunar ID または LAN IP を入力するか、下のデバイスを選択',
+      '9자리 Solunar ID 또는 LAN IP를 입력하거나 아래 기기를 선택하세요',
+      'Introduce un ID de 9 dígitos o IP local, o elige un equipo abajo',
+    ],
+    '例如：719 304 821 或 192.168.1.24': ['例如：719 304 821 或 192.168.1.24', 'e.g. 719 304 821 or 192.168.1.24', '例：719 304 821 または 192.168.1.24', '예: 719 304 821 또는 192.168.1.24', 'Ej.: 719 304 821 o 192.168.1.24'],
+    '快速填入': ['快速填入', 'Quick Fill', 'クイック入力', '빠른 입력', 'Rellenar'],
+    '连接方式': ['連線方式', 'Connection Mode', '接続モード', '연결 방식', 'Modo de conexión'],
+    '控制桌面': ['控制桌面', 'Remote Desktop', 'デスクトップ制御', '데스크톱 제어', 'Escritorio remoto'],
+    '仅查看 / RDP': ['僅檢視 / RDP', 'View Only / RDP', '表示のみ / RDP', '보기 전용 / RDP', 'Solo ver / RDP'],
+    '身份验证': ['身分驗證', 'Authentication', '認証', '인증', 'Autenticación'],
+    '目标设备：{id} · E2E 加密通道': ['目標裝置：{id} · E2E 加密通道', 'Target: {id} · E2E Encrypted', '接続先：{id} · E2E 暗号化', '대상 기기: {id} · E2E 암호화', 'Destino: {id} · Canal cifrado E2E'],
+    '输入一次性密码或固定密码': ['輸入一次性密碼或固定密碼', 'Enter one-time or permanent password', '一時または固定パスワードを入力', '일회용 또는 고정 비밀번호 입력', 'Introduce contraseña temporal o fija'],
+    '此设备已记住密码，留空点击「立即连接」将使用已保存密码，或输入新密码覆盖': [
+      '此裝置已記住密碼，留空點擊「立即連線」將使用已儲存密碼，或輸入新密碼覆蓋',
+      'Password saved for this peer. Leave blank to connect with it, or enter a new password to override.',
+      'パスワード保存済み。空欄のまま「今すぐ接続」で自動ログイン、または新しいパスワードで上書きできます。',
+      '비밀번호가 저장된 기기입니다. 비워 두고 연결하면 저장된 비밀번호를 사용합니다.',
+      'Contraseña guardada. Déjalo vacío para usarla o escribe una nueva.',
+    ],
+    '记住此设备密码': ['記住此裝置密碼', 'Remember password', 'パスワードを記憶', '이 기기 비밀번호 기억', 'Recordar contraseña'],
+    '免密直接连接': ['免密直接連線', 'Connect without password', 'パスワードなしで接続', '비밀번호 없이 연결', 'Conectar sin clave'],
+    '立即连接': ['立即連線', 'Connect Now', '今すぐ接続', '지금 연결', 'Conectar ahora'],
+    '设置固定访问密码': ['設定固定存取密碼', 'Set Permanent Password', '固定アクセスパスワードを設定', '고정 접속 비밀번호 설정', 'Establecer contraseña fija'],
+    '用于无人值守设备或常用主机免确认直连': ['用於無人值守裝置或常用主機免確認直連', 'For unattended access to your own machines', '無人アクセスや常用マシンへの直接接続用', '무인 접속 및 자주 쓰는 호스트 직결용', 'Para acceso desatendido a tus equipos'],
+    '输入新固定密码（至少 6 位）': ['輸入新固定密碼（至少 6 位）', 'Enter new password (min 6 chars)', '新しい固定パスワード（6文字以上）', '새 고정 비밀번호 입력 (6자 이상)', 'Nueva contraseña (mín. 6 caracteres)'],
+    '再次确认密码': ['再次確認密碼', 'Confirm password', 'パスワードを再入力', '비밀번호 다시 확인', 'Confirmar contraseña'],
+    '固定密码长度至少为 6 位': ['固定密碼長度至少為 6 位', 'Password must be at least 6 characters', 'パスワードは6文字以上にしてください', '비밀번호는 최소 6자 이상이어야 합니다', 'La contraseña debe tener al menos 6 caracteres'],
+    '两次输入的密码不一致': ['兩次輸入的密碼不一致', 'Passwords do not match', 'パスワードが一致しません', '비밀번호가 일치하지 않습니다', 'Las contraseñas no coinciden'],
+    '保存中...': ['儲存中...', 'Saving...', '保存中...', '저장 중...', 'Guardando...'],
+    '保存密码': ['儲存密碼', 'Save Password', 'パスワードを保存', '비밀번호 저장', 'Guardar contraseña'],
+    '发现 SolunarDesk 新版本': ['發現 SolunarDesk 新版本', 'SolunarDesk Update Available', 'SolunarDesk の新バージョンがあります', 'SolunarDesk 새 버전 발견', 'Actualización disponible'],
+    '暂不提醒': ['暫不提醒', 'Later', '後で', '나중에', 'Más tarde'],
+    '前往 GitHub 下载': ['前往 GitHub 下載', 'Download on GitHub', 'GitHub でダウンロード', 'GitHub에서 다운로드', 'Descargar en GitHub'],
+
+    // Settings Tabs & Sections
+    '常规': ['一般', 'General', '一般', '일반', 'General'],
+    '安全': ['安全性', 'Security', 'セキュリティ', '보안', 'Seguridad'],
+    '网络': ['網路', 'Network', 'ネットワーク', '네트워크', 'Red'],
+    '显示': ['顯示', 'Display', '表示', '디스플레이', 'Pantalla'],
+    '关于': ['關於', 'About', '情報', '정보', 'Acerca de'],
+
+    // Settings — General
+    '基础与服务': ['基礎與服務', 'General & Service', '基本とサービス', '기본 및 서비스', 'General y servicio'],
+    '外观主题': ['外觀主題', 'Appearance', '外観テーマ', '테마', 'Apariencia'],
+    'Lunar 深色 / Solar 浅色 / 跟随系统': ['Lunar 深色 / Solar 淺色 / 跟隨系統', 'Lunar Dark / Solar Light / Follow System', 'Lunar ダーク / Solar ライト / システム', 'Lunar 다크 / Solar 라이트 / 시스템', 'Lunar Oscuro / Solar Claro / Sistema'],
+    'Lunar 深色': ['Lunar 深色', 'Lunar Dark', 'Lunar ダーク', 'Lunar 다크', 'Lunar Oscuro'],
+    'Solar 浅色': ['Solar 浅色', 'Solar Light', 'Solar ライト', 'Solar 라이트', 'Solar Claro'],
+    '跟随系统': ['跟隨系統', 'Follow System', 'システム', '시스템 설정', 'Sistema'],
+    '界面语言': ['介面語言', 'Language', '表示言語', '인터페이스 언어', 'Idioma'],
+    '后台服务控制': ['背景服務控制', 'Background Service', 'バックグラウンドサービス', '백그라운드 서비스', 'Servicio en segundo plano'],
+    '运行中 · 可通过左栏「允许被控」开关启停服务': ['執行中 · 可透過左欄「允許被控」開關控制', 'Running · Toggle incoming control in sidebar', '実行中 · サイドバーの「許可」スイッチで切替', '실행 중 · 왼쪽 패널의 제어 허용 스위치로 제어', 'Activo · Controla el acceso desde la barra lateral'],
+    '重启服务': ['重啟服務', 'Restart Service', 'サービス再起動', '서비스 재시작', 'Reiniciar servicio'],
+    '启用硬件编解码': ['啟用硬體編解碼', 'Hardware Codec', 'ハードウェアエンコード', '하드웨어 코덱 사용', 'Códec por hardware'],
+    '音频与录制': ['音訊與錄製', 'Audio & Recording', 'オーディオと録画', '오디오 및 녹화', 'Audio y grabación'],
+    '音频输出设备': ['音訊輸出裝置', 'Audio Output Device', 'オーディオ出力デバイス', '오디오 출력 장치', 'Dispositivo de audio'],
+    '系统默认输出': ['系統預設輸出', 'System Default', 'システムデフォルト', '시스템 기본 출력', 'Predeterminado del sistema'],
+    '会话自动录屏': ['工作階段自動錄影', 'Auto-Record Sessions', 'セッションを自動録画', '세션 자동 녹화', 'Grabar sesiones automáticamente'],
+    '其他 (Other)': ['其他', 'Other', 'その他', '기타', 'Otros'],
+    '关闭多个标签页前确认': ['關閉多個分頁前確認', 'Confirm before closing multiple tabs', '複数タブを閉じる前に確認', '여러 탭 닫기 전 확인', 'Confirmar al cerrar varias pestañas'],
+    '允许远程工具栏停靠到任意窗口边缘': ['允許遠端工具列停靠到任意視窗邊緣', 'Allow toolbar docking to any edge', 'ツールバーを任意の端にドッキング', '툴바를 모든 창 가장자리에 도킹 허용', 'Permitir acoplar barra en cualquier borde'],
+    '自适应码率': ['自適應位元率', 'Adaptive Bitrate (ABR)', 'アダプティブビットレート', '적응형 비트레이트', 'Tasa de bits adaptable'],
+    '在新标签页中打开连接': ['在新分頁中開啟連線', 'Open new connections in tabs', '新しい接続をタブで開く', '새 연결을 탭에서 열기', 'Abrir nuevas conexiones en pestañas'],
+    '端口转发复用同一连接': ['連接埠轉發複用同一連線', 'Multiplex port forwarding', 'ポート転送を同一接続で多重化', '포트 포워딩 단일 연결 다중화', 'Multiplexar reenvío de puertos'],
+    '使用纹理渲染': ['使用紋理渲染', 'Use texture rendering', 'テクスチャレンダリングを使用', '텍스처 렌더링 사용', 'Usar renderizado por textura'],
+    '启动时检查软件更新': ['啟動時檢查軟體更新', 'Check for updates on startup', '起動時にアップデートを確認', '시작 시 업데이트 확인', 'Buscar actualizaciones al iniciar'],
+    '启用 TCP 打洞': ['啟用 TCP 打洞', 'Enable TCP hole punching', 'TCP ホールパンチングを有効化', 'TCP 홀펀칭 활성화', 'Activar TCP hole-punching'],
+    '启用 UDP 打洞': ['啟用 UDP 打洞', 'Enable UDP hole punching', 'UDP ホールパンチングを有効化', 'UDP 홀펀칭 활성화', 'Activar UDP hole-punching'],
+    '启用 IPv6 P2P 连接': ['啟用 IPv6 P2P 連線', 'Enable IPv6 P2P', 'IPv6 P2P 接続を有効化', 'IPv6 P2P 연결 활성화', 'Activar P2P IPv6'],
+    '启用 WebRTC P2P 连接': ['啟用 WebRTC P2P 連線', 'Enable WebRTC P2P', 'WebRTC P2P 接続を有効化', 'WebRTC P2P 연결 활성화', 'Activar P2P WebRTC'],
+    '在会话之间同步剪贴板': ['在工作階段之間同步剪貼簿', 'Sync clipboard across sessions', 'セッション間でクリップボードを同期', '세션 간 클립보드 동기화', 'Sincronizar portapapeles entre sesiones'],
+    '主控会话期间保持屏幕常亮': ['主控工作階段期間保持螢幕常亮', 'Keep screen awake during outgoing sessions', '発信セッション中は画面をオンに保つ', '원격 제어 중 화면 꺼짐 방지', 'Mantener pantalla activa en sesiones salientes'],
+    '连接结束时询问备注': ['連線結束時詢問備註', 'Ask for note after session', '接続終了時にメモを入力', '연결 종료 시 메모 묻기', 'Pedir nota al finalizar sesión'],
+    '在主工具栏显示显示器切换按钮': ['在主工具列顯示顯示器切換按鈕', 'Show monitor switch on main toolbar', 'メインツールバーにモニター切替を表示', '메인 툴바에 모니터 전환 버튼 표시', 'Mostrar cambio de monitor en barra'],
+
+    // Settings — Security
+    '权限 (Permissions)': ['權限', 'Permissions', '権限', '권한', 'Permisos'],
+    '权限预设': ['權限預設', 'Permission Preset', '権限プリセット', '권한 프리셋', 'Perfil de permisos'],
+    '自定义或快速切换被控端允许的操作权限': ['自訂或快速切換被控端允許的操作權限', 'Customize or switch incoming control permissions', '被制御側で許可する操作権限を切替', '원격 접속 시 허용할 제어 권한 설정', 'Personaliza o cambia los permisos entrantes'],
+    '自定义': ['自訂', 'Custom', 'カスタム', '사용자 지정', 'Personalizado'],
+    '完全控制': ['完全控制', 'Full Access', 'フルコントロール', '전체 제어', 'Control total'],
+    '仅查看': ['僅檢視', 'View Only', '表示のみ', '보기 전용', 'Solo ver'],
+    '允许键盘与鼠标': ['允許鍵盤與滑鼠', 'Keyboard & Mouse', 'キーボードとマウスを許可', '키보드 및 마우스 허용', 'Teclado y ratón'],
+    '允许剪贴板': ['允許剪貼簿', 'Clipboard', 'クリップボードを許可', '클립보드 허용', 'Portapapeles'],
+    '允许文件传输': ['允許檔案傳輸', 'File Transfer', 'ファイル転送を許可', '파일 전송 허용', 'Transferencia de archivos'],
+    '允许音频': ['允許音訊', 'Audio', 'オーディオを許可', '오디오 허용', 'Audio'],
+    '允许摄像头': ['允許攝影機', 'Camera', 'カメラを許可', '카메라 허용', 'Cámara'],
+    '允许终端': ['允許終端機', 'Terminal', 'ターミナルを許可', '터미널 허용', 'Terminal'],
+    '允许 TCP 隧道': ['允許 TCP 隧道', 'TCP Tunnel', 'TCP トンネルを許可', 'TCP 터널 허용', 'Túnel TCP'],
+    '允许远程重启': ['允許遠端重啟', 'Remote Restart', 'リモート再起動を許可', '원격 재시작 허용', 'Reinicio remoto'],
+    '允许录制会话': ['允許錄製工作階段', 'Session Recording', 'セッション録画を許可', '세션 녹화 허용', 'Grabación de sesión'],
+    '允许隐私模式': ['允許隱私模式', 'Privacy Mode', 'プライバシーモードを許可', '프라이버시 모드 허용', 'Modo privacidad'],
+    '允许远程修改配置': ['允許遠端修改設定', 'Remote Config Modification', 'リモート設定変更を許可', '원격 설정 변경 허용', 'Modificar ajustes remotamente'],
+    '密码 (Password)': ['密碼', 'Password', 'パスワード', '비밀번호', 'Contraseña'],
+    '会话接受方式': ['工作階段接受方式', 'Session Approval', 'セッション承認方式', '세션 수락 방식', 'Aprobación de sesión'],
+    '控制远程连接通过密码验证还是手动点击确认': ['控制遠端連線透過密碼驗證還是手動點擊確認', 'Approve incoming sessions by password or click', 'パスワード認証またはクリック承認を選択', '비밀번호 또는 클릭 승인 방식 선택', 'Aprobar conexiones por contraseña o clic'],
+    '通过密码或点击接受会话': ['透過密碼或點擊接受工作階段', 'Accept via password or click', 'パスワードまたはクリックで承認', '비밀번호 또는 클릭으로 수락', 'Por contraseña o clic'],
+    '仅通过密码接受会话': ['僅透過密碼接受工作階段', 'Accept via password only', 'パスワードのみで承認', '비밀번호로만 수락', 'Solo por contraseña'],
+    '仅通过点击接受会话': ['僅透過點擊接受工作階段', 'Accept via click only', 'クリックのみで承認', '클릭으로만 수락', 'Solo por clic'],
+    '使用一次性密码': ['使用一次性密碼', 'Use one-time password', 'ワンタイムパスワードを使用', '일회용 비밀번호 사용', 'Usar contraseña temporal'],
+    '一次性密码长度': ['一次性密碼長度', 'One-time password length', 'ワンタイムパスワードの長さ', '일회용 비밀번호 길이', 'Longitud de contraseña temporal'],
+    '纯数字一次性密码': ['純數字一次性密碼', 'Numeric-only one-time password', '数字のみのワンタイムパスワード', '숫자 전용 일회용 비밀번호', 'Solo números'],
+    '使用固定密码': ['使用固定密碼', 'Use permanent password', '固定パスワードを使用', '고정 비밀번호 사용', 'Usar contraseña fija'],
+    '用于无人值守或常用设备免确认直连': ['用於無人值守或常用裝置免確認直連', 'For unattended access without confirmation', '無人アクセスや常用端末への直接接続用', '무인 접속 및 자주 쓰는 기기 자동 수락', 'Para acceso desatendido sin confirmación'],
+    '同时使用两种密码': ['同時使用兩種密碼', 'Use both passwords', '両方のパスワードを使用', '두 비밀번호 모두 사용', 'Usar ambas contraseñas'],
+    '双因素验证 (2FA)': ['雙因素驗證 (2FA)', 'Two-Factor Auth (2FA)', '二要素認証 (2FA)', '2단계 인증 (2FA)', 'Autenticación 2FA'],
+    '启用双因素验证': ['啟用雙因素驗證', 'Enable 2FA', '二要素認証を有効化', '2단계 인증 활성화', 'Activar 2FA'],
+    '连接本机时需额外输入验证器 (TOTP) 动态码': ['連線本機時需額外輸入驗證器 (TOTP) 動態碼', 'Require TOTP code when connecting to this host', '接続時に認証アプリ (TOTP) コードを要求', '연결 시 인증 앱(TOTP) 코드 추가 입력', 'Requiere código TOTP al conectar'],
+    '设备 ID (ID)': ['裝置 ID', 'Device ID', 'デバイス ID', '기기 ID', 'ID del dispositivo'],
+    '修改 ID': ['修改 ID', 'Change ID', 'ID を変更', 'ID 변경', 'Cambiar ID'],
+    '安全 (Security)': ['安全性', 'Security', 'セキュリティ', '보안', 'Seguridad'],
+    '禁止局域网发现': ['禁止區域網路探索', 'Disable LAN discovery', 'LAN 検出を無効化', 'LAN 검색 비활성화', 'Desactivar detección LAN'],
+    '允许直接 IP 访问': ['允許直接 IP 存取', 'Allow direct IP access', '直接 IP アクセスを許可', '직접 IP 접속 허용', 'Permitir acceso directo por IP'],
+    '启用 IP 白名单': ['啟用 IP 白名單', 'Enable IP whitelist', 'IP ホワイトリストを有効化', 'IP 화이트리스트 활성화', 'Activar lista blanca IP'],
+    '启用 ID 白名单': ['啟用 ID 白名單', 'Enable ID whitelist', 'ID ホワイトリストを有効化', 'ID 화이트리스트 활성화', 'Activar lista blanca ID'],
+    '用户无操作时自动关闭接入会话': ['使用者無操作時自動關閉接入工作階段', 'Auto-disconnect idle incoming sessions', '無操作時に受信セッションを自動終了', '유휴 수신 세션 자동 종료', 'Desconectar sesiones inactivas'],
+    '接入会话期间保持屏幕常亮': ['接入工作階段期間保持螢幕常亮', 'Keep screen awake during incoming sessions', '受信セッション中は画面をオンに保つ', '수신 세션 중 화면 꺼짐 방지', 'Mantener pantalla activa en sesiones entrantes'],
+
+    // Settings — Network
+    '自动模式（推荐网络设置）': ['自動模式（推薦網路設定）', 'Auto Mode (Recommended Network)', '自動モード（推奨ネットワーク設定）', '자동 모드 (권장 네트워크 설정)', 'Modo automático (red recomendada)'],
+    '与左栏开关同步 · 当前由系统自动应用推荐网络模块与传输参数，修改下方任意项将自动切为手动模式': [
+      '與左欄開關同步 · 目前由系統自動套用推薦網路模組與傳輸參數，修改下方任意項將自動切為手動模式',
+      'Synced with sidebar · Using recommended transport; editing any field below switches to manual.',
+      'サイドバーと同期 · 推奨設定を自動適用中。下の項目を変更すると手動モードになります。',
+      '사이드바와 동기화 · 권장 전송 설정 적용 중. 아래 항목을 수정하면 수동 모드로 전환됩니다.',
+      'Sincronizado con la barra lateral · Editar cualquier campo cambiará a modo manual.',
+    ],
+    '当前为手动配置 · 开启自动模式将一键恢复推荐网络模块与默认传输参数': [
+      '目前為手動設定 · 開啟自動模式將一鍵恢復推薦網路模組與預設傳輸參數',
+      'Manual config active · Enable Auto Mode to restore recommended transport defaults.',
+      '手動設定中 · 自動モードをオンにすると推奨設定に戻ります。',
+      '수동 설정 중 · 자동 모드를 켜면 권장 설정으로 복원됩니다.',
+      'Configuración manual activa · Activa Modo automático para restaurar los valores recomendados.',
+    ],
+    '网络传输模块（可热拔插 · Hot-Swappable）': ['網路傳輸模組（可熱插拔）', 'Network Transport Kernel (Hot-Swappable)', 'ネットワーク転送モジュール（ホットスワップ）', '네트워크 전송 모듈 (핫스왑)', 'Módulo de transporte (intercambiable)'],
+    '当前活跃网络模块': ['目前活躍網路模組', 'Active Network Module', '現在のネットワークモジュール', '현재 활성 네트워크 모듈', 'Módulo de red activo'],
+    '热重载': ['熱重載', 'Hot Reload', 'ホットリロード', '핫 리로드', 'Recargar'],
+    '加载外部模块': ['載入外部模組', 'Load External Plugin', '外部プラグイン読込', '외부 플러그인 불러오기', 'Cargar plugin'],
+    '推荐 · 使用中': ['推薦 · 使用中', 'Recommended · Active', '推奨 · 使用中', '권장 · 사용 중', 'Recomendado · Activo'],
+    '推荐': ['推薦', 'Recommended', '推奨', '권장', 'Recomendado'],
+    '使用中': ['使用中', 'Active', '使用中', '사용 중', 'Activo'],
+    '内置': ['內建', 'Built-in', '内蔵', '내장', 'Integrado'],
+    '扩展': ['擴充', 'Plugin', '拡張', '확장', 'Extensión'],
+    '网络配置 (Network)': ['網路設定', 'Network Configuration', 'ネットワーク設定', '네트워크 설정', 'Configuración de red'],
+    'ID / 中继服务器 (ID/Relay server)': ['ID / 中繼伺服器', 'ID / Relay Server', 'ID / リレーサーバー', 'ID / 릴레이 서버', 'Servidor ID / Relay'],
+    '配置当前模块的信令、中继与个人 API 地址': ['設定目前模組的信令、中繼與個人 API 位址', 'Configure self-hosted signal, relay & API endpoints', '自前シグナル・リレー・API サーバーを設定', '자체 호스팅 시그널·릴레이·API 주소 설정', 'Configura tus servidores de señal, relay y API'],
+    '导入': ['匯入', 'Import', 'インポート', '가져오기', 'Importar'],
+    '导出': ['匯出', 'Export', 'エクスポート', '내보내기', 'Exportar'],
+    'ID 服务器 (hbbs)': ['ID 伺服器 (solunar-signal)', 'Signal Server (solunar-signal)', 'シグナルサーバー', '시그널 서버', 'Servidor de señal'],
+    '中继服务器 (hbbr)': ['中繼伺服器 (Relay)', 'Relay Server', 'リレーサーバー', '릴레이 서버', 'Servidor relay'],
+    'API 服务器': ['API 伺服器', 'API Server', 'API サーバー', 'API 서버', 'Servidor API'],
+    '公钥 (Key)': ['公鑰 (Key)', 'Public Key', '公開鍵 (Key)', '공개 키 (Key)', 'Clave pública'],
+    'SOCKS5 / HTTP(S) 代理': ['SOCKS5 / HTTP(S) 代理', 'SOCKS5 / HTTP(S) Proxy', 'SOCKS5 / HTTP(S) プロキシ', 'SOCKS5 / HTTP(S) 프록시', 'Proxy SOCKS5 / HTTP(S)'],
+    '使用 WebSocket': ['使用 WebSocket', 'Use WebSocket', 'WebSocket を使用', 'WebSocket 사용', 'Usar WebSocket'],
+    '允许不安全的 TLS 回退': ['允許不安全的 TLS 回退', 'Allow Insecure TLS Fallback', '安全でない TLS フォールバックを許可', '안전하지 않은 TLS 폴백 허용', 'Permitir TLS inseguro'],
+    '禁用 UDP': ['停用 UDP', 'Disable UDP', 'UDP を無効化', 'UDP 비활성화', 'Desactivar UDP'],
+
+    // Settings — Display & About
+    '视图与画面编码': ['檢視與畫面編碼', 'View & Video Codec', '表示と映像コーデック', '보기 및 비디오 코덱', 'Vista y códec de vídeo'],
+    '默认视图样式 (Default view style)': ['預設檢視樣式', 'Default View Style', 'デフォルト表示スタイル', '기본 보기 스타일', 'Estilo de vista'],
+    '控制远程画面在窗口中的默认缩放方式': ['控制遠端畫面在視窗中的預設縮放方式', 'Control default scaling of remote display', 'リモート画面の既定スケーリングを設定', '원격 화면의 기본 크기 조절 방식', 'Escala predeterminada de la pantalla remota'],
+    '原始比例': ['原始比例', 'Original', 'オリジナル', '원본 비율', 'Original'],
+    '自适应比例': ['自適應比例', 'Adaptive', 'ウィンドウに合わせる', '창에 맞춤', 'Adaptativo'],
+    '默认滚动样式 (Default scroll style)': ['預設捲動樣式', 'Default Scroll Style', 'デフォルトスクロール方式', '기본 스크롤 스타일', 'Estilo de desplazamiento'],
+    '画面超出窗口时的滚动交互方式': ['畫面超出視窗時的捲動互動方式', 'Scrolling behavior when remote exceeds window', '画面がウィンドウを超えた際のスクロール方式', '화면이 창보다 클 때 스크롤 방식', 'Desplazamiento cuando excede la ventana'],
+    '默认画质 (Default image quality)': ['預設畫質', 'Default Image Quality', 'デフォルト画質', '기본 화질', 'Calidad de imagen'],
+    '画质优先': ['畫質優先', 'Best Quality', '画質優先', '화질 우선', 'Mejor calidad'],
+    '均衡': ['均衡', 'Balanced', 'バランス', '균형', 'Equilibrado'],
+    '响应优先': ['回應優先', 'Low Latency', '応答優先', '응답 우선', 'Baja latencia'],
+    '默认帧率模式 (Frame rate mode)': ['預設幀率模式', 'Default Frame Rate Mode', 'デフォルトフレームレート', '기본 프레임 레이트 모드', 'Modo de FPS'],
+    '随场景自动': ['隨場景自動', 'Auto', '自動', '자동', 'Auto'],
+    '可变帧率 (VFR)': ['可變幀率 (VFR)', 'VFR', '可変 (VFR)', '가변 (VFR)', 'VFR'],
+    '固定帧率 (CFR)': ['固定幀率 (CFR)', 'CFR', '固定 (CFR)', '고정 (CFR)', 'CFR'],
+    '默认编解码器 (Default codec)': ['預設編解碼器', 'Default Codec', 'デフォルトコーデック', '기본 코덱', 'Códec predeterminado'],
+    '输入与交互': ['輸入與互動', 'Input & Interaction', '入力と操作', '입력 및 상호작용', 'Entrada e interacción'],
+    '默认触控板速度 (Default trackpad speed)': ['預設觸控板速度', 'Trackpad Speed', 'トラックパッド速度', '트랙패드 속도', 'Velocidad del trackpad'],
+    '调整远程会话中触控板滚动与移动灵敏度': ['調整遠端工作階段中觸控板捲動與移動靈敏度', 'Adjust remote trackpad scroll & pointer sensitivity', 'トラックパッドのスクロール感度を調整', '원격 세션 트랙패드 스크롤 민감도 조정', 'Ajusta la sensibilidad del trackpad remoto'],
+    '键盘模式 (Keyboard mode)': ['鍵盤模式', 'Keyboard Mode', 'キーボードモード', '키보드 모드', 'Modo de teclado'],
+    'Map mode（键位映射）': ['Map mode（鍵位映射）', 'Map mode (Scancode)', 'Map モード（キー配置）', 'Map 모드 (키 매핑)', 'Modo Mapa (scancode)'],
+    'Legacy mode（兼容模式）': ['Legacy mode（相容模式）', 'Legacy mode', 'Legacy モード（互換）', 'Legacy 모드 (호환)', 'Modo Legacy'],
+    'Translate mode（字符翻译）': ['Translate mode（字元翻譯）', 'Translate mode', 'Translate モード（文字変換）', 'Translate 모드 (문자 번역)', 'Modo Traducción'],
+    '其他默认选项 (Other default options)': ['其他預設選項', 'Other Default Options', 'その他のデフォルト設定', '기타 기본 옵션', 'Otras opciones predeterminadas'],
+    '仅查看模式': ['僅檢視模式', 'View only', '表示のみモード', '보기 전용 모드', 'Solo ver'],
+    '在工具栏显示显示器': ['在工具列顯示顯示器', 'Show monitors in toolbar', 'ツールバーにモニター表示', '툴바에 모니터 표시', 'Mostrar monitores en barra'],
+    '折叠工具栏': ['摺疊工具列', 'Collapse toolbar', 'ツールバーを折りたたむ', '툴바 접기', 'Contraer barra'],
+    '显示远程光标': ['顯示遠端游標', 'Show remote cursor', 'リモートカーソルを表示', '원격 커서 표시', 'Mostrar cursor remoto'],
+    '跟随远程光标': ['跟隨遠端游標', 'Follow remote cursor', 'リモートカーソルを追従', '원격 커서 따라가기', 'Seguir cursor remoto'],
+    '跟随远程窗口焦点': ['跟隨遠端視窗焦點', 'Follow remote focus', 'リモートフォーカスを追従', '원격 창 포커스 따라가기', 'Seguir foco remoto'],
+    '缩放光标': ['縮放游標', 'Zoom cursor', 'カーソルを拡大縮小', '커서 크기 조절', 'Escalar cursor'],
+    '显示画质监控': ['顯示畫質監控', 'Show quality monitor', '画質モニターを表示', '화질 모니터 표시', 'Mostrar monitor de calidad'],
+    '静音': ['靜音', 'Mute audio', 'ミュート', '음소거', 'Silenciar'],
+    '允许文件复制粘贴': ['允許檔案複製貼上', 'Allow file copy & paste', 'ファイルのコピー＆ペースト', '파일 복사/붙여넣기 허용', 'Permitir copiar/pegar archivos'],
+    '禁用剪贴板': ['停用剪貼簿', 'Disable clipboard', 'クリップボードを無効化', '클립보드 비활성화', 'Desactivar portapapeles'],
+    '会话结束后锁定屏幕': ['工作階段結束後鎖定螢幕', 'Lock screen after session', '終了時に画面をロック', '세션 종료 후 화면 잠금', 'Bloquear pantalla al salir'],
+    '隐私模式': ['隱私模式', 'Privacy mode', 'プライバシーモード', '프라이버시 모드', 'Modo privacidad'],
+    '真彩色 (4:4:4)': ['真彩色 (4:4:4)', 'True Color (4:4:4)', 'トゥルーカラー (4:4:4)', '트루 컬러 (4:4:4)', 'Color real (4:4:4)'],
+    '反转鼠标滚轮': ['反轉滑鼠滾輪', 'Reverse mouse wheel', 'マウスホイールを反転', '마우스 휠 반전', 'Invertir rueda del ratón'],
+    '交换鼠标左右键': ['交換滑鼠左右鍵', 'Swap left/right mouse', 'マウスの左右を入れ替え', '마우스 좌우 버튼 바꾸기', 'Intercambiar botones del ratón'],
+    '以独立窗口显示各显示器': ['以獨立視窗顯示各顯示器', 'Individual windows per display', '各モニターを別ウィンドウで表示', '모니터별 개별 창으로 표시', 'Ventanas separadas por monitor'],
+    '使用所有显示器进行远程会话': ['使用所有顯示器進行遠端工作階段', 'Use all local displays', 'すべてのモニターを使用', '모든 로컬 모니터 사용', 'Usar todas las pantallas'],
+    '断开连接时保留终端会话': ['中斷連線時保留終端機工作階段', 'Keep terminal on disconnect', '切断時にターミナルを保持', '연결 해제 시 터미널 유지', 'Mantener terminal al desconectar'],
+    '允许终端应用复制到剪贴板': ['允許終端機應用複製到剪貼簿', 'Allow terminal clipboard write', 'ターミナルのクリップボード書込を許可', '터미널 클립보드 쓰기 허용', 'Permitir portapapeles en terminal'],
+    '打开日志': ['開啟日誌', 'Open Logs', 'ログを開く', '로그 열기', 'Abrir registros'],
+    '检查更新': ['檢查更新', 'Check Updates', 'アップデート確認', '업데이트 확인', 'Buscar actualizaciones'],
+    '检查中...': ['檢查中...', 'Checking...', '確認中...', '확인 중...', 'Buscando...'],
+
+    // Remote Toolbar HUD
+    '操作': ['操作', 'Actions', '操作', '작업', 'Acciones'],
+    '键鼠': ['鍵鼠', 'Input', '入力', '입력', 'Entrada'],
+    '聊天': ['聊天', 'Chat', 'チャット', '채팅', 'Chat'],
+    '语音': ['語音', 'Voice', '通話', '음성', 'Voz'],
+    '录屏': ['錄影', 'Record', '録画', '녹화', 'Grabar'],
+    '停止': ['停止', 'Stop', '停止', '중지', 'Detener'],
+    '断开': ['斷開', 'Disconnect', '切断', '연결 끊기', 'Desconectar'],
+    '显示器': ['顯示器', 'Display', 'モニター', '모니터', 'Monitor'],
+    '固定': ['固定', 'Pin', 'ピン留め', '고정', 'Fijar'],
+    '全屏': ['全螢幕', 'Fullscreen', '全画面', '전체 화면', 'Pantalla completa'],
+    '折叠': ['摺疊', 'Collapse', '折りたたむ', '접기', 'Contraer'],
+  };
+}
+
+/// Concise translation helper for SolunarDesk UI strings.
+String st(String zh, [Map<String, String>? args]) => SolunarI18n.tr(zh, args);

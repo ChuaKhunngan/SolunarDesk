@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../i18n/solunar_i18n.dart';
 import '../state/app_state.dart';
 import '../theme/solunar_theme.dart';
 import '../widgets/common_widgets.dart';
@@ -37,7 +38,8 @@ class HomeView extends StatelessWidget {
                   _HomeDualTabs(state: state),
                   const SizedBox(height: 8),
                   Text(
-                    '$onlineCount 台设备在线 · 双击卡片快速连接，点击 ⋮ 查看全部操作',
+                    st('{count} 台设备在线 · 双击卡片快速连接，点击 ⋮ 查看全部操作',
+                        {'count': '$onlineCount'}),
                     style: TextStyle(fontSize: 12, color: c.textTertiary),
                   ),
                 ],
@@ -48,14 +50,14 @@ class HomeView extends StatelessWidget {
                     icon: state.isListView
                         ? Icons.grid_view_rounded
                         : Icons.view_list_rounded,
-                    tooltip: '切换卡片 / 列表视图',
+                    tooltip: st('切换卡片 / 列表视图'),
                     size: 36,
                     iconSize: 18,
                     onPressed: state.toggleListView,
                   ),
                   const SizedBox(width: 8),
                   SolunarButton(
-                    label: '发起连接',
+                    label: st('发起连接'),
                     icon: Icons.add_rounded,
                     variant: SolunarButtonVariant.primary,
                     onPressed: onOpenConnect,
@@ -86,8 +88,8 @@ class HomeView extends StatelessWidget {
                         const SizedBox(height: 12),
                         Text(
                           state.homeTab == HomeTab.favorites
-                              ? '暂无收藏设备'
-                              : '暂无最近连接记录',
+                              ? st('暂无收藏设备')
+                              : st('暂无最近连接记录'),
                           style: TextStyle(
                             fontSize: 14,
                             fontWeight: FontWeight.w700,
@@ -96,7 +98,7 @@ class HomeView extends StatelessWidget {
                         ),
                         const SizedBox(height: 6),
                         Text(
-                          '点击下方按钮或按 ⌘K / Ctrl+K 输入远端设备码即可建立连接；若使用自建信令服务器，可在「偏好设置 → 网络」配置。',
+                          st('点击下方按钮或按 ⌘K / Ctrl+K 输入远端设备码即可建立连接；若使用自建信令服务器，可在「偏好设置 → 网络」配置。'),
                           textAlign: TextAlign.center,
                           style: TextStyle(
                             fontSize: 12,
@@ -106,7 +108,7 @@ class HomeView extends StatelessWidget {
                         ),
                         const SizedBox(height: 16),
                         SolunarButton(
-                          label: '发起连接',
+                          label: st('发起连接'),
                           icon: Icons.add_rounded,
                           variant: SolunarButtonVariant.primary,
                           onPressed: onOpenConnect,
@@ -200,7 +202,7 @@ class _HomeDualTabs extends StatelessWidget {
         children: [
           _tabItem(
             c,
-            label: '最近',
+            label: st('最近'),
             count: recentCnt,
             active: state.homeTab == HomeTab.recent,
             onTap: () => state.setHomeTab(HomeTab.recent),
@@ -208,7 +210,7 @@ class _HomeDualTabs extends StatelessWidget {
           const SizedBox(width: 4),
           _tabItem(
             c,
-            label: '收藏',
+            label: st('收藏'),
             count: favCnt,
             active: state.homeTab == HomeTab.favorites,
             onTap: () => state.setHomeTab(HomeTab.favorites),
@@ -418,7 +420,7 @@ class _DeviceCardState extends State<_DeviceCard> {
                               ),
                               const SizedBox(width: 5),
                               Text(
-                                d.online ? d.latency : '离线',
+                                d.online ? st(d.latency) : st('离线'),
                                 style: const TextStyle(
                                   fontSize: 10.5,
                                   fontWeight: FontWeight.w600,
@@ -439,14 +441,14 @@ class _DeviceCardState extends State<_DeviceCard> {
                             mainAxisAlignment: MainAxisAlignment.center,
                             children: [
                               SolunarButton(
-                                label: '连接桌面',
+                                label: st('连接桌面'),
                                 small: true,
                                 variant: SolunarButtonVariant.primary,
                                 onPressed: widget.onConnect,
                               ),
                               const SizedBox(width: 8),
                               SolunarButton(
-                                label: '文件',
+                                label: st('文件'),
                                 small: true,
                                 unimplemented: widget.state.isLiveBackend,
                                 onPressed: () {
@@ -510,7 +512,7 @@ class _DeviceCardState extends State<_DeviceCard> {
                           size: 26,
                           iconSize: 15,
                           active: d.isFavorite,
-                          tooltip: d.isFavorite ? '取消收藏' : '加入收藏',
+                          tooltip: d.isFavorite ? st('取消收藏') : st('加入收藏'),
                           onPressed: () =>
                               widget.state.toggleFavorite(d.id, d.name),
                         ),
@@ -621,12 +623,12 @@ class _DeviceListRow extends StatelessWidget {
             ),
           ),
           PillTag(
-            label: device.online ? device.latency : '离线',
+            label: device.online ? st(device.latency) : st('离线'),
             online: device.online,
           ),
           const SizedBox(width: 10),
           SolunarButton(
-            label: '连接桌面',
+            label: st('连接桌面'),
             small: true,
             variant: SolunarButtonVariant.primary,
             onPressed: onConnect,
@@ -639,7 +641,7 @@ class _DeviceListRow extends StatelessWidget {
             size: 28,
             iconSize: 16,
             active: device.isFavorite,
-            tooltip: device.isFavorite ? '取消收藏' : '加入收藏',
+            tooltip: device.isFavorite ? st('取消收藏') : st('加入收藏'),
             onPressed: () => state.toggleFavorite(device.id, device.name),
           ),
           _DeviceMenuButton(
@@ -712,11 +714,12 @@ class _DeviceMenuButton extends StatelessWidget {
       },
       itemBuilder: (_) {
         Widget label(String text, {bool unimplemented = false}) {
-          if (!unimplemented) return Text(text);
+          final translated = st(text);
+          if (!unimplemented) return Text(translated);
           return Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Text(text),
+              Text(translated),
               const SizedBox(width: 8),
               const SolunarUnimplementedTag(),
             ],

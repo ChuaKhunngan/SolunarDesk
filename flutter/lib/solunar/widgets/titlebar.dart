@@ -1,6 +1,7 @@
 import 'dart:io' show Platform;
 import 'package:flutter/material.dart';
 import 'package:window_manager/window_manager.dart';
+import '../i18n/solunar_i18n.dart';
 import '../state/app_state.dart';
 import '../theme/solunar_theme.dart';
 import 'common_widgets.dart';
@@ -81,7 +82,7 @@ class SolunarTitlebar extends StatelessWidget {
               child: Row(
                 children: [
                   _WinTab(
-                    label: '控制台',
+                    label: st('控制台'),
                     active: state.currentView == AppView.home ||
                         state.currentView == AppView.settings,
                     onTap: () => state.setView(AppView.home),
@@ -175,9 +176,9 @@ class SolunarTitlebar extends StatelessWidget {
               ThemeMode.system => Icons.brightness_auto_outlined,
             },
             tooltip: switch (state.themeMode) {
-              ThemeMode.dark => '当前：Lunar 深色（点击切换至 Solar 浅色）',
-              ThemeMode.light => '当前：Solar 浅色（点击切换至跟随系统）',
-              ThemeMode.system => '当前：跟随系统（点击切换至 Lunar 深色）',
+              ThemeMode.dark => st('当前：Lunar 深色（点击切换至 Solar 浅色）'),
+              ThemeMode.light => st('当前：Solar 浅色（点击切换至跟随系统）'),
+              ThemeMode.system => st('当前：跟随系统（点击切换至 Lunar 深色）'),
             },
             onPressed: state.toggleTheme,
           ),
@@ -343,7 +344,7 @@ class _NetworkStatusButton extends StatelessWidget {
                 Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
-                    Text('服务器与传输状态',
+                    Text(st('服务器与传输状态'),
                         style: TextStyle(
                             fontSize: 12.5,
                             fontWeight: FontWeight.w700,
@@ -351,11 +352,11 @@ class _NetworkStatusButton extends StatelessWidget {
                     Text(
                       state.isLiveBackend
                           ? (state.serverConnectStatus == 1
-                              ? '● 已就绪'
+                              ? st('● 已就绪')
                               : state.serverConnectStatus == -1
-                                  ? '● 连接中'
-                                  : '● 未连接')
-                          : '● 就绪',
+                                  ? st('● 连接中')
+                                  : st('● 未连接'))
+                          : st('● 就绪'),
                       style: TextStyle(
                         fontSize: 11,
                         fontWeight: FontWeight.w600,
@@ -370,26 +371,27 @@ class _NetworkStatusButton extends StatelessWidget {
                 const SizedBox(height: 10),
                 _netRow(
                   c,
-                  '信令服务器',
-                  state.idServerAddr.isEmpty ? '默认节点' : state.idServerAddr,
+                  st('信令服务器'),
+                  state.idServerAddr.isEmpty ? st('默认节点') : state.idServerAddr,
                 ),
                 _netRow(
                   c,
-                  '中继服务器',
-                  state.relayServerAddr.isEmpty ? '自动协商' : state.relayServerAddr,
+                  st('中继服务器'),
+                  state.relayServerAddr.isEmpty ? st('自动协商') : state.relayServerAddr,
                 ),
                 _netRow(
                   c,
-                  '当前网络内核',
+                  st('当前网络内核'),
                   state.isLiveBackend
                       ? state.kernelLabel
                       : (state.activeNetModule == 'quic'
                           ? 'Solunar QUIC'
                           : state.activeNetModule == 'plugin'
-                              ? '自定义插件'
-                              : 'RustDesk 原生'),
+                              ? st('自定义插件')
+                              : 'RustDesk Native'),
                 ),
-                _netRow(c, '自动模式', state.autoNetworkMode ? '已开启' : '手动配置'),
+                _netRow(c, st('自动模式'),
+                    state.autoNetworkMode ? st('已开启') : st('手动配置')),
               ],
             ),
           ),
@@ -401,7 +403,7 @@ class _NetworkStatusButton extends StatelessWidget {
             children: [
               Icon(Icons.tune, size: 14, color: c.accentPrimary),
               const SizedBox(width: 8),
-              Text('配置网络与模块 →',
+              Text(st('配置网络与模块 →'),
                   style: TextStyle(
                       fontSize: 12,
                       fontWeight: FontWeight.w600,
@@ -438,10 +440,10 @@ class _NetworkStatusButton extends StatelessWidget {
             Text(
               state.isLiveBackend
                   ? (state.serverConnectStatus == 1
-                      ? '信令已就绪'
+                      ? st('信令已就绪')
                       : state.serverConnectStatus == -1
-                          ? '正在连接信令...'
-                          : '未连接服务器')
+                          ? st('正在连接信令...')
+                          : st('未连接服务器'))
                   : '直连就绪 · 14ms',
               style: TextStyle(
                 fontSize: 11.5,

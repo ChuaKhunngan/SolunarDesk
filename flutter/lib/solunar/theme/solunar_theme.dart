@@ -138,10 +138,49 @@ class SolunarColors extends ThemeExtension<SolunarColors> {
 }
 
 class SolunarTheme {
-  static const String monoFont = 'monospace';
+  static String get uiFont => Platform.isWindows
+      ? 'Microsoft YaHei UI'
+      : (Platform.isMacOS ? '.AppleSystemUIFont' : 'Noto Sans CJK SC');
+
+  static List<String> get uiFontFallback => Platform.isWindows
+      ? const [
+          'Microsoft YaHei UI',
+          'Microsoft YaHei',
+          'Segoe UI',
+          'Yu Gothic UI',
+          'Malgun Gothic',
+          'sans-serif',
+        ]
+      : Platform.isMacOS
+          ? const [
+              'PingFang SC',
+              'PingFang TC',
+              'Hiragino Sans',
+              'Apple SD Gothic Neo',
+              'Helvetica Neue',
+            ]
+          : const [
+              'Noto Sans CJK SC',
+              'Noto Sans CJK TC',
+              'Noto Sans CJK JP',
+              'Noto Sans CJK KR',
+              'DejaVu Sans',
+              'sans-serif',
+            ];
+
+  static String get monoFont => Platform.isWindows
+      ? 'Consolas'
+      : (Platform.isMacOS ? 'Menlo' : 'monospace');
+
+  static List<String> get monoFontFallback => Platform.isWindows
+      ? const ['Cascadia Mono', 'Consolas', 'Microsoft YaHei UI', 'monospace']
+      : Platform.isMacOS
+          ? const ['SF Mono', 'Menlo', 'PingFang SC', 'monospace']
+          : const ['JetBrains Mono', 'DejaVu Sans Mono', 'Noto Sans CJK SC', 'monospace'];
 
   static ThemeData build(bool isDark) {
     final c = isDark ? SolunarColors.lunar : SolunarColors.solar;
+    final fallback = uiFontFallback;
     return ThemeData(
       brightness: isDark ? Brightness.dark : Brightness.light,
       scaffoldBackgroundColor: c.bgWindow,
@@ -157,16 +196,42 @@ class SolunarTheme {
         surface: c.bgSurface,
         onSurface: c.textPrimary,
       ),
-      fontFamily: Platform.isMacOS ? '.AppleSystemUIFont' : null,
+      fontFamily: uiFont,
+      fontFamilyFallback: fallback,
       textTheme: TextTheme(
+        bodyLarge: TextStyle(
+          color: c.textPrimary,
+          fontSize: 14,
+          fontFamily: uiFont,
+          fontFamilyFallback: fallback,
+        ),
         bodyMedium: TextStyle(
           color: c.textPrimary,
           fontSize: 13.5,
           height: 1.45,
+          fontFamily: uiFont,
+          fontFamilyFallback: fallback,
         ),
         bodySmall: TextStyle(
           color: c.textSecondary,
           fontSize: 12,
+          fontFamily: uiFont,
+          fontFamilyFallback: fallback,
+        ),
+        labelLarge: TextStyle(
+          color: c.textPrimary,
+          fontFamily: uiFont,
+          fontFamilyFallback: fallback,
+        ),
+        labelMedium: TextStyle(
+          color: c.textSecondary,
+          fontFamily: uiFont,
+          fontFamilyFallback: fallback,
+        ),
+        titleMedium: TextStyle(
+          color: c.textPrimary,
+          fontFamily: uiFont,
+          fontFamilyFallback: fallback,
         ),
       ),
       dividerColor: c.borderSubtle,

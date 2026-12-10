@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../i18n/solunar_i18n.dart';
 import '../theme/solunar_theme.dart';
 
 /// 36x20px silky animated toggle switch matching SolunarDesk design tokens
@@ -152,7 +153,7 @@ class _SolunarButtonState extends State<SolunarButton> {
                   const SizedBox(width: 6),
                 ],
                 Text(
-                  widget.label,
+                  st(widget.label),
                   style: TextStyle(
                     fontSize: widget.small ? 12 : 12.5,
                     fontWeight: FontWeight.w600,
@@ -203,7 +204,7 @@ class SolunarUnimplementedTag extends StatelessWidget {
         ),
       ),
       child: Text(
-        label,
+        st(label),
         style: TextStyle(
           fontSize: 9.5,
           fontWeight: FontWeight.w600,
@@ -355,7 +356,7 @@ class SolunarSegment extends StatelessWidget {
                       : null,
                 ),
                 child: Text(
-                  opt,
+                  st(opt),
                   style: TextStyle(
                     fontSize: compact ? 11 : 12,
                     fontWeight: isSel ? FontWeight.w600 : FontWeight.w500,

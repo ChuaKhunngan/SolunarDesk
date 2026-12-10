@@ -191,7 +191,7 @@ class _TerminalViewState extends State<TerminalView> {
                                     cmd == 'systemctl status rustdesk-hbbs'
                                         ? 'hbbs 状态'
                                         : cmd,
-                                    style: const TextStyle(
+                                    style: TextStyle(
                                       fontFamily: SolunarTheme.monoFont,
                                       fontSize: 11,
                                       color: Color(0xFFAEB8FF),
@@ -211,7 +211,7 @@ class _TerminalViewState extends State<TerminalView> {
                       itemCount: s.terminalLines.length,
                       itemBuilder: (_, idx) => Text(
                         s.terminalLines[idx],
-                        style: const TextStyle(
+                        style: TextStyle(
                           fontFamily: SolunarTheme.monoFont,
                           fontSize: 12.5,
                           height: 1.7,
@@ -234,19 +234,19 @@ class _TerminalViewState extends State<TerminalView> {
                     ),
                     child: Row(
                       children: [
-                        const Text(
+                        Text(
                           'kyle@ubuntu-gateway:~\$ ',
                           style: TextStyle(
                             fontFamily: SolunarTheme.monoFont,
                             fontSize: 12.5,
-                            color: Color(0xFF34D399),
+                            color: const Color(0xFF34D399),
                           ),
                         ),
                         Expanded(
                           child: TextField(
                             controller: _cmdCtrl,
                             onSubmitted: _submit,
-                            style: const TextStyle(
+                            style: TextStyle(
                               fontFamily: SolunarTheme.monoFont,
                               fontSize: 12.5,
                               color: Color(0xFFEEF1F8),

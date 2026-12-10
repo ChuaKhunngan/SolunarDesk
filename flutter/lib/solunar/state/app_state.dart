@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import '../backend/backend_models.dart';
 import '../backend/mock_solunar_backend.dart';
 import '../backend/solunar_backend.dart';
+import '../i18n/solunar_i18n.dart';
 
 enum AppView { home, remote, terminal, files, settings }
 
@@ -389,6 +390,13 @@ class SolunarAppState extends ChangeNotifier {
       themeMode = ThemeMode.dark;
     }
 
+    final langRaw = await backend.readSetting('solunar-lang') ??
+        await backend.readSetting('lang');
+    if (langRaw != null && langRaw.isNotEmpty) {
+      appLanguage = SolunarI18n.displayFromCode(langRaw);
+      SolunarI18n.setLanguage(appLanguage);
+    }
+
     final permSetRaw = await backend.readSetting('permanent-password-set');
     if (permSetRaw != null) {
       hasPermanentPassword = permSetRaw == 'true';
@@ -446,7 +454,14 @@ class SolunarAppState extends ChangeNotifier {
         _rawSystemNotice = live.systemNotice;
         changed = true;
       }
-      final permSetRaw = await backend.readSetting('permanent-password-set');
+      final langRaw = await backend.readSetting('solunar-lang') ??
+        await backend.readSetting('lang');
+    if (langRaw != null && langRaw.isNotEmpty) {
+      appLanguage = SolunarI18n.displayFromCode(langRaw);
+      SolunarI18n.setLanguage(appLanguage);
+    }
+
+    final permSetRaw = await backend.readSetting('permanent-password-set');
       if (permSetRaw != null) {
         final nextHasPerm = permSetRaw == 'true';
         if (nextHasPerm != hasPermanentPassword) {
@@ -802,6 +817,14 @@ class SolunarAppState extends ChangeNotifier {
         notifyListeners();
       }
     });
+  }
+
+  void setAppLanguage(String displayLang) {
+    appLanguage = SolunarI18n.displayFromCode(displayLang);
+    SolunarI18n.setLanguage(appLanguage);
+    backend.syncSetting('solunar-lang', SolunarI18n.langCode);
+    backend.syncSetting('lang', SolunarI18n.rustLangCode(appLanguage));
+    notifyListeners();
   }
 
   void setThemeMode(ThemeMode mode) {

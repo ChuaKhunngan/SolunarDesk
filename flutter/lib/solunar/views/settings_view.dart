@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../i18n/solunar_i18n.dart';
 import '../state/app_state.dart';
 import '../theme/solunar_theme.dart';
 import '../widgets/common_widgets.dart';
@@ -26,7 +27,7 @@ class SettingsView extends StatelessWidget {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text('偏好设置',
+              Text(st('偏好设置'),
                   style: TextStyle(
                       fontSize: 19,
                       fontWeight: FontWeight.w700,
@@ -89,7 +90,7 @@ class _SettingsTabs extends StatelessWidget {
                     ),
                   ),
                   child: Text(
-                    t.$2,
+                    st(t.$2),
                     style: TextStyle(
                       fontSize: 13.5,
                       fontWeight: active ? FontWeight.w600 : FontWeight.w500,
@@ -116,7 +117,7 @@ class _SectionTitle extends StatelessWidget {
     return Padding(
       padding: const EdgeInsets.only(top: 12, bottom: 8),
       child: Text(
-        text.toUpperCase(),
+        st(text).toUpperCase(),
         style: TextStyle(
           fontSize: 11.5,
           fontWeight: FontWeight.w600,
@@ -182,7 +183,7 @@ class _SettingRow extends StatelessWidget {
                 Row(
                   children: [
                     Flexible(
-                      child: Text(title,
+                      child: Text(st(title),
                           style: TextStyle(
                               fontSize: 13,
                               fontWeight: FontWeight.w500,
@@ -196,7 +197,7 @@ class _SettingRow extends StatelessWidget {
                 ),
                 if (hint != null) ...[
                   const SizedBox(height: 2),
-                  Text(hint!,
+                  Text(st(hint!),
                       style: TextStyle(fontSize: 11.5, color: c.textTertiary)),
                 ],
               ],
@@ -246,7 +247,7 @@ class _SettingDropdown extends StatelessWidget {
               size: 18, color: c.textSecondary),
           style: TextStyle(fontSize: 12.5, color: c.textPrimary),
           items: options
-              .map((o) => DropdownMenuItem(value: o, child: Text(o)))
+              .map((o) => DropdownMenuItem(value: o, child: Text(st(o))))
               .toList(),
           onChanged: (v) {
             if (v != null) onChanged(v);
@@ -314,7 +315,7 @@ class _ToggleGrid extends StatelessWidget {
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
           Expanded(
-            child: Text(label,
+            child: Text(st(label),
                 style: TextStyle(fontSize: 12.5, color: c.textPrimary)),
           ),
           const SizedBox(width: 10),
@@ -366,11 +367,10 @@ class _GeneralPane extends StatelessWidget {
             ),
             _SettingRow(
               title: '界面语言',
-              unimplemented: true,
               trailing: _SettingDropdown(
                 value: state.appLanguage,
-                options: const ['简体中文', 'English', '日本語'],
-                onChanged: (_) => state.showToast('「界面语言切换」暂未生效'),
+                options: SolunarI18n.supportedLanguages,
+                onChanged: state.setAppLanguage,
               ),
             ),
             _SettingRow(
@@ -504,7 +504,7 @@ class _SecurityPane extends StatelessWidget {
                   Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
-                      Text('一次性密码长度',
+                      Text(st('一次性密码长度'),
                           style:
                               TextStyle(fontSize: 12.5, color: c.textSecondary)),
                       SolunarSegment(
@@ -519,7 +519,7 @@ class _SecurityPane extends StatelessWidget {
                   Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
-                      Text('纯数字一次性密码',
+                      Text(st('纯数字一次性密码'),
                           style:
                               TextStyle(fontSize: 12.5, color: c.textSecondary)),
                       SolunarSwitch(
@@ -538,10 +538,10 @@ class _SecurityPane extends StatelessWidget {
               subPanel: Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  Text('用于无人值守或常用设备免确认直连',
+                  Text(st('用于无人值守或常用设备免确认直连'),
                       style: TextStyle(fontSize: 12, color: c.textTertiary)),
                   SolunarButton(
-                    label: '设置固定密码',
+                    label: st('设置固定密码'),
                     small: true,
                     variant: SolunarButtonVariant.primary,
                     onPressed: onOpenSetPassword,
@@ -663,7 +663,7 @@ class _SecurityPane extends StatelessWidget {
                   ),
                   const SizedBox(width: 10),
                   Text(
-                    title,
+                    st(title),
                     style: TextStyle(
                       fontSize: 13,
                       fontWeight: FontWeight.w500,
@@ -792,7 +792,7 @@ class _NetworkPaneState extends State<_NetworkPane> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text('自动模式（推荐网络设置）',
+                    Text(st('自动模式（推荐网络设置）'),
                         style: TextStyle(
                             fontSize: 13,
                             fontWeight: FontWeight.w600,
@@ -800,8 +800,8 @@ class _NetworkPaneState extends State<_NetworkPane> {
                     const SizedBox(height: 2),
                     Text(
                       autoOn
-                          ? '与左栏开关同步 · 当前由系统自动应用推荐网络模块与传输参数，修改下方任意项将自动切为手动模式'
-                          : '当前为手动配置 · 开启自动模式将一键恢复推荐网络模块与默认传输参数',
+                          ? st('与左栏开关同步 · 当前由系统自动应用推荐网络模块与传输参数，修改下方任意项将自动切为手动模式')
+                          : st('当前为手动配置 · 开启自动模式将一键恢复推荐网络模块与默认传输参数'),
                       style: TextStyle(fontSize: 11.5, color: c.textTertiary),
                     ),
                   ],
@@ -989,7 +989,7 @@ class _NetworkPaneState extends State<_NetworkPane> {
     return Row(
       mainAxisAlignment: MainAxisAlignment.spaceBetween,
       children: [
-        Text(label, style: TextStyle(fontSize: 12.5, color: c.textSecondary)),
+        Text(st(label), style: TextStyle(fontSize: 12.5, color: c.textSecondary)),
         _monoField(c, ctrl, hint: hint, obscure: obscure),
       ],
     );
@@ -1065,7 +1065,7 @@ class _NetworkPaneState extends State<_NetworkPane> {
                 Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
-                    Text(name,
+                    Text(st(name),
                         style: TextStyle(
                             fontSize: 12.5,
                             fontWeight: FontWeight.w600,
@@ -1078,7 +1078,7 @@ class _NetworkPaneState extends State<_NetworkPane> {
                         borderRadius: BorderRadius.circular(99),
                       ),
                       child: Text(
-                        tag,
+                        st(tag),
                         style: TextStyle(
                           fontSize: 10,
                           fontWeight: FontWeight.w600,
