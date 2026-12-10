@@ -1,12 +1,27 @@
-# SolunarDesk
+<div align="center">
+  <img src="res/128x128@2x.png" alt="SolunarDesk" width="108" height="108" />
+  <h1>SolunarDesk</h1>
+  <p><strong>Aggressive P2P NAT Traversal · Dedicated Input Lane · Hot-Swappable Network Kernel</strong></p>
 
-> **Under Active Construction (Work in Progress)** — APIs, UI, and binaries are evolving rapidly and are not yet ready for production use.
+  <p>
+    <img src="https://img.shields.io/badge/STATUS-UNDER%20CONSTRUCTION-f59e0b?style=for-the-badge&logo=hardhat&logoColor=white" alt="Under Construction" />
+    <img src="https://img.shields.io/badge/LICENSE-AGPL--3.0-7c5df0?style=for-the-badge" alt="AGPL-3.0" />
+    <img src="https://img.shields.io/badge/PLATFORMS-Windows%20%7C%20macOS%20%7C%20Linux%20Server-3b82f6?style=for-the-badge" alt="Platforms" />
+  </p>
+</div>
+
+> [!WARNING]
+> **🚧 WORK IN PROGRESS — UNDER ACTIVE CONSTRUCTION 🚧**
+>
+> SolunarDesk is currently in early active development. UI controls, wire protocols, configuration layouts, and builds are changing rapidly and are **not yet ready for production use**.
+
+---
 
 **SolunarDesk** (*Sun + Lunar*) is an open-source, self-hosted remote desktop client and signaling server focused on **aggressive P2P NAT traversal**, **dedicated low-latency input**, a **hot-swappable network kernel**, and **high-framerate desktop streaming**.
 
 This project is an independent fork derived from [RustDesk](https://github.com/rustdesk/rustdesk) (`v1.5.4`, commit `3996bcf`) and [rustdesk-server](https://github.com/rustdesk/rustdesk-server) (commit `691a45e8`). SolunarDesk ships with **no hardcoded upstream RustDesk public servers** — you bring your own self-hosted `solunar-signal` server.
 
-## Current Status & Highlights
+## ✨ Current Status & Highlights
 
 - **Aggressive P2P Hole-Punching & Dedicated Input Lane**: Improved direct UDP/TCP NAT traversal paired with a dedicated encrypted input channel so keyboard and mouse events do not contend with video frames.
 - **Modular, Hot-Swappable Network Kernel**:
@@ -16,7 +31,7 @@ This project is an independent fork derived from [RustDesk](https://github.com/r
 - **Modernized Flutter Desktop UI**: Redesigned Lunar (dark) / Solar (light) interface with a minimal home view, one-click **Auto Mode**, and full advanced settings. Unfinished controls are explicitly badged in the UI.
 - **Decoupled Runtime Identity**: Independent app name, config directory, Windows service (`SolunarDesk`), macOS bundle (`com.solunardesk.SolunarDesk`), and signaling server (`solunar-signal`).
 
-## Target Platforms
+## 🖥️ Target Platforms
 
 Primary focus during early development:
 - **Host (Controlled)**: Windows 10/11 (`x86_64`)
@@ -25,7 +40,7 @@ Primary focus during early development:
 
 Linux desktop and mobile builds are deferred until the Windows/macOS core stabilizes.
 
-## Roadmap
+## 🗺️ Roadmap
 
 - [x] Aggressive P2P hole-punching + dedicated input lane
 - [x] Decoupled runtime identity & self-hosted `solunar-signal` server
@@ -35,7 +50,7 @@ Linux desktop and mobile builds are deferred until the Windows/macOS core stabil
 - [ ] GPU zero-copy capture & Moonlight-style low-latency streaming pipeline (VFR/CFR, HDR10)
 - [ ] Improved transport congestion control for lossy / high-jitter links
 
-## Building
+## 🛠️ Building
 
 All CI workflows are manually triggered (`workflow_dispatch`) in GitHub Actions:
 - **Build Desktop Client (SolunarDesk)** (`.github/workflows/solunar-desktop-build.yml`) — Windows & macOS desktop clients
@@ -48,6 +63,6 @@ For lightweight local verification of the protocol and transport crates:
 cargo test -p soluna-protocol -p soluna-transport
 ```
 
-## License
+## 📄 License
 
 SolunarDesk is licensed under the **GNU Affero General Public License v3.0 (AGPL-3.0)**, inheriting the license of upstream RustDesk. See [LICENCE](LICENCE) for details.
