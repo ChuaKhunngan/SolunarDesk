@@ -1,4 +1,4 @@
-name: Build solunar-signal (P2P server)
+name: Build Server (solunar-signal)
 
 # Static musl hbbs for the Debian 11 VPS. Artifact only: no tags, no releases.
 # contents stays read-only. actions: write is required to store the artifact

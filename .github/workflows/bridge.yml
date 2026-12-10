@@ -1,5 +1,5 @@
 # This yaml shares the build bridge steps with ci and nightly.
-name: Build flutter-rust-bridge
+name: "[Internal] Generate Flutter-Rust Bridge"
 # 2023-11-23 18:00:00+00:00
 
 on:

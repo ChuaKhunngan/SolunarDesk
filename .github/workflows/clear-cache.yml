@@ -1,4 +1,4 @@
-name: Clear cache
+name: "[Util] Clear Actions Cache"
 
 on:
   workflow_dispatch:
@@ -10,7 +10,7 @@ jobs:
   clear-cache:
     runs-on: ubuntu-latest
     steps:
-      - name: Clear cache
+      - name: "[Util] Clear Actions Cache"
         uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
         with:
           script: |

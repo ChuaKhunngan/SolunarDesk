@@ -1,4 +1,4 @@
-name: Build the flutter version of the RustDesk
+name: "[Internal] Desktop Flutter Build Pipeline"
 
 on:
   workflow_call:
