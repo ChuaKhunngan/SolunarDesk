@@ -143,19 +143,33 @@ class _ConnectModalState extends State<_ConnectModal> {
     ('rdp', '仅查看 / RDP', Icons.visibility_outlined),
   ];
 
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
   void _submit() {
-    final id = _ctrl.text.trim().isEmpty ? '719 304 821' : _ctrl.text.trim();
+    final raw = _ctrl.text.trim();
+    if (raw.isEmpty) {
+      widget.state.showToast('请输入远程设备 ID 或局域网 IP');
+      return;
+    }
+    if (widget.state.isLiveBackend && _mode != 'control') {
+      widget.state.showToast('当前仅支持「控制桌面」直连，其他模式暂未生效');
+      return;
+    }
     Navigator.of(context).pop();
     if (_mode == 'file') {
       widget.state.setView(AppView.files);
-      widget.state.showToast('已打开 $id 文件传输');
+      widget.state.showToast('已打开 $raw 文件传输');
     } else if (_mode == 'terminal') {
       widget.state.setView(AppView.terminal);
-      widget.state.showToast('已连接 $id 远程终端');
+      widget.state.showToast('已连接 $raw 远程终端');
     } else if (_mode == 'camera' || _mode == 'tunnel') {
-      widget.state.showToast('正在以 $_mode 模式连接 $id...');
+      widget.state.showToast('正在以 $_mode 模式连接 $raw...');
     } else {
-      showAuthModal(context, widget.state, id);
+      showAuthModal(context, widget.state, raw);
     }
   }
 
@@ -192,27 +206,29 @@ class _ConnectModalState extends State<_ConnectModal> {
             ),
           ),
         ),
-        const SizedBox(height: 10),
-        Wrap(
-          spacing: 6,
-          runSpacing: 6,
-          crossAxisAlignment: WrapCrossAlignment.center,
-          children: [
-            Text('快速填入', style: TextStyle(fontSize: 11.5, color: c.textTertiary)),
-            for (final peer in [
-              ('Mac Studio', '719 304 821'),
-              ('Win11 节点', '528 914 063'),
-              ('Ubuntu 网关', '891 440 219'),
-            ])
-              ActionChip(
-                label: Text(peer.$1, style: TextStyle(fontSize: 11.5, color: c.textSecondary)),
-                backgroundColor: c.bgInput,
-                side: BorderSide(color: c.borderSubtle),
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(99)),
-                onPressed: () => setState(() => _ctrl.text = peer.$2),
-              ),
-          ],
-        ),
+        if (widget.state.devices.isNotEmpty) ...[
+          const SizedBox(height: 10),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              Text('快速填入',
+                  style: TextStyle(fontSize: 11.5, color: c.textTertiary)),
+              for (final peer in widget.state.devices.take(3))
+                ActionChip(
+                  label: Text(peer.name,
+                      style:
+                          TextStyle(fontSize: 11.5, color: c.textSecondary)),
+                  backgroundColor: c.bgInput,
+                  side: BorderSide(color: c.borderSubtle),
+                  shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(99)),
+                  onPressed: () => setState(() => _ctrl.text = peer.id),
+                ),
+            ],
+          ),
+        ],
         const SizedBox(height: 14),
         Text('连接方式', style: TextStyle(fontSize: 11.5, color: c.textTertiary)),
         const SizedBox(height: 8),
@@ -224,35 +240,60 @@ class _ConnectModalState extends State<_ConnectModal> {
           childAspectRatio: 1.85,
           children: _modes.map((m) {
             final active = _mode == m.$1;
+            final unimpl = widget.state.isLiveBackend && m.$1 != 'control';
             return MouseRegion(
               cursor: SystemMouseCursors.click,
               child: GestureDetector(
-                onTap: () => setState(() => _mode = m.$1),
-                child: AnimatedContainer(
-                  duration: const Duration(milliseconds: 130),
-                  decoration: BoxDecoration(
-                    color: active ? c.accentPrimarySoft : c.bgInput,
-                    borderRadius: BorderRadius.circular(8),
-                    border: Border.all(
-                      color: active ? c.borderAccent : c.borderSubtle,
-                    ),
-                  ),
-                  child: Column(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      Icon(m.$3,
-                          size: 16,
-                          color: active ? c.accentPrimary : c.textSecondary),
-                      const SizedBox(height: 4),
-                      Text(
-                        m.$2,
-                        style: TextStyle(
-                          fontSize: 12,
-                          fontWeight: active ? FontWeight.w600 : FontWeight.w500,
-                          color: active ? c.accentPrimary : c.textSecondary,
-                        ),
+                onTap: () {
+                  if (unimpl) {
+                    widget.state.showToast('「${m.$2}」快捷入口暂未生效');
+                  } else {
+                    setState(() => _mode = m.$1);
+                  }
+                },
+                child: Opacity(
+                  opacity: unimpl ? 0.55 : 1.0,
+                  child: AnimatedContainer(
+                    duration: const Duration(milliseconds: 130),
+                    decoration: BoxDecoration(
+                      color: active ? c.accentPrimarySoft : c.bgInput,
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(
+                        color: active ? c.borderAccent : c.borderSubtle,
                       ),
-                    ],
+                    ),
+                    child: Column(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        Icon(m.$3,
+                            size: 16,
+                            color:
+                                active ? c.accentPrimary : c.textSecondary),
+                        const SizedBox(height: 4),
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(
+                              m.$2,
+                              style: TextStyle(
+                                fontSize: 11.5,
+                                fontWeight: active
+                                    ? FontWeight.w600
+                                    : FontWeight.w500,
+                                color: active
+                                    ? c.accentPrimary
+                                    : c.textSecondary,
+                              ),
+                            ),
+                            if (unimpl) ...[
+                              const SizedBox(width: 4),
+                              const SolunarUnimplementedTag(),
+                            ],
+                          ],
+                        ),
+                      ],
+                    ),
                   ),
                 ),
               ),
@@ -298,6 +339,18 @@ class _AuthModalState extends State<_AuthModal> {
   bool _remember = true;
 
   @override
+  void dispose() {
+    _pwCtrl.dispose();
+    super.dispose();
+  }
+
+  void _connectNow({bool emptyPassword = false}) {
+    final pw = emptyPassword ? '' : _pwCtrl.text.trim();
+    Navigator.of(context).pop();
+    widget.state.connectToPeer(widget.targetId, password: pw);
+  }
+
+  @override
   Widget build(BuildContext context) {
     final c = context.solunar;
     return _ModalShell(
@@ -306,7 +359,9 @@ class _AuthModalState extends State<_AuthModal> {
       children: [
         TextField(
           controller: _pwCtrl,
+          autofocus: true,
           obscureText: _obscure,
+          onSubmitted: (_) => _connectNow(),
           style: TextStyle(fontFamily: SolunarTheme.monoFont, fontSize: 14, color: c.textPrimary),
           decoration: InputDecoration(
             hintText: '输入一次性密码或固定密码',
@@ -346,11 +401,8 @@ class _AuthModalState extends State<_AuthModal> {
               ],
             ),
             TextButton(
-              onPressed: () {
-                Navigator.of(context).pop();
-                widget.state.showToast('已发送免密请求，等待对方点击允许...');
-              },
-              child: Text('改由对方点击允许',
+              onPressed: () => _connectNow(emptyPassword: true),
+              child: Text('免密直接连接',
                   style: TextStyle(fontSize: 12, color: c.accentPrimary)),
             ),
           ],
@@ -370,11 +422,7 @@ class _AuthModalState extends State<_AuthModal> {
               label: '立即连接',
               small: true,
               variant: SolunarButtonVariant.primary,
-              onPressed: () {
-                final pw = _pwCtrl.text.trim();
-                Navigator.of(context).pop();
-                widget.state.connectToPeer(widget.targetId, password: pw);
-              },
+              onPressed: () => _connectNow(),
             ),
           ],
         ),

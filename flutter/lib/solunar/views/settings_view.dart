@@ -710,6 +710,23 @@ class _NetworkPaneState extends State<_NetworkPane> {
   }
 
   @override
+  void didUpdateWidget(covariant _NetworkPane oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (_idCtrl.text.isEmpty && widget.state.idServerAddr.isNotEmpty) {
+      _idCtrl.text = widget.state.idServerAddr;
+    }
+    if (_relayCtrl.text.isEmpty && widget.state.relayServerAddr.isNotEmpty) {
+      _relayCtrl.text = widget.state.relayServerAddr;
+    }
+    if (_apiCtrl.text.isEmpty && widget.state.apiServerAddr.isNotEmpty) {
+      _apiCtrl.text = widget.state.apiServerAddr;
+    }
+    if (_keyCtrl.text.isEmpty && widget.state.serverPublicKey.isNotEmpty) {
+      _keyCtrl.text = widget.state.serverPublicKey;
+    }
+  }
+
+  @override
   void dispose() {
     _idCtrl.dispose();
     _relayCtrl.dispose();
