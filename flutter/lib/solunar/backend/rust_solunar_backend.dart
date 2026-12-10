@@ -202,12 +202,20 @@ class RustSolunarBackend extends SolunarBackend {
   Future<BackendResult<VideoFrameSurface>> connectRemoteDesktop({
     required String peerId,
     required String password,
+    bool rememberPassword = true,
   }) async {
     final cleanId = peerId.replaceAll(RegExp(r'\s+'), '');
     if (cleanId.isEmpty) {
       return const BackendResult.error('请输入有效的远程设备 ID');
     }
     try {
+      if (password.isNotEmpty) {
+        await bind.mainSetPeerOption(
+          id: cleanId,
+          key: 'solunar-remember-password',
+          value: rememberPassword ? 'Y' : 'N',
+        );
+      }
       await rustDeskWinManager.newRemoteDesktop(
         cleanId,
         password: password.isEmpty ? null : password,
@@ -215,6 +223,31 @@ class RustSolunarBackend extends SolunarBackend {
       return const BackendResult.ok(VideoFrameSurface());
     } catch (e) {
       return BackendResult.error('发起远程桌面连接失败: $e');
+    }
+  }
+
+  @override
+  Future<bool> peerHasSavedPassword(String peerId) async {
+    final cleanId = peerId.replaceAll(RegExp(r'\s+'), '');
+    if (cleanId.isEmpty) return false;
+    try {
+      return await bind.mainPeerHasPassword(id: cleanId);
+    } catch (_) {
+      return false;
+    }
+  }
+
+  @override
+  Future<BackendResult<void>> forgetPeerPassword(String peerId) async {
+    final cleanId = peerId.replaceAll(RegExp(r'\s+'), '');
+    if (cleanId.isEmpty) {
+      return const BackendResult.error('无效的设备 ID');
+    }
+    try {
+      await bind.mainForgetPassword(id: cleanId);
+      return const BackendResult.ok();
+    } catch (e) {
+      return BackendResult.error('清除已保存密码失败: $e');
     }
   }
 
@@ -258,10 +291,22 @@ class RustSolunarBackend extends SolunarBackend {
       await bind.mainLoadFavPeers();
 
       final Map<String, LivePeerRecord> merged = {};
+      final Map<String, bool> savedPwCache = {};
+      Future<bool> checkSavedPw(String rawId) async {
+        if (savedPwCache.containsKey(rawId)) return savedPwCache[rawId]!;
+        bool has = false;
+        try {
+          has = await bind.mainPeerHasPassword(id: rawId);
+        } catch (_) {}
+        savedPwCache[rawId] = has;
+        return has;
+      }
+
       for (final p in gFFI.recentPeersModel.peers) {
         final formattedId = _formatId(p.id);
         final displayName =
             p.hostname.isNotEmpty ? p.hostname : formattedId;
+        final hasSaved = await checkSavedPw(p.id);
         merged[p.id] = LivePeerRecord(
           id: formattedId,
           name: displayName,
@@ -269,6 +314,7 @@ class RustSolunarBackend extends SolunarBackend {
           online: p.online,
           isRecent: true,
           isFavorite: false,
+          hasSavedPassword: hasSaved,
         );
       }
       for (final p in gFFI.favoritePeersModel.peers) {
@@ -276,6 +322,7 @@ class RustSolunarBackend extends SolunarBackend {
         final displayName =
             p.hostname.isNotEmpty ? p.hostname : formattedId;
         final existing = merged[p.id];
+        final hasSaved = await checkSavedPw(p.id);
         merged[p.id] = LivePeerRecord(
           id: formattedId,
           name: displayName,
@@ -283,6 +330,7 @@ class RustSolunarBackend extends SolunarBackend {
           online: p.online || (existing?.online ?? false),
           isRecent: existing?.isRecent ?? false,
           isFavorite: true,
+          hasSavedPassword: hasSaved,
         );
       }
 

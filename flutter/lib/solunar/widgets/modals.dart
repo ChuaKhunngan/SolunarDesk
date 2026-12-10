@@ -337,6 +337,17 @@ class _AuthModalState extends State<_AuthModal> {
   final _pwCtrl = TextEditingController();
   bool _obscure = true;
   bool _remember = true;
+  bool _hasSavedPw = false;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.state.hasSavedPassword(widget.targetId).then((has) {
+      if (mounted && has != _hasSavedPw) {
+        setState(() => _hasSavedPw = has);
+      }
+    });
+  }
 
   @override
   void dispose() {
@@ -345,9 +356,14 @@ class _AuthModalState extends State<_AuthModal> {
   }
 
   void _connectNow({bool emptyPassword = false}) {
-    final pw = emptyPassword ? '' : _pwCtrl.text.trim();
+    final pw = emptyPassword ? '' : _pwCtrl.text;
+    final remember = _remember;
     Navigator.of(context).pop();
-    widget.state.connectToPeer(widget.targetId, password: pw);
+    widget.state.connectToPeer(
+      widget.targetId,
+      password: pw,
+      rememberPassword: remember,
+    );
   }
 
   @override
@@ -386,6 +402,13 @@ class _AuthModalState extends State<_AuthModal> {
             ),
           ),
         ),
+        if (_hasSavedPw) ...[
+          const SizedBox(height: 8),
+          Text(
+            '此设备已记住密码，留空点击「立即连接」将使用已保存密码，或输入新密码覆盖',
+            style: TextStyle(fontSize: 11.5, color: c.accentPrimary),
+          ),
+        ],
         const SizedBox(height: 12),
         Row(
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -581,8 +604,8 @@ class _SetPasswordModalState extends State<_SetPasswordModal> {
   }
 
   Future<void> _submit() async {
-    final pw = _pwCtrl.text.trim();
-    final confirm = _confirmCtrl.text.trim();
+    final pw = _pwCtrl.text;
+    final confirm = _confirmCtrl.text;
     if (pw.length < 6) {
       setState(() => _errorText = '固定密码长度至少为 6 位');
       return;

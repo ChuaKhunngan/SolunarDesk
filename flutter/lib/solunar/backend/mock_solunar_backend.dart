@@ -42,6 +42,7 @@ class MockSolunarBackend extends SolunarBackend {
   Future<BackendResult<VideoFrameSurface>> connectRemoteDesktop({
     required String peerId,
     required String password,
+    bool rememberPassword = true,
   }) async =>
       const BackendResult.ok(VideoFrameSurface());
 

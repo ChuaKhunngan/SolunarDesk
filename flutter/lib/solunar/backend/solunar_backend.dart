@@ -58,6 +58,7 @@ abstract class SolunarBackend {
   Future<BackendResult<VideoFrameSurface>> connectRemoteDesktop({
     required String peerId,
     required String password,
+    bool rememberPassword = true,
   }) async =>
       const BackendResult.unimplemented('远程桌面连接');
 
@@ -155,6 +156,11 @@ abstract class SolunarBackend {
       const BackendResult.ok(null);
 
   Future<void> openExternalUrl(String url) async {}
+
+  Future<bool> peerHasSavedPassword(String peerId) async => false;
+
+  Future<BackendResult<void>> forgetPeerPassword(String peerId) async =>
+      const BackendResult.unimplemented('清除已保存密码');
 
   Future<BackendResult<bool>> toggleFavoritePeer(String peerId) async =>
       const BackendResult.unimplemented('收藏设备');

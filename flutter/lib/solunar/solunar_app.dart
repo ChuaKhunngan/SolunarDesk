@@ -52,7 +52,7 @@ class _SolunarDeskAppState extends State<SolunarDeskApp> {
           debugShowCheckedModeBanner: false,
           theme: SolunarTheme.build(false),
           darkTheme: SolunarTheme.build(true),
-          themeMode: _state.isDark ? ThemeMode.dark : ThemeMode.light,
+          themeMode: _state.themeMode,
           home: _SolunarShell(state: _state),
         );
       },
@@ -106,11 +106,13 @@ class _SolunarDeskShellHostState extends State<SolunarDeskShellHost>
 
   @override
   Widget build(BuildContext context) {
+    final platformBrightness = MediaQuery.platformBrightnessOf(context);
     return ListenableBuilder(
       listenable: _state,
       builder: (context, _) {
+        final isDark = _state.resolveIsDark(platformBrightness);
         return Theme(
-          data: SolunarTheme.build(_state.isDark),
+          data: SolunarTheme.build(isDark),
           child: _SolunarShell(state: _state),
         );
       },

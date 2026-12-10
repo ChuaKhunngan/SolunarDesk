@@ -345,11 +345,23 @@ class _GeneralPane extends StatelessWidget {
           children: [
             _SettingRow(
               title: '外观主题',
-              hint: 'Lunar 深色 / Solar 浅色',
+              hint: 'Lunar 深色 / Solar 浅色 / 跟随系统',
               trailing: SolunarSegment(
-                options: const ['Lunar 深色', 'Solar 浅色'],
-                selected: state.isDark ? 'Lunar 深色' : 'Solar 浅色',
-                onSelected: (v) => state.setThemeDark(v.startsWith('Lunar')),
+                options: const ['Lunar 深色', 'Solar 浅色', '跟随系统'],
+                selected: switch (state.themeMode) {
+                  ThemeMode.dark => 'Lunar 深色',
+                  ThemeMode.light => 'Solar 浅色',
+                  ThemeMode.system => '跟随系统',
+                },
+                onSelected: (v) {
+                  if (v == 'Lunar 深色') {
+                    state.setThemeMode(ThemeMode.dark);
+                  } else if (v == 'Solar 浅色') {
+                    state.setThemeMode(ThemeMode.light);
+                  } else {
+                    state.setThemeMode(ThemeMode.system);
+                  }
+                },
               ),
             ),
             _SettingRow(

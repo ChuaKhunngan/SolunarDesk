@@ -167,12 +167,18 @@ class SolunarTitlebar extends StatelessWidget {
             const SizedBox(width: 6),
           ],
 
-          // Theme Toggle (Lunar / Solar)
+          // Theme Toggle (Lunar / Solar / System)
           SolunarIconButton(
-            icon: state.isDark
-                ? Icons.dark_mode_outlined
-                : Icons.light_mode_outlined,
-            tooltip: state.isDark ? '切换至 Solar 浅色主题' : '切换至 Lunar 深色主题',
+            icon: switch (state.themeMode) {
+              ThemeMode.dark => Icons.dark_mode_outlined,
+              ThemeMode.light => Icons.light_mode_outlined,
+              ThemeMode.system => Icons.brightness_auto_outlined,
+            },
+            tooltip: switch (state.themeMode) {
+              ThemeMode.dark => '当前：Lunar 深色（点击切换至 Solar 浅色）',
+              ThemeMode.light => '当前：Solar 浅色（点击切换至跟随系统）',
+              ThemeMode.system => '当前：跟随系统（点击切换至 Lunar 深色）',
+            },
             onPressed: state.toggleTheme,
           ),
 

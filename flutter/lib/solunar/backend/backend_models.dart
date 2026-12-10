@@ -199,6 +199,7 @@ class LivePeerRecord {
     required this.online,
     required this.isRecent,
     required this.isFavorite,
+    this.hasSavedPassword = false,
   });
 
   final String id;
@@ -207,6 +208,7 @@ class LivePeerRecord {
   final bool online;
   final bool isRecent;
   final bool isFavorite;
+  final bool hasSavedPassword;
 }
 
 enum SystemNoticeKind {

@@ -136,6 +136,19 @@ class _LocalHostCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final c = context.solunar;
+    final isClickOnly = state.acceptSessionMode == '仅通过点击接受会话';
+    final otpEnabled =
+        !isClickOnly && (state.pwMode == 'otp' || state.pwMode == 'both');
+    final permEnabled = !isClickOnly &&
+        (state.pwMode == 'permanent' || state.pwMode == 'both');
+    final modeLabel = isClickOnly
+        ? '仅点击确认'
+        : state.pwMode == 'otp'
+            ? '仅一次性密码'
+            : state.pwMode == 'permanent'
+                ? '仅固定密码'
+                : '一次性 + 固定密码';
+
     return Container(
       padding: const EdgeInsets.all(13),
       decoration: BoxDecoration(
@@ -199,80 +212,152 @@ class _LocalHostCard extends StatelessWidget {
             ],
           ),
           const SizedBox(height: 9),
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
-            decoration: BoxDecoration(
-              color: c.bgInput,
-              borderRadius: BorderRadius.circular(8),
-              border: Border.all(color: c.borderSubtle),
-            ),
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                Text(
-                  state.pwVisible ? state.oneTimePw : '••••••••',
-                  style: TextStyle(
-                    fontFamily: SolunarTheme.monoFont,
-                    fontSize: 12,
-                    fontWeight: FontWeight.w600,
-                    letterSpacing: 1.0,
-                    color: c.textPrimary,
+          if (otpEnabled)
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+              decoration: BoxDecoration(
+                color: c.bgInput,
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(color: c.borderSubtle),
+              ),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Text(
+                    state.pwVisible ? state.oneTimePw : '••••••••',
+                    style: TextStyle(
+                      fontFamily: SolunarTheme.monoFont,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                      letterSpacing: 1.0,
+                      color: c.textPrimary,
+                    ),
                   ),
-                ),
-                Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    SolunarIconButton(
-                      icon: state.pwVisible
-                          ? Icons.visibility_off_outlined
-                          : Icons.visibility_outlined,
-                      size: 24,
-                      iconSize: 13,
-                      tooltip: '显示/隐藏一次性密码',
-                      onPressed: state.togglePwVisible,
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      SolunarIconButton(
+                        icon: state.pwVisible
+                            ? Icons.visibility_off_outlined
+                            : Icons.visibility_outlined,
+                        size: 24,
+                        iconSize: 13,
+                        tooltip: '显示/隐藏一次性密码',
+                        onPressed: state.togglePwVisible,
+                      ),
+                      SolunarIconButton(
+                        icon: Icons.refresh_rounded,
+                        size: 24,
+                        iconSize: 13,
+                        tooltip: '刷新一次性密码',
+                        onPressed: state.refreshOtp,
+                      ),
+                      SolunarIconButton(
+                        icon: Icons.copy_rounded,
+                        size: 24,
+                        iconSize: 13,
+                        tooltip: '复制一次性密码',
+                        onPressed: () {
+                          Clipboard.setData(
+                              ClipboardData(text: state.oneTimePw));
+                          state.showToast('已复制密码：${state.oneTimePw}');
+                        },
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            )
+          else
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+              decoration: BoxDecoration(
+                color: c.bgInput,
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(color: c.borderSubtle),
+              ),
+              child: Row(
+                children: [
+                  Icon(
+                    isClickOnly
+                        ? Icons.touch_app_outlined
+                        : state.hasPermanentPassword
+                            ? Icons.lock_outline_rounded
+                            : Icons.lock_open_rounded,
+                    size: 14,
+                    color: isClickOnly
+                        ? c.textTertiary
+                        : state.hasPermanentPassword
+                            ? c.statusOnline
+                            : c.accentSolar,
+                  ),
+                  const SizedBox(width: 7),
+                  Expanded(
+                    child: Text(
+                      isClickOnly
+                          ? '仅通过点击确认接入'
+                          : state.hasPermanentPassword
+                              ? '已启用固定密码'
+                              : '尚未设置固定密码',
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: (!isClickOnly && !state.hasPermanentPassword)
+                            ? c.accentSolar
+                            : c.textSecondary,
+                      ),
                     ),
-                    SolunarIconButton(
-                      icon: Icons.refresh_rounded,
-                      size: 24,
-                      iconSize: 13,
-                      tooltip: '刷新一次性密码',
-                      onPressed: state.refreshOtp,
-                    ),
-                    SolunarIconButton(
-                      icon: Icons.copy_rounded,
-                      size: 24,
-                      iconSize: 13,
-                      tooltip: '复制一次性密码',
-                      onPressed: () {
-                        Clipboard.setData(ClipboardData(text: state.oneTimePw));
-                        state.showToast('已复制密码：${state.oneTimePw}');
-                      },
-                    ),
-                  ],
-                ),
-              ],
+                  ),
+                ],
+              ),
             ),
-          ),
           const SizedBox(height: 9),
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Text('一次性 + 固定密码',
-                  style: TextStyle(fontSize: 11, color: c.textTertiary)),
               MouseRegion(
                 cursor: SystemMouseCursors.click,
                 child: GestureDetector(
-                  onTap: onOpenSetPassword,
-                  child: Text(
-                    '设置固定密码',
-                    style: TextStyle(
-                      fontSize: 11,
-                      fontWeight: FontWeight.w600,
-                      color: c.accentPrimary,
+                  onTap: () => state.setView(
+                    AppView.settings,
+                    targetSettings: SettingsTab.security,
+                  ),
+                  child: Text(modeLabel,
+                      style: TextStyle(fontSize: 11, color: c.textTertiary)),
+                ),
+              ),
+              if (permEnabled)
+                MouseRegion(
+                  cursor: SystemMouseCursors.click,
+                  child: GestureDetector(
+                    onTap: onOpenSetPassword,
+                    child: Text(
+                      state.hasPermanentPassword ? '修改固定密码' : '设置固定密码',
+                      style: TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w600,
+                        color: c.accentPrimary,
+                      ),
+                    ),
+                  ),
+                )
+              else
+                MouseRegion(
+                  cursor: SystemMouseCursors.click,
+                  child: GestureDetector(
+                    onTap: () => state.setView(
+                      AppView.settings,
+                      targetSettings: SettingsTab.security,
+                    ),
+                    child: Text(
+                      '密码设置',
+                      style: TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w600,
+                        color: c.accentPrimary,
+                      ),
                     ),
                   ),
                 ),
-              ),
             ],
           ),
         ],

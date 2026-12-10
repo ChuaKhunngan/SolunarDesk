@@ -1380,6 +1380,18 @@ pub fn session_add(
         login_method,
     );
 
+    if !session.password.is_empty() {
+        let mut lc = session.lc.write().unwrap();
+        let remember_opt = lc.get_option("solunar-remember-password");
+        if remember_opt == "Y" {
+            lc.remember = true;
+            lc.set_option("solunar-remember-password".to_owned(), String::new());
+        } else if remember_opt == "N" {
+            lc.remember = false;
+            lc.set_option("solunar-remember-password".to_owned(), String::new());
+        }
+    }
+
     let session = Arc::new(session.clone());
     sessions::insert_session(session_id.to_owned(), conn_type, session.clone());
 

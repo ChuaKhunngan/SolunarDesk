@@ -125,7 +125,14 @@ class HomeView extends StatelessWidget {
                                     child: _DeviceListRow(
                                       device: d,
                                       state: state,
-                                      onConnect: () => onOpenAuth(d.id),
+                                      onConnect: () {
+                                        if (d.hasSavedPassword) {
+                                          state.connectToPeer(d.id);
+                                        } else {
+                                          onOpenAuth(d.id);
+                                        }
+                                      },
+                                      onOpenAuth: () => onOpenAuth(d.id),
                                     ),
                                   ))
                               .toList(),
@@ -146,11 +153,21 @@ class HomeView extends StatelessWidget {
                                 mainAxisSpacing: 15,
                                 mainAxisExtent: 182,
                               ),
-                              itemBuilder: (_, idx) => _DeviceCard(
-                                device: devices[idx],
-                                state: state,
-                                onConnect: () => onOpenAuth(devices[idx].id),
-                              ),
+                              itemBuilder: (_, idx) {
+                                final d = devices[idx];
+                                return _DeviceCard(
+                                  device: d,
+                                  state: state,
+                                  onConnect: () {
+                                    if (d.hasSavedPassword) {
+                                      state.connectToPeer(d.id);
+                                    } else {
+                                      onOpenAuth(d.id);
+                                    }
+                                  },
+                                  onOpenAuth: () => onOpenAuth(d.id),
+                                );
+                              },
                             );
                           },
                         ),
@@ -268,11 +285,13 @@ class _DeviceCard extends StatefulWidget {
     required this.device,
     required this.state,
     required this.onConnect,
+    required this.onOpenAuth,
   });
 
   final PeerDevice device;
   final SolunarAppState state;
   final VoidCallback onConnect;
+  final VoidCallback onOpenAuth;
 
   @override
   State<_DeviceCard> createState() => _DeviceCardState();
@@ -499,6 +518,7 @@ class _DeviceCardState extends State<_DeviceCard> {
                           device: d,
                           state: widget.state,
                           onConnect: widget.onConnect,
+                          onOpenAuth: widget.onOpenAuth,
                         ),
                       ],
                     ),
@@ -553,11 +573,13 @@ class _DeviceListRow extends StatelessWidget {
     required this.device,
     required this.state,
     required this.onConnect,
+    required this.onOpenAuth,
   });
 
   final PeerDevice device;
   final SolunarAppState state;
   final VoidCallback onConnect;
+  final VoidCallback onOpenAuth;
 
   @override
   Widget build(BuildContext context) {
@@ -621,7 +643,10 @@ class _DeviceListRow extends StatelessWidget {
             onPressed: () => state.toggleFavorite(device.id, device.name),
           ),
           _DeviceMenuButton(
-              device: device, state: state, onConnect: onConnect),
+              device: device,
+              state: state,
+              onConnect: onConnect,
+              onOpenAuth: onOpenAuth),
         ],
       ),
     );
@@ -633,11 +658,13 @@ class _DeviceMenuButton extends StatelessWidget {
     required this.device,
     required this.state,
     required this.onConnect,
+    required this.onOpenAuth,
   });
 
   final PeerDevice device;
   final SolunarAppState state;
   final VoidCallback onConnect;
+  final VoidCallback onOpenAuth;
 
   @override
   Widget build(BuildContext context) {
@@ -654,6 +681,14 @@ class _DeviceMenuButton extends StatelessWidget {
       onSelected: (v) {
         if (v == 'connect') {
           onConnect();
+          return;
+        }
+        if (v == 'auth') {
+          onOpenAuth();
+          return;
+        }
+        if (v == 'forget_pw') {
+          state.forgetSavedPassword(device.id, device.name);
           return;
         }
         if (v == 'fav') {
@@ -691,6 +726,9 @@ class _DeviceMenuButton extends StatelessWidget {
         final live = state.isLiveBackend;
         return [
           PopupMenuItem(value: 'connect', child: label('连接桌面')),
+          PopupMenuItem(value: 'auth', child: label('输入密码连接')),
+          if (device.hasSavedPassword)
+            PopupMenuItem(value: 'forget_pw', child: label('清除已保存密码')),
           PopupMenuItem(
               value: 'fav',
               child: label(device.isFavorite ? '取消收藏' : '加入收藏')),

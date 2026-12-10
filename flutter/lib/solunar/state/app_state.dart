@@ -27,6 +27,7 @@ class PeerDevice {
     required this.gradient,
     this.isRecent = false,
     this.isFavorite = false,
+    this.hasSavedPassword = false,
   });
 
   final String id;
@@ -38,6 +39,7 @@ class PeerDevice {
   final List<Color> gradient;
   final bool isRecent;
   final bool isFavorite;
+  final bool hasSavedPassword;
 }
 
 class FileEntry {
@@ -378,6 +380,20 @@ class SolunarAppState extends ChangeNotifier {
       keyboardMode = 'Map mode（键位映射）';
     }
 
+    final themeRaw = await backend.readSetting('solunar-theme-mode');
+    if (themeRaw == 'light') {
+      themeMode = ThemeMode.light;
+    } else if (themeRaw == 'system') {
+      themeMode = ThemeMode.system;
+    } else if (themeRaw == 'dark') {
+      themeMode = ThemeMode.dark;
+    }
+
+    final permSetRaw = await backend.readSetting('permanent-password-set');
+    if (permSetRaw != null) {
+      hasPermanentPassword = permSetRaw == 'true';
+    }
+
     notifyListeners();
   }
 
@@ -430,6 +446,14 @@ class SolunarAppState extends ChangeNotifier {
         _rawSystemNotice = live.systemNotice;
         changed = true;
       }
+      final permSetRaw = await backend.readSetting('permanent-password-set');
+      if (permSetRaw != null) {
+        final nextHasPerm = permSetRaw == 'true';
+        if (nextHasPerm != hasPermanentPassword) {
+          hasPermanentPassword = nextHasPerm;
+          changed = true;
+        }
+      }
       final nextDevices = live.peers.map((p) {
         final osLower = p.os.toLowerCase();
         final gradient = osLower.contains('mac')
@@ -447,6 +471,7 @@ class SolunarAppState extends ChangeNotifier {
           gradient: gradient,
           isRecent: p.isRecent,
           isFavorite: p.isFavorite,
+          hasSavedPassword: p.hasSavedPassword,
         );
       }).toList();
       devices = nextDevices;
@@ -491,7 +516,23 @@ class SolunarAppState extends ChangeNotifier {
   }
 
   // Theme & Navigation
-  bool isDark = true;
+  ThemeMode themeMode = ThemeMode.dark;
+
+  bool resolveIsDark(Brightness platformBrightness) {
+    switch (themeMode) {
+      case ThemeMode.dark:
+        return true;
+      case ThemeMode.light:
+        return false;
+      case ThemeMode.system:
+        return platformBrightness == Brightness.dark;
+    }
+  }
+
+  bool get isDark => resolveIsDark(
+        WidgetsBinding.instance.platformDispatcher.platformBrightness,
+      );
+
   AppView currentView = AppView.home;
   HomeTab homeTab = HomeTab.recent;
   SettingsTab settingsTab = SettingsTab.general;
@@ -507,6 +548,7 @@ class SolunarAppState extends ChangeNotifier {
   bool allowControl = true;
   bool autoNetworkMode = true;
   bool pwVisible = false;
+  bool hasPermanentPassword = false;
   int otpLength = 6;
   bool otpNumericOnly = false;
   late String _oneTimePw;
@@ -762,14 +804,28 @@ class SolunarAppState extends ChangeNotifier {
     });
   }
 
-  void toggleTheme() {
-    isDark = !isDark;
+  void setThemeMode(ThemeMode mode) {
+    themeMode = mode;
+    final val = switch (mode) {
+      ThemeMode.dark => 'dark',
+      ThemeMode.light => 'light',
+      ThemeMode.system => 'system',
+    };
+    backend.syncSetting('solunar-theme-mode', val);
     notifyListeners();
   }
 
+  void toggleTheme() {
+    final next = switch (themeMode) {
+      ThemeMode.dark => ThemeMode.light,
+      ThemeMode.light => ThemeMode.system,
+      ThemeMode.system => ThemeMode.dark,
+    };
+    setThemeMode(next);
+  }
+
   void setThemeDark(bool dark) {
-    isDark = dark;
-    notifyListeners();
+    setThemeMode(dark ? ThemeMode.dark : ThemeMode.light);
   }
 
   void setView(AppView view, {SettingsTab? targetSettings}) {
@@ -935,16 +991,39 @@ class SolunarAppState extends ChangeNotifier {
         gradient: d.gradient,
         isRecent: d.isRecent,
         isFavorite: !d.isFavorite,
+        hasSavedPassword: d.hasSavedPassword,
       );
     }).toList();
     showToast('已更新 $peerName 收藏状态');
   }
 
-  Future<void> connectToPeer(String peerId, {String password = ''}) async {
+  Future<bool> hasSavedPassword(String peerId) async {
+    if (!isLiveBackend) return false;
+    return backend.peerHasSavedPassword(peerId);
+  }
+
+  Future<void> forgetSavedPassword(String peerId, String peerName) async {
+    if (isLiveBackend) {
+      final res = await backend.forgetPeerPassword(peerId);
+      if (res.isError) {
+        showToast(res.message ?? '清除已保存密码失败');
+        return;
+      }
+      await _syncFromBackend();
+    }
+    showToast('已清除 $peerName 的已保存密码');
+  }
+
+  Future<void> connectToPeer(
+    String peerId, {
+    String password = '',
+    bool rememberPassword = true,
+  }) async {
     if (backend.isSupported(BackendFeature.remoteDesktop)) {
       final res = await backend.connectRemoteDesktop(
         peerId: peerId,
         password: password,
+        rememberPassword: rememberPassword,
       );
       if (res.isError) {
         showToast(res.message ?? '连接失败');
@@ -1009,20 +1088,21 @@ class SolunarAppState extends ChangeNotifier {
   }
 
   Future<bool> savePermanentPassword(String password) async {
-    final trimmed = password.trim();
-    if (trimmed.length < 6) {
+    if (password.length < 6) {
       showToast('固定密码长度至少为 6 位');
       return false;
     }
     if (backend.isSupported(BackendFeature.permanentPassword)) {
-      final res = await backend.setPermanentPassword(trimmed);
+      final res = await backend.setPermanentPassword(password);
       if (res.isError) {
         showToast(res.message ?? '设置固定密码失败');
         return false;
       }
+      hasPermanentPassword = true;
       showToast('固定访问密码已保存');
       return true;
     }
+    hasPermanentPassword = true;
     showToast('固定访问密码已更新');
     return true;
   }
