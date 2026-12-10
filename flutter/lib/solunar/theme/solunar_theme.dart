@@ -1,3 +1,4 @@
+import 'dart:io' show Platform;
 import 'package:flutter/material.dart';
 
 /// SolunarDesk Design Tokens — Lunar (Dark) & Solar (Light)
@@ -137,7 +138,7 @@ class SolunarColors extends ThemeExtension<SolunarColors> {
 }
 
 class SolunarTheme {
-  static const String monoFont = 'SF Mono';
+  static const String monoFont = 'monospace';
 
   static ThemeData build(bool isDark) {
     final c = isDark ? SolunarColors.lunar : SolunarColors.solar;
@@ -156,7 +157,7 @@ class SolunarTheme {
         surface: c.bgSurface,
         onSurface: c.textPrimary,
       ),
-      fontFamily: '.AppleSystemUIFont',
+      fontFamily: Platform.isMacOS ? '.AppleSystemUIFont' : null,
       textTheme: TextTheme(
         bodyMedium: TextStyle(
           color: c.textPrimary,
