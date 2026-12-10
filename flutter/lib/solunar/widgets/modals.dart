@@ -293,7 +293,7 @@ class _AuthModal extends StatefulWidget {
 }
 
 class _AuthModalState extends State<_AuthModal> {
-  final _pwCtrl = TextEditingController(text: 'solunar2026');
+  final _pwCtrl = TextEditingController();
   bool _obscure = true;
   bool _remember = true;
 

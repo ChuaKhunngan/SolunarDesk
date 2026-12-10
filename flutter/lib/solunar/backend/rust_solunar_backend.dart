@@ -254,6 +254,9 @@ class RustSolunarBackend extends SolunarBackend {
       final kernelLabel =
           mode == 'plugin' ? '外部插件 $name v$ver' : '内置内核 $name v$ver';
 
+      await bind.mainLoadRecentPeers();
+      await bind.mainLoadFavPeers();
+
       final Map<String, LivePeerRecord> merged = {};
       for (final p in gFFI.recentPeersModel.peers) {
         final formattedId = _formatId(p.id);
@@ -502,5 +505,29 @@ class RustSolunarBackend extends SolunarBackend {
     try {
       await launchUrl(Uri.parse(url));
     } catch (_) {}
+  }
+
+  @override
+  Future<BackendResult<bool>> toggleFavoritePeer(String peerId) async {
+    final cleanId = peerId.replaceAll(RegExp(r'\s+'), '');
+    if (cleanId.isEmpty) {
+      return const BackendResult.error('无效的设备 ID');
+    }
+    try {
+      final favs = (await bind.mainGetFav()).toList();
+      final bool added;
+      if (favs.contains(cleanId)) {
+        favs.remove(cleanId);
+        added = false;
+      } else {
+        favs.add(cleanId);
+        added = true;
+      }
+      await bind.mainStoreFav(favs: favs);
+      await bind.mainLoadFavPeers();
+      return BackendResult.ok(added);
+    } catch (e) {
+      return BackendResult.error('更新收藏失败: $e');
+    }
   }
 }

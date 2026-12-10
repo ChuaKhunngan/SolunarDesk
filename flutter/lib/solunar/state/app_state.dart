@@ -911,6 +911,35 @@ class SolunarAppState extends ChangeNotifier {
     );
   }
 
+  Future<void> toggleFavorite(String peerId, String peerName) async {
+    if (isLiveBackend) {
+      final res = await backend.toggleFavoritePeer(peerId);
+      if (res.isError) {
+        showToast(res.message ?? '更新收藏失败');
+        return;
+      }
+      final added = res.data == true;
+      await _syncFromBackend();
+      showToast(added ? '已收藏 $peerName' : '已取消收藏 $peerName');
+      return;
+    }
+    devices = devices.map((d) {
+      if (d.id != peerId) return d;
+      return PeerDevice(
+        id: d.id,
+        name: d.name,
+        os: d.os,
+        online: d.online,
+        latency: d.latency,
+        lastSeen: d.lastSeen,
+        gradient: d.gradient,
+        isRecent: d.isRecent,
+        isFavorite: !d.isFavorite,
+      );
+    }).toList();
+    showToast('已更新 $peerName 收藏状态');
+  }
+
   Future<void> connectToPeer(String peerId, {String password = ''}) async {
     if (backend.isSupported(BackendFeature.remoteDesktop)) {
       final res = await backend.connectRemoteDesktop(

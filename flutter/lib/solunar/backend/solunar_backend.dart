@@ -156,6 +156,9 @@ abstract class SolunarBackend {
 
   Future<void> openExternalUrl(String url) async {}
 
+  Future<BackendResult<bool>> toggleFavoritePeer(String peerId) async =>
+      const BackendResult.unimplemented('收藏设备');
+
   /// Optional live runtime snapshot (real server status, real peers, net kernel).
   /// Returns null in pure mock mode.
   Future<LiveRuntimeSnapshot?> fetchLiveSnapshot() async => null;

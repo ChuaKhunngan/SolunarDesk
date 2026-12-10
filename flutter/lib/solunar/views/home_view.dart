@@ -483,6 +483,18 @@ class _DeviceCardState extends State<_DeviceCard> {
                             ),
                           ),
                         ),
+                        const SizedBox(width: 2),
+                        SolunarIconButton(
+                          icon: d.isFavorite
+                              ? Icons.star_rounded
+                              : Icons.star_border_rounded,
+                          size: 26,
+                          iconSize: 15,
+                          active: d.isFavorite,
+                          tooltip: d.isFavorite ? '取消收藏' : '加入收藏',
+                          onPressed: () =>
+                              widget.state.toggleFavorite(d.id, d.name),
+                        ),
                         _DeviceMenuButton(
                           device: d,
                           state: widget.state,
@@ -598,6 +610,16 @@ class _DeviceListRow extends StatelessWidget {
             onPressed: onConnect,
           ),
           const SizedBox(width: 6),
+          SolunarIconButton(
+            icon: device.isFavorite
+                ? Icons.star_rounded
+                : Icons.star_border_rounded,
+            size: 28,
+            iconSize: 16,
+            active: device.isFavorite,
+            tooltip: device.isFavorite ? '取消收藏' : '加入收藏',
+            onPressed: () => state.toggleFavorite(device.id, device.name),
+          ),
           _DeviceMenuButton(
               device: device, state: state, onConnect: onConnect),
         ],
@@ -634,6 +656,10 @@ class _DeviceMenuButton extends StatelessWidget {
           onConnect();
           return;
         }
+        if (v == 'fav') {
+          state.toggleFavorite(device.id, device.name);
+          return;
+        }
         if (state.isLiveBackend) {
           state.showToast('该快捷菜单项暂未生效，请先点击「连接桌面」');
           return;
@@ -645,8 +671,6 @@ class _DeviceMenuButton extends StatelessWidget {
             state.setView(AppView.terminal);
           case 'wol':
             state.showToast('已向 ${device.id} 发送局域网唤醒包 (WoL)');
-          case 'fav':
-            state.showToast('已更新 ${device.name} 收藏状态');
           default:
             state.showToast('执行操作：$v (${device.id})');
         }
@@ -668,6 +692,10 @@ class _DeviceMenuButton extends StatelessWidget {
         return [
           PopupMenuItem(value: 'connect', child: label('连接桌面')),
           PopupMenuItem(
+              value: 'fav',
+              child: label(device.isFavorite ? '取消收藏' : '加入收藏')),
+          const PopupMenuDivider(),
+          PopupMenuItem(
               value: 'file', child: label('文件传输', unimplemented: live)),
           PopupMenuItem(
               value: 'terminal', child: label('打开远程终端', unimplemented: live)),
@@ -678,8 +706,6 @@ class _DeviceMenuButton extends StatelessWidget {
           const PopupMenuDivider(),
           PopupMenuItem(
               value: 'wol', child: label('网络唤醒 (WoL)', unimplemented: live)),
-          PopupMenuItem(
-              value: 'fav', child: label('加入 / 取消收藏', unimplemented: live)),
           PopupMenuItem(
               value: 'rename', child: label('编辑别名与标签', unimplemented: live)),
         ];
