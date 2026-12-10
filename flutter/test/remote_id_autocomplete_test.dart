@@ -35,6 +35,8 @@ class _OutgoingClient extends Fake implements RustdeskImpl {
   @override
   Future<void> mainLoadRecentPeers({dynamic hint}) async {}
   @override
+  Future<void> mainLoadFavPeers({dynamic hint}) async {}
+  @override
   Future<void> mainLoadLanPeers({dynamic hint}) async {}
 }
 
