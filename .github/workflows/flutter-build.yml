@@ -250,6 +250,16 @@ jobs:
         with:
           version: ${{ env.LLVM_VERSION }}
 
+      - name: Ensure unzip is available for flutter-action
+        shell: pwsh
+        run: |
+          if (Test-Path "C:\Program Files\Git\usr\bin") {
+            "C:\Program Files\Git\usr\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          }
+          if (-not (Get-Command unzip -ErrorAction SilentlyContinue) -and -not (Test-Path "C:\Program Files\Git\usr\bin\unzip.exe")) {
+            choco install unzip -y --no-progress
+          }
+
       - name: Install flutter
         id: flutter
         # arm64 builds with FLUTTER_WINDOWS_ARM_VERSION (>=3.44); x64 stays on FLUTTER_VERSION.
