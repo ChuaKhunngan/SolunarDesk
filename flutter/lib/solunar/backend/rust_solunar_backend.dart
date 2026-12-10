@@ -206,4 +206,64 @@ class RustSolunarBackend extends SolunarBackend {
       return BackendResult.error('同步设置失败: $e');
     }
   }
+
+  @override
+  Future<LiveRuntimeSnapshot?> fetchLiveSnapshot() async {
+    try {
+      final idServer =
+          await bind.mainGetOption(key: 'custom-rendezvous-server');
+      final relayServer = await bind.mainGetOption(key: 'relay-server');
+      final apiServer = await bind.mainGetOption(key: 'api-server');
+      final publicKey = await bind.mainGetOption(key: 'key');
+      final autoRaw = await bind.mainGetOption(key: 'solunar-auto-mode');
+      final kernelInfo = await getNetKernelInfo();
+      final mode = (kernelInfo['mode'] ?? 'builtin').toString();
+      final name = (kernelInfo['name'] ?? 'soluna-transport').toString();
+      final ver = (kernelInfo['version'] ?? '0.1.0').toString();
+      final kernelLabel =
+          mode == 'plugin' ? '外部插件 $name v$ver' : '内置内核 $name v$ver';
+
+      final Map<String, LivePeerRecord> merged = {};
+      for (final p in gFFI.recentPeersModel.peers) {
+        final formattedId = _formatId(p.id);
+        final displayName =
+            p.hostname.isNotEmpty ? p.hostname : formattedId;
+        merged[p.id] = LivePeerRecord(
+          id: formattedId,
+          name: displayName,
+          os: p.platform.isNotEmpty ? p.platform : 'Desktop',
+          online: p.online,
+          isRecent: true,
+          isFavorite: false,
+        );
+      }
+      for (final p in gFFI.favoritePeersModel.peers) {
+        final formattedId = _formatId(p.id);
+        final displayName =
+            p.hostname.isNotEmpty ? p.hostname : formattedId;
+        final existing = merged[p.id];
+        merged[p.id] = LivePeerRecord(
+          id: formattedId,
+          name: displayName,
+          os: p.platform.isNotEmpty ? p.platform : (existing?.os ?? 'Desktop'),
+          online: p.online || (existing?.online ?? false),
+          isRecent: existing?.isRecent ?? false,
+          isFavorite: true,
+        );
+      }
+
+      return LiveRuntimeSnapshot(
+        connectStatus: gFFI.serverModel.connectStatus,
+        idServer: idServer,
+        relayServer: relayServer,
+        apiServer: apiServer,
+        publicKey: publicKey,
+        autoMode: autoRaw != 'N' && autoRaw != 'false',
+        kernelLabel: kernelLabel,
+        peers: merged.values.toList(),
+      );
+    } catch (_) {
+      return null;
+    }
+  }
 }

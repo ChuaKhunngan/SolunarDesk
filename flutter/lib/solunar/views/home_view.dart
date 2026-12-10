@@ -66,46 +66,95 @@ class HomeView extends StatelessWidget {
           ),
         ),
 
-        // Scrollable Device Grid or List
+        // Scrollable Device Grid or List (or clean empty state)
         Expanded(
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.fromLTRB(26, 4, 26, 32),
-            child: state.isListView
-                ? Column(
-                    children: devices
-                        .map((d) => Padding(
-                              padding: const EdgeInsets.only(bottom: 8),
-                              child: _DeviceListRow(
-                                device: d,
-                                state: state,
-                                onConnect: () => onOpenAuth(d.id),
-                              ),
-                            ))
-                        .toList(),
-                  )
-                : LayoutBuilder(
-                    builder: (context, constraints) {
-                      final cols =
-                          (constraints.maxWidth / 270).floor().clamp(1, 4);
-                      return GridView.builder(
-                        shrinkWrap: true,
-                        physics: const NeverScrollableScrollPhysics(),
-                        itemCount: devices.length,
-                        gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-                          crossAxisCount: cols,
-                          crossAxisSpacing: 15,
-                          mainAxisSpacing: 15,
-                          mainAxisExtent: 182,
+          child: devices.isEmpty
+              ? Center(
+                  child: Container(
+                    constraints: const BoxConstraints(maxWidth: 380),
+                    padding: const EdgeInsets.all(24),
+                    decoration: BoxDecoration(
+                      color: c.bgSurface,
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(color: c.borderSubtle),
+                    ),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(Icons.desktop_windows_outlined,
+                            size: 36, color: c.textTertiary),
+                        const SizedBox(height: 12),
+                        Text(
+                          state.homeTab == HomeTab.favorites
+                              ? '暂无收藏设备'
+                              : '暂无最近连接记录',
+                          style: TextStyle(
+                            fontSize: 14,
+                            fontWeight: FontWeight.w700,
+                            color: c.textPrimary,
+                          ),
                         ),
-                        itemBuilder: (_, idx) => _DeviceCard(
-                          device: devices[idx],
-                          state: state,
-                          onConnect: () => onOpenAuth(devices[idx].id),
+                        const SizedBox(height: 6),
+                        Text(
+                          '点击下方按钮或按 ⌘K / Ctrl+K 输入远端设备码即可建立连接；若使用自建信令服务器，可在「偏好设置 → 网络」配置。',
+                          textAlign: TextAlign.center,
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: c.textSecondary,
+                            height: 1.5,
+                          ),
                         ),
-                      );
-                    },
+                        const SizedBox(height: 16),
+                        SolunarButton(
+                          label: '发起连接',
+                          icon: Icons.add_rounded,
+                          variant: SolunarButtonVariant.primary,
+                          onPressed: onOpenConnect,
+                        ),
+                      ],
+                    ),
                   ),
-          ),
+                )
+              : SingleChildScrollView(
+                  padding: const EdgeInsets.fromLTRB(26, 4, 26, 32),
+                  child: state.isListView
+                      ? Column(
+                          children: devices
+                              .map((d) => Padding(
+                                    padding: const EdgeInsets.only(bottom: 8),
+                                    child: _DeviceListRow(
+                                      device: d,
+                                      state: state,
+                                      onConnect: () => onOpenAuth(d.id),
+                                    ),
+                                  ))
+                              .toList(),
+                        )
+                      : LayoutBuilder(
+                          builder: (context, constraints) {
+                            final cols = (constraints.maxWidth / 270)
+                                .floor()
+                                .clamp(1, 4);
+                            return GridView.builder(
+                              shrinkWrap: true,
+                              physics: const NeverScrollableScrollPhysics(),
+                              itemCount: devices.length,
+                              gridDelegate:
+                                  SliverGridDelegateWithFixedCrossAxisCount(
+                                crossAxisCount: cols,
+                                crossAxisSpacing: 15,
+                                mainAxisSpacing: 15,
+                                mainAxisExtent: 182,
+                              ),
+                              itemBuilder: (_, idx) => _DeviceCard(
+                                device: devices[idx],
+                                state: state,
+                                onConnect: () => onOpenAuth(devices[idx].id),
+                              ),
+                            );
+                          },
+                        ),
+                ),
         ),
       ],
     );

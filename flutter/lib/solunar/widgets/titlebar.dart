@@ -1,5 +1,6 @@
 import 'dart:io' show Platform;
 import 'package:flutter/material.dart';
+import 'package:window_manager/window_manager.dart';
 import '../state/app_state.dart';
 import '../theme/solunar_theme.dart';
 import 'common_widgets.dart';
@@ -19,14 +20,26 @@ class SolunarTitlebar extends StatelessWidget {
     final c = context.solunar;
     final isMac = Platform.isMacOS;
 
-    return Container(
-      height: 46,
-      padding: EdgeInsets.only(left: isMac ? 78 : 14, right: 12),
-      decoration: BoxDecoration(
-        color: c.bgSidebar,
-        border: Border(bottom: BorderSide(color: c.borderSubtle)),
-      ),
-      child: Row(
+    return GestureDetector(
+      behavior: HitTestBehavior.translucent,
+      onPanStart: (_) {
+        windowManager.startDragging();
+      },
+      onDoubleTap: () async {
+        if (await windowManager.isMaximized()) {
+          await windowManager.unmaximize();
+        } else {
+          await windowManager.maximize();
+        }
+      },
+      child: Container(
+        height: 46,
+        padding: EdgeInsets.only(left: isMac ? 78 : 14, right: 12),
+        decoration: BoxDecoration(
+          color: c.bgSidebar,
+          border: Border(bottom: BorderSide(color: c.borderSubtle)),
+        ),
+        child: Row(
         children: [
           // Brand Lockup aligned with sidebar width
           SizedBox(
@@ -104,13 +117,15 @@ class SolunarTitlebar extends StatelessWidget {
           _NetworkStatusButton(state: state),
           const SizedBox(width: 6),
 
-          // Demo Incoming Request trigger (handy while reviewing UI)
-          SolunarIconButton(
-            icon: Icons.ring_volume_outlined,
-            tooltip: '模拟来电授权弹窗',
-            onPressed: onShowIncomingDemo,
-          ),
-          const SizedBox(width: 2),
+          if (!state.isLiveBackend) ...[
+            // Demo Incoming Request trigger (mock UI preview only)
+            SolunarIconButton(
+              icon: Icons.ring_volume_outlined,
+              tooltip: '模拟来电授权弹窗',
+              onPressed: onShowIncomingDemo,
+            ),
+            const SizedBox(width: 2),
+          ],
 
           // Theme Toggle (Lunar / Solar)
           SolunarIconButton(
@@ -120,7 +135,42 @@ class SolunarTitlebar extends StatelessWidget {
             tooltip: state.isDark ? '切换至 Solar 浅色主题' : '切换至 Lunar 深色主题',
             onPressed: state.toggleTheme,
           ),
+
+          if (!isMac) ...[
+            const SizedBox(width: 6),
+            SolunarIconButton(
+              icon: Icons.remove_rounded,
+              size: 28,
+              iconSize: 15,
+              tooltip: '最小化',
+              onPressed: () => windowManager.minimize(),
+            ),
+            SolunarIconButton(
+              icon: Icons.crop_square_rounded,
+              size: 28,
+              iconSize: 13,
+              tooltip: '最大化 / 还原',
+              onPressed: () async {
+                if (await windowManager.isMaximized()) {
+                  await windowManager.unmaximize();
+                } else {
+                  await windowManager.maximize();
+                }
+              },
+            ),
+            SolunarIconButton(
+              icon: Icons.close_rounded,
+              size: 28,
+              iconSize: 15,
+              tooltip: '关闭',
+              onPressed: () async {
+                await windowManager.setPreventClose(false);
+                await windowManager.close();
+              },
+            ),
+          ],
         ],
+      ),
       ),
     );
   }
@@ -252,24 +302,47 @@ class _NetworkStatusButton extends StatelessWidget {
                             fontSize: 12.5,
                             fontWeight: FontWeight.w700,
                             color: c.textPrimary)),
-                    Text('● 就绪',
-                        style: TextStyle(
-                            fontSize: 11,
-                            fontWeight: FontWeight.w600,
-                            color: c.statusOnline)),
+                    Text(
+                      state.isLiveBackend
+                          ? (state.serverConnectStatus == 1
+                              ? '● 已就绪'
+                              : state.serverConnectStatus == -1
+                                  ? '● 连接中'
+                                  : '● 未连接')
+                          : '● 就绪',
+                      style: TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w600,
+                        color: (!state.isLiveBackend ||
+                                state.serverConnectStatus == 1)
+                            ? c.statusOnline
+                            : c.accentSolar,
+                      ),
+                    ),
                   ],
                 ),
                 const SizedBox(height: 10),
-                _netRow(c, 'ID 服务器 (hbbs)', 'id.solunar.internal'),
-                _netRow(c, '中继服务器 (hbbr)', 'relay.solunar.internal'),
                 _netRow(
-                    c,
-                    '当前网络模块',
-                    state.activeNetModule == 'quic'
-                        ? 'Solunar QUIC'
-                        : state.activeNetModule == 'plugin'
-                            ? '自定义插件'
-                            : 'RustDesk 原生'),
+                  c,
+                  '信令服务器',
+                  state.idServerAddr.isEmpty ? '默认节点' : state.idServerAddr,
+                ),
+                _netRow(
+                  c,
+                  '中继服务器',
+                  state.relayServerAddr.isEmpty ? '自动协商' : state.relayServerAddr,
+                ),
+                _netRow(
+                  c,
+                  '当前网络内核',
+                  state.isLiveBackend
+                      ? state.kernelLabel
+                      : (state.activeNetModule == 'quic'
+                          ? 'Solunar QUIC'
+                          : state.activeNetModule == 'plugin'
+                              ? '自定义插件'
+                              : 'RustDesk 原生'),
+                ),
                 _netRow(c, '自动模式', state.autoNetworkMode ? '已开启' : '手动配置'),
               ],
             ),
@@ -295,7 +368,9 @@ class _NetworkStatusButton extends StatelessWidget {
         height: 26,
         padding: const EdgeInsets.symmetric(horizontal: 10),
         decoration: BoxDecoration(
-          color: c.statusOnlineSoft,
+          color: (!state.isLiveBackend || state.serverConnectStatus == 1)
+              ? c.statusOnlineSoft
+              : c.bgSurface,
           borderRadius: BorderRadius.circular(99),
         ),
         child: Row(
@@ -305,17 +380,29 @@ class _NetworkStatusButton extends StatelessWidget {
               width: 6,
               height: 6,
               decoration: BoxDecoration(
-                color: c.statusOnline,
+                color: (!state.isLiveBackend || state.serverConnectStatus == 1)
+                    ? c.statusOnline
+                    : state.serverConnectStatus == -1
+                        ? c.accentSolar
+                        : c.textTertiary,
                 shape: BoxShape.circle,
               ),
             ),
             const SizedBox(width: 6),
             Text(
-              '直连就绪 · 14ms',
+              state.isLiveBackend
+                  ? (state.serverConnectStatus == 1
+                      ? '信令已就绪'
+                      : state.serverConnectStatus == -1
+                          ? '正在连接信令...'
+                          : '未连接服务器')
+                  : '直连就绪 · 14ms',
               style: TextStyle(
                 fontSize: 11.5,
                 fontWeight: FontWeight.w600,
-                color: c.statusOnline,
+                color: (!state.isLiveBackend || state.serverConnectStatus == 1)
+                    ? c.statusOnline
+                    : c.textSecondary,
               ),
             ),
           ],

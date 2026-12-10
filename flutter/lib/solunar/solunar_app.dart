@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:window_manager/window_manager.dart';
 import 'backend/mock_solunar_backend.dart';
 import 'backend/solunar_backend.dart';
 import 'state/app_state.dart';
@@ -67,13 +68,30 @@ class SolunarDeskShellHost extends StatefulWidget {
   State<SolunarDeskShellHost> createState() => _SolunarDeskShellHostState();
 }
 
-class _SolunarDeskShellHostState extends State<SolunarDeskShellHost> {
+class _SolunarDeskShellHostState extends State<SolunarDeskShellHost>
+    with WindowListener {
   late final SolunarAppState _state = SolunarAppState(backend: widget.backend);
 
   @override
+  void initState() {
+    super.initState();
+    windowManager.addListener(this);
+  }
+
+  @override
   void dispose() {
+    windowManager.removeListener(this);
     _state.dispose();
     super.dispose();
+  }
+
+  @override
+  void onWindowClose() async {
+    final isPreventClose = await windowManager.isPreventClose();
+    if (isPreventClose) {
+      await windowManager.setPreventClose(false);
+    }
+    await windowManager.close();
   }
 
   @override

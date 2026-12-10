@@ -189,3 +189,46 @@ class VideoFrameSurface {
 
   bool get hasNativeTexture => textureId != null;
 }
+
+@immutable
+class LivePeerRecord {
+  const LivePeerRecord({
+    required this.id,
+    required this.name,
+    required this.os,
+    required this.online,
+    required this.isRecent,
+    required this.isFavorite,
+  });
+
+  final String id;
+  final String name;
+  final String os;
+  final bool online;
+  final bool isRecent;
+  final bool isFavorite;
+}
+
+@immutable
+class LiveRuntimeSnapshot {
+  const LiveRuntimeSnapshot({
+    required this.connectStatus,
+    required this.idServer,
+    required this.relayServer,
+    required this.apiServer,
+    required this.publicKey,
+    required this.autoMode,
+    required this.kernelLabel,
+    required this.peers,
+  });
+
+  /// -1 = connecting, 0 = disconnected, 1 = ready/online
+  final int connectStatus;
+  final String idServer;
+  final String relayServer;
+  final String apiServer;
+  final String publicKey;
+  final bool autoMode;
+  final String kernelLabel;
+  final List<LivePeerRecord> peers;
+}

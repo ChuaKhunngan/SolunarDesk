@@ -87,10 +87,30 @@ class SolunarAppState extends ChangeNotifier {
   VideoFrameSurface activeVideoSurface = const VideoFrameSurface();
   TelemetrySnapshot? latestTelemetry;
   StreamSubscription<TelemetrySnapshot>? _telemetrySub;
+  Timer? _livePollTimer;
+
+  /// Real backend runtime status (-1 connecting, 0 offline, 1 ready).
+  int serverConnectStatus = 0;
+  String kernelLabel = '内置内核 soluna-transport v0.1.0';
+  bool isLiveBackend = false;
 
   SolunarAppState({SolunarBackend? backend})
       : backend = backend ?? MockSolunarBackend() {
-    _oneTimePw = _generateOtp();
+    isLiveBackend = this.backend.isSupported(BackendFeature.remoteDesktop);
+    if (isLiveBackend) {
+      remoteTabOpen = false;
+      terminalTabOpen = false;
+      filesTabOpen = false;
+      localId = '读取中...';
+      _oneTimePw = '------';
+      devices = [];
+      idServerAddr = '';
+      relayServerAddr = '';
+      apiServerAddr = '';
+      serverPublicKey = '';
+    } else {
+      _oneTimePw = _generateOtp();
+    }
     _windowChannel.setMethodCallHandler((call) async {
       if (call.method == 'onFullScreenChanged' && call.arguments is bool) {
         final nativeFs = call.arguments as bool;
@@ -105,18 +125,87 @@ class SolunarAppState extends ChangeNotifier {
 
   Future<void> _initBackend() async {
     await backend.initialize();
-    final idRes = await backend.getHostIdentity();
-    if (idRes.isOk && idRes.data != null) {
-      final info = idRes.data!;
-      if (info.deviceId.isNotEmpty) localId = info.deviceId;
-      if (info.oneTimePassword.isNotEmpty) _oneTimePw = info.oneTimePassword;
-      allowControl = info.allowControl;
-      notifyListeners();
+    await _syncFromBackend();
+    if (isLiveBackend) {
+      _livePollTimer = Timer.periodic(
+        const Duration(seconds: 2),
+        (_) => _syncFromBackend(),
+      );
     }
     _telemetrySub = backend.telemetryStream.listen((snapshot) {
       latestTelemetry = snapshot;
       notifyListeners();
     });
+  }
+
+  Future<void> _syncFromBackend() async {
+    bool changed = false;
+    final idRes = await backend.getHostIdentity();
+    if (idRes.isOk && idRes.data != null) {
+      final info = idRes.data!;
+      if (info.deviceId.isNotEmpty && info.deviceId != localId) {
+        localId = info.deviceId;
+        changed = true;
+      }
+      if (info.oneTimePassword.isNotEmpty &&
+          info.oneTimePassword != _oneTimePw) {
+        _oneTimePw = info.oneTimePassword;
+        changed = true;
+      }
+      if (info.allowControl != allowControl) {
+        allowControl = info.allowControl;
+        changed = true;
+      }
+    }
+    final live = await backend.fetchLiveSnapshot();
+    if (live != null) {
+      if (live.connectStatus != serverConnectStatus) {
+        serverConnectStatus = live.connectStatus;
+        changed = true;
+      }
+      if (live.kernelLabel != kernelLabel) {
+        kernelLabel = live.kernelLabel;
+        changed = true;
+      }
+      if (live.idServer != idServerAddr) {
+        idServerAddr = live.idServer;
+        changed = true;
+      }
+      if (live.relayServer != relayServerAddr) {
+        relayServerAddr = live.relayServer;
+        changed = true;
+      }
+      if (live.apiServer != apiServerAddr) {
+        apiServerAddr = live.apiServer;
+        changed = true;
+      }
+      if (live.publicKey != serverPublicKey) {
+        serverPublicKey = live.publicKey;
+        changed = true;
+      }
+      final nextDevices = live.peers.map((p) {
+        final osLower = p.os.toLowerCase();
+        final gradient = osLower.contains('mac')
+            ? const [Color(0xFF1B2345), Color(0xFF2E2052), Color(0xFF3F2D42)]
+            : osLower.contains('win')
+                ? const [Color(0xFF102642), Color(0xFF164266), Color(0xFF1D5A73)]
+                : const [Color(0xFF142723), Color(0xFF1D3D34), Color(0xFF2B3C30)];
+        return PeerDevice(
+          id: p.id,
+          name: p.name,
+          os: p.os,
+          online: p.online,
+          latency: p.online ? '在线' : '离线',
+          lastSeen: p.isFavorite ? '已收藏' : '最近连接',
+          gradient: gradient,
+          isRecent: p.isRecent,
+          isFavorite: p.isFavorite,
+        );
+      }).toList();
+      devices = nextDevices;
+      changed = true;
+    }
+    if (changed) notifyListeners();
   }
 
   /// Returns true if the current backend supports [feature].
@@ -148,6 +237,7 @@ class SolunarAppState extends ChangeNotifier {
 
   @override
   void dispose() {
+    _livePollTimer?.cancel();
     _telemetrySub?.cancel();
     backend.dispose();
     super.dispose();
@@ -291,7 +381,7 @@ class SolunarAppState extends ChangeNotifier {
   int _toastToken = 0;
 
   // Devices
-  final List<PeerDevice> devices = const [
+  List<PeerDevice> devices = [
     PeerDevice(
       id: '719 304 821',
       name: 'Mac Studio · 主剪辑机',
@@ -540,6 +630,20 @@ class SolunarAppState extends ChangeNotifier {
       notifyListeners();
     }
     _pushNetworkConfig();
+  }
+
+  void applyServerConfig({
+    required String idServer,
+    required String relayServer,
+    required String apiServer,
+    required String publicKey,
+  }) {
+    idServerAddr = idServer.trim();
+    relayServerAddr = relayServer.trim();
+    apiServerAddr = apiServer.trim();
+    serverPublicKey = publicKey.trim();
+    _pushNetworkConfig();
+    showToast('服务器配置已保存并热重连');
   }
 
   void _pushNetworkConfig() {

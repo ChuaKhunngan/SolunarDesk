@@ -875,11 +875,12 @@ class _NetworkPaneState extends State<_NetworkPane> {
                     small: true,
                     variant: SolunarButtonVariant.primary,
                     onPressed: () {
-                      state.idServerAddr = _idCtrl.text;
-                      state.relayServerAddr = _relayCtrl.text;
-                      state.apiServerAddr = _apiCtrl.text;
-                      state.serverPublicKey = _keyCtrl.text;
-                      state.showToast('服务器配置已保存并热重连');
+                      state.applyServerConfig(
+                        idServer: _idCtrl.text,
+                        relayServer: _relayCtrl.text,
+                        apiServer: _apiCtrl.text,
+                        publicKey: _keyCtrl.text,
+                      );
                     },
                   ),
                 ],

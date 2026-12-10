@@ -132,4 +132,8 @@ abstract class SolunarBackend {
 
   Future<BackendResult<void>> syncSetting(String key, Object value) async =>
       const BackendResult.unimplemented('设置项同步');
+
+  /// Optional live runtime snapshot (real server status, real peers, net kernel).
+  /// Returns null in pure mock mode.
+  Future<LiveRuntimeSnapshot?> fetchLiveSnapshot() async => null;
 }
