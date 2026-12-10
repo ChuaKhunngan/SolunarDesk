@@ -7,7 +7,6 @@ import 'package:desktop_multi_window/desktop_multi_window.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common/widgets/overlay.dart';
-import 'package:flutter_hbb/desktop/pages/desktop_tab_page.dart';
 import 'package:flutter_hbb/solunar/backend/rust_solunar_backend.dart';
 import 'package:flutter_hbb/solunar/solunar_app.dart';
 import 'package:flutter_hbb/desktop/pages/install_page.dart';
@@ -27,9 +26,6 @@ import 'package:window_manager/window_manager.dart';
 
 import 'common.dart';
 import 'consts.dart';
-import 'mobile/pages/home_page.dart';
-import 'mobile/pages/server_page.dart';
-import 'mobile/widgets/deploy_dialog.dart';
 import 'models/platform_model.dart';
 
 /// Basic window and launch properties.
@@ -187,8 +183,6 @@ void runMainApp(bool startService) async {
 void runMobileApp() async {
   await initEnv(kAppTypeMain);
   checkUpdate();
-  if (isAndroid) androidChannelInit();
-  if (isAndroid) platformFFI.syncAndroidServiceAppDirConfigPath();
   draggablePositions.load();
   await Future.wait([gFFI.abModel.loadCache(), gFFI.groupModel.loadCache()]);
   gFFI.userModel.refreshCurrentUser();
@@ -512,11 +506,7 @@ class _AppState extends State<App> with WidgetsBindingObserver {
           theme: MyTheme.effectiveLightTheme,
           darkTheme: MyTheme.effectiveDarkTheme,
           themeMode: MyTheme.currentThemeMode(),
-          home: isDesktop
-              ? SolunarDeskShellHost(backend: RustSolunarBackend())
-              : isWeb
-                  ? WebHomePage()
-                  : HomePage(),
+          home: SolunarDeskShellHost(backend: RustSolunarBackend()),
           localizationsDelegates: const [
             GlobalMaterialLocalizations.delegate,
             GlobalWidgetsLocalizations.delegate,
@@ -574,14 +564,6 @@ _registerEventHandler() {
     });
     platformFFI.registerEventHandler('language', 'language', (_) async {
       reloadAllWindows();
-    });
-  }
-  if (isAndroid) {
-    platformFFI.registerEventHandler(
-        'android_needs_deploy', 'android_needs_deploy', (_) async {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        showDeployPromptDialog();
-      });
     });
   }
 }
