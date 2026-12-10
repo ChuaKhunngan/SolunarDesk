@@ -1,17 +1,53 @@
 # SolunarDesk
 
-> 🚧 **当前建设中（Work in Progress）**
+> **Under Active Construction (Work in Progress)** — APIs, UI, and binaries are evolving rapidly and are not yet ready for production use.
 
-**SolunarDesk**（Sun + Lunar）是一款面向激进 P2P 打洞与超低延迟串流的开源远程桌面客户端，聚焦直连穿透能力、低延迟传输体验与可热替换的网络传输内核。
+**SolunarDesk** (*Sun + Lunar*) is an open-source, self-hosted remote desktop client and signaling server focused on **aggressive P2P NAT traversal**, **dedicated low-latency input**, a **hot-swappable network kernel**, and **high-framerate desktop streaming**.
 
-本项目基于开源项目 [RustDesk](https://github.com/rustdesk/rustdesk)（`1.5.4`，commit `3996bcf`）与 [rustdesk-server](https://github.com/rustdesk/rustdesk-server)（commit `691a45e8`）fork 而来并进行二次开发。
+This project is an independent fork derived from [RustDesk](https://github.com/rustdesk/rustdesk) (`v1.5.4`, commit `3996bcf`) and [rustdesk-server](https://github.com/rustdesk/rustdesk-server) (commit `691a45e8`). SolunarDesk ships with **no hardcoded upstream RustDesk public servers** — you bring your own self-hosted `solunar-signal` server.
 
-## 核心特性 / Highlights
+## Current Status & Highlights
 
-- **激进 P2P 打洞与低延迟串流（Sun + Lunar）**：围绕直连传输、专用输入通道与自适应画质优化远程控制延迟与穿透成功率。
-- **一键自动模式（Auto Mode）**：开箱即用的推荐传输与编码预设，简化桌面端日常配置。
-- **可热替换网络内核（`soluna-net-plugin`）**：支持在运行时通过 `libsoluna_net.{dylib,so}` / `soluna_net.dll` 动态加载并切换独立编译的传输内核，异常时自动回退至内置 `soluna-transport`。
+- **Aggressive P2P Hole-Punching & Dedicated Input Lane**: Improved direct UDP/TCP NAT traversal paired with a dedicated encrypted input channel so keyboard and mouse events do not contend with video frames.
+- **Modular, Hot-Swappable Network Kernel**:
+  - `crates/soluna-protocol`: Shared wire protocol & C-ABI v1 contract (`SolunaNetPluginV1`) between client and server.
+  - `crates/soluna-transport`: Standalone pure-network transport crate (`direct_p2p`, `rendezvous_ports`, `kcp_stream`, `input_lane`) with fast local unit testing.
+  - `crates/soluna-net-plugin`: Independently compiled dynamic library (`libsoluna_net.{dylib,so}` / `soluna_net.dll`) with safe runtime fallback to the builtin transport.
+- **Modernized Flutter Desktop UI**: Redesigned Lunar (dark) / Solar (light) interface with a minimal home view, one-click **Auto Mode**, and full advanced settings. Unfinished controls are explicitly badged in the UI.
+- **Decoupled Runtime Identity**: Independent app name, config directory, Windows service (`SolunarDesk`), macOS bundle (`com.solunardesk.SolunarDesk`), and signaling server (`solunar-signal`).
 
-## 开源协议 / License
+## Target Platforms
 
-本项目沿用原项目的 **GNU Affero General Public License v3.0 (AGPL-3.0)** 协议开源，详见 [LICENCE](LICENCE)。
+Primary focus during early development:
+- **Host (Controlled)**: Windows 10/11 (`x86_64`)
+- **Client (Controller)**: Windows 10/11 (`x86_64`) and macOS 14+ (`Apple Silicon / arm64`)
+- **Signaling Server**: Linux (`x86_64-unknown-linux-musl` static binary)
+
+Linux desktop and mobile builds are deferred until the Windows/macOS core stabilizes.
+
+## Roadmap
+
+- [x] Aggressive P2P hole-punching + dedicated input lane
+- [x] Decoupled runtime identity & self-hosted `solunar-signal` server
+- [x] Modular network kernel (`soluna-protocol`, `soluna-transport`, `soluna-net-plugin`)
+- [x] Redesigned Flutter desktop shell with Rust FFI settings integration
+- [ ] Single-binary unified server (merging relay fallback into `solunar-signal`)
+- [ ] GPU zero-copy capture & Moonlight-style low-latency streaming pipeline (VFR/CFR, HDR10)
+- [ ] Improved transport congestion control for lossy / high-jitter links
+
+## Building
+
+All CI workflows are manually triggered (`workflow_dispatch`) in GitHub Actions:
+- **Build Desktop Client (SolunarDesk)** (`.github/workflows/solunar-desktop-build.yml`) — Windows & macOS desktop clients
+- **Build Net Kernel (soluna-net-plugin)** (`.github/workflows/solunar-net-kernel-build.yml`) — Standalone hot-swappable transport plugins
+- **Build Server (solunar-signal)** (`.github/workflows/solunar-server-build.yml`) — Static Linux `musl` P2P signaling server
+
+For lightweight local verification of the protocol and transport crates:
+
+```bash
+cargo test -p soluna-protocol -p soluna-transport
+```
+
+## License
+
+SolunarDesk is licensed under the **GNU Affero General Public License v3.0 (AGPL-3.0)**, inheriting the license of upstream RustDesk. See [LICENCE](LICENCE) for details.
