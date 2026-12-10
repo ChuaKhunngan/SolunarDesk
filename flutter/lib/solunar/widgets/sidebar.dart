@@ -1,0 +1,396 @@
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import '../state/app_state.dart';
+import '../theme/solunar_theme.dart';
+import 'common_widgets.dart';
+
+class SolunarSidebar extends StatelessWidget {
+  const SolunarSidebar({
+    super.key,
+    required this.state,
+    required this.onOpenSetPassword,
+  });
+
+  final SolunarAppState state;
+  final VoidCallback onOpenSetPassword;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.solunar;
+    final collapsed = state.currentView == AppView.remote;
+
+    return AnimatedContainer(
+      duration: const Duration(milliseconds: 200),
+      curve: Curves.easeOutCubic,
+      width: collapsed ? 0 : 256,
+      decoration: BoxDecoration(
+        color: c.bgSidebar,
+        border: collapsed
+            ? null
+            : Border(right: BorderSide(color: c.borderSubtle)),
+      ),
+      child: ClipRect(
+        child: OverflowBox(
+          alignment: Alignment.topLeft,
+          minWidth: 256,
+          maxWidth: 256,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(12, 14, 12, 12),
+            child: Column(
+              children: [
+                _LocalHostCard(
+                  state: state,
+                  onOpenSetPassword: onOpenSetPassword,
+                ),
+                const SizedBox(height: 14),
+                _ControlSwitchCard(
+                  icon: Icons.shield_outlined,
+                  title: '允许被控',
+                  description: state.allowControl
+                      ? '已开启 · 他人可通过本机 ID 发起连接'
+                      : '已暂停 · 拒绝所有新的远程接入请求',
+                  value: state.allowControl,
+                  onChanged: state.setAllowControl,
+                ),
+                const SizedBox(height: 10),
+                _ControlSwitchCard(
+                  icon: Icons.bolt_rounded,
+                  isSolarAccent: true,
+                  title: '自动模式',
+                  description: state.autoNetworkMode
+                      ? '已开启 · 自动使用推荐网络模块与传输参数'
+                      : '手动模式 · 使用「设置 → 网络」中的自定义配置',
+                  value: state.autoNetworkMode,
+                  onChanged: (v) => state.setAutoNetworkMode(v),
+                ),
+                const Spacer(),
+                Divider(color: c.borderSubtle, height: 20),
+                _SidebarNavItem(
+                  icon: Icons.folder_outlined,
+                  label: '文件传输',
+                  active: state.currentView == AppView.files,
+                  onTap: () => state.setView(AppView.files),
+                ),
+                const SizedBox(height: 2),
+                _SidebarNavItem(
+                  icon: Icons.terminal_rounded,
+                  label: '远程终端',
+                  active: state.currentView == AppView.terminal,
+                  onTap: () => state.setView(AppView.terminal),
+                ),
+                const SizedBox(height: 2),
+                _SidebarNavItem(
+                  icon: Icons.settings_outlined,
+                  label: '偏好设置',
+                  active: state.currentView == AppView.settings,
+                  onTap: () => state.setView(AppView.settings),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _LocalHostCard extends StatelessWidget {
+  const _LocalHostCard({
+    required this.state,
+    required this.onOpenSetPassword,
+  });
+
+  final SolunarAppState state;
+  final VoidCallback onOpenSetPassword;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.solunar;
+    return Container(
+      padding: const EdgeInsets.all(13),
+      decoration: BoxDecoration(
+        color: c.bgSurface,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: c.borderSubtle),
+        gradient: RadialGradient(
+          center: const Alignment(0.9, -0.9),
+          radius: 1.4,
+          colors: [
+            c.accentPrimary.withOpacity(c.isDark ? 0.14 : 0.08),
+            c.bgSurface,
+          ],
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Text('本机桌面',
+                  style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w600,
+                      color: c.textTertiary)),
+              Text(
+                state.allowControl ? '● 允许被控' : '● 已暂停被控',
+                style: TextStyle(
+                  fontSize: 11,
+                  fontWeight: FontWeight.w600,
+                  color: state.allowControl ? c.statusOnline : c.textTertiary,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Text(
+                state.localId,
+                style: TextStyle(
+                  fontFamily: SolunarTheme.monoFont,
+                  fontSize: 18,
+                  fontWeight: FontWeight.w700,
+                  letterSpacing: 0.8,
+                  color: c.textPrimary,
+                ),
+              ),
+              SolunarIconButton(
+                icon: Icons.copy_rounded,
+                size: 26,
+                iconSize: 14,
+                tooltip: '复制本机 ID',
+                onPressed: () {
+                  Clipboard.setData(ClipboardData(text: state.localId));
+                  state.showToast('已复制本机 ID：${state.localId}');
+                },
+              ),
+            ],
+          ),
+          const SizedBox(height: 9),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+            decoration: BoxDecoration(
+              color: c.bgInput,
+              borderRadius: BorderRadius.circular(8),
+              border: Border.all(color: c.borderSubtle),
+            ),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Text(
+                  state.pwVisible ? state.oneTimePw : '••••••••',
+                  style: TextStyle(
+                    fontFamily: SolunarTheme.monoFont,
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    letterSpacing: 1.0,
+                    color: c.textPrimary,
+                  ),
+                ),
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    SolunarIconButton(
+                      icon: state.pwVisible
+                          ? Icons.visibility_off_outlined
+                          : Icons.visibility_outlined,
+                      size: 24,
+                      iconSize: 13,
+                      tooltip: '显示/隐藏一次性密码',
+                      onPressed: state.togglePwVisible,
+                    ),
+                    SolunarIconButton(
+                      icon: Icons.refresh_rounded,
+                      size: 24,
+                      iconSize: 13,
+                      tooltip: '刷新一次性密码',
+                      onPressed: state.refreshOtp,
+                    ),
+                    SolunarIconButton(
+                      icon: Icons.copy_rounded,
+                      size: 24,
+                      iconSize: 13,
+                      tooltip: '复制一次性密码',
+                      onPressed: () {
+                        Clipboard.setData(ClipboardData(text: state.oneTimePw));
+                        state.showToast('已复制密码：${state.oneTimePw}');
+                      },
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 9),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Text('一次性 + 固定密码',
+                  style: TextStyle(fontSize: 11, color: c.textTertiary)),
+              MouseRegion(
+                cursor: SystemMouseCursors.click,
+                child: GestureDetector(
+                  onTap: onOpenSetPassword,
+                  child: Text(
+                    '设置固定密码',
+                    style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w600,
+                      color: c.accentPrimary,
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _ControlSwitchCard extends StatelessWidget {
+  const _ControlSwitchCard({
+    required this.icon,
+    required this.title,
+    required this.description,
+    required this.value,
+    required this.onChanged,
+    this.isSolarAccent = false,
+  });
+
+  final IconData icon;
+  final String title;
+  final String description;
+  final bool value;
+  final ValueChanged<bool> onChanged;
+  final bool isSolarAccent;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.solunar;
+    return AnimatedOpacity(
+      duration: const Duration(milliseconds: 160),
+      opacity: value ? 1.0 : 0.72,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 12),
+        decoration: BoxDecoration(
+          color: c.bgSurface,
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: c.borderSubtle),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Row(
+                  children: [
+                    Container(
+                      width: 26,
+                      height: 26,
+                      decoration: BoxDecoration(
+                        color: isSolarAccent
+                            ? c.accentSolarSoft
+                            : c.accentPrimarySoft,
+                        borderRadius: BorderRadius.circular(7),
+                      ),
+                      child: Icon(
+                        icon,
+                        size: 14,
+                        color: isSolarAccent ? c.accentSolar : c.accentPrimary,
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Text(
+                      title,
+                      style: TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
+                        color: c.textPrimary,
+                      ),
+                    ),
+                  ],
+                ),
+                SolunarSwitch(value: value, onChanged: onChanged),
+              ],
+            ),
+            const SizedBox(height: 7),
+            Text(
+              description,
+              style: TextStyle(
+                fontSize: 11.5,
+                height: 1.4,
+                color: c.textTertiary,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _SidebarNavItem extends StatefulWidget {
+  const _SidebarNavItem({
+    required this.icon,
+    required this.label,
+    required this.active,
+    required this.onTap,
+  });
+
+  final IconData icon;
+  final String label;
+  final bool active;
+  final VoidCallback onTap;
+
+  @override
+  State<_SidebarNavItem> createState() => _SidebarNavItemState();
+}
+
+class _SidebarNavItemState extends State<_SidebarNavItem> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.solunar;
+    final fg = widget.active
+        ? c.accentPrimary
+        : (_hovered ? c.textPrimary : c.textSecondary);
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      onEnter: (_) => setState(() => _hovered = true),
+      onExit: (_) => setState(() => _hovered = false),
+      child: GestureDetector(
+        onTap: widget.onTap,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 130),
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+          decoration: BoxDecoration(
+            color: widget.active
+                ? c.accentPrimarySoft
+                : (_hovered ? c.bgSurface : Colors.transparent),
+            borderRadius: BorderRadius.circular(8),
+          ),
+          child: Row(
+            children: [
+              Icon(widget.icon, size: 16, color: fg),
+              const SizedBox(width: 10),
+              Text(
+                widget.label,
+                style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w500,
+                  color: fg,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}

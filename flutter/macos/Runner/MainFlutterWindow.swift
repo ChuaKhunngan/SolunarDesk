@@ -66,6 +66,44 @@ class MainFlutterWindow: NSWindow {
         let registrar = flutterViewController.registrar(forPlugin: "RustDeskPlugin")
         setMethodHandler(registrar: registrar)
 
+        let solunarWindowChannel = FlutterMethodChannel(
+            name: "solunar/window",
+            binaryMessenger: flutterViewController.engine.binaryMessenger
+        )
+        solunarWindowChannel.setMethodCallHandler { [weak self] call, result in
+            guard let self = self else {
+                result(false)
+                return
+            }
+            switch call.method {
+            case "setFullScreen":
+                let target = (call.arguments as? Bool) ?? false
+                let isCurrentlyFullScreen = self.styleMask.contains(.fullScreen)
+                if target != isCurrentlyFullScreen {
+                    self.toggleFullScreen(nil)
+                }
+                result(target)
+            case "isFullScreen":
+                result(self.styleMask.contains(.fullScreen))
+            default:
+                result(FlutterMethodNotImplemented)
+            }
+        }
+        NotificationCenter.default.addObserver(
+            forName: NSWindow.didEnterFullScreenNotification,
+            object: self,
+            queue: .main
+        ) { _ in
+            solunarWindowChannel.invokeMethod("onFullScreenChanged", arguments: true)
+        }
+        NotificationCenter.default.addObserver(
+            forName: NSWindow.didExitFullScreenNotification,
+            object: self,
+            queue: .main
+        ) { _ in
+            solunarWindowChannel.invokeMethod("onFullScreenChanged", arguments: false)
+        }
+
         RegisterGeneratedPlugins(registry: flutterViewController)
 
         FlutterMultiWindowPlugin.setOnWindowCreatedCallback { controller in

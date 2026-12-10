@@ -1,0 +1,577 @@
+import 'package:flutter/material.dart';
+import '../state/app_state.dart';
+import '../theme/solunar_theme.dart';
+import 'common_widgets.dart';
+
+Future<void> showConnectModal(BuildContext context, SolunarAppState state) {
+  return showDialog(
+    context: context,
+    barrierColor: Colors.black.withOpacity(0.58),
+    builder: (ctx) => _ConnectModal(state: state),
+  );
+}
+
+Future<void> showAuthModal(
+  BuildContext context,
+  SolunarAppState state,
+  String targetId,
+) {
+  return showDialog(
+    context: context,
+    barrierColor: Colors.black.withOpacity(0.58),
+    builder: (ctx) => _AuthModal(state: state, targetId: targetId),
+  );
+}
+
+Future<void> showIncomingModal(BuildContext context, SolunarAppState state) {
+  return showDialog(
+    context: context,
+    barrierColor: Colors.black.withOpacity(0.58),
+    builder: (ctx) => _IncomingModal(state: state),
+  );
+}
+
+Future<void> showSetPasswordModal(BuildContext context, SolunarAppState state) {
+  return showDialog(
+    context: context,
+    barrierColor: Colors.black.withOpacity(0.58),
+    builder: (ctx) => _SetPasswordModal(state: state),
+  );
+}
+
+class _ModalShell extends StatelessWidget {
+  const _ModalShell({
+    required this.title,
+    required this.subtitle,
+    required this.children,
+    this.leading,
+  });
+
+  final String title;
+  final String subtitle;
+  final List<Widget> children;
+  final Widget? leading;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.solunar;
+    return Dialog(
+      backgroundColor: c.bgSurfaceElevated,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(16),
+        side: BorderSide(color: c.borderDefault),
+      ),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 452),
+        child: Padding(
+          padding: const EdgeInsets.all(22),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  if (leading != null) ...[
+                    leading!,
+                    const SizedBox(width: 10),
+                  ],
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          title,
+                          style: TextStyle(
+                            fontSize: 15.5,
+                            fontWeight: FontWeight.w700,
+                            color: c.textPrimary,
+                          ),
+                        ),
+                        const SizedBox(height: 3),
+                        Text(
+                          subtitle,
+                          style: TextStyle(fontSize: 12, color: c.textTertiary),
+                        ),
+                      ],
+                    ),
+                  ),
+                  SolunarIconButton(
+                    icon: Icons.close,
+                    size: 26,
+                    iconSize: 15,
+                    onPressed: () => Navigator.of(context).pop(),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 16),
+              ...children,
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _ConnectModal extends StatefulWidget {
+  const _ConnectModal({required this.state});
+  final SolunarAppState state;
+
+  @override
+  State<_ConnectModal> createState() => _ConnectModalState();
+}
+
+class _ConnectModalState extends State<_ConnectModal> {
+  final _ctrl = TextEditingController();
+  String _mode = 'control';
+
+  static const _modes = [
+    ('control', '控制桌面', Icons.desktop_mac_outlined),
+    ('file', '文件传输', Icons.folder_outlined),
+    ('terminal', '远程终端', Icons.terminal_rounded),
+    ('tunnel', 'TCP 隧道', Icons.alt_route_rounded),
+    ('camera', '查看摄像头', Icons.videocam_outlined),
+    ('rdp', '仅查看 / RDP', Icons.visibility_outlined),
+  ];
+
+  void _submit() {
+    final id = _ctrl.text.trim().isEmpty ? '719 304 821' : _ctrl.text.trim();
+    Navigator.of(context).pop();
+    if (_mode == 'file') {
+      widget.state.setView(AppView.files);
+      widget.state.showToast('已打开 $id 文件传输');
+    } else if (_mode == 'terminal') {
+      widget.state.setView(AppView.terminal);
+      widget.state.showToast('已连接 $id 远程终端');
+    } else if (_mode == 'camera' || _mode == 'tunnel') {
+      widget.state.showToast('正在以 $_mode 模式连接 $id...');
+    } else {
+      showAuthModal(context, widget.state, id);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.solunar;
+    return _ModalShell(
+      title: '连接到远程设备',
+      subtitle: '输入 9 位 Solunar ID 或局域网 IP 地址，或点击下方常用设备',
+      children: [
+        TextField(
+          controller: _ctrl,
+          autofocus: true,
+          onSubmitted: (_) => _submit(),
+          style: TextStyle(
+            fontFamily: SolunarTheme.monoFont,
+            fontSize: 16,
+            color: c.textPrimary,
+          ),
+          decoration: InputDecoration(
+            hintText: '例如：719 304 821 或 192.168.1.24',
+            hintStyle: TextStyle(fontSize: 13.5, color: c.textTertiary),
+            filled: true,
+            fillColor: c.bgInput,
+            contentPadding:
+                const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
+            enabledBorder: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(10),
+              borderSide: BorderSide(color: c.borderDefault),
+            ),
+            focusedBorder: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(10),
+              borderSide: BorderSide(color: c.accentPrimary, width: 1.5),
+            ),
+          ),
+        ),
+        const SizedBox(height: 10),
+        Wrap(
+          spacing: 6,
+          runSpacing: 6,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            Text('快速填入', style: TextStyle(fontSize: 11.5, color: c.textTertiary)),
+            for (final peer in [
+              ('Mac Studio', '719 304 821'),
+              ('Win11 节点', '528 914 063'),
+              ('Ubuntu 网关', '891 440 219'),
+            ])
+              ActionChip(
+                label: Text(peer.$1, style: TextStyle(fontSize: 11.5, color: c.textSecondary)),
+                backgroundColor: c.bgInput,
+                side: BorderSide(color: c.borderSubtle),
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(99)),
+                onPressed: () => setState(() => _ctrl.text = peer.$2),
+              ),
+          ],
+        ),
+        const SizedBox(height: 14),
+        Text('连接方式', style: TextStyle(fontSize: 11.5, color: c.textTertiary)),
+        const SizedBox(height: 8),
+        GridView.count(
+          shrinkWrap: true,
+          crossAxisCount: 3,
+          crossAxisSpacing: 8,
+          mainAxisSpacing: 8,
+          childAspectRatio: 1.85,
+          children: _modes.map((m) {
+            final active = _mode == m.$1;
+            return MouseRegion(
+              cursor: SystemMouseCursors.click,
+              child: GestureDetector(
+                onTap: () => setState(() => _mode = m.$1),
+                child: AnimatedContainer(
+                  duration: const Duration(milliseconds: 130),
+                  decoration: BoxDecoration(
+                    color: active ? c.accentPrimarySoft : c.bgInput,
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(
+                      color: active ? c.borderAccent : c.borderSubtle,
+                    ),
+                  ),
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Icon(m.$3,
+                          size: 16,
+                          color: active ? c.accentPrimary : c.textSecondary),
+                      const SizedBox(height: 4),
+                      Text(
+                        m.$2,
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: active ? FontWeight.w600 : FontWeight.w500,
+                          color: active ? c.accentPrimary : c.textSecondary,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            );
+          }).toList(),
+        ),
+        const SizedBox(height: 18),
+        Row(
+          mainAxisAlignment: MainAxisAlignment.end,
+          children: [
+            SolunarButton(
+              label: '取消',
+              small: true,
+              variant: SolunarButtonVariant.ghost,
+              onPressed: () => Navigator.of(context).pop(),
+            ),
+            const SizedBox(width: 8),
+            SolunarButton(
+              label: '发起连接',
+              small: true,
+              variant: SolunarButtonVariant.primary,
+              onPressed: _submit,
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+}
+
+class _AuthModal extends StatefulWidget {
+  const _AuthModal({required this.state, required this.targetId});
+  final SolunarAppState state;
+  final String targetId;
+
+  @override
+  State<_AuthModal> createState() => _AuthModalState();
+}
+
+class _AuthModalState extends State<_AuthModal> {
+  final _pwCtrl = TextEditingController(text: 'solunar2026');
+  bool _obscure = true;
+  bool _remember = true;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.solunar;
+    return _ModalShell(
+      title: '身份验证',
+      subtitle: '目标设备：${widget.targetId} · E2E 加密通道',
+      children: [
+        TextField(
+          controller: _pwCtrl,
+          obscureText: _obscure,
+          style: TextStyle(fontFamily: SolunarTheme.monoFont, fontSize: 14, color: c.textPrimary),
+          decoration: InputDecoration(
+            hintText: '输入一次性密码或固定密码',
+            filled: true,
+            fillColor: c.bgInput,
+            contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
+            suffixIcon: IconButton(
+              icon: Icon(
+                _obscure ? Icons.visibility_outlined : Icons.visibility_off_outlined,
+                size: 16,
+                color: c.textSecondary,
+              ),
+              onPressed: () => setState(() => _obscure = !_obscure),
+            ),
+            enabledBorder: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(8),
+              borderSide: BorderSide(color: c.borderDefault),
+            ),
+            focusedBorder: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(8),
+              borderSide: BorderSide(color: c.accentPrimary),
+            ),
+          ),
+        ),
+        const SizedBox(height: 12),
+        Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            Row(
+              children: [
+                Checkbox(
+                  value: _remember,
+                  activeColor: c.accentPrimary,
+                  onChanged: (v) => setState(() => _remember = v ?? true),
+                ),
+                Text('记住此设备密码', style: TextStyle(fontSize: 12, color: c.textSecondary)),
+              ],
+            ),
+            TextButton(
+              onPressed: () {
+                Navigator.of(context).pop();
+                widget.state.showToast('已发送免密请求，等待对方点击允许...');
+              },
+              child: Text('改由对方点击允许',
+                  style: TextStyle(fontSize: 12, color: c.accentPrimary)),
+            ),
+          ],
+        ),
+        const SizedBox(height: 12),
+        Row(
+          mainAxisAlignment: MainAxisAlignment.end,
+          children: [
+            SolunarButton(
+              label: '取消',
+              small: true,
+              variant: SolunarButtonVariant.ghost,
+              onPressed: () => Navigator.of(context).pop(),
+            ),
+            const SizedBox(width: 8),
+            SolunarButton(
+              label: '立即连接',
+              small: true,
+              variant: SolunarButtonVariant.primary,
+              onPressed: () {
+                final pw = _pwCtrl.text.trim();
+                Navigator.of(context).pop();
+                widget.state.connectToPeer(widget.targetId, password: pw);
+              },
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+}
+
+class _IncomingModal extends StatefulWidget {
+  const _IncomingModal({required this.state});
+  final SolunarAppState state;
+
+  @override
+  State<_IncomingModal> createState() => _IncomingModalState();
+}
+
+class _IncomingModalState extends State<_IncomingModal> {
+  final Map<String, bool> _perms = {
+    '键盘与鼠标': true,
+    '剪贴板同步': true,
+    '远程音频': true,
+    '文件传输': false,
+    '远程终端': false,
+    '远程重启': false,
+  };
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.solunar;
+    return _ModalShell(
+      title: '收到远程连接请求',
+      subtitle: '请求控制你的桌面 · 请核对来访设备与权限',
+      leading: Container(
+        width: 34,
+        height: 34,
+        decoration: BoxDecoration(
+          color: c.statusOnlineSoft,
+          borderRadius: BorderRadius.circular(10),
+        ),
+        child: Icon(Icons.sensors_rounded, size: 18, color: c.statusOnline),
+      ),
+      children: [
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 11),
+          decoration: BoxDecoration(
+            color: c.bgInput,
+            borderRadius: BorderRadius.circular(9),
+            border: Border.all(color: c.borderSubtle),
+          ),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text("Kyle's MacBook Pro 16",
+                      style: TextStyle(
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w600,
+                          color: c.textPrimary)),
+                  const SizedBox(height: 2),
+                  Text('ID 604 118 920 · 192.168.1.18 (局域网直连)',
+                      style: TextStyle(
+                          fontFamily: SolunarTheme.monoFont,
+                          fontSize: 11.5,
+                          color: c.textTertiary)),
+                ],
+              ),
+              const PillTag(label: 'macOS'),
+            ],
+          ),
+        ),
+        const SizedBox(height: 12),
+        GridView.count(
+          shrinkWrap: true,
+          crossAxisCount: 2,
+          crossAxisSpacing: 8,
+          mainAxisSpacing: 8,
+          childAspectRatio: 4.5,
+          children: _perms.entries.map((e) {
+            return Container(
+              padding: const EdgeInsets.symmetric(horizontal: 11),
+              decoration: BoxDecoration(
+                color: c.bgInput,
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(color: c.borderSubtle),
+              ),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Text(e.key, style: TextStyle(fontSize: 12, color: c.textPrimary)),
+                  SolunarSwitch(
+                    value: e.value,
+                    onChanged: (v) => setState(() => _perms[e.key] = v),
+                  ),
+                ],
+              ),
+            );
+          }).toList(),
+        ),
+        const SizedBox(height: 16),
+        Row(
+          mainAxisAlignment: MainAxisAlignment.end,
+          children: [
+            SolunarButton(
+              label: '拒绝',
+              small: true,
+              variant: SolunarButtonVariant.danger,
+              onPressed: () => Navigator.of(context).pop(),
+            ),
+            const SizedBox(width: 8),
+            SolunarButton(
+              label: '允许',
+              small: true,
+              onPressed: () {
+                Navigator.of(context).pop();
+                widget.state.showToast('已允许普通权限连接');
+              },
+            ),
+            const SizedBox(width: 8),
+            SolunarButton(
+              label: '允许并提权',
+              small: true,
+              variant: SolunarButtonVariant.primary,
+              onPressed: () {
+                Navigator.of(context).pop();
+                widget.state.showToast('已允许连接并授予管理员权限');
+              },
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+}
+
+class _SetPasswordModal extends StatelessWidget {
+  const _SetPasswordModal({required this.state});
+  final SolunarAppState state;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.solunar;
+    return _ModalShell(
+      title: '设置固定访问密码',
+      subtitle: '用于无人值守设备或常用主机免确认直连',
+      children: [
+        TextField(
+          obscureText: true,
+          decoration: InputDecoration(
+            hintText: '输入新固定密码（至少 8 位）',
+            filled: true,
+            fillColor: c.bgInput,
+            contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
+            enabledBorder: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(8),
+              borderSide: BorderSide(color: c.borderDefault),
+            ),
+            focusedBorder: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(8),
+              borderSide: BorderSide(color: c.accentPrimary),
+            ),
+          ),
+        ),
+        const SizedBox(height: 10),
+        TextField(
+          obscureText: true,
+          decoration: InputDecoration(
+            hintText: '再次确认密码',
+            filled: true,
+            fillColor: c.bgInput,
+            contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
+            enabledBorder: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(8),
+              borderSide: BorderSide(color: c.borderDefault),
+            ),
+            focusedBorder: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(8),
+              borderSide: BorderSide(color: c.accentPrimary),
+            ),
+          ),
+        ),
+        const SizedBox(height: 16),
+        Row(
+          mainAxisAlignment: MainAxisAlignment.end,
+          children: [
+            SolunarButton(
+              label: '取消',
+              small: true,
+              variant: SolunarButtonVariant.ghost,
+              onPressed: () => Navigator.of(context).pop(),
+            ),
+            const SizedBox(width: 8),
+            SolunarButton(
+              label: '保存密码',
+              small: true,
+              variant: SolunarButtonVariant.primary,
+              onPressed: () {
+                Navigator.of(context).pop();
+                state.showToast('固定访问密码已更新');
+              },
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+}

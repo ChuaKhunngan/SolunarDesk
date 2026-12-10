@@ -1,0 +1,1260 @@
+import 'package:flutter/material.dart';
+import '../state/app_state.dart';
+import '../theme/solunar_theme.dart';
+import '../widgets/common_widgets.dart';
+
+class SettingsView extends StatelessWidget {
+  const SettingsView({
+    super.key,
+    required this.state,
+    required this.onOpenSetPassword,
+  });
+
+  final SolunarAppState state;
+  final VoidCallback onOpenSetPassword;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.solunar;
+    return Align(
+      alignment: Alignment.topLeft,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 920),
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.fromLTRB(28, 22, 28, 44),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('偏好设置',
+                  style: TextStyle(
+                      fontSize: 19,
+                      fontWeight: FontWeight.w700,
+                      color: c.textPrimary)),
+              const SizedBox(height: 14),
+              _SettingsTabs(state: state),
+              const SizedBox(height: 16),
+              switch (state.settingsTab) {
+                SettingsTab.general => _GeneralPane(state: state),
+                SettingsTab.security => _SecurityPane(
+                    state: state, onOpenSetPassword: onOpenSetPassword),
+                SettingsTab.network => _NetworkPane(state: state),
+                SettingsTab.display => _DisplayPane(state: state),
+                SettingsTab.about => _AboutPane(state: state),
+              },
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _SettingsTabs extends StatelessWidget {
+  const _SettingsTabs({required this.state});
+  final SolunarAppState state;
+
+  static const _tabs = [
+    (SettingsTab.general, '常规'),
+    (SettingsTab.security, '安全'),
+    (SettingsTab.network, '网络'),
+    (SettingsTab.display, '显示'),
+    (SettingsTab.about, '关于'),
+  ];
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.solunar;
+    return Container(
+      decoration: BoxDecoration(
+        border: Border(bottom: BorderSide(color: c.borderSubtle)),
+      ),
+      child: Row(
+        children: _tabs.map((t) {
+          final active = state.settingsTab == t.$1;
+          return Padding(
+            padding: const EdgeInsets.only(right: 22),
+            child: MouseRegion(
+              cursor: SystemMouseCursors.click,
+              child: GestureDetector(
+                onTap: () => state.setSettingsTab(t.$1),
+                child: Container(
+                  padding: const EdgeInsets.only(bottom: 10),
+                  decoration: BoxDecoration(
+                    border: Border(
+                      bottom: BorderSide(
+                        color: active ? c.accentPrimary : Colors.transparent,
+                        width: 2,
+                      ),
+                    ),
+                  ),
+                  child: Text(
+                    t.$2,
+                    style: TextStyle(
+                      fontSize: 13.5,
+                      fontWeight: active ? FontWeight.w600 : FontWeight.w500,
+                      color: active ? c.textPrimary : c.textTertiary,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          );
+        }).toList(),
+      ),
+    );
+  }
+}
+
+class _SectionTitle extends StatelessWidget {
+  const _SectionTitle(this.text);
+  final String text;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.solunar;
+    return Padding(
+      padding: const EdgeInsets.only(top: 12, bottom: 8),
+      child: Text(
+        text.toUpperCase(),
+        style: TextStyle(
+          fontSize: 11.5,
+          fontWeight: FontWeight.w600,
+          letterSpacing: 0.6,
+          color: c.textTertiary,
+        ),
+      ),
+    );
+  }
+}
+
+class _SettingCard extends StatelessWidget {
+  const _SettingCard({required this.children});
+  final List<Widget> children;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.solunar;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 4),
+      decoration: BoxDecoration(
+        color: c.bgSurface,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: c.borderSubtle),
+      ),
+      child: Column(children: children),
+    );
+  }
+}
+
+class _SettingRow extends StatelessWidget {
+  const _SettingRow({
+    required this.title,
+    this.hint,
+    required this.trailing,
+    this.showDivider = true,
+  });
+
+  final String title;
+  final String? hint;
+  final Widget trailing;
+  final bool showDivider;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.solunar;
+    return Container(
+      constraints: const BoxConstraints(minHeight: 54),
+      padding: const EdgeInsets.symmetric(vertical: 11),
+      decoration: BoxDecoration(
+        border: showDivider
+            ? Border(bottom: BorderSide(color: c.borderSubtle))
+            : null,
+      ),
+      child: Row(
+        children: [
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(title,
+                    style: TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w500,
+                        color: c.textPrimary)),
+                if (hint != null) ...[
+                  const SizedBox(height: 2),
+                  Text(hint!,
+                      style: TextStyle(fontSize: 11.5, color: c.textTertiary)),
+                ],
+              ],
+            ),
+          ),
+          const SizedBox(width: 20),
+          trailing,
+        ],
+      ),
+    );
+  }
+}
+
+/// Unified 280px × 34px dropdown for settings rows
+class _SettingDropdown extends StatelessWidget {
+  const _SettingDropdown({
+    required this.value,
+    required this.options,
+    required this.onChanged,
+  });
+
+  final String value;
+  final List<String> options;
+  final ValueChanged<String> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.solunar;
+    return Container(
+      width: 280,
+      height: 34,
+      padding: const EdgeInsets.symmetric(horizontal: 11),
+      decoration: BoxDecoration(
+        color: c.bgInput,
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: c.borderDefault),
+      ),
+      child: DropdownButtonHideUnderline(
+        child: DropdownButton<String>(
+          value: value,
+          isExpanded: true,
+          dropdownColor: c.bgSurfaceElevated,
+          icon: Icon(Icons.keyboard_arrow_down_rounded,
+              size: 18, color: c.textSecondary),
+          style: TextStyle(fontSize: 12.5, color: c.textPrimary),
+          items: options
+              .map((o) => DropdownMenuItem(value: o, child: Text(o)))
+              .toList(),
+          onChanged: (v) {
+            if (v != null) onChanged(v);
+          },
+        ),
+      ),
+    );
+  }
+}
+
+/// Uniform 2-column switch grid (full-span last item when odd count)
+class _ToggleGrid extends StatelessWidget {
+  const _ToggleGrid({
+    required this.items,
+    required this.onToggle,
+  });
+
+  final Map<String, bool> items;
+  final void Function(String key, bool val) onToggle;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.solunar;
+    final entries = items.entries.toList();
+    final rows = <Widget>[];
+
+    for (int i = 0; i < entries.length; i += 2) {
+      final left = entries[i];
+      final hasRight = i + 1 < entries.length;
+      if (hasRight) {
+        final right = entries[i + 1];
+        rows.add(
+          Padding(
+            padding: const EdgeInsets.only(bottom: 10),
+            child: Row(
+              children: [
+                Expanded(child: _cell(c, left.key, left.value)),
+                const SizedBox(width: 10),
+                Expanded(child: _cell(c, right.key, right.value)),
+              ],
+            ),
+          ),
+        );
+      } else {
+        rows.add(_cell(c, left.key, left.value));
+      }
+    }
+
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 14),
+      child: Column(children: rows),
+    );
+  }
+
+  Widget _cell(SolunarColors c, String label, bool val) {
+    return Container(
+      constraints: const BoxConstraints(minHeight: 44),
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+      decoration: BoxDecoration(
+        color: c.bgInput,
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: c.borderSubtle),
+      ),
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        children: [
+          Expanded(
+            child: Text(label,
+                style: TextStyle(fontSize: 12.5, color: c.textPrimary)),
+          ),
+          const SizedBox(width: 10),
+          SolunarSwitch(
+            value: val,
+            onChanged: (v) => onToggle(label, v),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+// =============================================================================
+// 1. 常规 (General)
+// =============================================================================
+class _GeneralPane extends StatelessWidget {
+  const _GeneralPane({required this.state});
+  final SolunarAppState state;
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const _SectionTitle('基础与服务'),
+        _SettingCard(
+          children: [
+            _SettingRow(
+              title: '外观主题',
+              hint: 'Lunar 深色 / Solar 浅色',
+              trailing: SolunarSegment(
+                options: const ['Lunar 深色', 'Solar 浅色'],
+                selected: state.isDark ? 'Lunar 深色' : 'Solar 浅色',
+                onSelected: (v) => state.setThemeDark(v.startsWith('Lunar')),
+              ),
+            ),
+            _SettingRow(
+              title: '界面语言',
+              trailing: _SettingDropdown(
+                value: state.appLanguage,
+                options: const ['简体中文', 'English', '日本語'],
+                onChanged: (v) {
+                  state.appLanguage = v;
+                  state.showToast('界面语言：$v');
+                },
+              ),
+            ),
+            _SettingRow(
+              title: '后台服务控制',
+              hint: '运行中 · 支持系统开机自启与锁屏界面连接',
+              trailing: SolunarButton(
+                label: '重启服务',
+                small: true,
+                onPressed: () => state.showToast('已重启后台服务'),
+              ),
+            ),
+            _SettingRow(
+              title: '启用硬件编解码',
+              hint: 'VideoToolbox / NVENC / VAAPI',
+              showDivider: false,
+              trailing: SolunarSwitch(
+                value: state.hwCodecEnabled,
+                onChanged: (v) {
+                  state.hwCodecEnabled = v;
+                  state.showToast(v ? '已启用硬件编解码' : '已关闭硬件编解码');
+                },
+              ),
+            ),
+          ],
+        ),
+        const _SectionTitle('音频与录制'),
+        _SettingCard(
+          children: [
+            _SettingRow(
+              title: '音频输出设备',
+              trailing: _SettingDropdown(
+                value: state.audioOutputDevice,
+                options: const ['系统默认输出', 'Mac Studio 扬声器', '外接音频接口'],
+                onChanged: (v) {
+                  state.audioOutputDevice = v;
+                  state.showToast('音频输出：$v');
+                },
+              ),
+            ),
+            _SettingRow(
+              title: '会话自动录屏',
+              hint: '保存目录：~/Movies/SolunarDesk',
+              showDivider: false,
+              trailing: SolunarSwitch(
+                value: state.autoRecordSession,
+                onChanged: (v) {
+                  state.autoRecordSession = v;
+                  state.showToast(v ? '已开启会话自动录屏' : '已关闭自动录屏');
+                },
+              ),
+            ),
+          ],
+        ),
+        const _SectionTitle('其他 (Other)'),
+        _SettingCard(
+          children: [
+            _ToggleGrid(
+              items: state.generalOtherOptions,
+              onToggle: (k, v) {
+                state.generalOtherOptions[k] = v;
+                state.showToast('$k：${v ? "已开启" : "已关闭"}');
+              },
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+}
+
+// =============================================================================
+// 2. 安全 (Security)
+// =============================================================================
+class _SecurityPane extends StatelessWidget {
+  const _SecurityPane({
+    required this.state,
+    required this.onOpenSetPassword,
+  });
+
+  final SolunarAppState state;
+  final VoidCallback onOpenSetPassword;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.solunar;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const _SectionTitle('权限 (Permissions)'),
+        _SettingCard(
+          children: [
+            _SettingRow(
+              title: '权限预设',
+              hint: '自定义或快速切换被控端允许的操作权限',
+              trailing: SolunarSegment(
+                options: const ['自定义', '完全控制', '仅查看'],
+                selected: state.permPreset == 'full'
+                    ? '完全控制'
+                    : state.permPreset == 'view'
+                        ? '仅查看'
+                        : '自定义',
+                onSelected: (v) => state.setPermPreset(
+                  v == '完全控制'
+                      ? 'full'
+                      : v == '仅查看'
+                          ? 'view'
+                          : 'custom',
+                ),
+              ),
+            ),
+            _ToggleGrid(
+              items: state.securityPerms,
+              onToggle: (k, v) => state.toggleSecurityPerm(k, v),
+            ),
+          ],
+        ),
+
+        const _SectionTitle('密码 (Password)'),
+        _SettingCard(
+          children: [
+            _SettingRow(
+              title: '会话接受方式',
+              hint: '控制远程连接通过密码验证还是手动点击确认',
+              trailing: _SettingDropdown(
+                value: state.acceptSessionMode,
+                options: const [
+                  '通过密码或点击接受会话',
+                  '仅通过密码接受会话',
+                  '仅通过点击接受会话',
+                ],
+                onChanged: (v) {
+                  state.acceptSessionMode = v;
+                  state.showToast('会话接受方式：$v');
+                },
+              ),
+            ),
+            // 3-way Password Mode Radio Group
+            _pwRadioBlock(
+              c,
+              mode: 'otp',
+              title: '使用一次性密码',
+              subPanel: Column(
+                children: [
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Text('一次性密码长度',
+                          style:
+                              TextStyle(fontSize: 12.5, color: c.textSecondary)),
+                      SolunarSegment(
+                        compact: true,
+                        options: const ['6', '8', '10'],
+                        selected: '${state.otpLength}',
+                        onSelected: (v) => state.setOtpLength(int.parse(v)),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Text('纯数字一次性密码',
+                          style:
+                              TextStyle(fontSize: 12.5, color: c.textSecondary)),
+                      SolunarSwitch(
+                        value: state.otpNumericOnly,
+                        onChanged: state.setOtpNumericOnly,
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+            _pwRadioBlock(
+              c,
+              mode: 'permanent',
+              title: '使用固定密码',
+              subPanel: Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Text('用于无人值守或常用设备免确认直连',
+                      style: TextStyle(fontSize: 12, color: c.textTertiary)),
+                  SolunarButton(
+                    label: '设置固定密码',
+                    small: true,
+                    variant: SolunarButtonVariant.primary,
+                    onPressed: onOpenSetPassword,
+                  ),
+                ],
+              ),
+            ),
+            _pwRadioBlock(
+              c,
+              mode: 'both',
+              title: '同时使用两种密码',
+              showDivider: false,
+            ),
+          ],
+        ),
+
+        const _SectionTitle('双因素验证 (2FA)'),
+        _SettingCard(
+          children: [
+            _SettingRow(
+              title: '启用双因素验证',
+              hint: '连接本机时需额外输入验证器 (TOTP) 动态码',
+              showDivider: false,
+              trailing: SolunarSwitch(
+                value: state.enable2fa,
+                onChanged: (v) {
+                  state.enable2fa = v;
+                  state.showToast(v ? '已启用 2FA 双因素验证' : '已关闭 2FA');
+                },
+              ),
+            ),
+          ],
+        ),
+
+        const _SectionTitle('设备 ID (ID)'),
+        _SettingCard(
+          children: [
+            _SettingRow(
+              title: '修改 ID',
+              hint: '当前本机 ID：${state.localId}',
+              showDivider: false,
+              trailing: SolunarButton(
+                label: '修改 ID',
+                small: true,
+                onPressed: () => state.showToast('打开修改本机设备 ID 设置'),
+              ),
+            ),
+          ],
+        ),
+
+        const _SectionTitle('安全 (Security)'),
+        _SettingCard(
+          children: [
+            for (int i = 0; i < state.securityExtra.length; i++)
+              _SettingRow(
+                title: state.securityExtra.keys.elementAt(i),
+                showDivider: i != state.securityExtra.length - 1,
+                trailing: SolunarSwitch(
+                  value: state.securityExtra.values.elementAt(i),
+                  onChanged: (v) {
+                    final k = state.securityExtra.keys.elementAt(i);
+                    state.securityExtra[k] = v;
+                    state.showToast('$k：${v ? "已开启" : "已关闭"}');
+                  },
+                ),
+              ),
+          ],
+        ),
+      ],
+    );
+  }
+
+  Widget _pwRadioBlock(
+    SolunarColors c, {
+    required String mode,
+    required String title,
+    Widget? subPanel,
+    bool showDivider = true,
+  }) {
+    final selected = state.pwMode == mode;
+    return Container(
+      padding: const EdgeInsets.symmetric(vertical: 12),
+      decoration: BoxDecoration(
+        border: showDivider
+            ? Border(bottom: BorderSide(color: c.borderSubtle))
+            : null,
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          MouseRegion(
+            cursor: SystemMouseCursors.click,
+            child: GestureDetector(
+              onTap: () {
+                state.pwMode = mode;
+                state.showToast('已切换：$title');
+              },
+              child: Row(
+                children: [
+                  Container(
+                    width: 16,
+                    height: 16,
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      border: Border.all(
+                        color: selected ? c.accentPrimary : c.borderStrong,
+                        width: 1.5,
+                      ),
+                    ),
+                    child: selected
+                        ? Center(
+                            child: Container(
+                              width: 8,
+                              height: 8,
+                              decoration: BoxDecoration(
+                                shape: BoxShape.circle,
+                                color: c.accentPrimary,
+                              ),
+                            ),
+                          )
+                        : null,
+                  ),
+                  const SizedBox(width: 10),
+                  Text(
+                    title,
+                    style: TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w500,
+                      color: c.textPrimary,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          if (subPanel != null) ...[
+            const SizedBox(height: 10),
+            Container(
+              margin: const EdgeInsets.only(left: 26),
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+              decoration: BoxDecoration(
+                color: c.bgInput,
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(color: c.borderSubtle),
+              ),
+              child: subPanel,
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+// =============================================================================
+// 3. 网络 (Network)
+// =============================================================================
+class _NetworkPane extends StatefulWidget {
+  const _NetworkPane({required this.state});
+  final SolunarAppState state;
+
+  @override
+  State<_NetworkPane> createState() => _NetworkPaneState();
+}
+
+class _NetworkPaneState extends State<_NetworkPane> {
+  late final TextEditingController _idCtrl;
+  late final TextEditingController _relayCtrl;
+  late final TextEditingController _apiCtrl;
+  late final TextEditingController _keyCtrl;
+  late final TextEditingController _proxyCtrl;
+
+  @override
+  void initState() {
+    super.initState();
+    _idCtrl = TextEditingController(text: widget.state.idServerAddr);
+    _relayCtrl = TextEditingController(text: widget.state.relayServerAddr);
+    _apiCtrl = TextEditingController(text: widget.state.apiServerAddr);
+    _keyCtrl = TextEditingController(text: widget.state.serverPublicKey);
+    _proxyCtrl = TextEditingController(text: widget.state.proxyAddr);
+  }
+
+  @override
+  void dispose() {
+    _idCtrl.dispose();
+    _relayCtrl.dispose();
+    _apiCtrl.dispose();
+    _keyCtrl.dispose();
+    _proxyCtrl.dispose();
+    super.dispose();
+  }
+
+  void _onManualInputEdit() {
+    if (widget.state.autoNetworkMode) {
+      widget.state.setAutoNetworkMode(false, notify: false);
+      widget.state.showToast('已修改自定义网络地址（自动模式已关闭）');
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.solunar;
+    final state = widget.state;
+    final autoOn = state.autoNetworkMode;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        // Auto mode bidirectional sync banner
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 13),
+          decoration: BoxDecoration(
+            color: autoOn ? c.accentSolarSoft : c.bgSurface,
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(
+              color: autoOn
+                  ? c.accentSolar.withOpacity(0.35)
+                  : c.borderSubtle,
+            ),
+          ),
+          child: Row(
+            children: [
+              Container(
+                width: 28,
+                height: 28,
+                decoration: BoxDecoration(
+                  color: c.accentSolarSoft,
+                  borderRadius: BorderRadius.circular(7),
+                ),
+                child: Icon(Icons.bolt_rounded, size: 15, color: c.accentSolar),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text('自动模式（推荐网络设置）',
+                        style: TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w600,
+                            color: c.textPrimary)),
+                    const SizedBox(height: 2),
+                    Text(
+                      autoOn
+                          ? '与左栏开关同步 · 当前由系统自动应用推荐网络模块与传输参数，修改下方任意项将自动切为手动模式'
+                          : '当前为手动配置 · 开启自动模式将一键恢复推荐网络模块与默认传输参数',
+                      style: TextStyle(fontSize: 11.5, color: c.textTertiary),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 12),
+              SolunarSwitch(
+                value: autoOn,
+                onChanged: (v) => state.setAutoNetworkMode(v),
+              ),
+            ],
+          ),
+        ),
+
+        const _SectionTitle('网络传输模块（可热拔插 · Hot-Swappable）'),
+        _SettingCard(
+          children: [
+            _SettingRow(
+              title: '当前活跃网络模块',
+              hint: '支持热切换，无需重启客户端',
+              trailing: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  SolunarButton(
+                    label: '热重载',
+                    small: true,
+                    onPressed: () => state.showToast('已热重载当前网络模块'),
+                  ),
+                  const SizedBox(width: 6),
+                  SolunarButton(
+                    label: '加载外部模块',
+                    small: true,
+                    onPressed: () =>
+                        state.showToast('打开文件选择器以加载第三方模块 (.dylib / .dll)'),
+                  ),
+                ],
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 14),
+              child: Row(
+                children: [
+                  _netModCard(
+                    c,
+                    id: 'quic',
+                    name: 'Solunar QUIC',
+                    desc: '0-RTT 低延迟多路径传输与弱网抗丢包',
+                    tag: state.activeNetModule == 'quic'
+                        ? '推荐 · 使用中'
+                        : '推荐',
+                  ),
+                  const SizedBox(width: 10),
+                  _netModCard(
+                    c,
+                    id: 'rustdesk',
+                    name: 'RustDesk 原生',
+                    desc: '兼容标准 hbbs / hbbr 协议与现有节点',
+                    tag: state.activeNetModule == 'rustdesk' ? '使用中' : '内置',
+                  ),
+                  const SizedBox(width: 10),
+                  _netModCard(
+                    c,
+                    id: 'plugin',
+                    name: '自定义插件',
+                    desc: '挂载外部动态库实现私有隧道或内网穿透',
+                    tag: state.activeNetModule == 'plugin' ? '使用中' : '扩展',
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+
+        const _SectionTitle('网络配置 (Network)'),
+        _SettingCard(
+          children: [
+            _SettingRow(
+              title: 'ID / 中继服务器 (ID/Relay server)',
+              hint: '配置当前模块的信令、中继与个人 API 地址',
+              showDivider: false,
+              trailing: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  SolunarButton(
+                    label: '导入',
+                    small: true,
+                    onPressed: () => state.showToast('已从剪贴板导入服务器配置'),
+                  ),
+                  const SizedBox(width: 6),
+                  SolunarButton(
+                    label: '导出',
+                    small: true,
+                    onPressed: () => state.showToast('已导出服务器配置到剪贴板'),
+                  ),
+                  const SizedBox(width: 6),
+                  SolunarButton(
+                    label: '应用',
+                    small: true,
+                    variant: SolunarButtonVariant.primary,
+                    onPressed: () {
+                      state.idServerAddr = _idCtrl.text;
+                      state.relayServerAddr = _relayCtrl.text;
+                      state.apiServerAddr = _apiCtrl.text;
+                      state.serverPublicKey = _keyCtrl.text;
+                      state.showToast('服务器配置已保存并热重连');
+                    },
+                  ),
+                ],
+              ),
+            ),
+            // Embedded 4-field server config subpanel
+            Container(
+              margin: const EdgeInsets.only(bottom: 14),
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+              decoration: BoxDecoration(
+                color: c.bgInput,
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(color: c.borderSubtle),
+              ),
+              child: Column(
+                children: [
+                  _netFieldRow(c, 'ID 服务器 (hbbs)', _idCtrl,
+                      hint: 'id.solunar.internal:21116'),
+                  const SizedBox(height: 10),
+                  _netFieldRow(c, '中继服务器 (hbbr)', _relayCtrl,
+                      hint: 'relay.solunar.internal:21117'),
+                  const SizedBox(height: 10),
+                  _netFieldRow(c, 'API 服务器', _apiCtrl,
+                      hint: 'https://api.solunar.internal'),
+                  const SizedBox(height: 10),
+                  _netFieldRow(c, '公钥 (Key)', _keyCtrl,
+                      hint: 'ed25519 public key', obscure: true),
+                ],
+              ),
+            ),
+            Divider(color: c.borderSubtle, height: 1),
+            _SettingRow(
+              title: 'SOCKS5 / HTTP(S) 代理',
+              hint: 'Socks5/Http(s) proxy',
+              trailing: _monoField(c, _proxyCtrl,
+                  hint: '例如 socks5://127.0.0.1:7890'),
+            ),
+            _SettingRow(
+              title: '使用 WebSocket',
+              hint: 'Use WebSocket · 通过 WS/WSS 隧道穿透受限网络',
+              trailing: SolunarSwitch(
+                value: state.netUseWebSocket,
+                onChanged: (v) => state.setNetOption(ws: v),
+              ),
+            ),
+            _SettingRow(
+              title: '允许不安全的 TLS 回退',
+              hint: 'Allow insecure TLS fallback · 仅在自签名或旧环境需要时开启',
+              trailing: SolunarSwitch(
+                value: state.netInsecureTls,
+                onChanged: (v) => state.setNetOption(tls: v),
+              ),
+            ),
+            _SettingRow(
+              title: '禁用 UDP',
+              hint: 'Disable UDP · 强制仅使用 TCP 进行信令与传输',
+              showDivider: false,
+              trailing: SolunarSwitch(
+                value: state.netDisableUdp,
+                onChanged: (v) => state.setNetOption(noUdp: v),
+              ),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+
+  Widget _netFieldRow(
+    SolunarColors c,
+    String label,
+    TextEditingController ctrl, {
+    required String hint,
+    bool obscure = false,
+  }) {
+    return Row(
+      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+      children: [
+        Text(label, style: TextStyle(fontSize: 12.5, color: c.textSecondary)),
+        _monoField(c, ctrl, hint: hint, obscure: obscure),
+      ],
+    );
+  }
+
+  Widget _monoField(
+    SolunarColors c,
+    TextEditingController ctrl, {
+    required String hint,
+    bool obscure = false,
+  }) {
+    return SizedBox(
+      width: 280,
+      height: 34,
+      child: TextField(
+        controller: ctrl,
+        obscureText: obscure,
+        onChanged: (_) => _onManualInputEdit(),
+        style: TextStyle(
+          fontFamily: SolunarTheme.monoFont,
+          fontSize: 12,
+          color: c.textPrimary,
+        ),
+        decoration: InputDecoration(
+          hintText: hint,
+          hintStyle: TextStyle(fontSize: 11.5, color: c.textTertiary),
+          filled: true,
+          fillColor: c.bgSurface,
+          isDense: true,
+          contentPadding:
+              const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+          enabledBorder: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(8),
+            borderSide: BorderSide(color: c.borderDefault),
+          ),
+          focusedBorder: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(8),
+            borderSide: BorderSide(color: c.accentPrimary),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _netModCard(
+    SolunarColors c, {
+    required String id,
+    required String name,
+    required String desc,
+    required String tag,
+  }) {
+    final active = widget.state.activeNetModule == id;
+    return Expanded(
+      child: MouseRegion(
+        cursor: SystemMouseCursors.click,
+        child: GestureDetector(
+          onTap: () => widget.state.selectNetModule(id, name),
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 150),
+            padding: const EdgeInsets.all(13),
+            constraints: const BoxConstraints(minHeight: 86),
+            decoration: BoxDecoration(
+              color: active ? c.accentPrimarySoft : c.bgInput,
+              borderRadius: BorderRadius.circular(9),
+              border: Border.all(
+                color: active ? c.borderAccent : c.borderSubtle,
+              ),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Text(name,
+                        style: TextStyle(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w600,
+                            color: c.textPrimary)),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 7, vertical: 2),
+                      decoration: BoxDecoration(
+                        color: active ? c.accentPrimary : c.bgSurface,
+                        borderRadius: BorderRadius.circular(99),
+                      ),
+                      child: Text(
+                        tag,
+                        style: TextStyle(
+                          fontSize: 10,
+                          fontWeight: FontWeight.w600,
+                          color: active ? Colors.white : c.textTertiary,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                Text(desc,
+                    style: TextStyle(
+                        fontSize: 11.5, color: c.textTertiary, height: 1.4)),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+// =============================================================================
+// 4. 显示 (Display)
+// =============================================================================
+class _DisplayPane extends StatelessWidget {
+  const _DisplayPane({required this.state});
+  final SolunarAppState state;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.solunar;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const _SectionTitle('视图与画面编码'),
+        _SettingCard(
+          children: [
+            _SettingRow(
+              title: '默认视图样式 (Default view style)',
+              hint: '控制远程画面在窗口中的默认缩放方式',
+              trailing: SolunarSegment(
+                options: const ['原始比例', '自适应比例'],
+                selected: state.defaultViewStyle,
+                onSelected: (v) {
+                  state.defaultViewStyle = v;
+                  state.showToast('已切换：$v');
+                },
+              ),
+            ),
+            _SettingRow(
+              title: '默认滚动样式 (Default scroll style)',
+              hint: '画面超出窗口时的滚动交互方式',
+              trailing: SolunarSegment(
+                options: const ['ScrollAuto', 'Scrollbar', 'ScrollEdge'],
+                selected: state.defaultScrollStyle,
+                onSelected: (v) {
+                  state.defaultScrollStyle = v;
+                  state.showToast('默认滚动样式：$v');
+                },
+              ),
+            ),
+            _SettingRow(
+              title: '默认画质 (Default image quality)',
+              trailing: SolunarSegment(
+                options: const ['画质优先', '均衡', '响应优先', '自定义'],
+                selected: state.defaultQuality,
+                onSelected: (v) {
+                  state.defaultQuality = v;
+                  state.showToast('已切换：$v');
+                },
+              ),
+            ),
+            _SettingRow(
+              title: '默认帧率模式 (Frame rate mode)',
+              hint: '按场景自动在 VFR（省流按需帧）与 CFR（恒定帧率）间切换',
+              trailing: SolunarSegment(
+                options: const ['随场景自动', '可变帧率 (VFR)', '固定帧率 (CFR)'],
+                selected: state.defaultFpsModeSetting,
+                onSelected: (v) {
+                  state.defaultFpsModeSetting = v;
+                  state.showToast('默认帧率模式：$v');
+                },
+              ),
+            ),
+            _SettingRow(
+              title: '默认编解码器 (Default codec)',
+              showDivider: false,
+              trailing: SolunarSegment(
+                options: const ['Auto', 'VP8', 'VP9', 'AV1', 'H264', 'H265'],
+                selected: state.defaultCodec,
+                onSelected: (v) {
+                  state.defaultCodec = v;
+                  state.showToast('默认编解码器：$v');
+                },
+              ),
+            ),
+          ],
+        ),
+
+        const _SectionTitle('输入与交互'),
+        _SettingCard(
+          children: [
+            _SettingRow(
+              title: '默认触控板速度 (Default trackpad speed)',
+              hint: '调整远程会话中触控板滚动与移动灵敏度',
+              trailing: SizedBox(
+                width: 280,
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Slider(
+                        min: 10,
+                        max: 500,
+                        value: state.trackpadSpeed,
+                        activeColor: c.accentPrimary,
+                        onChanged: (v) {
+                          state.trackpadSpeed = v;
+                          state.showToast('触控板速度：${v.round()}%');
+                        },
+                      ),
+                    ),
+                    SizedBox(
+                      width: 52,
+                      child: Text(
+                        '${state.trackpadSpeed.round()}%',
+                        textAlign: TextAlign.right,
+                        style: TextStyle(
+                          fontFamily: SolunarTheme.monoFont,
+                          fontSize: 12.5,
+                          color: c.textPrimary,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            _SettingRow(
+              title: '键盘模式 (Keyboard mode)',
+              showDivider: false,
+              trailing: _SettingDropdown(
+                value: state.keyboardMode,
+                options: const [
+                  'Map mode（键位映射）',
+                  'Legacy mode（兼容模式）',
+                  'Translate mode（字符翻译）',
+                ],
+                onChanged: (v) {
+                  state.keyboardMode = v;
+                  state.showToast('键盘模式：$v');
+                },
+              ),
+            ),
+          ],
+        ),
+
+        const _SectionTitle('其他默认选项 (Other default options)'),
+        _SettingCard(
+          children: [
+            _ToggleGrid(
+              items: state.displayOtherOptions,
+              onToggle: (k, v) {
+                state.displayOtherOptions[k] = v;
+                state.showToast('$k：${v ? "已开启" : "已关闭"}');
+              },
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+}
+
+// =============================================================================
+// 5. 关于 (About)
+// =============================================================================
+class _AboutPane extends StatelessWidget {
+  const _AboutPane({required this.state});
+  final SolunarAppState state;
+
+  @override
+  Widget build(BuildContext context) {
+    return _SettingCard(
+      children: [
+        _SettingRow(
+          title: 'SolunarDesk v0.1.0 (Flutter Native)',
+          hint: '面向 Win10 (2024+ x64) & macOS 14+ (ARM) 全新重构',
+          showDivider: false,
+          trailing: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              SolunarButton(
+                label: '打开日志',
+                small: true,
+                onPressed: () => state.showToast('已打开本地日志目录'),
+              ),
+              const SizedBox(width: 8),
+              SolunarButton(
+                label: '检查更新',
+                small: true,
+                onPressed: () => state.showToast('当前已是最新版本'),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+}
