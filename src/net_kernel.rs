@@ -17,17 +17,66 @@ use hbb_common::{
 use serde_derive::Serialize;
 use soluna_transport::{
     plugin_loader::{default_plugin_filename, PLUGIN_ENV_VAR},
-    LoadedNetPlugin, NET_PLUGIN_ABI_VERSION, TRANSPORT_PROTOCOL_VERSION,
+    rendezvous_ports, KcpTuningV1, LoadedNetPlugin, RendezvousPortProbe, NET_PLUGIN_ABI_VERSION,
+    PUNCH_FLAGS_RUSTDESK_NATIVE, PUNCH_FLAGS_SOLUNAR_DEFAULT, PUNCH_FLAG_DIRECT_INPUT_LANE,
+    PUNCH_FLAG_GATEWAY_MAPPING, PUNCH_FLAG_SPRAY_CANDIDATES, TRANSPORT_PROTOCOL_VERSION,
 };
 
 /// Read-only JSON status option key exposed through `main_get_option`.
 pub const OPTION_NET_KERNEL_INFO: &str = "solunar-net-kernel-info";
 /// Read/write option key for persisted external plugin path (`""` = built-in).
 pub const OPTION_NET_PLUGIN_PATH: &str = "solunar-net-plugin-path";
+/// Read/write option key for 3-way network profile (`"solunar"` | `"rustdesk-native"` | `"plugin"`).
+pub const OPTION_NET_PROFILE: &str = "solunar-net-profile";
 /// Read/write option key for one-click Auto Mode preset (`"Y"` default, `""` disabled).
 pub const OPTION_AUTO_MODE: &str = "solunar-auto-mode";
 /// Local option recording dedicated input lane preference when Auto Mode is applied.
 pub const OPTION_DIRECT_INPUT_LANE: &str = "solunar-direct-input-lane";
+
+pub const NET_PROFILE_SOLUNAR: &str = "solunar";
+pub const NET_PROFILE_RUSTDESK_NATIVE: &str = "rustdesk-native";
+pub const NET_PROFILE_PLUGIN: &str = "plugin";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NetProfile {
+    Solunar,
+    RustDeskNative,
+    Plugin,
+}
+
+impl NetProfile {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Solunar => NET_PROFILE_SOLUNAR,
+            Self::RustDeskNative => NET_PROFILE_RUSTDESK_NATIVE,
+            Self::Plugin => NET_PROFILE_PLUGIN,
+        }
+    }
+}
+
+pub fn normalize_net_profile(raw: &str) -> NetProfile {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "rustdesk" | "rustdesk-native" | "native" => NetProfile::RustDeskNative,
+        "plugin" | "external" => NetProfile::Plugin,
+        _ => NetProfile::Solunar,
+    }
+}
+
+pub fn current_profile() -> NetProfile {
+    let raw = Config::get_option(OPTION_NET_PROFILE);
+    if raw.trim().is_empty() {
+        // Default to plugin if an external plugin is explicitly loaded, else Solunar P2P.
+        if !Config::get_option(OPTION_NET_PLUGIN_PATH).trim().is_empty() {
+            return NetProfile::Plugin;
+        }
+        return NetProfile::Solunar;
+    }
+    normalize_net_profile(&raw)
+}
+
+pub fn get_net_profile_option() -> String {
+    current_profile().as_str().to_owned()
+}
 
 pub const BUILTIN_KERNEL_NAME: &str = "soluna-transport";
 pub const BUILTIN_KERNEL_VERSION: &str = "0.1.0";
@@ -37,6 +86,8 @@ pub const BUILTIN_KERNEL_VERSION: &str = "0.1.0";
 pub struct NetKernelInfo {
     /// `"builtin"` or `"plugin"`.
     pub mode: String,
+    /// `"solunar"`, `"rustdesk-native"`, or `"plugin"`.
+    pub profile: String,
     pub name: String,
     pub version: String,
     pub abi_version: u32,
@@ -47,9 +98,18 @@ pub struct NetKernelInfo {
 
 impl NetKernelInfo {
     fn builtin(path: impl Into<String>, error: impl Into<String>) -> Self {
+        let profile = match current_profile() {
+            NetProfile::RustDeskNative => NET_PROFILE_RUSTDESK_NATIVE,
+            _ => NET_PROFILE_SOLUNAR,
+        };
         Self {
             mode: "builtin".to_owned(),
-            name: BUILTIN_KERNEL_NAME.to_owned(),
+            profile: profile.to_owned(),
+            name: if profile == NET_PROFILE_RUSTDESK_NATIVE {
+                "rustdesk-native".to_owned()
+            } else {
+                BUILTIN_KERNEL_NAME.to_owned()
+            },
             version: BUILTIN_KERNEL_VERSION.to_owned(),
             abi_version: NET_PLUGIN_ABI_VERSION,
             protocol_version: TRANSPORT_PROTOCOL_VERSION,
@@ -61,6 +121,7 @@ impl NetKernelInfo {
     fn from_plugin(plugin: &LoadedNetPlugin) -> Self {
         Self {
             mode: "plugin".to_owned(),
+            profile: NET_PROFILE_PLUGIN.to_owned(),
             name: plugin.name().to_owned(),
             version: plugin.version().to_owned(),
             abi_version: plugin.abi_version(),
@@ -86,6 +147,12 @@ lazy_static::lazy_static! {
 /// 3. Sibling `libsoluna_net.{dylib,so,dll}` (or `soluna_net.dll` on Windows) next to executable
 /// 4. Safe fallback to built-in `soluna-transport`
 fn init_kernel_state() -> KernelState {
+    let state = init_kernel_state_inner();
+    sync_transport_hooks(state.plugin.is_some());
+    state
+}
+
+fn init_kernel_state_inner() -> KernelState {
     let configured = Config::get_option(OPTION_NET_PLUGIN_PATH);
     let configured_trimmed = configured.trim();
     if !configured_trimmed.is_empty() {
@@ -159,20 +226,137 @@ fn load_or_fallback(path: &Path) -> KernelState {
     }
 }
 
-/// Returns the currently active external plugin, or `None` when using built-in `soluna-transport`.
+/// Returns the currently active external plugin, or `None` when using built-in
+/// `soluna-transport` or `"rustdesk-native"` compatibility mode.
 pub fn active_plugin() -> Option<Arc<LoadedNetPlugin>> {
+    if current_profile() != NetProfile::Plugin {
+        return None;
+    }
     KERNEL_STATE
         .read()
         .ok()
         .and_then(|state| state.plugin.clone())
 }
 
+fn plugin_choose_rendezvous_port(probes: &[RendezvousPortProbe]) -> Option<u16> {
+    active_plugin().and_then(|plugin| plugin.choose_rendezvous_port(probes))
+}
+
+fn sync_transport_hooks(has_plugin: bool) {
+    if has_plugin && current_profile() == NetProfile::Plugin {
+        rendezvous_ports::set_port_chooser(Some(plugin_choose_rendezvous_port));
+    } else {
+        rendezvous_ports::set_port_chooser(None);
+    }
+}
+
+/// Runtime P2P punch strategy bitflags (`PUNCH_FLAG_*`) dispatched through the
+/// active profile or external `libsoluna_net` plugin.
+pub fn punch_strategy_flags() -> u32 {
+    match current_profile() {
+        NetProfile::RustDeskNative => PUNCH_FLAGS_RUSTDESK_NATIVE,
+        NetProfile::Plugin => active_plugin()
+            .map(|plugin| plugin.punch_strategy_flags())
+            .unwrap_or(PUNCH_FLAGS_SOLUNAR_DEFAULT),
+        NetProfile::Solunar => PUNCH_FLAGS_SOLUNAR_DEFAULT,
+    }
+}
+
+/// Runtime KCP & dedicated input lane tuning dispatched through the active
+/// profile or external `libsoluna_net` plugin.
+pub fn kcp_tuning(congestion_control_hint: bool) -> KcpTuningV1 {
+    match current_profile() {
+        NetProfile::RustDeskNative => KcpTuningV1 {
+            congestion_control: u8::from(congestion_control_hint),
+            direct_input_lane: 0,
+            relay_fallback_delay_ms: 0,
+        },
+        NetProfile::Plugin => active_plugin()
+            .map(|plugin| plugin.kcp_tuning(congestion_control_hint))
+            .unwrap_or(KcpTuningV1 {
+                congestion_control: u8::from(congestion_control_hint),
+                direct_input_lane: 1,
+                relay_fallback_delay_ms: 0,
+            }),
+        NetProfile::Solunar => KcpTuningV1 {
+            congestion_control: u8::from(congestion_control_hint),
+            direct_input_lane: 1,
+            relay_fallback_delay_ms: 0,
+        },
+    }
+}
+
+pub fn use_gateway_mapping() -> bool {
+    (punch_strategy_flags() & PUNCH_FLAG_GATEWAY_MAPPING) != 0
+}
+
+pub fn use_spray_candidates() -> bool {
+    (punch_strategy_flags() & PUNCH_FLAG_SPRAY_CANDIDATES) != 0
+}
+
+pub fn use_direct_input_lane() -> bool {
+    (punch_strategy_flags() & PUNCH_FLAG_DIRECT_INPUT_LANE) != 0
+}
+
+/// Switch the 3-way network profile (`"solunar"` | `"rustdesk-native"` | `"plugin"`),
+/// persist it, and invalidate cached rendezvous port probes so the new profile
+/// takes effect immediately.
+pub fn set_net_profile(raw: &str) -> String {
+    let profile = normalize_net_profile(raw);
+    Config::set_option(OPTION_NET_PROFILE.to_owned(), profile.as_str().to_owned());
+    rendezvous_ports::invalidate();
+
+    match profile {
+        NetProfile::Plugin => {
+            let has_loaded = KERNEL_STATE
+                .read()
+                .map(|s| s.plugin.is_some())
+                .unwrap_or(false);
+            if !has_loaded {
+                let configured = get_configured_plugin_path();
+                if !configured.is_empty() {
+                    let _ = reload_net_plugin(&configured);
+                }
+            }
+            let now_loaded = KERNEL_STATE
+                .read()
+                .map(|s| s.plugin.is_some())
+                .unwrap_or(false);
+            sync_transport_hooks(now_loaded);
+        }
+        NetProfile::Solunar | NetProfile::RustDeskNative => {
+            sync_transport_hooks(false);
+            if let Ok(mut guard) = KERNEL_STATE.write() {
+                if guard.plugin.is_none() {
+                    guard.info = NetKernelInfo::builtin("", "");
+                }
+            }
+        }
+    }
+    log::info!("Switched net-kernel profile to `{}`", profile.as_str());
+    profile.as_str().to_owned()
+}
+
 /// Returns a snapshot of the current net-kernel metadata.
 pub fn get_net_kernel_info() -> NetKernelInfo {
-    KERNEL_STATE
+    let profile = current_profile();
+    let mut info = KERNEL_STATE
         .read()
-        .map(|state| state.info.clone())
-        .unwrap_or_else(|_| NetKernelInfo::builtin("", "net-kernel state lock poisoned"))
+        .map(|state| {
+            if profile == NetProfile::Plugin && state.plugin.is_some() {
+                state.info.clone()
+            } else if profile == NetProfile::Plugin {
+                // Plugin profile requested, but no plugin loaded (keep any load error)
+                let mut fallback = NetKernelInfo::builtin(state.info.path.clone(), state.info.error.clone());
+                fallback.profile = NET_PROFILE_PLUGIN.to_owned();
+                fallback
+            } else {
+                NetKernelInfo::builtin("", "")
+            }
+        })
+        .unwrap_or_else(|_| NetKernelInfo::builtin("", "net-kernel state lock poisoned"));
+    info.profile = profile.as_str().to_owned();
+    info
 }
 
 /// Returns the current net-kernel status serialized as JSON:
@@ -214,20 +398,31 @@ pub fn reload_net_plugin(path: &str) -> Result<String, String> {
             guard.plugin = None;
             guard.info = info;
         }
+        sync_transport_hooks(false);
+        rendezvous_ports::invalidate();
         log::info!("Reset net-kernel to built-in {}", BUILTIN_KERNEL_NAME);
         return Ok(json);
     }
 
     let next_state = load_or_fallback(Path::new(trimmed));
-    let failed_err = if next_state.plugin.is_none() {
+    let loaded_ok = next_state.plugin.is_some();
+    let failed_err = if !loaded_ok {
         Some(next_state.info.error.clone())
     } else {
         None
     };
+    if loaded_ok {
+        Config::set_option(
+            OPTION_NET_PROFILE.to_owned(),
+            NET_PROFILE_PLUGIN.to_owned(),
+        );
+    }
     let json = serde_json::to_string(&next_state.info).unwrap_or_default();
     if let Ok(mut guard) = KERNEL_STATE.write() {
         *guard = next_state;
     }
+    sync_transport_hooks(loaded_ok);
+    rendezvous_ports::invalidate();
 
     match failed_err {
         Some(err) => Err(err),

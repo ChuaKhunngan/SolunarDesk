@@ -1,3 +1,4 @@
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import '../i18n/solunar_i18n.dart';
 import '../state/app_state.dart';
@@ -755,6 +756,22 @@ class _NetworkPaneState extends State<_NetworkPane> {
     }
   }
 
+  Future<void> _pickExternalPlugin() async {
+    try {
+      final result = await FilePicker.platform.pickFiles(
+        dialogTitle: st('选择插件动态库'),
+        type: FileType.custom,
+        allowedExtensions: const ['dylib', 'so', 'dll'],
+      );
+      final path = result?.files.single.path;
+      if (path != null && path.isNotEmpty) {
+        await widget.state.loadExternalNetPlugin(path);
+      }
+    } catch (e) {
+      widget.state.showToast('${st('选择插件动态库')}: $e');
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final c = context.solunar;
@@ -821,7 +838,12 @@ class _NetworkPaneState extends State<_NetworkPane> {
           children: [
             _SettingRow(
               title: '当前活跃网络模块',
-              hint: st('当前内核：{kernel}', {'kernel': state.kernelLabel}),
+              hint: state.netKernelError.isNotEmpty
+                  ? '${st('当前内核：{kernel}', {'kernel': state.kernelLabel})} · ${state.netKernelError}'
+                  : (state.activeNetModule == 'plugin' &&
+                          state.netPluginPath.isNotEmpty
+                      ? '${st('当前内核：{kernel}', {'kernel': state.kernelLabel})} · ${state.netPluginPath}'
+                      : st('当前内核：{kernel}', {'kernel': state.kernelLabel})),
               trailing: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
@@ -834,8 +856,7 @@ class _NetworkPaneState extends State<_NetworkPane> {
                   SolunarButton(
                     label: '加载外部模块',
                     small: true,
-                    unimplemented: true,
-                    onPressed: () => state.showToast(st('「选择外部动态库文件」暂未生效')),
+                    onPressed: _pickExternalPlugin,
                   ),
                 ],
               ),
@@ -846,27 +867,29 @@ class _NetworkPaneState extends State<_NetworkPane> {
                 children: [
                   _netModCard(
                     c,
-                    id: 'quic',
-                    name: 'Solunar QUIC',
-                    desc: '0-RTT 低延迟多路径传输与弱网抗丢包',
-                    tag: state.activeNetModule == 'quic'
+                    id: 'solunar',
+                    name: 'Solunar P2P',
+                    desc: '多端口探测、UPnP/NAT-PMP 映射、KCP 独立键鼠通道',
+                    tag: state.activeNetModule == 'solunar'
                         ? '推荐 · 使用中'
                         : '推荐',
                   ),
                   const SizedBox(width: 10),
                   _netModCard(
                     c,
-                    id: 'rustdesk',
+                    id: 'rustdesk-native',
                     name: 'RustDesk 原生',
-                    desc: '兼容标准 hbbs / hbbr 协议与现有节点',
-                    tag: state.activeNetModule == 'rustdesk' ? '使用中' : '内置',
+                    desc: '原版 RustDesk 内核兼容模式（标准 21116 与原生打洞）',
+                    tag: state.activeNetModule == 'rustdesk-native'
+                        ? '使用中'
+                        : '内置',
                   ),
                   const SizedBox(width: 10),
                   _netModCard(
                     c,
                     id: 'plugin',
                     name: '自定义插件',
-                    desc: '挂载外部动态库实现私有隧道或内网穿透',
+                    desc: '挂载外部 libsoluna_net 动态库实现自定义传输策略',
                     tag: state.activeNetModule == 'plugin' ? '使用中' : '扩展',
                   ),
                 ],

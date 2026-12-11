@@ -541,7 +541,9 @@ impl Client {
             None
         };
         let has_webrtc_offerer = webrtc_offerer.is_some();
-        crate::direct_p2p::warm_gateway();
+        if crate::net_kernel::use_gateway_mapping() {
+            crate::direct_p2p::warm_gateway();
+        }
         let fut = Self::_start_inner(
             peer.to_owned(),
             key.to_owned(),
@@ -650,7 +652,15 @@ impl Client {
             .parse::<f64>()
         {
             Ok(secs) if secs.is_finite() && secs > 0.0 => (secs * 1000.0).round() as u64,
-            _ => Self::RELAY_FALLBACK_DELAY_MS,
+            _ => {
+                let plugin_delay = crate::net_kernel::kcp_tuning(crate::get_kcp_cc_enabled())
+                    .relay_fallback_delay_ms as u64;
+                if plugin_delay > 0 {
+                    plugin_delay
+                } else {
+                    Self::RELAY_FALLBACK_DELAY_MS
+                }
+            }
         }
     }
 
@@ -935,7 +945,7 @@ impl Client {
         let mut our_upnp_port = 0i32;
         let mut local_symmetric = false;
         if let Some(sock) = udp.0.as_ref() {
-            if udp_nat_port > 0 {
+            if udp_nat_port > 0 && crate::net_kernel::use_gateway_mapping() {
                 let adv = crate::direct_p2p::advertise_udp(
                     sock,
                     udp_nat_port,
@@ -1002,23 +1012,26 @@ impl Client {
             .map(|addr| addr.port())
             .unwrap_or(0);
         let mut punch_extras = Vec::new();
-        if let Some(sock) = udp.0.clone() {
-            for _ in 0..2 {
-                if let Ok(extra) = UdpSocket::bind("0.0.0.0:0").await {
-                    punch_extras.push(Arc::new(extra));
+        let use_spray = crate::net_kernel::use_spray_candidates();
+        if use_spray {
+            if let Some(sock) = udp.0.clone() {
+                for _ in 0..2 {
+                    if let Ok(extra) = UdpSocket::bind("0.0.0.0:0").await {
+                        punch_extras.push(Arc::new(extra));
+                    }
                 }
+                let mut stun = vec![sock];
+                stun.extend(punch_extras.iter().cloned());
+                crate::direct_p2p::learn_egress(
+                    &stun,
+                    &crate::rendezvous_ports::host_of(&rendezvous_server),
+                    &crate::rendezvous_ports::probe_ports(),
+                    &Config::get_id(),
+                )
+                .await;
             }
-            let mut stun = vec![sock];
-            stun.extend(punch_extras.iter().cloned());
-            crate::direct_p2p::learn_egress(
-                &stun,
-                &crate::rendezvous_ports::host_of(&rendezvous_server),
-                &crate::rendezvous_ports::probe_ports(),
-                &Config::get_id(),
-            )
-            .await;
         }
-        if udp_port_field > 0 {
+        if use_spray && udp_port_field > 0 {
             let info = crate::direct_p2p::our_direct_info(lan_port);
             if info.hard {
                 log::info!("p2p: egress IP varies");
@@ -1716,11 +1729,12 @@ impl Client {
             // Unknown sprays a short window past the observed port; a locally
             // symmetric NAT must not spray, or each extra destination mints a new
             // mapping and walks off the port the peer was told to hit.
+            let allow_spray = !local_symmetric && crate::net_kernel::use_spray_candidates();
             let plan = crate::direct_p2p::PunchPlan::v4(
                 peer,
                 peer_upnp_port,
                 crate::direct_p2p::PortHint::plain(peer.port()),
-                !local_symmetric,
+                allow_spray,
             )
             .with_peer_targets(peer_targets)
             .with_extras(punch_extras);
@@ -4209,6 +4223,8 @@ impl LoginConfigHandler {
             hwid,
             avatar,
             direct_input_lane: cfg!(feature = "direct-input-lane")
+                && crate::net_kernel::use_direct_input_lane()
+                && crate::net_kernel::kcp_tuning(crate::get_kcp_cc_enabled()).direct_input_lane != 0
                 && self.conn_type == ConnType::DEFAULT_CONN,
             ..Default::default()
         };

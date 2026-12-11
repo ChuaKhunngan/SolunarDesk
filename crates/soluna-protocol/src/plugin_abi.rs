@@ -19,6 +19,44 @@ pub const ABI_ERR_TIMEOUT: i32 = -3;
 pub const ABI_ERR_EOF: i32 = -4;
 pub const ABI_ERR_BUFFER_TOO_SMALL: i32 = -5;
 
+/// Bitflags controlling runtime P2P punch & transport strategy.
+pub const PUNCH_FLAG_MULTI_PORT_PROBE: u32 = 1 << 0;
+pub const PUNCH_FLAG_GATEWAY_MAPPING: u32 = 1 << 1;
+pub const PUNCH_FLAG_SPRAY_CANDIDATES: u32 = 1 << 2;
+pub const PUNCH_FLAG_DIRECT_INPUT_LANE: u32 = 1 << 3;
+pub const PUNCH_FLAG_TURBO_KCP: u32 = 1 << 4;
+
+/// Default aggressive Solunar P2P strategy flags.
+pub const PUNCH_FLAGS_SOLUNAR_DEFAULT: u32 = PUNCH_FLAG_MULTI_PORT_PROBE
+    | PUNCH_FLAG_GATEWAY_MAPPING
+    | PUNCH_FLAG_SPRAY_CANDIDATES
+    | PUNCH_FLAG_DIRECT_INPUT_LANE
+    | PUNCH_FLAG_TURBO_KCP;
+
+/// Vanilla RustDesk compatibility strategy flags (no multi-port probe / spray / gateway mapping).
+pub const PUNCH_FLAGS_RUSTDESK_NATIVE: u32 = 0;
+
+/// Single rendezvous port probe outcome passed across the C-ABI boundary.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RendezvousPortProbe {
+    pub port: u16,
+    pub udp_ok: u8,
+    pub tcp_ok: u8,
+}
+
+/// Runtime KCP & sibling-lane tuning profile returned across the C-ABI boundary.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct KcpTuningV1 {
+    /// 1 = enable KCP congestion control (`nc=0`), 0 = turbo (`nc=1`).
+    pub congestion_control: u8,
+    /// 1 = open dedicated encrypted input sibling lane when supported.
+    pub direct_input_lane: u8,
+    /// Preferred relay fallback delay in milliseconds (0 = host default).
+    pub relay_fallback_delay_ms: u32,
+}
+
 /// Function table returned by `soluna_net_plugin_v1()`.
 #[repr(C)]
 pub struct SolunaNetPluginV1 {
@@ -81,6 +119,12 @@ pub struct SolunaNetPluginV1 {
         out_len: *mut usize,
     ) -> i32,
     pub lane_destroy: extern "C" fn(lane: *mut c_void),
+
+    // Pluggable runtime network strategy hooks (ABI v2)
+    pub choose_rendezvous_port:
+        extern "C" fn(probes: *const RendezvousPortProbe, len: usize) -> u16,
+    pub kcp_tuning: extern "C" fn(congestion_control_hint: u8) -> KcpTuningV1,
+    pub punch_strategy_flags: extern "C" fn() -> u32,
 }
 
 pub type PluginEntryFn = unsafe extern "C" fn() -> *const SolunaNetPluginV1;

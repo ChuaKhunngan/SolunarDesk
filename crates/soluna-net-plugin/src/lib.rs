@@ -21,8 +21,8 @@ use hbb_common::{
 };
 use soluna_protocol::{
     plugin_abi::{
-        SolunaNetPluginV1, ABI_ERR_BUFFER_TOO_SMALL, ABI_ERR_EOF, ABI_ERR_FAILED,
-        ABI_ERR_INVALID_ARG, ABI_ERR_TIMEOUT, ABI_OK,
+        KcpTuningV1, RendezvousPortProbe, SolunaNetPluginV1, ABI_ERR_BUFFER_TOO_SMALL, ABI_ERR_EOF,
+        ABI_ERR_FAILED, ABI_ERR_INVALID_ARG, ABI_ERR_TIMEOUT, ABI_OK, PUNCH_FLAGS_SOLUNAR_DEFAULT,
     },
     port_hint::{pack_port_hint, unpack_port_hint, PortHint},
     punch::{punch_packet, punch_tid, PUNCH_ACK, PUNCH_PACKET_LEN, PUNCH_PROBE},
@@ -301,6 +301,32 @@ extern "C" fn abi_lane_destroy(lane: *mut c_void) {
     }
 }
 
+extern "C" fn abi_choose_rendezvous_port(probes: *const RendezvousPortProbe, len: usize) -> u16 {
+    if probes.is_null() || len == 0 {
+        return 0;
+    }
+    let slice = unsafe { slice::from_raw_parts(probes, len) };
+    if let Some(p) = slice.iter().find(|p| p.udp_ok != 0 && p.tcp_ok != 0) {
+        return p.port;
+    }
+    if let Some(p) = slice.iter().find(|p| p.tcp_ok != 0) {
+        return p.port;
+    }
+    slice.iter().find(|p| p.udp_ok != 0).map_or(0, |p| p.port)
+}
+
+extern "C" fn abi_kcp_tuning(congestion_control_hint: u8) -> KcpTuningV1 {
+    KcpTuningV1 {
+        congestion_control: u8::from(congestion_control_hint != 0),
+        direct_input_lane: 1,
+        relay_fallback_delay_ms: 0,
+    }
+}
+
+extern "C" fn abi_punch_strategy_flags() -> u32 {
+    PUNCH_FLAGS_SOLUNAR_DEFAULT
+}
+
 static PLUGIN_V1: SolunaNetPluginV1 = SolunaNetPluginV1 {
     abi_version: NET_PLUGIN_ABI_VERSION,
     protocol_version: TRANSPORT_PROTOCOL_VERSION,
@@ -321,9 +347,70 @@ static PLUGIN_V1: SolunaNetPluginV1 = SolunaNetPluginV1 {
     lane_send_raw: abi_lane_send_raw,
     lane_recv: abi_lane_recv,
     lane_destroy: abi_lane_destroy,
+    choose_rendezvous_port: abi_choose_rendezvous_port,
+    kcp_tuning: abi_kcp_tuning,
+    punch_strategy_flags: abi_punch_strategy_flags,
 };
 
 #[no_mangle]
 pub unsafe extern "C" fn soluna_net_plugin_v1() -> *const SolunaNetPluginV1 {
     &PLUGIN_V1
+}
+
+#[no_mangle]
+pub extern "C" fn soluna_choose_rendezvous_port(
+    probes: *const RendezvousPortProbe,
+    len: usize,
+) -> u16 {
+    abi_choose_rendezvous_port(probes, len)
+}
+
+#[no_mangle]
+pub extern "C" fn soluna_kcp_tuning(congestion_control_hint: u8) -> KcpTuningV1 {
+    abi_kcp_tuning(congestion_control_hint)
+}
+
+#[no_mangle]
+pub extern "C" fn soluna_punch_strategy_flags() -> u32 {
+    abi_punch_strategy_flags()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn plugin_vtable_matches_abi_and_strategy_hooks() {
+        let vt = unsafe { &*soluna_net_plugin_v1() };
+        assert_eq!(vt.abi_version, NET_PLUGIN_ABI_VERSION);
+        assert_eq!(vt.protocol_version, TRANSPORT_PROTOCOL_VERSION);
+
+        let probes = [
+            RendezvousPortProbe {
+                port: 21116,
+                udp_ok: 0,
+                tcp_ok: 1,
+            },
+            RendezvousPortProbe {
+                port: 31116,
+                udp_ok: 1,
+                tcp_ok: 1,
+            },
+        ];
+        assert_eq!(
+            (vt.choose_rendezvous_port)(probes.as_ptr(), probes.len()),
+            31116
+        );
+        assert_eq!(
+            soluna_choose_rendezvous_port(probes.as_ptr(), probes.len()),
+            31116
+        );
+
+        let tuning = (vt.kcp_tuning)(0);
+        assert_eq!(tuning.congestion_control, 0);
+        assert_eq!(tuning.direct_input_lane, 1);
+
+        let flags = (vt.punch_strategy_flags)();
+        assert_eq!(flags, PUNCH_FLAGS_SOLUNAR_DEFAULT);
+    }
 }

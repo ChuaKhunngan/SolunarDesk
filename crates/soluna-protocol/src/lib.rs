@@ -7,7 +7,7 @@
 pub const TRANSPORT_PROTOCOL_VERSION: u32 = 1;
 
 /// C-ABI version for `libsoluna_net` dynamic plugin loading.
-pub const NET_PLUGIN_ABI_VERSION: u32 = 1;
+pub const NET_PLUGIN_ABI_VERSION: u32 = 2;
 
 pub mod plugin_abi;
 

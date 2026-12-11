@@ -792,38 +792,88 @@ class _RemoteToolbarState extends State<RemoteToolbar> {
       if (collapse.isFalse && _dragging.isFalse) {
         triggerAutoHide();
       }
-      final borderRadius = _collapseHandleBorderRadius(edge);
+      final isCollapsedHorizontal = collapse.isTrue && isHorizontal;
+      final borderRadius = isCollapsedHorizontal
+          ? BorderRadius.circular(99.0)
+          : _collapseHandleBorderRadius(edge);
+      final handleWidget = _DraggableShowHide(
+        id: widget.id,
+        ffi: widget.ffi,
+        sessionId: widget.ffi.sessionId,
+        dragging: _dragging,
+        fraction: _fraction,
+        edge: _edge,
+        previewEdge: _previewEdge,
+        previewFraction: _previewFraction,
+        toolbarSize: _toolbarSize,
+        markDragEpoch: _markToolbarDragEpoch,
+        syncDockingOptionsAfterDragIfNeeded:
+            _syncDockingOptionsAfterDragIfNeeded,
+        isHorizontal: isHorizontal,
+        multiEdgeEnabled: _multiEdgeEnabled.value,
+        toolbarState: widget.state,
+        setFullscreen: _setFullscreen,
+        setMinimize: _minimize,
+        borderRadius: borderRadius,
+      );
+
+      if (isCollapsedHorizontal) {
+        return Offstage(
+          offstage: _dragging.isTrue,
+          child: Padding(
+            padding: EdgeInsets.only(
+              top: edge == _ToolbarEdge.top ? 10 : 0,
+              bottom: edge == _ToolbarEdge.bottom ? 10 : 0,
+            ),
+            child: Container(
+              decoration: BoxDecoration(
+                borderRadius: borderRadius,
+                boxShadow: [
+                  BoxShadow(
+                    color: Colors.black.withOpacity(0.45),
+                    blurRadius: 20,
+                    offset: const Offset(0, 6),
+                  ),
+                ],
+              ),
+              child: ClipRRect(
+                borderRadius: borderRadius,
+                child: BackdropFilter(
+                  filter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
+                  child: Material(
+                    elevation: 0,
+                    color: const Color(0xEB0E121D),
+                    borderRadius: borderRadius,
+                    child: Container(
+                      decoration: BoxDecoration(
+                        borderRadius: borderRadius,
+                        border: Border.all(
+                          color: Colors.white.withOpacity(0.14),
+                          width: 1,
+                        ),
+                      ),
+                      child: handleWidget,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+      }
+
       return Offstage(
         offstage: _dragging.isTrue,
         child: Material(
           elevation: 0,
-          color: const Color(0xD80C0F18),
+          color: const Color(0xEB0E121D),
           borderRadius: borderRadius,
           child: Container(
             decoration: BoxDecoration(
               borderRadius: borderRadius,
               border: Border.all(color: Colors.white.withOpacity(0.14)),
             ),
-            child: _DraggableShowHide(
-              id: widget.id,
-              ffi: widget.ffi,
-              sessionId: widget.ffi.sessionId,
-              dragging: _dragging,
-              fraction: _fraction,
-              edge: _edge,
-              previewEdge: _previewEdge,
-              previewFraction: _previewFraction,
-              toolbarSize: _toolbarSize,
-              markDragEpoch: _markToolbarDragEpoch,
-              syncDockingOptionsAfterDragIfNeeded:
-                  _syncDockingOptionsAfterDragIfNeeded,
-              isHorizontal: isHorizontal,
-              multiEdgeEnabled: _multiEdgeEnabled.value,
-              toolbarState: widget.state,
-              setFullscreen: _setFullscreen,
-              setMinimize: _minimize,
-              borderRadius: borderRadius,
-            ),
+            child: handleWidget,
           ),
         ),
       );
@@ -971,6 +1021,7 @@ class _RemoteToolbarState extends State<RemoteToolbar> {
                         ),
                       ),
                     ),
+                    _SolunarProtocolBadge(id: widget.id, ffi: widget.ffi),
                     const SizedBox(width: 8),
                     Text(
                       metricText,
@@ -3934,27 +3985,220 @@ class _DraggableShowHideState extends State<_DraggableShowHide> {
     );
   }
 
+  bool _expandHover = false;
+
+  Widget _buildCollapsedStatusContent(BuildContext context) {
+    final pi = widget.ffi.ffiModel.pi;
+    return ChangeNotifierProvider.value(
+      value: widget.ffi.qualityMonitorModel,
+      child: Consumer<QualityMonitorModel>(
+        builder: (_, qm, __) {
+          final peerLabel = pi.hostname.isNotEmpty ? pi.hostname : widget.id;
+          final fps = (qm.data.fps ?? '').trim();
+          final delay = qm.data.delay;
+          final metricParts = <String>[];
+          if (fps.isNotEmpty) metricParts.add('${fps}fps');
+          if (delay != null) metricParts.add('${delay}ms');
+          final metricText =
+              metricParts.isEmpty ? st('已连接') : metricParts.join(' · ');
+          return Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                width: 7,
+                height: 7,
+                decoration: const BoxDecoration(
+                  shape: BoxShape.circle,
+                  color: Color(0xFF34D399),
+                ),
+              ),
+              const SizedBox(width: 8),
+              ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 140),
+                child: Text(
+                  peerLabel,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    color: Color(0xFFEEF1F8),
+                  ),
+                ),
+              ),
+              _SolunarProtocolBadge(id: widget.id, ffi: widget.ffi),
+              const SizedBox(width: 8),
+              Text(
+                metricText,
+                style: const TextStyle(
+                  fontFamily: 'monospace',
+                  fontSize: 11,
+                  fontWeight: FontWeight.w600,
+                  color: Color(0xFF34D399),
+                ),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _buildCollapsedHorizontalPill(BuildContext context) {
+    final statusContent = _buildCollapsedStatusContent(context);
+    final feedbackPill = Material(
+      color: Colors.transparent,
+      child: Container(
+        height: 34,
+        padding: const EdgeInsets.symmetric(horizontal: 12),
+        decoration: BoxDecoration(
+          color: const Color(0xEB0E121D),
+          borderRadius: BorderRadius.circular(99),
+          border: Border.all(
+            color: Colors.white.withOpacity(0.18),
+            width: 1,
+          ),
+          boxShadow: [
+            BoxShadow(
+              color: Colors.black.withOpacity(0.45),
+              blurRadius: 20,
+              offset: const Offset(0, 6),
+            ),
+          ],
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [statusContent],
+        ),
+      ),
+    );
+
+    final draggableStatus = MouseRegion(
+      cursor: SystemMouseCursors.grab,
+      child: Listener(
+        onPointerDown: (event) => _lastPointerDown = event.position,
+        child: Draggable(
+          axis: widget.multiEdgeEnabled ? null : Axis.horizontal,
+          feedback: feedbackPill,
+          onDragStarted: () {
+            widget.markDragEpoch();
+            final pointerDown = _lastPointerDown;
+            if (pointerDown != null) {
+              _ensureDragGrabOffset(pointerDown);
+            }
+            widget.dragging.value = true;
+            widget.previewEdge.value = widget.edge.value;
+            widget.previewFraction.value = widget.fraction.value;
+          },
+          onDragUpdate: (details) {
+            _updatePreview(details.globalPosition);
+          },
+          onDragEnd: (_) => _commitPreview(),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: 6),
+            child: statusContent,
+          ),
+        ),
+      ),
+    );
+
+    final expandChevron = MouseRegion(
+      cursor: SystemMouseCursors.click,
+      onEnter: (_) => setState(() => _expandHover = true),
+      onExit: (_) => setState(() => _expandHover = false),
+      child: Tooltip(
+        message: st('展开工具栏'),
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: () {
+            widget.toolbarState.switchCollapse(widget.sessionId);
+          },
+          child: Container(
+            width: 26,
+            height: 24,
+            alignment: Alignment.center,
+            decoration: BoxDecoration(
+              color: _expandHover
+                  ? Colors.white.withOpacity(0.10)
+                  : Colors.transparent,
+              borderRadius: BorderRadius.circular(99),
+            ),
+            child: Icon(
+              widget.edge.value == _ToolbarEdge.bottom
+                  ? Icons.keyboard_arrow_up_rounded
+                  : Icons.keyboard_arrow_down_rounded,
+              size: 16,
+              color: _expandHover
+                  ? const Color(0xFFFFFFFF)
+                  : const Color(0xFFE2E6F3),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    return Padding(
+      padding: const EdgeInsets.only(left: 12, right: 6),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          draggableStatus,
+          Container(
+            width: 1,
+            height: 15,
+            margin: const EdgeInsets.symmetric(horizontal: 8),
+            color: Colors.white.withOpacity(0.14),
+          ),
+          expandChevron,
+          if (isWebDesktop) ...[
+            const SizedBox(width: 2),
+            Tooltip(
+              message: st('断开'),
+              child: GestureDetector(
+                onTap: () => closeConnection(id: widget.id),
+                child: const Padding(
+                  padding: EdgeInsets.all(4),
+                  child: Icon(
+                    Icons.close_rounded,
+                    size: 15,
+                    color: Color(0xFFF87171),
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
+    if (widget.isHorizontal && collapse.isTrue) {
+      return _buildCollapsedHorizontalPill(context);
+    }
+
     final ButtonStyle buttonStyle = ButtonStyle(
       minimumSize: MaterialStateProperty.all(const Size(0, 0)),
       padding: MaterialStateProperty.all(EdgeInsets.zero),
+      backgroundColor: const MaterialStatePropertyAll(Colors.transparent),
+      surfaceTintColor: const MaterialStatePropertyAll(Colors.transparent),
+      overlayColor: const MaterialStatePropertyAll(Colors.transparent),
     );
     final isFullscreen = stateGlobal.fullscreen;
-    const double iconSize = 20;
+    const double iconSize = 18;
 
     buttonWrapper(VoidCallback? onPressed, Widget child,
-        {Color hoverColor = _ToolbarTheme.blueColor}) {
-      final bgColor = buttonStyle.backgroundColor?.resolve({});
+        {Color? hoverColor}) {
       return TextButton(
         onPressed: onPressed,
         child: child,
         style: buttonStyle.copyWith(
           backgroundColor: MaterialStateProperty.resolveWith((states) {
             if (states.contains(MaterialState.hovered)) {
-              return (bgColor ?? hoverColor).withOpacity(0.15);
+              return hoverColor ?? Colors.white.withOpacity(0.10);
             }
-            return bgColor;
+            return Colors.transparent;
           }),
         ),
       );
@@ -3974,13 +4218,13 @@ class _DraggableShowHideState extends State<_DraggableShowHide> {
                 widget.setFullscreen(!isFullscreen.value);
               },
               Tooltip(
-                message: translate(
-                    isFullscreen.isTrue ? 'Exit Fullscreen' : 'Fullscreen'),
+                message: isFullscreen.isTrue ? st('退出全屏') : st('全屏'),
                 child: Icon(
                   isFullscreen.isTrue
-                      ? Icons.fullscreen_exit
-                      : Icons.fullscreen,
+                      ? Icons.fullscreen_exit_rounded
+                      : Icons.fullscreen_rounded,
                   size: iconSize,
+                  color: const Color(0xFFE2E6F3),
                 ),
               ),
             )),
@@ -3991,9 +4235,10 @@ class _DraggableShowHideState extends State<_DraggableShowHide> {
                   widget.setMinimize,
                   Tooltip(
                     message: translate('Minimize'),
-                    child: Icon(
+                    child: const Icon(
                       Icons.remove,
                       size: iconSize,
+                      color: Color(0xFFE2E6F3),
                     ),
                   ),
                 ),
@@ -4003,30 +4248,30 @@ class _DraggableShowHideState extends State<_DraggableShowHide> {
             widget.toolbarState.switchCollapse(widget.sessionId);
           }),
           Obx((() => Tooltip(
-                message: translate(
-                    collapse.isFalse ? 'Hide Toolbar' : 'Show Toolbar'),
+                message: collapse.isFalse ? st('折叠') : st('展开工具栏'),
                 child: Icon(
                   _toolbarCollapseIcon(widget.edge.value, collapse.isTrue),
                   size: iconSize,
+                  color: const Color(0xFFE2E6F3),
                 ),
               ))),
         ),
         if (isWebDesktop)
           Obx(() {
             if (collapse.isFalse) {
-              return Offstage();
+              return const Offstage();
             } else {
               return buttonWrapper(
                 () => closeConnection(id: widget.id),
                 Tooltip(
-                  message: translate('Close'),
-                  child: Icon(
-                    Icons.close,
+                  message: st('断开'),
+                  child: const Icon(
+                    Icons.close_rounded,
                     size: iconSize,
-                    color: _ToolbarTheme.redColor,
+                    color: Color(0xFFF87171),
                   ),
                 ),
-                hoverColor: _ToolbarTheme.redColor,
+                hoverColor: const Color(0x26F87171),
               ).paddingOnly(left: iconSize / 2);
             }
           })
@@ -4034,26 +4279,118 @@ class _DraggableShowHideState extends State<_DraggableShowHide> {
     );
     return TextButtonTheme(
       data: TextButtonThemeData(style: buttonStyle),
-      child: Container(
-        decoration: BoxDecoration(
-          color: Theme.of(context)
-              .menuBarTheme
-              .style
-              ?.backgroundColor
-              ?.resolve(MaterialState.values.toSet()),
-          border: Border.all(
-            color: _ToolbarTheme.borderColor(context),
-            width: 1,
+      child: SizedBox(
+        height: widget.isHorizontal ? 24 : null,
+        width: widget.isHorizontal ? null : 24,
+        child: child,
+      ),
+    );
+  }
+}
+
+class _SolunarProtocolBadge extends StatelessWidget {
+  final String id;
+  final FFI ffi;
+
+  const _SolunarProtocolBadge({
+    Key? key,
+    required this.id,
+    required this.ffi,
+  }) : super(key: key);
+
+  Widget _buildBadge({
+    required bool? isDirect,
+    required bool isSecure,
+    required String rawStreamType,
+  }) {
+    if (isDirect == null) {
+      return const SizedBox.shrink();
+    }
+
+    final normalizedProto =
+        rawStreamType == 'Relay' ? 'TCP' : rawStreamType.trim();
+    final pathLabel = isDirect ? st('直连') : st('中转');
+    final badgeText = normalizedProto.isNotEmpty
+        ? '$pathLabel · $normalizedProto'
+        : pathLabel;
+    final securityLabel = isSecure ? st('端到端加密') : st('未加密');
+    final tooltipText = normalizedProto.isNotEmpty
+        ? '$pathLabel ($normalizedProto) · $securityLabel'
+        : '$pathLabel · $securityLabel';
+
+    final bg = isDirect ? const Color(0x2210B981) : const Color(0x24F59E0B);
+    final border =
+        isDirect ? const Color(0x4D34D399) : const Color(0x52FBBF24);
+    final fg = isDirect ? const Color(0xFF34D399) : const Color(0xFFFBBF24);
+
+    return Padding(
+      padding: const EdgeInsets.only(left: 7),
+      child: Tooltip(
+        message: tooltipText,
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+          decoration: BoxDecoration(
+            color: bg,
+            borderRadius: BorderRadius.circular(99),
+            border: Border.all(color: border, width: 0.8),
           ),
-          borderRadius: widget.borderRadius,
-        ),
-        child: SizedBox(
-          height: widget.isHorizontal ? 20 : null,
-          width: widget.isHorizontal ? null : 20,
-          child: child,
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                isSecure ? Icons.lock_rounded : Icons.lock_open_rounded,
+                size: 10,
+                color: fg,
+              ),
+              const SizedBox(width: 3),
+              Text(
+                badgeText,
+                style: TextStyle(
+                  fontSize: 10.5,
+                  fontWeight: FontWeight.w600,
+                  height: 1.15,
+                  color: fg,
+                ),
+              ),
+            ],
+          ),
         ),
       ),
     );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final tag = ConnectionTypeState.tag(id);
+    if (!Get.isRegistered<ConnectionType>(tag: tag)) {
+      return _buildBadge(
+        isDirect: ffi.ffiModel.direct,
+        isSecure: ffi.ffiModel.secure ?? true,
+        rawStreamType: ffi.ffiModel.cachedPeerData.streamType,
+      );
+    }
+    final ct = ConnectionTypeState.find(id);
+    return Obx(() {
+      final directVal = ct.direct.value;
+      final secureVal = ct.secure.value;
+      final streamVal = ct.stream_type.value;
+
+      final isDirect = directVal != kInvalidValueStr
+          ? directVal == ConnectionType.strDirect
+          : ffi.ffiModel.direct;
+      final isSecure = secureVal != kInvalidValueStr
+          ? secureVal == ConnectionType.strSecure
+          : (ffi.ffiModel.secure ?? true);
+      final rawStreamType = streamVal != kInvalidValueStr
+          ? streamVal
+          : ffi.ffiModel.cachedPeerData.streamType;
+
+      return _buildBadge(
+        isDirect: isDirect,
+        isSecure: isSecure,
+        rawStreamType: rawStreamType,
+      );
+    });
   }
 }
 

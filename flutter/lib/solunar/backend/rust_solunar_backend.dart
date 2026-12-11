@@ -132,11 +132,29 @@ class RustSolunarBackend extends SolunarBackend {
     'allow-auto-record-outgoing',
   };
 
+  static String _normalizeProfile(String raw) {
+    switch (raw.trim().toLowerCase()) {
+      case 'rustdesk':
+      case 'rustdesk-native':
+      case 'native':
+        return 'rustdesk-native';
+      case 'plugin':
+      case 'external':
+        return 'plugin';
+      default:
+        return 'solunar';
+    }
+  }
+
   @override
   Future<BackendResult<void>> applyNetworkConfig(
     NetworkConfigPayload config,
   ) async {
     try {
+      await bind.mainSetOption(
+        key: 'solunar-net-profile',
+        value: _normalizeProfile(config.activeModuleId),
+      );
       await bind.mainSetOption(
         key: 'solunar-auto-mode',
         value: config.autoMode ? 'Y' : '',
@@ -317,10 +335,16 @@ class RustSolunarBackend extends SolunarBackend {
       final autoRaw = await bind.mainGetOption(key: 'solunar-auto-mode');
       final kernelInfo = await getNetKernelInfo();
       final mode = (kernelInfo['mode'] ?? 'builtin').toString();
+      final profile = (kernelInfo['profile'] ??
+              await bind.mainGetOption(key: 'solunar-net-profile'))
+          .toString();
       final name = (kernelInfo['name'] ?? 'soluna-transport').toString();
       final ver = (kernelInfo['version'] ?? '0.1.0').toString();
-      final kernelLabel =
-          mode == 'plugin' ? '外部插件 $name v$ver' : '内置内核 $name v$ver';
+      final kernelLabel = mode == 'plugin'
+          ? '外部插件 $name v$ver'
+          : (profile == 'rustdesk-native'
+              ? '原版 RustDesk 内核'
+              : '内置内核 $name v$ver');
 
       await bind.mainLoadRecentPeers();
       await bind.mainLoadFavPeers();

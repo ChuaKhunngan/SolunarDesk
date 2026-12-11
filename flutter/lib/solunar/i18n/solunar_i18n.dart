@@ -515,6 +515,30 @@ class SolunarI18n {
     '全屏': ['全螢幕', 'Fullscreen', '全画面', '전체 화면', 'Pantalla completa'],
     '退出全屏': ['退出全螢幕', 'Exit Fullscreen', '全画面を終了', '전체 화면 종료', 'Salir de pantalla completa'],
     '折叠': ['摺疊', 'Collapse', '折りたたむ', '접기', 'Contraer'],
+    '展开工具栏': ['展開工具列', 'Expand Toolbar', 'ツールバーを展開', '툴바 펼치기', 'Expandir barra'],
+    '直连': ['直連', 'Direct', '直接', '직접', 'Directo'],
+    '中转': ['中繼', 'Relay', 'リレー', '릴레이', 'Relay'],
+    '端到端加密': ['端到端加密', 'E2E Encrypted', 'E2E 暗号化', 'E2E 암호화', 'Cifrado E2E'],
+    '未加密': ['未加密', 'Unencrypted', '未暗号化', '암호화 안 됨', 'Sin cifrar'],
+
+    // Connection Manager (--cm / server_page.dart)
+    '等待连接...': ['等待連線...', 'Waiting for connection...', '接続を待機中...', '연결 대기 중...', 'Esperando conexión...'],
+    '已断开': ['已中斷', 'Disconnected', '切断済み', '연결 끊김', 'Desconectado'],
+    '请求控制你的设备...': ['請求控制你的裝置...', 'Requesting access to your device...', 'このデバイスへの接続を要求中...', '이 기기 제어를 요청 중...', 'Solicitando acceso a tu dispositivo...'],
+    '已关闭': ['已關閉', 'Disabled', 'オフ', '꺼짐', 'Desactivado'],
+    '允许锁定用户输入': ['允許鎖定使用者輸入', 'Block Local Input', 'ローカル入力のブロックを許可', '로컬 입력 차단 허용', 'Bloquear entrada local'],
+    '权限控制': ['權限控制', 'Permissions', '権限管理', '권한 제어', 'Permisos'],
+    '点击切换': ['點擊切換', 'Click to toggle', 'クリックで切替', '클릭하여 전환', 'Clic para cambiar'],
+    '只读': ['唯讀', 'Read-only', '読み取り専用', '읽기 전용', 'Solo lectura'],
+    '音频输入': ['音訊輸入', 'Audio Input', '音声入力', '오디오 입력', 'Entrada de audio'],
+    '结束语音': ['結束語音', 'End Call', '通話終了', '통화 종료', 'Finalizar llamada'],
+    '提升权限': ['提升權限', 'Elevate', '権限昇格', '권한 상승', 'Elevar'],
+    '断开连接': ['中斷連線', 'Disconnect', '切断', '연결 해제', 'Desconectar'],
+
+    // Network Kernel Switcher extras
+    '原版 RustDesk 内核': ['原版 RustDesk 核心', 'Vanilla RustDesk Kernel', '標準 RustDesk カーネル', '오리지널 RustDesk 커널', 'Núcleo RustDesk original'],
+    '选择插件动态库': ['選擇外掛動態函式庫', 'Select Plugin Library', 'プラグインライブラリを選択', '플러그인 라이브러리 선택', 'Seleccionar librería de plugin'],
+    '恢复内置内核': ['恢復內建核心', 'Restore Built-in', '内蔵カーネルに戻す', '내장 커널로 복원', 'Restaurar integrado'],
 
     // Sidebar & Titlebar extras
     '「独立文件传输页」暂未生效（请在远程会话窗口中使用）': [

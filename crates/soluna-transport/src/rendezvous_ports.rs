@@ -4,7 +4,10 @@
 //! port is left alone. The winner is remembered for the current gateway and
 //! dropped when that registration fails, so the next attempt probes again.
 
-use std::{sync::Mutex, time::Duration};
+use std::{
+    sync::{Mutex, RwLock},
+    time::Duration,
+};
 
 use hbb_common::{
     config::{Config, RENDEZVOUS_PORT},
@@ -14,6 +17,7 @@ use hbb_common::{
     socket_client::{check_port, connect_tcp_local, increase_port},
     tokio::{self, net::UdpSocket, time::timeout},
 };
+use soluna_protocol::plugin_abi::RendezvousPortProbe;
 
 /// Office UDP allows 3478, 8443 and 443 and blocks 2111x. Home still answers 21116.
 pub const CANDIDATES: &[u16] = soluna_protocol::ports::RENDEZVOUS_CANDIDATES;
@@ -30,6 +34,21 @@ struct Cache {
 }
 
 static CACHE: Mutex<Option<Cache>> = Mutex::new(None);
+
+type PortChooserFn = fn(&[RendezvousPortProbe]) -> Option<u16>;
+static PORT_CHOOSER: RwLock<Option<PortChooserFn>> = RwLock::new(None);
+
+/// Register a runtime rendezvous port chooser (e.g. dispatching into a loaded
+/// `libsoluna_net` plugin). Pass `None` to restore the built-in default chooser.
+pub fn set_port_chooser(chooser: Option<PortChooserFn>) {
+    if let Ok(mut guard) = PORT_CHOOSER.write() {
+        *guard = chooser;
+    }
+}
+
+fn is_rustdesk_native_profile() -> bool {
+    Config::get_option("solunar-net-profile") == "rustdesk-native"
+}
 
 pub fn has_explicit_port(host: &str) -> bool {
     let host = host.trim();
@@ -52,7 +71,7 @@ pub async fn resolve_one(host: String) -> String {
     if host.is_empty() {
         return host;
     }
-    if has_explicit_port(&host) {
+    if has_explicit_port(&host) || is_rustdesk_native_profile() {
         return check_port(host, RENDEZVOUS_PORT);
     }
     let key = network_key();
@@ -101,6 +120,9 @@ pub fn host_of(addr: &str) -> String {
 
 /// Probe when registration used an explicit port and the bare-host probe did not run.
 pub async fn ensure_probed(addr: &str) {
+    if is_rustdesk_native_profile() {
+        return;
+    }
     let Some((host, _)) = split_host_port(addr) else {
         return;
     };
@@ -189,6 +211,21 @@ fn port_candidates() -> Vec<u16> {
 }
 
 fn choose_port(results: &[(u16, bool, bool)]) -> Option<u16> {
+    if let Ok(guard) = PORT_CHOOSER.read() {
+        if let Some(chooser) = *guard {
+            let probes: Vec<RendezvousPortProbe> = results
+                .iter()
+                .map(|&(port, udp, tcp)| RendezvousPortProbe {
+                    port,
+                    udp_ok: u8::from(udp),
+                    tcp_ok: u8::from(tcp),
+                })
+                .collect();
+            if let Some(port) = chooser(&probes) {
+                return Some(port);
+            }
+        }
+    }
     if let Some((port, _, _)) = results.iter().copied().find(|(_, udp, tcp)| *udp && *tcp) {
         return Some(port);
     }

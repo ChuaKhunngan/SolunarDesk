@@ -14,8 +14,8 @@ use dlopen::raw::Library;
 use hbb_common::{anyhow::anyhow, bail, ResultType};
 use soluna_protocol::{
     plugin_abi::{
-        PluginEntryFn, SolunaNetPluginV1, ABI_ERR_BUFFER_TOO_SMALL, ABI_ERR_EOF, ABI_ERR_TIMEOUT,
-        ABI_OK, PLUGIN_ENTRY_SYMBOL,
+        KcpTuningV1, PluginEntryFn, RendezvousPortProbe, SolunaNetPluginV1,
+        ABI_ERR_BUFFER_TOO_SMALL, ABI_ERR_EOF, ABI_ERR_TIMEOUT, ABI_OK, PLUGIN_ENTRY_SYMBOL,
     },
     port_hint::PortHint,
     punch::PUNCH_PACKET_LEN,
@@ -132,6 +132,22 @@ impl LoadedNetPlugin {
 
     pub fn protocol_version(&self) -> u32 {
         self.vtable.protocol_version
+    }
+
+    /// Ask the plugin to choose the preferred rendezvous port from probe outcomes.
+    pub fn choose_rendezvous_port(&self, probes: &[RendezvousPortProbe]) -> Option<u16> {
+        let port = (self.vtable.choose_rendezvous_port)(probes.as_ptr(), probes.len());
+        (port > 0).then_some(port)
+    }
+
+    /// Query the plugin's runtime KCP & dedicated input lane tuning profile.
+    pub fn kcp_tuning(&self, congestion_control_hint: bool) -> KcpTuningV1 {
+        (self.vtable.kcp_tuning)(u8::from(congestion_control_hint))
+    }
+
+    /// Query the plugin's P2P punch strategy bitflags (`PUNCH_FLAG_*`).
+    pub fn punch_strategy_flags(&self) -> u32 {
+        (self.vtable.punch_strategy_flags)()
     }
 
     pub fn pack_port_hint(&self, hint: PortHint) -> i32 {

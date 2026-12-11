@@ -178,6 +178,9 @@ pub fn get_option<T: AsRef<str>>(key: T) -> String {
     if k == crate::net_kernel::OPTION_NET_PLUGIN_PATH {
         return crate::net_kernel::get_configured_plugin_path();
     }
+    if k == crate::net_kernel::OPTION_NET_PROFILE {
+        return crate::net_kernel::get_net_profile_option();
+    }
     if k == crate::net_kernel::OPTION_AUTO_MODE {
         return crate::net_kernel::get_auto_mode_option();
     }
@@ -382,6 +385,10 @@ pub fn get_options() -> String {
         crate::net_kernel::get_configured_plugin_path().into(),
     );
     m.insert(
+        crate::net_kernel::OPTION_NET_PROFILE.into(),
+        crate::net_kernel::get_net_profile_option().into(),
+    );
+    m.insert(
         crate::net_kernel::OPTION_AUTO_MODE.into(),
         crate::net_kernel::get_auto_mode_option().into(),
     );
@@ -501,6 +508,16 @@ pub fn set_option(key: String, value: String) {
             } else {
                 options.insert(key, trimmed.to_owned());
             }
+            ipc::set_options(options.clone()).ok();
+        }
+        return;
+    }
+    if key == crate::net_kernel::OPTION_NET_PROFILE {
+        let normalized = crate::net_kernel::set_net_profile(&value);
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        {
+            let mut options = OPTIONS.lock().unwrap();
+            options.insert(key, normalized);
             ipc::set_options(options.clone()).ok();
         }
         return;

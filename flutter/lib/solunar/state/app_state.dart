@@ -325,6 +325,14 @@ class SolunarAppState extends ChangeNotifier {
     if (autoRaw != null) {
       autoNetworkMode = autoRaw == 'Y';
     }
+    final profileRaw = await backend.readSetting('solunar-net-profile');
+    if (profileRaw != null && profileRaw.isNotEmpty) {
+      activeNetModule = _normalizeNetModule(profileRaw);
+    }
+    final pluginPathRaw = await backend.readSetting('solunar-net-plugin-path');
+    if (pluginPathRaw != null) {
+      netPluginPath = pluginPathRaw.trim();
+    }
     final wsRaw = await backend.readSetting('allow-websocket');
     if (wsRaw != null) {
       netUseWebSocket = _decodeBoolOption(wsRaw, defaultTrue: false);
@@ -597,7 +605,9 @@ class SolunarAppState extends ChangeNotifier {
   };
 
   // Network Settings (bidirectionally synced with autoNetworkMode)
-  String activeNetModule = 'quic'; // quic (recommended) | rustdesk | plugin
+  String activeNetModule = 'solunar'; // solunar (recommended) | rustdesk-native | plugin
+  String netPluginPath = '';
+  String netKernelError = '';
   String idServerAddr = 'id.solunar.internal:21116';
   String relayServerAddr = 'relay.solunar.internal:21117';
   String apiServerAddr = '';
@@ -922,10 +932,24 @@ class SolunarAppState extends ChangeNotifier {
     backend.setAllowControl(value);
   }
 
+  static String _normalizeNetModule(String raw) {
+    switch (raw.trim().toLowerCase()) {
+      case 'rustdesk':
+      case 'rustdesk-native':
+      case 'native':
+        return 'rustdesk-native';
+      case 'plugin':
+      case 'external':
+        return 'plugin';
+      default:
+        return 'solunar';
+    }
+  }
+
   void setAutoNetworkMode(bool value, {bool notify = true}) {
     autoNetworkMode = value;
     if (value) {
-      activeNetModule = 'quic';
+      activeNetModule = 'solunar';
       // Preserve server-level WebSocket / TLS settings so Auto Mode does not
       // break servers that require WebSocket or self-signed TLS, while ensuring
       // UDP/P2P punching is enabled whenever direct transport is allowed.
@@ -935,30 +959,78 @@ class SolunarAppState extends ChangeNotifier {
     }
     _pushNetworkConfig();
     if (notify) {
-      showToast(value ? '已开启自动模式：已应用推荐网络模块 (Solunar QUIC)' : '已关闭自动模式：可自由调整网络参数');
+      showToast(value ? '已开启自动模式：已应用推荐网络模块 (Solunar P2P)' : '已关闭自动模式：可自由调整网络参数');
     } else {
       notifyListeners();
     }
   }
 
   void selectNetModule(String modId, String modName) {
-    activeNetModule = modId;
-    if (autoNetworkMode && modId != 'quic') {
+    final normalized = _normalizeNetModule(modId);
+    activeNetModule = normalized;
+    if (autoNetworkMode && normalized != 'solunar') {
       autoNetworkMode = false;
       showToast('已热切换至 $modName（自动模式已关闭）');
     } else {
       showToast('已热切换网络模块：$modName');
     }
     _pushNetworkConfig();
+    if (normalized == 'plugin' && netPluginPath.isNotEmpty) {
+      unawaited(loadExternalNetPlugin(netPluginPath, silentSuccess: true));
+    } else {
+      unawaited(_syncFromBackend());
+    }
+  }
+
+  Future<void> loadExternalNetPlugin(
+    String path, {
+    bool silentSuccess = false,
+  }) async {
+    final trimmed = path.trim();
+    if (trimmed.isEmpty) return;
+    netPluginPath = trimmed;
+    final res = await backend.reloadNetPlugin(trimmed);
+    if (res.isUnimplemented) {
+      showToast('「选择外部动态库文件」暂未生效');
+      return;
+    }
+    if (res.isError) {
+      netKernelError = res.message ?? '加载外部插件失败';
+      await _syncFromBackend();
+      showToast('插件加载失败（已回退内置内核）：$netKernelError');
+      return;
+    }
+    netKernelError = '';
+    activeNetModule = 'plugin';
+    if (autoNetworkMode) {
+      autoNetworkMode = false;
+    }
+    _pushNetworkConfig();
+    await _syncFromBackend();
+    if (!silentSuccess) {
+      showToast('已加载外部内核：$kernelLabel');
+    }
   }
 
   void setNetOption({bool? ws, bool? tls, bool? noUdp}) {
-    if (ws != null) netUseWebSocket = ws;
-    if (tls != null) netInsecureTls = tls;
-    if (noUdp != null) netDisableUdp = noUdp;
+    String? feedback;
+    if (ws != null) {
+      netUseWebSocket = ws;
+      feedback = ws ? '已开启使用 WebSocket（已立即生效）' : '已关闭使用 WebSocket（已立即生效）';
+    }
+    if (tls != null) {
+      netInsecureTls = tls;
+      feedback = tls ? '已开启允许不安全的 TLS 回退（已立即生效）' : '已关闭允许不安全的 TLS 回退（已立即生效）';
+    }
+    if (noUdp != null) {
+      netDisableUdp = noUdp;
+      feedback = noUdp ? '已开启禁用 UDP（已立即生效）' : '已关闭禁用 UDP（已立即生效）';
+    }
     if (autoNetworkMode) {
       autoNetworkMode = false;
-      showToast('已切换为手动网络配置（自动模式已关闭）');
+      showToast(feedback ?? '已切换为手动网络配置（自动模式已关闭）');
+    } else if (feedback != null) {
+      showToast(feedback);
     } else {
       notifyListeners();
     }
@@ -1337,15 +1409,18 @@ class SolunarAppState extends ChangeNotifier {
   }
 
   Future<void> reloadNetKernel() async {
-    final res = await backend.reloadNetPlugin('');
+    final targetPath = activeNetModule == 'plugin' ? netPluginPath : '';
+    final res = await backend.reloadNetPlugin(targetPath);
     if (res.isUnimplemented) {
       showToast('「热重载网络内核」暂未生效');
       return;
     }
     if (res.isError) {
-      showToast(res.message ?? '热重载网络内核失败');
+      netKernelError = res.message ?? '热重载网络内核失败';
+      showToast(netKernelError);
       return;
     }
+    netKernelError = '';
     await _syncFromBackend();
     showToast('已热重载网络内核：$kernelLabel');
   }
