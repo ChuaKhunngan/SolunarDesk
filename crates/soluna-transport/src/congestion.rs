@@ -66,12 +66,8 @@ impl SolunaCongestionController {
 
         let rtt = (sample.rtt_ms.max(1)) as f64;
         if sample.min_rtt_ms > 0 {
-            let hinted = sample.min_rtt_ms as f64;
-            if self.min_rtt_ms <= 0.0 || hinted < self.min_rtt_ms {
-                self.min_rtt_ms = hinted;
-            }
-        }
-        if self.min_rtt_ms <= 0.0 || rtt < self.min_rtt_ms {
+            self.min_rtt_ms = sample.min_rtt_ms as f64;
+        } else if self.min_rtt_ms <= 0.0 || rtt < self.min_rtt_ms {
             self.min_rtt_ms = rtt;
         } else {
             // Very slow upward drift so route changes eventually update baseline min-RTT.

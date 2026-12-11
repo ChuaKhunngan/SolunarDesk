@@ -279,6 +279,13 @@ fn reset_congestion_controller(plugin: Option<&Arc<LoadedNetPlugin>>) {
     LATEST_CONGESTION_LEVEL.store(CONGESTION_LEVEL_NORMAL, Ordering::Relaxed);
 }
 
+/// Resets congestion controller state for a newly opened streaming session
+/// so baseline RTT and bitrate estimates from a previous link never leak across sessions.
+pub fn reset_congestion_session() {
+    let plugin = active_plugin();
+    reset_congestion_controller(plugin.as_ref());
+}
+
 /// Feeds a live network delay/loss sample into the active congestion controller
 /// (external `libsoluna_net` plugin when loaded, otherwise built-in `soluna-transport`).
 /// Returns `None` in `"rustdesk-native"` compatibility mode.

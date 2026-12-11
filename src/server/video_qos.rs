@@ -394,6 +394,9 @@ impl VideoQoS {
 impl VideoQoS {
     // Initialize new user session
     pub fn on_connection_open(&mut self, id: i32) {
+        if self.users.is_empty() {
+            crate::net_kernel::reset_congestion_session();
+        }
         let user = UserData {
             joined_at: Some(self.now()),
             ..Default::default()
