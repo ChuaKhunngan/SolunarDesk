@@ -5211,6 +5211,33 @@ impl Connection<'_> {
                 .unwrap()
                 .user_custom_fps(self.inner.id(), o.custom_fps as _);
         }
+        {
+            use hbb_common::protobuf::UnknownValueRef;
+            let mut fps_mode_opt = None;
+            let mut max_bitrate_opt = None;
+            for (field_num, value) in o.special_fields.unknown_fields().iter() {
+                if let UnknownValueRef::Varint(v) = value {
+                    if field_num == soluna_transport::OPTION_FPS_MODE_FIELD {
+                        fps_mode_opt = Some(if v == 2 {
+                            video_qos::FpsMode::Cfr
+                        } else {
+                            video_qos::FpsMode::Vfr
+                        });
+                    } else if field_num == soluna_transport::OPTION_MAX_BITRATE_KBPS_FIELD {
+                        max_bitrate_opt = Some(if v == 0 { None } else { Some(v as u32) });
+                    }
+                }
+            }
+            if fps_mode_opt.is_some() || max_bitrate_opt.is_some() {
+                let mut qos = video_service::VIDEO_QOS.lock().unwrap();
+                if let Some(mode) = fps_mode_opt {
+                    qos.user_fps_mode(self.inner.id(), mode);
+                }
+                if let Some(cap) = max_bitrate_opt {
+                    qos.user_max_bitrate_kbps(self.inner.id(), cap);
+                }
+            }
+        }
         if let Some(q) = o.supported_decoding.clone().take() {
             scrap::codec::Encoder::update(scrap::codec::EncodingUpdate::Update(self.inner.id(), q));
         }

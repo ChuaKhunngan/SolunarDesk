@@ -45,6 +45,10 @@ pub struct VRamEncoderConfig {
     pub quality: f32,
     pub feature: FeatureContext,
     pub keyframe_interval: Option<usize>,
+    /// Target capture/encode framerate (replaces legacy hardcoded 30fps).
+    pub framerate: u32,
+    /// Optional explicit bitrate ceiling in kbps (e.g. 25_000 = 25 Mbps).
+    pub max_bitrate_kbps: Option<u32>,
 }
 
 pub struct VRamEncoder {
@@ -52,6 +56,7 @@ pub struct VRamEncoder {
     pub format: DataFormat,
     ctx: EncodeContext,
     bitrate: u32,
+    max_bitrate_kbps: Option<u32>,
 }
 
 impl EncoderApi for VRamEncoder {
@@ -61,12 +66,16 @@ impl EncoderApi for VRamEncoder {
     {
         match cfg {
             EncoderCfg::VRAM(config) => {
-                let bitrate = Self::bitrate(
+                let mut bitrate = Self::bitrate(
                     config.feature.data_format,
                     config.width,
                     config.height,
                     config.quality,
                 );
+                if let Some(cap) = config.max_bitrate_kbps.filter(|&c| c > 0) {
+                    bitrate = bitrate.min(cap);
+                }
+                let framerate = config.framerate.clamp(15, 240);
                 let gop = config.keyframe_interval.unwrap_or(MAX_GOP as _) as i32;
                 let ctx = EncodeContext {
                     f: config.feature.clone(),
@@ -75,17 +84,31 @@ impl EncoderApi for VRamEncoder {
                         width: config.width as _,
                         height: config.height as _,
                         kbitrate: bitrate as _,
-                        framerate: 30,
+                        framerate: framerate as _,
                         gop,
                     },
                 };
                 match Encoder::new(ctx.clone()) {
-                    Ok(encoder) => Ok(VRamEncoder {
-                        encoder,
-                        ctx,
-                        format: config.feature.data_format,
-                        bitrate,
-                    }),
+                    Ok(encoder) => {
+                        log::info!(
+                            "VRAM zero-copy encoder active: vendor={:?}, luid={}, format={:?}, {}x{} @ {}fps, bitrate={}kbps (cap={:?})",
+                            config.feature.vendor,
+                            config.feature.luid,
+                            config.feature.data_format,
+                            config.width,
+                            config.height,
+                            framerate,
+                            bitrate,
+                            config.max_bitrate_kbps
+                        );
+                        Ok(VRamEncoder {
+                            encoder,
+                            ctx,
+                            format: config.feature.data_format,
+                            bitrate,
+                            max_bitrate_kbps: config.max_bitrate_kbps,
+                        })
+                    }
                     Err(_) => Err(anyhow!(format!("Failed to create encoder"))),
                 }
             }
@@ -164,12 +187,15 @@ impl EncoderApi for VRamEncoder {
     }
 
     fn set_quality(&mut self, ratio: f32) -> ResultType<()> {
-        let bitrate = Self::bitrate(
+        let mut bitrate = Self::bitrate(
             self.ctx.f.data_format,
             self.ctx.d.width as _,
             self.ctx.d.height as _,
             ratio,
         );
+        if let Some(cap) = self.max_bitrate_kbps.filter(|&c| c > 0) {
+            bitrate = bitrate.min(cap);
+        }
         if bitrate > 0 {
             if self.encoder.set_bitrate((bitrate) as _).is_ok() {
                 self.bitrate = bitrate;
@@ -201,7 +227,18 @@ impl EncoderApi for VRamEncoder {
 
 impl VRamEncoder {
     pub fn try_get(device: &AdapterDevice, format: CodecFormat) -> Option<FeatureContext> {
-        let v: Vec<_> = Self::available(format)
+        Self::try_get_for_display("", device, format)
+    }
+
+    /// Per-display VRAM encoder lookup: a GDI fallback or opt-out on one display
+    /// (e.g. a virtual display adapter) never disables VRAM zero-copy on other
+    /// physical GPU displays.
+    pub fn try_get_for_display(
+        display_name: &str,
+        device: &AdapterDevice,
+        format: CodecFormat,
+    ) -> Option<FeatureContext> {
+        let v: Vec<_> = Self::available_for_display(display_name, format)
             .drain(..)
             .filter(|e| e.luid == device.luid)
             .collect();
@@ -217,53 +254,33 @@ impl VRamEncoder {
     }
 
     pub fn available(format: CodecFormat) -> Vec<FeatureContext> {
-        let fallbacks = FALLBACK_GDI_DISPLAYS.lock().unwrap().clone();
-        if !fallbacks.is_empty() {
-            log::info!("fallback gdi displays not empty: {fallbacks:?}");
-            return vec![];
-        }
-        let not_use = ENOCDE_NOT_USE.lock().unwrap().clone();
-        if not_use.values().any(|not_use| *not_use) {
-            log::info!("currently not use vram encoders: {not_use:?}");
-            return vec![];
+        Self::available_for_display("", format)
+    }
+
+    pub fn available_for_display(display_name: &str, format: CodecFormat) -> Vec<FeatureContext> {
+        if !display_name.is_empty() {
+            let fallbacks = FALLBACK_GDI_DISPLAYS.lock().unwrap();
+            if fallbacks.contains(display_name) {
+                log::info!("display {display_name} is in GDI fallback; skipping VRAM for it only");
+                return vec![];
+            }
+            let not_use = ENOCDE_NOT_USE.lock().unwrap();
+            if not_use.get(display_name).copied().unwrap_or(false) {
+                log::info!("display {display_name} opted out of VRAM encode; skipping for it only");
+                return vec![];
+            }
         }
         let data_format = match format {
             CodecFormat::H264 => DataFormat::H264,
             CodecFormat::H265 => DataFormat::H265,
             _ => return vec![],
         };
-        let v: Vec<_> = crate::hwcodec::HwCodecConfig::get()
+        crate::hwcodec::HwCodecConfig::get()
             .vram_encode
             .drain(..)
             .filter(|c| c.driver == Driver::FFMPEG)
             .filter(|c| c.data_format == data_format)
-            .collect();
-        if crate::hwcodec::HwRamEncoder::try_get(format).is_some() {
-            // has fallback, no need to require all adapters support
-            v
-        } else {
-            let Ok(displays) = crate::Display::all() else {
-                log::error!("failed to get displays");
-                return vec![];
-            };
-            if displays.is_empty() {
-                log::error!("no display found");
-                return vec![];
-            }
-            let luids = displays
-                .iter()
-                .map(|d| d.adapter_luid())
-                .collect::<Vec<_>>();
-            if luids
-                .iter()
-                .all(|luid| v.iter().any(|f| Some(f.luid) == *luid))
-            {
-                v
-            } else {
-                log::info!("not all adapters support {data_format:?}, luids = {luids:?}");
-                vec![]
-            }
-        }
+            .collect()
     }
 
     pub fn encode(

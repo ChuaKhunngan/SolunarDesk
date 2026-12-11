@@ -310,6 +310,36 @@ impl Encoder {
             }
             PreferCodec::Auto => auto_codec,
         };
+        // If viewers explicitly requested True Color 4:4:4 (I444) while the
+        // negotiated codec is H.264/H.265 (which our VRAM/HWRAM encoders do not
+        // encode in I444), automatically switch to VP9/AV1 I444 instead of
+        // silently ignoring the I444 toggle.
+        let all_prefer_i444 = !decodings.is_empty()
+            && decodings
+                .iter()
+                .all(|(_, s)| s.prefer_chroma == Chroma::I444.into());
+        if all_prefer_i444 && !matches!(*format, CodecFormat::VP9 | CodecFormat::AV1) {
+            let vp9_i444 = decodings.iter().all(|(_, s)| s.i444.vp9);
+            let av1_i444 = av1_useable && decodings.iter().all(|(_, s)| s.i444.av1);
+            if vp9_i444 {
+                log::info!(
+                    "i444 requested: switching negotiated codec {:?} -> VP9 (I444)",
+                    *format
+                );
+                *format = CodecFormat::VP9;
+            } else if av1_i444 {
+                log::info!(
+                    "i444 requested: switching negotiated codec {:?} -> AV1 (I444)",
+                    *format
+                );
+                *format = CodecFormat::AV1;
+            } else {
+                log::warn!(
+                    "i444 requested, but peers do not support VP9/AV1 I444; keeping {:?}",
+                    *format
+                );
+            }
+        }
         if decodings.len() > 0 {
             log::info!(
                 "usable: vp8={vp8_useable}, av1={av1_useable}, h264={h264_useable}, h265={h265_useable}",

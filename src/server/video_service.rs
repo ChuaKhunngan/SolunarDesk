@@ -1098,7 +1098,7 @@ fn setup_encoder(
 
 fn get_encoder_config(
     c: &CapturerInfo,
-    _name: String,
+    #[allow(unused_variables)] name: String,
     quality: f32,
     record: bool,
     _portable_service: bool,
@@ -1107,7 +1107,7 @@ fn get_encoder_config(
     #[cfg(all(windows, feature = "vram"))]
     if _portable_service || c.is_gdi() || _source == VideoSource::Camera {
         log::info!("gdi:{}, portable:{}", c.is_gdi(), _portable_service);
-        VRamEncoder::set_not_use(_name, true);
+        VRamEncoder::set_not_use(name.clone(), true);
     }
     #[cfg(feature = "vram")]
     Encoder::update(scrap::codec::EncodingUpdate::Check);
@@ -1117,7 +1117,16 @@ fn get_encoder_config(
     match negotiated_codec {
         CodecFormat::H264 | CodecFormat::H265 => {
             #[cfg(feature = "vram")]
-            if let Some(feature) = VRamEncoder::try_get(&c.device(), negotiated_codec) {
+            if let Some(feature) =
+                VRamEncoder::try_get_for_display(&name, &c.device(), negotiated_codec)
+            {
+                let (target_fps, max_bitrate_kbps) = {
+                    let qos = VIDEO_QOS.lock().unwrap();
+                    (
+                        qos.target_fps_cap().clamp(30, 144),
+                        qos.effective_max_bitrate_kbps(),
+                    )
+                };
                 return EncoderCfg::VRAM(VRamEncoderConfig {
                     device: c.device(),
                     width: c.width,
@@ -1125,6 +1134,8 @@ fn get_encoder_config(
                     quality,
                     feature,
                     keyframe_interval,
+                    framerate: target_fps,
+                    max_bitrate_kbps,
                 });
             }
             #[cfg(feature = "hwcodec")]

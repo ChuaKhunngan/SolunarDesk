@@ -790,6 +790,8 @@ mod tests {
                 height: 1080,
                 quality: BR_BALANCED,
                 keyframe_interval: None,
+                framerate: 60,
+                max_bitrate_kbps: None,
                 feature: serde_json::from_value(serde_json::json!({
                     "driver": "FFMPEG",
                     "vendor": vendor,

@@ -24,6 +24,10 @@ pub mod fields {
     pub const REACH_FIELD: u32 = 23;
     /// Peer id on a NAT test / punch request so `hbbs` files the source address under that id.
     pub const SENDER_FIELD: u32 = 24;
+    /// Viewer-requested frame pacing mode on `OptionMessage` (varint: 1 = VFR, 2 = CFR).
+    pub const OPTION_FPS_MODE_FIELD: u32 = 40;
+    /// Viewer-requested explicit bitrate ceiling on `OptionMessage` in kbps (varint, 0 = auto).
+    pub const OPTION_MAX_BITRATE_KBPS_FIELD: u32 = 41;
 }
 
 /// Default rendezvous and relay port groups probed when no explicit port is configured.

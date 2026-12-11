@@ -50,9 +50,28 @@ delay:
 // Constants
 pub const FPS: u32 = 30;
 pub const MIN_FPS: u32 = 1;
-pub const MAX_FPS: u32 = 120;
+pub const MAX_FPS: u32 = 144;
 pub const INIT_FPS: u32 = 15;
 const MIN_AUTO_FPS: u32 = 5;
+
+/// Frame pacing strategy for a viewer session:
+/// - `Vfr`: Variable frame rate (bandwidth-saving RustDesk style).
+/// - `Cfr`: Constant frame rate (Moonlight-style steady high-FPS cap).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum FpsMode {
+    #[default]
+    Vfr,
+    Cfr,
+}
+
+impl FpsMode {
+    pub fn from_str_opt(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "cfr" | "constant" => Self::Cfr,
+            _ => Self::Vfr,
+        }
+    }
+}
 
 // Bitrate ratio constants for different quality levels
 const BR_MAX: f32 = 40.0; // 2000 * 2 / 100
@@ -262,6 +281,8 @@ impl UserDelay {
 struct UserData {
     auto_adjust_fps: Option<u32>, // reserve for compatibility
     custom_fps: Option<u32>,
+    fps_mode: FpsMode,
+    max_bitrate_kbps: Option<u32>,
     quality: Option<(i64, Quality)>, // (time, quality)
     delay: UserDelay,
     record: bool,
@@ -423,7 +444,51 @@ impl VideoQoS {
         }
         if let Some(user) = self.users.get_mut(&id) {
             user.custom_fps = Some(fps);
+            if user.fps_mode == FpsMode::Cfr {
+                user.delay.fps = Some(user.fps_cap());
+                self.adjust_fps();
+            }
         }
+    }
+
+    pub fn user_fps_mode(&mut self, id: i32, mode: FpsMode) {
+        if let Some(user) = self.users.get_mut(&id) {
+            user.fps_mode = mode;
+            if mode == FpsMode::Cfr {
+                user.delay.fps = Some(user.fps_cap());
+            }
+            self.adjust_fps();
+        }
+    }
+
+    pub fn user_max_bitrate_kbps(&mut self, id: i32, kbps: Option<u32>) {
+        if let Some(user) = self.users.get_mut(&id) {
+            user.max_bitrate_kbps = kbps.filter(|&v| v >= 400);
+        }
+    }
+
+    pub fn effective_fps_mode(&self) -> FpsMode {
+        if self.users.values().any(|u| u.fps_mode == FpsMode::Cfr) {
+            FpsMode::Cfr
+        } else {
+            FpsMode::Vfr
+        }
+    }
+
+    pub fn effective_max_bitrate_kbps(&self) -> Option<u32> {
+        self.users
+            .values()
+            .filter_map(|u| u.max_bitrate_kbps)
+            .min()
+    }
+
+    pub fn target_fps_cap(&self) -> u32 {
+        self.users
+            .values()
+            .map(|u| u.fps_cap())
+            .min()
+            .unwrap_or(self.fps.max(FPS))
+            .clamp(MIN_FPS, MAX_FPS)
     }
 
     pub fn user_auto_adjust_fps(&mut self, id: i32, fps: u32) {
@@ -522,55 +587,71 @@ impl VideoQoS {
             // by its own limit.  The stream follows the slowest viewer in adjust_fps;
             // neither that minimum nor another viewer's limit feeds back into it.
             let user_cap = user.fps_cap();
-            let current_fps = user.delay.fps.unwrap_or(INIT_FPS.min(user_cap));
+            let current_fps = user.delay.fps.unwrap_or(if user.fps_mode == FpsMode::Cfr {
+                user_cap
+            } else {
+                INIT_FPS.min(user_cap)
+            });
             let mut fps = current_fps;
 
-            // Adaptive FPS adjustment based on network delay:
-            if avg_delay < 50 {
-                user.delay.quick_increase_fps_count += 1;
-                let mut step = if fps < normal_fps { 1 } else { 0 };
-                if user.delay.quick_increase_fps_count >= 3 {
-                    // After 3 consecutive good samples, increase more aggressively
-                    user.delay.quick_increase_fps_count = 0;
-                    step = 5;
-                }
-                fps = min_fps.max(fps + step);
-            } else if avg_delay < 100 {
-                let step = if avg_delay < old_avg_delay {
-                    if fps < normal_fps {
-                        1
+            if user.fps_mode == FpsMode::Cfr {
+                // Moonlight-style CFR: hold steady at the requested FPS cap unless
+                // severe sustained queueing delay (>= 600ms) forces temporary relief.
+                let excess = delay.saturating_sub(min_rtt_ms);
+                fps = if excess >= 600 {
+                    (user_cap / 2).max(MIN_AUTO_FPS)
+                } else {
+                    user_cap
+                };
+            } else {
+                // Adaptive VFR FPS adjustment based on network delay:
+                if avg_delay < 50 {
+                    user.delay.quick_increase_fps_count += 1;
+                    let mut step = if fps < normal_fps { 1 } else { 0 };
+                    if user.delay.quick_increase_fps_count >= 3 {
+                        // After 3 consecutive good samples, increase more aggressively
+                        user.delay.quick_increase_fps_count = 0;
+                        step = 5;
+                    }
+                    fps = min_fps.max(fps + step);
+                } else if avg_delay < 100 {
+                    let step = if avg_delay < old_avg_delay {
+                        if fps < normal_fps {
+                            1
+                        } else {
+                            0
+                        }
                     } else {
                         0
+                    };
+                    fps = min_fps.max(fps + step);
+                } else if avg_delay < DELAY_THRESHOLD_150MS {
+                    fps = min_fps.max(fps);
+                } else {
+                    let devide_fps =
+                        ((fps as f32) / (avg_delay as f32 / DELAY_THRESHOLD_150MS as f32))
+                            .ceil() as u32;
+                    if avg_delay < 200 {
+                        fps = min_fps.max(devide_fps);
+                    } else if avg_delay < 300 {
+                        fps = min_fps.min(devide_fps);
+                    } else if avg_delay < 600 {
+                        fps = dividend_ms / avg_delay;
+                    } else {
+                        fps = (dividend_ms / avg_delay).min(devide_fps);
                     }
-                } else {
-                    0
-                };
-                fps = min_fps.max(fps + step);
-            } else if avg_delay < DELAY_THRESHOLD_150MS {
-                fps = min_fps.max(fps);
-            } else {
-                let devide_fps = ((fps as f32) / (avg_delay as f32 / DELAY_THRESHOLD_150MS as f32))
-                    .ceil() as u32;
-                if avg_delay < 200 {
-                    fps = min_fps.max(devide_fps);
-                } else if avg_delay < 300 {
-                    fps = min_fps.min(devide_fps);
-                } else if avg_delay < 600 {
-                    fps = dividend_ms / avg_delay;
-                } else {
-                    fps = (dividend_ms / avg_delay).min(devide_fps);
                 }
-            }
 
-            if avg_delay < DELAY_THRESHOLD_150MS {
-                user.delay.increase_fps_count += 1;
-            } else {
-                user.delay.increase_fps_count = 0;
-            }
-            if user.delay.increase_fps_count >= 3 {
-                // After 3 stable samples, try increasing FPS
-                user.delay.increase_fps_count = 0;
-                fps += 1;
+                if avg_delay < DELAY_THRESHOLD_150MS {
+                    user.delay.increase_fps_count += 1;
+                } else {
+                    user.delay.increase_fps_count = 0;
+                }
+                if user.delay.increase_fps_count >= 3 {
+                    // After 3 stable samples, try increasing FPS
+                    user.delay.increase_fps_count = 0;
+                    fps += 1;
+                }
             }
 
             // Reset quick increase counter if network condition worsens
@@ -817,6 +898,16 @@ impl VideoQoS {
                 && current_ratio >= BR_SPEED
             {
                 v = ratio_add_150kbps;
+            }
+        }
+
+        // Enforce explicit user-configured max bitrate ceiling (Mbps slider) in both VFR and CFR.
+        if current_bitrate > 0 {
+            if let Some(user_cap_kbps) = self.effective_max_bitrate_kbps() {
+                let cap_ratio = (user_cap_kbps as f32 / current_bitrate as f32) * current_ratio;
+                if cap_ratio < v {
+                    v = cap_ratio;
+                }
             }
         }
 
