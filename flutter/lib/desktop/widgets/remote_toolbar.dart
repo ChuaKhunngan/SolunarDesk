@@ -24,6 +24,7 @@ import '../../models/platform_model.dart';
 import '../../common/shared_state.dart';
 import './popup_menu.dart';
 import './kb_layout_type_chooser.dart';
+import './solunar_stream_quality_panel.dart';
 import 'package:flutter_hbb/utils/scale.dart';
 import 'package:flutter_hbb/common/widgets/custom_scale_base.dart';
 import 'package:flutter_hbb/solunar/i18n/solunar_i18n.dart';
@@ -918,6 +919,10 @@ class _RemoteToolbarState extends State<RemoteToolbar> {
         .add(_ControlMenu(id: widget.id, ffi: widget.ffi, state: widget.state));
     if (bind.mainGetBuildinOption(key: kOptionHideToolbarDisplaySettings) !=
         'Y') {
+      toolbarItems.add(_StreamQualityMenu(
+        id: widget.id,
+        ffi: widget.ffi,
+      ));
       toolbarItems.add(_DisplayMenu(
         id: widget.id,
         ffi: widget.ffi,
@@ -1992,6 +1997,42 @@ class ScreenAdjustor {
       return false;
     }
     return await _getAdjustedWindowFrame(mediaSize, forMenu: true) != null;
+  }
+}
+
+class _StreamQualityMenu extends StatelessWidget {
+  final String id;
+  final FFI ffi;
+
+  const _StreamQualityMenu({
+    Key? key,
+    required this.id,
+    required this.ffi,
+  }) : super(key: key);
+
+  @override
+  Widget build(BuildContext context) {
+    return _IconSubmenuButton(
+      tooltip: st('串流与画质'),
+      iconData: Icons.bolt_rounded,
+      label: st('串流画质'),
+      ffi: ffi,
+      color: Colors.transparent,
+      hoverColor: Colors.white.withOpacity(0.10),
+      menuStyle: _ToolbarTheme.defaultMenuStyle(context).copyWith(
+        padding: const MaterialStatePropertyAll(EdgeInsets.zero),
+        backgroundColor: const MaterialStatePropertyAll(Color(0xFF111521)),
+        shape: MaterialStatePropertyAll(
+          RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(14),
+            side: BorderSide(color: Colors.white.withOpacity(0.12)),
+          ),
+        ),
+      ),
+      menuChildrenGetter: (_) => [
+        SolunarStreamQualityPanel(id: id, ffi: ffi),
+      ],
+    );
   }
 }
 

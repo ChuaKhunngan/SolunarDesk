@@ -1,6 +1,6 @@
 [package]
 name = "soluna-protocol"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 description = "Zero-dependency paired wire protocol constants and codecs shared by SolunaDesk client, host, hbbs server, and transport plugins"
 license = "AGPL-3.0"

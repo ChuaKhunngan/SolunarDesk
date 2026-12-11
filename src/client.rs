@@ -3749,14 +3749,33 @@ impl LoginConfigHandler {
                 quality
             };
             msg.custom_image_quality = quality << 8;
-            #[cfg(feature = "flutter")]
-            if let Some(custom_fps) = self.options.get("custom-fps") {
-                let mut custom_fps = custom_fps.parse().unwrap_or(30);
-                if !allow_more && custom_fps > 30 {
-                    custom_fps = 30;
-                }
-                msg.custom_fps = custom_fps;
-                *self.custom_fps.lock().unwrap() = Some(custom_fps as _);
+        }
+        #[cfg(feature = "flutter")]
+        if let Some(custom_fps) = self.options.get("custom-fps") {
+            let mut custom_fps = custom_fps.parse().unwrap_or(30);
+            let allow_more = !crate::using_public_server() || self.direct == Some(true);
+            if !allow_more && custom_fps > 30 {
+                custom_fps = 30;
+            }
+            custom_fps = custom_fps.clamp(5, 144);
+            msg.custom_fps = custom_fps;
+            *self.custom_fps.lock().unwrap() = Some(custom_fps as _);
+        }
+        if let Some(fps_mode) = self.options.get("solunar-fps-mode") {
+            let mode_val: u64 = if fps_mode.eq_ignore_ascii_case("cfr") {
+                2
+            } else {
+                1
+            };
+            msg.special_fields
+                .mut_unknown_fields()
+                .add_varint(soluna_transport::OPTION_FPS_MODE_FIELD, mode_val);
+        }
+        if let Some(max_bitrate) = self.options.get("solunar-max-bitrate-kbps") {
+            if let Ok(kbps) = max_bitrate.parse::<u64>() {
+                msg.special_fields
+                    .mut_unknown_fields()
+                    .add_varint(soluna_transport::OPTION_MAX_BITRATE_KBPS_FIELD, kbps);
             }
         }
         let view_only = self.get_toggle_option("view-only");

@@ -860,6 +860,35 @@ class SolunarI18n {
       '명령어를 입력하고 Enter를 누르세요 (uptime / df -h / free -h / ls / clear)...',
       'Escribe un comando y pulsa Intro (uptime / df -h / free -h / ls / clear)...',
     ],
+
+    // Stream Quality Panel
+    '场景预设 (自动匹配帧率模式与码率)': [
+      '場景預設 (自動匹配幀率模式與碼率)',
+      'Scene Preset (Auto-matches FPS mode & bitrate)',
+      'シーンプリセット（FPSモードとビットレートを自動設定）',
+      '장면 프리셋 (FPS 모드 및 비트레이트 자동 맞춤)',
+      'Preajuste de escena (ajusta FPS y bitrate)',
+    ],
+    '画面静止时自动降帧省流量，动态操作最高至帧率上限': [
+      '畫面靜止時自動降幀省流量，動態操作最高至幀率上限',
+      'Drops FPS when static to save bandwidth; ramps up to FPS cap during motion',
+      '静止時は自動でフレームレートを下げて省帯域、操作時は上限まで引き上げます',
+      '화면이 정지되면 프레임을 낮춰 대역폭을 절약하고 움직임 시 상한까지 올립니다',
+      'Reduce FPS en reposo para ahorrar ancho de banda; sube al límite en movimiento',
+    ],
+    '恒定帧率持续推送，适合游戏与高帧率流畅操作': [
+      '恆定幀率持續推送，適合遊戲與高幀率流暢操作',
+      'Steady constant frame pacing for gaming and ultra-smooth motion',
+      '一定フレームレートで連続送信し、ゲームや高フレーム操作に最適です',
+      '일정한 프레임 속도를 유지하여 게임 및 고주사율 조작에 적합합니다',
+      'Tasa de fotogramas constante, ideal para juegos y movimiento fluido',
+    ],
+    '视图比例': ['檢視比例', 'View Scale', '表示スケール', '화면 비율', 'Escala de vista'],
+    '自适应': ['自適應', 'Adaptive', '自動調整', '자동 맞춤', 'Adaptativo'],
+    '原始 1:1': ['原始 1:1', 'Original 1:1', '原寸 1:1', '원본 1:1', 'Original 1:1'],
+    '滚动视图': ['捲動檢視', 'Scroll View', 'スクロール表示', '스크롤 보기', 'Vista con desplazamiento'],
+    '显示远程鼠标光标': ['顯示遠端滑鼠游標', 'Show Remote Cursor', 'リモートカーソルを表示', '원격 마우스 커서 표시', 'Mostrar cursor remoto'],
+    '自适应远程分辨率': ['自適應遠端解析度', 'Adaptive Remote Resolution', 'リモート解像度を自動調整', '원격 해상도 자동 맞춤', 'Resolución remota adaptativa'],
   };
 }
 

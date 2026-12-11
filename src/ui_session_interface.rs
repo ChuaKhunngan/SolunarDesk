@@ -497,14 +497,6 @@ impl<T: InvokeUiSession> Session<T> {
         if let Some(msg) = msg {
             self.send(Data::Message(msg));
         }
-        if value != "custom" {
-            let custom_fps = *self.lc.read().unwrap().custom_fps.lock().unwrap();
-            if custom_fps.unwrap_or(30) != 30 {
-                // non custom quality use 30 fps
-                let msg = self.lc.write().unwrap().set_custom_fps(30, false);
-                self.send(Data::Message(msg));
-            }
-        }
     }
 
     pub fn save_trackpad_speed(&self, trackpad_speed: i32) {
@@ -641,11 +633,38 @@ impl<T: InvokeUiSession> Session<T> {
     }
 
     pub fn set_option(&self, k: String, mut v: String) {
-        let mut lc = self.lc.write().unwrap();
-        if k.eq("remote_dir") {
-            v = lc.get_all_remote_dir(v);
+        {
+            let mut lc = self.lc.write().unwrap();
+            if k.eq("remote_dir") {
+                v = lc.get_all_remote_dir(v);
+            }
+            lc.set_option(k.clone(), v.clone());
         }
-        lc.set_option(k, v);
+        if k == "solunar-fps-mode" {
+            let mode_val: u64 = if v.eq_ignore_ascii_case("cfr") { 2 } else { 1 };
+            let mut option = OptionMessage::new();
+            option
+                .special_fields
+                .mut_unknown_fields()
+                .add_varint(soluna_transport::OPTION_FPS_MODE_FIELD, mode_val);
+            let mut misc = Misc::new();
+            misc.set_option(option);
+            let mut msg_out = Message::new();
+            msg_out.set_misc(misc);
+            self.send(Data::Message(msg_out));
+        } else if k == "solunar-max-bitrate-kbps" {
+            let kbps: u64 = v.parse::<u64>().unwrap_or(0);
+            let mut option = OptionMessage::new();
+            option
+                .special_fields
+                .mut_unknown_fields()
+                .add_varint(soluna_transport::OPTION_MAX_BITRATE_KBPS_FIELD, kbps);
+            let mut misc = Misc::new();
+            misc.set_option(option);
+            let mut msg_out = Message::new();
+            msg_out.set_misc(misc);
+            self.send(Data::Message(msg_out));
+        }
     }
 
     #[inline]

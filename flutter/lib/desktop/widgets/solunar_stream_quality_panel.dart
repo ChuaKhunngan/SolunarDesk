@@ -1,0 +1,679 @@
+import 'dart:convert';
+
+import 'package:flutter/material.dart';
+import 'package:flutter_hbb/common/shared_state.dart';
+import 'package:flutter_hbb/consts.dart';
+import 'package:flutter_hbb/models/model.dart';
+import 'package:flutter_hbb/models/platform_model.dart';
+import 'package:flutter_hbb/solunar/i18n/solunar_i18n.dart';
+
+class SolunarStreamQualityPanel extends StatefulWidget {
+  final String id;
+  final FFI ffi;
+
+  const SolunarStreamQualityPanel({
+    Key? key,
+    required this.id,
+    required this.ffi,
+  }) : super(key: key);
+
+  @override
+  State<SolunarStreamQualityPanel> createState() =>
+      _SolunarStreamQualityPanelState();
+}
+
+class _SolunarStreamQualityPanelState extends State<SolunarStreamQualityPanel> {
+  static const _kOptFpsMode = 'solunar-fps-mode';
+  static const _kOptMaxBitrateKbps = 'solunar-max-bitrate-kbps';
+
+  bool _loaded = false;
+  String _fpsMode = 'vfr'; // 'vfr' | 'cfr'
+  int _fpsCap = 60; // 30 | 60 | 120 | 144
+  int _bitrateMbps = 25; // 0 = auto, 5..100
+  String _codec = 'auto'; // 'auto' | 'av1' | 'h265' | 'vp9' | 'h264'
+  Map<String, bool> _codecSupport = const {
+    'auto': true,
+    'av1': false,
+    'h265': false,
+    'vp9': true,
+    'h264': false,
+  };
+  String _viewMode = 'adaptive'; // 'adaptive' | 'original' | 'scroll'
+  bool _i444 = false;
+  bool _showRemoteCursor = true;
+
+  SessionID get _sessionId => widget.ffi.sessionId;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadCurrentState();
+  }
+
+  Future<void> _loadCurrentState() async {
+    try {
+      final fpsModeRaw =
+          await bind.sessionGetOption(sessionId: _sessionId, arg: _kOptFpsMode);
+      final fpsRaw =
+          await bind.sessionGetOption(sessionId: _sessionId, arg: 'custom-fps');
+      final bitrateRaw = await bind.sessionGetOption(
+          sessionId: _sessionId, arg: _kOptMaxBitrateKbps);
+      final codecRaw = await bind.sessionGetOption(
+          sessionId: _sessionId, arg: kOptionCodecPreference);
+      final altCodecsRaw =
+          await bind.sessionAlternativeCodecs(sessionId: _sessionId);
+      final viewStyleRaw =
+          await bind.sessionGetViewStyle(sessionId: _sessionId);
+      final scrollStyleRaw =
+          await bind.sessionGetScrollStyle(sessionId: _sessionId);
+      final i444 = bind.sessionGetToggleOptionSync(
+          sessionId: _sessionId, arg: 'i444');
+      final showCursor = bind.sessionGetToggleOptionSync(
+          sessionId: _sessionId, arg: 'show-remote-cursor');
+
+      final parsedFps = int.tryParse(fpsRaw ?? '') ?? 60;
+      int snappedFps = 60;
+      if (parsedFps <= 30) {
+        snappedFps = 30;
+      } else if (parsedFps <= 60) {
+        snappedFps = 60;
+      } else if (parsedFps <= 120) {
+        snappedFps = 120;
+      } else {
+        snappedFps = 144;
+      }
+
+      int bitrateMbps = 0;
+      if (bitrateRaw != null && bitrateRaw.isNotEmpty) {
+        final kbps = int.tryParse(bitrateRaw) ?? 0;
+        bitrateMbps = ((kbps / 1000).round()).clamp(0, 100);
+        // snap to multiple of 5
+        bitrateMbps = ((bitrateMbps + 2) ~/ 5) * 5;
+      }
+
+      final support = <String, bool>{
+        'auto': true,
+        'av1': false,
+        'h265': false,
+        'vp9': true,
+        'h264': false,
+      };
+      try {
+        final decoded = jsonDecode(altCodecsRaw);
+        if (decoded is Map) {
+          support['av1'] = decoded['av1'] == true;
+          support['h265'] = decoded['h265'] == true;
+          support['h264'] = decoded['h264'] == true;
+        }
+      } catch (_) {}
+
+      String viewMode = 'adaptive';
+      if (viewStyleRaw == kRemoteViewStyleOriginal) {
+        viewMode =
+            scrollStyleRaw == kRemoteScrollStyleBar ? 'scroll' : 'original';
+      }
+
+      if (!mounted) return;
+      setState(() {
+        _fpsMode = (fpsModeRaw?.toLowerCase() == 'cfr') ? 'cfr' : 'vfr';
+        _fpsCap = snappedFps;
+        _bitrateMbps = bitrateMbps;
+        _codec = (codecRaw == null || codecRaw.isEmpty) ? 'auto' : codecRaw;
+        _codecSupport = support;
+        _viewMode = viewMode;
+        _i444 = i444;
+        _showRemoteCursor = showCursor;
+        _loaded = true;
+      });
+    } catch (_) {
+      if (mounted) {
+        setState(() => _loaded = true);
+      }
+    }
+  }
+
+  String? get _activePreset {
+    if (_fpsMode == 'vfr' && _fpsCap == 30 && _bitrateMbps == 10 && !_i444) {
+      return 'office';
+    }
+    if (_fpsMode == 'vfr' && _fpsCap == 60 && _bitrateMbps == 25 && !_i444) {
+      return 'balanced';
+    }
+    if (_fpsMode == 'vfr' && _fpsCap == 60 && _bitrateMbps == 40 && _i444) {
+      return 'editing';
+    }
+    if (_fpsMode == 'cfr' && _fpsCap == 120 && _bitrateMbps == 50 && !_i444) {
+      return 'gaming';
+    }
+    return null;
+  }
+
+  Future<void> _applyPreset(String preset) async {
+    late String fpsMode;
+    late int fpsCap;
+    late int bitrateMbps;
+    late bool wantI444;
+    String? wantCodec;
+
+    switch (preset) {
+      case 'office':
+        fpsMode = 'vfr';
+        fpsCap = 30;
+        bitrateMbps = 10;
+        wantI444 = false;
+        wantCodec = 'auto';
+        break;
+      case 'balanced':
+        fpsMode = 'vfr';
+        fpsCap = 60;
+        bitrateMbps = 25;
+        wantI444 = false;
+        wantCodec = 'auto';
+        break;
+      case 'editing':
+        fpsMode = 'vfr';
+        fpsCap = 60;
+        bitrateMbps = 40;
+        wantI444 = true;
+        wantCodec = 'auto';
+        break;
+      case 'gaming':
+        fpsMode = 'cfr';
+        fpsCap = 120;
+        bitrateMbps = 50;
+        wantI444 = false;
+        if (_codecSupport['h265'] == true) {
+          wantCodec = 'h265';
+        } else if (_codecSupport['h264'] == true) {
+          wantCodec = 'h264';
+        } else {
+          wantCodec = 'auto';
+        }
+        break;
+      default:
+        return;
+    }
+
+    final needToggleI444 = _i444 != wantI444;
+    setState(() {
+      _fpsMode = fpsMode;
+      _fpsCap = fpsCap;
+      _bitrateMbps = bitrateMbps;
+      _i444 = wantI444;
+      if (wantCodec != null) _codec = wantCodec;
+    });
+
+    await bind.sessionPeerOption(
+        sessionId: _sessionId, name: _kOptFpsMode, value: fpsMode);
+    await bind.sessionSetCustomFps(sessionId: _sessionId, fps: fpsCap);
+    await bind.sessionPeerOption(
+        sessionId: _sessionId,
+        name: _kOptMaxBitrateKbps,
+        value: '${bitrateMbps * 1000}');
+    if (wantCodec != null) {
+      await bind.sessionPeerOption(
+          sessionId: _sessionId, name: kOptionCodecPreference, value: wantCodec);
+    }
+    if (needToggleI444) {
+      await bind.sessionToggleOption(sessionId: _sessionId, value: 'i444');
+    }
+    if (wantCodec != null || needToggleI444) {
+      await bind.sessionChangePreferCodec(sessionId: _sessionId);
+    }
+  }
+
+  Future<void> _setFpsMode(String mode) async {
+    if (_fpsMode == mode) return;
+    setState(() => _fpsMode = mode);
+    await bind.sessionPeerOption(
+        sessionId: _sessionId, name: _kOptFpsMode, value: mode);
+  }
+
+  Future<void> _setFpsCap(int fps) async {
+    if (_fpsCap == fps) return;
+    setState(() => _fpsCap = fps);
+    await bind.sessionSetCustomFps(sessionId: _sessionId, fps: fps);
+  }
+
+  Future<void> _commitBitrateMbps(int mbps) async {
+    await bind.sessionPeerOption(
+        sessionId: _sessionId,
+        name: _kOptMaxBitrateKbps,
+        value: '${mbps * 1000}');
+  }
+
+  Future<void> _setCodec(String codec) async {
+    if (_codec == codec) return;
+    if (_codecSupport[codec] != true) return;
+    setState(() => _codec = codec);
+    await bind.sessionPeerOption(
+        sessionId: _sessionId, name: kOptionCodecPreference, value: codec);
+    await bind.sessionChangePreferCodec(sessionId: _sessionId);
+  }
+
+  Future<void> _setViewMode(String mode) async {
+    if (_viewMode == mode) return;
+    setState(() => _viewMode = mode);
+    if (mode == 'adaptive') {
+      await bind.sessionSetViewStyle(
+          sessionId: _sessionId, value: kRemoteViewStyleAdaptive);
+      widget.ffi.canvasModel.updateViewStyle();
+    } else if (mode == 'original') {
+      await bind.sessionSetViewStyle(
+          sessionId: _sessionId, value: kRemoteViewStyleOriginal);
+      await bind.sessionSetScrollStyle(
+          sessionId: _sessionId, value: kRemoteScrollStyleAuto);
+      widget.ffi.canvasModel.updateViewStyle();
+      widget.ffi.canvasModel.updateScrollStyle();
+    } else if (mode == 'scroll') {
+      await bind.sessionSetViewStyle(
+          sessionId: _sessionId, value: kRemoteViewStyleOriginal);
+      await bind.sessionSetScrollStyle(
+          sessionId: _sessionId, value: kRemoteScrollStyleBar);
+      widget.ffi.canvasModel.updateViewStyle();
+      widget.ffi.canvasModel.updateScrollStyle();
+    }
+  }
+
+  Future<void> _toggleI444(bool value) async {
+    if (_i444 == value) return;
+    setState(() => _i444 = value);
+    await bind.sessionToggleOption(sessionId: _sessionId, value: 'i444');
+    await bind.sessionChangePreferCodec(sessionId: _sessionId);
+  }
+
+  Future<void> _toggleRemoteCursor(bool value) async {
+    if (_showRemoteCursor == value) return;
+    setState(() => _showRemoteCursor = value);
+    await bind.sessionToggleOption(
+        sessionId: _sessionId, value: 'show-remote-cursor');
+    final cursorState = ShowRemoteCursorState.find(widget.id);
+    cursorState.value = value;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final accent = const Color(0xFF818CF8);
+    final surfaceCard = const Color(0xFF0C101B);
+    final selectedBg = const Color(0xFF1F2740);
+    final mutedText = const Color(0xFF8E96B0);
+    final primaryText = const Color(0xFFF1F4FD);
+
+    return Container(
+      width: 368,
+      padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
+      decoration: BoxDecoration(
+        color: const Color(0xFF111521),
+        borderRadius: BorderRadius.circular(14),
+      ),
+      child: !_loaded
+          ? const SizedBox(
+              height: 160,
+              child: Center(
+                child: SizedBox(
+                  width: 20,
+                  height: 20,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                ),
+              ),
+            )
+          : Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                // Header
+                Row(
+                  children: [
+                    Text(
+                      st('串流与画质'),
+                      style: TextStyle(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w600,
+                        color: primaryText,
+                      ),
+                    ),
+                    const Spacer(),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 9, vertical: 3),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF1E2442),
+                        borderRadius: BorderRadius.circular(99),
+                        border: Border.all(
+                          color: accent.withOpacity(0.35),
+                        ),
+                      ),
+                      child: Text(
+                        _fpsMode == 'cfr' ? st('CFR 恒定') : st('VFR 省流'),
+                        style: TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w600,
+                          color: accent,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+
+                // Scene presets
+                _sectionLabel(st('场景预设 (自动匹配帧率模式与码率)'), mutedText),
+                const SizedBox(height: 6),
+                _segmentedRow<String>(
+                  bg: surfaceCard,
+                  selectedBg: selectedBg,
+                  items: [
+                    _SegItem('office', st('办公节能')),
+                    _SegItem('balanced', st('均衡')),
+                    _SegItem('editing', st('剪辑 4:4:4')),
+                    _SegItem('gaming', st('游戏低延迟')),
+                  ],
+                  selected: _activePreset,
+                  onTap: _applyPreset,
+                ),
+                const SizedBox(height: 12),
+
+                // FPS Mode
+                _sectionLabel(st('帧率模式'), mutedText),
+                const SizedBox(height: 6),
+                _segmentedRow<String>(
+                  bg: surfaceCard,
+                  selectedBg: selectedBg,
+                  items: [
+                    _SegItem('vfr', st('可变帧率 (VFR · 省流)')),
+                    _SegItem('cfr', st('固定帧率 (CFR · 恒定)')),
+                  ],
+                  selected: _fpsMode,
+                  onTap: _setFpsMode,
+                ),
+                const SizedBox(height: 5),
+                Text(
+                  _fpsMode == 'cfr'
+                      ? st('恒定帧率持续推送，适合游戏与高帧率流畅操作')
+                      : st('画面静止时自动降帧省流量，动态操作最高至帧率上限'),
+                  style: TextStyle(
+                    fontSize: 11,
+                    color: mutedText.withOpacity(0.85),
+                    height: 1.35,
+                  ),
+                ),
+                const SizedBox(height: 12),
+
+                // FPS Cap
+                _sectionLabel(st('帧率上限'), mutedText),
+                const SizedBox(height: 6),
+                _segmentedRow<int>(
+                  bg: surfaceCard,
+                  selectedBg: selectedBg,
+                  items: const [
+                    _SegItem(30, '30 fps'),
+                    _SegItem(60, '60 fps'),
+                    _SegItem(120, '120 fps'),
+                    _SegItem(144, '144 fps'),
+                  ],
+                  selected: _fpsCap,
+                  onTap: _setFpsCap,
+                ),
+                const SizedBox(height: 12),
+
+                // Bitrate Cap
+                Row(
+                  children: [
+                    _sectionLabel(st('码率上限'), mutedText),
+                    const Spacer(),
+                    Text(
+                      _bitrateMbps == 0 ? st('自动') : '$_bitrateMbps Mbps',
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                        color: accent,
+                      ),
+                    ),
+                  ],
+                ),
+                SliderTheme(
+                  data: SliderTheme.of(context).copyWith(
+                    trackHeight: 3,
+                    activeTrackColor: accent,
+                    inactiveTrackColor: Colors.white.withOpacity(0.12),
+                    thumbColor: const Color(0xFFFFFFFF),
+                    overlayColor: accent.withOpacity(0.16),
+                    thumbShape:
+                        const RoundSliderThumbShape(enabledThumbRadius: 7),
+                    overlayShape:
+                        const RoundSliderOverlayShape(overlayRadius: 14),
+                  ),
+                  child: Slider(
+                    value: _bitrateMbps.toDouble(),
+                    min: 0,
+                    max: 100,
+                    divisions: 20,
+                    onChanged: (v) {
+                      setState(() => _bitrateMbps = v.round());
+                    },
+                    onChangeEnd: (v) => _commitBitrateMbps(v.round()),
+                  ),
+                ),
+                const SizedBox(height: 4),
+
+                // Video Codec
+                _sectionLabel(st('视频编码'), mutedText),
+                const SizedBox(height: 6),
+                _segmentedRow<String>(
+                  bg: surfaceCard,
+                  selectedBg: selectedBg,
+                  items: [
+                    _SegItem('auto', st('自动'), enabled: true),
+                    _SegItem('av1', 'AV1',
+                        enabled: _codecSupport['av1'] == true),
+                    _SegItem('h265', 'H.265',
+                        enabled: _codecSupport['h265'] == true),
+                    _SegItem('vp9', 'VP9', enabled: true),
+                    _SegItem('h264', 'H.264',
+                        enabled: _codecSupport['h264'] == true),
+                  ],
+                  selected: _codec,
+                  onTap: _setCodec,
+                ),
+                const SizedBox(height: 12),
+
+                // View Style
+                _sectionLabel(st('视图比例'), mutedText),
+                const SizedBox(height: 6),
+                _segmentedRow<String>(
+                  bg: surfaceCard,
+                  selectedBg: selectedBg,
+                  items: [
+                    _SegItem('adaptive', st('自适应')),
+                    _SegItem('original', st('原始 1:1')),
+                    _SegItem('scroll', st('滚动视图')),
+                  ],
+                  selected: _viewMode,
+                  onTap: _setViewMode,
+                ),
+                const SizedBox(height: 12),
+
+                Divider(height: 1, color: Colors.white.withOpacity(0.08)),
+                const SizedBox(height: 8),
+
+                // Bottom toggles
+                _toggleRow(
+                  label: st('HDR10 高动态范围'),
+                  value: false,
+                  enabled: false,
+                  badge: st('未生效'),
+                  onChanged: null,
+                  accent: accent,
+                ),
+                _toggleRow(
+                  label: st('真彩色无损色度 (YUV 4:4:4)'),
+                  value: _i444,
+                  enabled: true,
+                  onChanged: _toggleI444,
+                  accent: accent,
+                ),
+                _toggleRow(
+                  label: st('显示远程鼠标光标'),
+                  value: _showRemoteCursor,
+                  enabled: !widget.ffi.ffiModel.viewOnly,
+                  onChanged: widget.ffi.ffiModel.viewOnly
+                      ? null
+                      : _toggleRemoteCursor,
+                  accent: accent,
+                ),
+                _toggleRow(
+                  label: st('自适应远程分辨率'),
+                  value: false,
+                  enabled: false,
+                  badge: st('未生效'),
+                  onChanged: null,
+                  accent: accent,
+                ),
+              ],
+            ),
+    );
+  }
+
+  Widget _sectionLabel(String text, Color color) {
+    return Text(
+      text,
+      style: TextStyle(
+        fontSize: 11.5,
+        fontWeight: FontWeight.w500,
+        color: color,
+      ),
+    );
+  }
+
+  Widget _segmentedRow<T>({
+    required Color bg,
+    required Color selectedBg,
+    required List<_SegItem<T>> items,
+    required T? selected,
+    required Future<void> Function(T) onTap,
+  }) {
+    return Container(
+      padding: const EdgeInsets.all(3),
+      decoration: BoxDecoration(
+        color: bg,
+        borderRadius: BorderRadius.circular(9),
+        border: Border.all(color: Colors.white.withOpacity(0.06)),
+      ),
+      child: Row(
+        children: items.map((item) {
+          final isSelected = selected == item.value;
+          final enabled = item.enabled;
+          return Expanded(
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: enabled ? () => onTap(item.value) : null,
+              child: AnimatedContainer(
+                duration: const Duration(milliseconds: 120),
+                padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 4),
+                decoration: BoxDecoration(
+                  color: isSelected ? selectedBg : Colors.transparent,
+                  borderRadius: BorderRadius.circular(6.5),
+                  border: isSelected
+                      ? Border.all(color: Colors.white.withOpacity(0.10))
+                      : null,
+                ),
+                child: Text(
+                  item.label,
+                  textAlign: TextAlign.center,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    fontWeight:
+                        isSelected ? FontWeight.w600 : FontWeight.w500,
+                    color: !enabled
+                        ? Colors.white.withOpacity(0.24)
+                        : (isSelected
+                            ? const Color(0xFFFFFFFF)
+                            : const Color(0xFFA2A9C2)),
+                  ),
+                ),
+              ),
+            ),
+          );
+        }).toList(),
+      ),
+    );
+  }
+
+  Widget _toggleRow({
+    required String label,
+    required bool value,
+    required bool enabled,
+    required ValueChanged<bool>? onChanged,
+    required Color accent,
+    String? badge,
+  }) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 3),
+      child: Row(
+        children: [
+          Expanded(
+            child: Row(
+              children: [
+                Flexible(
+                  child: Text(
+                    label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      color: enabled
+                          ? const Color(0xFFE6EAF7)
+                          : const Color(0xFF7D859E),
+                    ),
+                  ),
+                ),
+                if (badge != null) ...[
+                  const SizedBox(width: 6),
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 5, vertical: 1.5),
+                    decoration: BoxDecoration(
+                      color: Colors.white.withOpacity(0.06),
+                      borderRadius: BorderRadius.circular(4),
+                      border: Border.all(color: Colors.white.withOpacity(0.10)),
+                    ),
+                    child: Text(
+                      badge,
+                      style: const TextStyle(
+                        fontSize: 10,
+                        color: Color(0xFF8E96B0),
+                      ),
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+          Transform.scale(
+            scale: 0.78,
+            alignment: Alignment.centerRight,
+            child: Switch(
+              value: value,
+              onChanged: enabled ? onChanged : null,
+              activeColor: Colors.white,
+              activeTrackColor: accent,
+              inactiveThumbColor: Colors.white.withOpacity(0.75),
+              inactiveTrackColor: Colors.white.withOpacity(0.14),
+              materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _SegItem<T> {
+  final T value;
+  final String label;
+  final bool enabled;
+
+  const _SegItem(this.value, this.label, {this.enabled = true});
+}
