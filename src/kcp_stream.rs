@@ -11,7 +11,8 @@ pub struct KcpStream(soluna_transport::KcpStream);
 
 impl KcpStream {
     fn options() -> KcpOptions {
-        KcpOptions::with_congestion_control(crate::get_kcp_cc_enabled())
+        let tuning = crate::net_kernel::kcp_tuning(crate::get_kcp_cc_enabled());
+        KcpOptions::with_congestion_control(tuning.congestion_control != 0)
     }
 
     pub fn peer_silent_for(&self) -> Option<std::time::Duration> {

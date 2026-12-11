@@ -6,7 +6,10 @@
 
 use std::{
     path::{Path, PathBuf},
-    sync::{Arc, RwLock},
+    sync::{
+        atomic::{AtomicU32, AtomicU8, Ordering},
+        Arc, Mutex, RwLock,
+    },
 };
 
 use base::config::keys;
@@ -16,10 +19,13 @@ use hbb_common::{
 };
 use serde_derive::Serialize;
 use soluna_transport::{
+    kcp_stream,
     plugin_loader::{default_plugin_filename, PLUGIN_ENV_VAR},
-    rendezvous_ports, KcpTuningV1, LoadedNetPlugin, RendezvousPortProbe, NET_PLUGIN_ABI_VERSION,
-    PUNCH_FLAGS_RUSTDESK_NATIVE, PUNCH_FLAGS_SOLUNAR_DEFAULT, PUNCH_FLAG_DIRECT_INPUT_LANE,
-    PUNCH_FLAG_GATEWAY_MAPPING, PUNCH_FLAG_SPRAY_CANDIDATES, TRANSPORT_PROTOCOL_VERSION,
+    rendezvous_ports, CongestionFeedbackV1, CongestionSampleV1, KcpTuningV1, LoadedNetPlugin,
+    PluginCongestionController, RendezvousPortProbe, SolunaCongestionController,
+    CONGESTION_LEVEL_NORMAL, NET_PLUGIN_ABI_VERSION, PUNCH_FLAGS_RUSTDESK_NATIVE,
+    PUNCH_FLAGS_SOLUNAR_DEFAULT, PUNCH_FLAG_DIRECT_INPUT_LANE, PUNCH_FLAG_GATEWAY_MAPPING,
+    PUNCH_FLAG_SPRAY_CANDIDATES, TRANSPORT_PROTOCOL_VERSION,
 };
 
 /// Read-only JSON status option key exposed through `main_get_option`.
@@ -79,7 +85,7 @@ pub fn get_net_profile_option() -> String {
 }
 
 pub const BUILTIN_KERNEL_NAME: &str = "soluna-transport";
-pub const BUILTIN_KERNEL_VERSION: &str = "0.1.0";
+pub const BUILTIN_KERNEL_VERSION: &str = "0.2.0";
 
 /// JSON payload returned by [`get_net_kernel_info_json`] and `solunar-net-kernel-info`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -148,7 +154,7 @@ lazy_static::lazy_static! {
 /// 4. Safe fallback to built-in `soluna-transport`
 fn init_kernel_state() -> KernelState {
     let state = init_kernel_state_inner();
-    sync_transport_hooks(state.plugin.is_some());
+    sync_transport_hooks(state.plugin.as_ref());
     state
 }
 
@@ -238,16 +244,115 @@ pub fn active_plugin() -> Option<Arc<LoadedNetPlugin>> {
         .and_then(|state| state.plugin.clone())
 }
 
+enum CongestionBackend {
+    Builtin(SolunaCongestionController),
+    Plugin(PluginCongestionController),
+}
+
+static LATEST_TARGET_BITRATE_KBPS: AtomicU32 = AtomicU32::new(0);
+static LATEST_PACING_RATE_KBPS: AtomicU32 = AtomicU32::new(0);
+static LATEST_MAX_BURST_BYTES: AtomicU32 = AtomicU32::new(16 * 1024);
+static LATEST_DROP_VIDEO_AFTER_MS: AtomicU32 = AtomicU32::new(180);
+static LATEST_CONGESTION_LEVEL: AtomicU8 = AtomicU8::new(CONGESTION_LEVEL_NORMAL);
+
+lazy_static::lazy_static! {
+    static ref CONGESTION_CTRL: Mutex<CongestionBackend> =
+        Mutex::new(CongestionBackend::Builtin(SolunaCongestionController::new(6_000)));
+}
+
+fn reset_congestion_controller(plugin: Option<&Arc<LoadedNetPlugin>>) {
+    let next = if current_profile() == NetProfile::Plugin {
+        plugin
+            .and_then(|p| p.create_congestion_controller(6_000).ok())
+            .map(CongestionBackend::Plugin)
+            .unwrap_or_else(|| CongestionBackend::Builtin(SolunaCongestionController::new(6_000)))
+    } else {
+        CongestionBackend::Builtin(SolunaCongestionController::new(6_000))
+    };
+    if let Ok(mut guard) = CONGESTION_CTRL.lock() {
+        *guard = next;
+    }
+    LATEST_TARGET_BITRATE_KBPS.store(0, Ordering::Relaxed);
+    LATEST_PACING_RATE_KBPS.store(0, Ordering::Relaxed);
+    LATEST_MAX_BURST_BYTES.store(16 * 1024, Ordering::Relaxed);
+    LATEST_DROP_VIDEO_AFTER_MS.store(180, Ordering::Relaxed);
+    LATEST_CONGESTION_LEVEL.store(CONGESTION_LEVEL_NORMAL, Ordering::Relaxed);
+}
+
+/// Feeds a live network delay/loss sample into the active congestion controller
+/// (external `libsoluna_net` plugin when loaded, otherwise built-in `soluna-transport`).
+/// Returns `None` in `"rustdesk-native"` compatibility mode.
+pub fn record_congestion_sample(sample: CongestionSampleV1) -> Option<CongestionFeedbackV1> {
+    if current_profile() == NetProfile::RustDeskNative {
+        return None;
+    }
+    let fb = {
+        let mut guard = CONGESTION_CTRL.lock().ok()?;
+        match &mut *guard {
+            CongestionBackend::Builtin(cc) => cc.on_sample(sample),
+            CongestionBackend::Plugin(cc) => cc.on_sample(sample),
+        }
+    };
+    LATEST_TARGET_BITRATE_KBPS.store(fb.target_bitrate_kbps, Ordering::Relaxed);
+    LATEST_PACING_RATE_KBPS.store(fb.pacing_rate_kbps, Ordering::Relaxed);
+    LATEST_MAX_BURST_BYTES.store(fb.max_burst_bytes, Ordering::Relaxed);
+    LATEST_DROP_VIDEO_AFTER_MS.store(fb.drop_video_after_ms, Ordering::Relaxed);
+    LATEST_CONGESTION_LEVEL.store(fb.congestion_level, Ordering::Relaxed);
+    Some(fb)
+}
+
+/// Latest encoder target bitrate (kbps) estimated by the active net-kernel, or `None`
+/// if no sample has been recorded yet or in `"rustdesk-native"` mode.
+pub fn congestion_target_bitrate_kbps() -> Option<u32> {
+    if current_profile() == NetProfile::RustDeskNative {
+        return None;
+    }
+    let v = LATEST_TARGET_BITRATE_KBPS.load(Ordering::Relaxed);
+    (v > 0).then_some(v)
+}
+
+/// Latest `(pacing_rate_kbps, max_burst_bytes)` for KCP/UDP sender pacing.
+pub fn congestion_pacing_params() -> (u32, u32) {
+    if current_profile() == NetProfile::RustDeskNative {
+        return (0, 0);
+    }
+    (
+        LATEST_PACING_RATE_KBPS.load(Ordering::Relaxed),
+        LATEST_MAX_BURST_BYTES.load(Ordering::Relaxed),
+    )
+}
+
+/// Latest adaptive video drop deadline in ms from the active net-kernel.
+pub fn congestion_drop_video_after_ms() -> Option<u32> {
+    if current_profile() == NetProfile::RustDeskNative {
+        return None;
+    }
+    let v = LATEST_DROP_VIDEO_AFTER_MS.load(Ordering::Relaxed);
+    (v > 0).then_some(v)
+}
+
+/// Latest congestion severity level (`0=normal`, `1=elevated`, `2=congested`).
+pub fn congestion_level() -> u8 {
+    LATEST_CONGESTION_LEVEL.load(Ordering::Relaxed)
+}
+
 fn plugin_choose_rendezvous_port(probes: &[RendezvousPortProbe]) -> Option<u16> {
     active_plugin().and_then(|plugin| plugin.choose_rendezvous_port(probes))
 }
 
-fn sync_transport_hooks(has_plugin: bool) {
-    if has_plugin && current_profile() == NetProfile::Plugin {
+fn sync_transport_hooks(plugin: Option<&Arc<LoadedNetPlugin>>) {
+    let profile = current_profile();
+    if plugin.is_some() && profile == NetProfile::Plugin {
         rendezvous_ports::set_port_chooser(Some(plugin_choose_rendezvous_port));
     } else {
         rendezvous_ports::set_port_chooser(None);
     }
+    if profile == NetProfile::RustDeskNative {
+        kcp_stream::set_pacing_hook(None);
+    } else {
+        kcp_stream::set_pacing_hook(Some(Arc::new(congestion_pacing_params)));
+    }
+    reset_congestion_controller(plugin);
 }
 
 /// Runtime P2P punch strategy bitflags (`PUNCH_FLAG_*`) dispatched through the
@@ -318,14 +423,14 @@ pub fn set_net_profile(raw: &str) -> String {
                     let _ = reload_net_plugin(&configured);
                 }
             }
-            let now_loaded = KERNEL_STATE
+            let loaded_plugin = KERNEL_STATE
                 .read()
-                .map(|s| s.plugin.is_some())
-                .unwrap_or(false);
-            sync_transport_hooks(now_loaded);
+                .ok()
+                .and_then(|s| s.plugin.clone());
+            sync_transport_hooks(loaded_plugin.as_ref());
         }
         NetProfile::Solunar | NetProfile::RustDeskNative => {
-            sync_transport_hooks(false);
+            sync_transport_hooks(None);
             if let Ok(mut guard) = KERNEL_STATE.write() {
                 if guard.plugin.is_none() {
                     guard.info = NetKernelInfo::builtin("", "");
@@ -398,14 +503,15 @@ pub fn reload_net_plugin(path: &str) -> Result<String, String> {
             guard.plugin = None;
             guard.info = info;
         }
-        sync_transport_hooks(false);
+        sync_transport_hooks(None);
         rendezvous_ports::invalidate();
         log::info!("Reset net-kernel to built-in {}", BUILTIN_KERNEL_NAME);
         return Ok(json);
     }
 
     let next_state = load_or_fallback(Path::new(trimmed));
-    let loaded_ok = next_state.plugin.is_some();
+    let loaded_plugin = next_state.plugin.clone();
+    let loaded_ok = loaded_plugin.is_some();
     let failed_err = if !loaded_ok {
         Some(next_state.info.error.clone())
     } else {
@@ -421,7 +527,7 @@ pub fn reload_net_plugin(path: &str) -> Result<String, String> {
     if let Ok(mut guard) = KERNEL_STATE.write() {
         *guard = next_state;
     }
-    sync_transport_hooks(loaded_ok);
+    sync_transport_hooks(loaded_plugin.as_ref());
     rendezvous_ports::invalidate();
 
     match failed_err {

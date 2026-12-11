@@ -57,6 +57,61 @@ pub struct KcpTuningV1 {
     pub relay_fallback_delay_ms: u32,
 }
 
+/// Congestion severity levels reported by a plugin congestion controller.
+pub const CONGESTION_LEVEL_NORMAL: u8 = 0;
+pub const CONGESTION_LEVEL_ELEVATED: u8 = 1;
+pub const CONGESTION_LEVEL_CONGESTED: u8 = 2;
+
+/// Network telemetry sample fed into the pluggable congestion controller (ABI v3).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CongestionSampleV1 {
+    /// Latest measured RTT / delay sample in milliseconds.
+    pub rtt_ms: u32,
+    /// Baseline minimum RTT observed on this link in milliseconds (0 if unknown).
+    pub min_rtt_ms: u32,
+    /// Estimated queueing delay gradient in milliseconds (positive = queue growing).
+    pub owd_gradient_ms: i32,
+    /// Packet loss ratio in permille (0..=1000, e.g. 25 = 2.5% loss).
+    pub loss_permille: u32,
+    /// Estimated bytes currently in flight (0 if unknown).
+    pub inflight_bytes: u32,
+    /// Bytes acknowledged during the sample window (0 if unknown).
+    pub acked_bytes: u32,
+    /// Sample window duration in milliseconds.
+    pub elapsed_ms: u32,
+    /// Current encoder/session bitrate in kbps (0 if unknown).
+    pub current_bitrate_kbps: u32,
+}
+
+/// Real-time transport & encoder feedback returned by the plugin congestion controller (ABI v3).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CongestionFeedbackV1 {
+    /// Recommended encoder target bitrate in kbps.
+    pub target_bitrate_kbps: u32,
+    /// Recommended sender pacing rate in kbps (typically ~1.25x target bitrate; 0 = unpaced).
+    pub pacing_rate_kbps: u32,
+    /// Maximum burst size allowed by the sender pacer in bytes.
+    pub max_burst_bytes: u32,
+    /// Adaptive video frame drop deadline in milliseconds (0 = host default).
+    pub drop_video_after_ms: u32,
+    /// Congestion state: `CONGESTION_LEVEL_NORMAL` (0), `ELEVATED` (1), `CONGESTED` (2).
+    pub congestion_level: u8,
+}
+
+impl Default for CongestionFeedbackV1 {
+    fn default() -> Self {
+        Self {
+            target_bitrate_kbps: 8_000,
+            pacing_rate_kbps: 10_000,
+            max_burst_bytes: 16 * 1024,
+            drop_video_after_ms: 180,
+            congestion_level: CONGESTION_LEVEL_NORMAL,
+        }
+    }
+}
+
 /// Function table returned by `soluna_net_plugin_v1()`.
 #[repr(C)]
 pub struct SolunaNetPluginV1 {
@@ -125,6 +180,12 @@ pub struct SolunaNetPluginV1 {
         extern "C" fn(probes: *const RendezvousPortProbe, len: usize) -> u16,
     pub kcp_tuning: extern "C" fn(congestion_control_hint: u8) -> KcpTuningV1,
     pub punch_strategy_flags: extern "C" fn() -> u32,
+
+    // Pluggable stateful congestion control & pacing hooks (ABI v3)
+    pub cc_create: extern "C" fn(initial_bitrate_kbps: u32) -> *mut c_void,
+    pub cc_on_sample:
+        extern "C" fn(cc: *mut c_void, sample: CongestionSampleV1) -> CongestionFeedbackV1,
+    pub cc_destroy: extern "C" fn(cc: *mut c_void),
 }
 
 pub type PluginEntryFn = unsafe extern "C" fn() -> *const SolunaNetPluginV1;

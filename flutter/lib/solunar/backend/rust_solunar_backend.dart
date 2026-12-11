@@ -215,8 +215,8 @@ class RustSolunarBackend extends SolunarBackend {
     return const {
       'mode': 'builtin',
       'name': 'soluna-transport',
-      'version': '0.1.0',
-      'abi_version': 1,
+      'version': '0.2.0',
+      'abi_version': 3,
       'protocol_version': 1,
       'path': '',
       'error': '',

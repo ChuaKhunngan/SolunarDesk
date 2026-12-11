@@ -838,12 +838,18 @@ class _NetworkPaneState extends State<_NetworkPane> {
           children: [
             _SettingRow(
               title: '当前活跃网络模块',
-              hint: state.netKernelError.isNotEmpty
-                  ? '${st('当前内核：{kernel}', {'kernel': state.kernelLabel})} · ${state.netKernelError}'
-                  : (state.activeNetModule == 'plugin' &&
-                          state.netPluginPath.isNotEmpty
-                      ? '${st('当前内核：{kernel}', {'kernel': state.kernelLabel})} · ${state.netPluginPath}'
-                      : st('当前内核：{kernel}', {'kernel': state.kernelLabel})),
+              hint: () {
+                final k = _localizedKernelLabel(state.kernelLabel);
+                final base = st('当前内核：{kernel}', {'kernel': k});
+                if (state.netKernelError.isNotEmpty) {
+                  return '$base · ${state.netKernelError}';
+                }
+                if (state.activeNetModule == 'plugin' &&
+                    state.netPluginPath.isNotEmpty) {
+                  return '$base · ${state.netPluginPath}';
+                }
+                return base;
+              }(),
               trailing: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
@@ -1088,11 +1094,16 @@ class _NetworkPaneState extends State<_NetworkPane> {
                 Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
-                    Text(st(name),
-                        style: TextStyle(
-                            fontSize: 12.5,
-                            fontWeight: FontWeight.w600,
-                            color: c.textPrimary)),
+                    Flexible(
+                      child: Text(st(name),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w600,
+                              color: c.textPrimary)),
+                    ),
+                    const SizedBox(width: 6),
                     Container(
                       padding: const EdgeInsets.symmetric(
                           horizontal: 7, vertical: 2),
@@ -1121,6 +1132,16 @@ class _NetworkPaneState extends State<_NetworkPane> {
         ),
       ),
     );
+  }
+
+  String _localizedKernelLabel(String raw) {
+    if (raw.startsWith('内置内核 ')) {
+      return '${st('内置内核')} ${raw.substring('内置内核 '.length)}';
+    }
+    if (raw.startsWith('外部插件 ')) {
+      return '${st('外部插件')} ${raw.substring('外部插件 '.length)}';
+    }
+    return st(raw);
   }
 }
 

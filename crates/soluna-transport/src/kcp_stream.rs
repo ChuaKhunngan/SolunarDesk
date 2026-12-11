@@ -12,7 +12,32 @@ use kcp_sys::{
     packet_def::{KcpPacket, KcpPacketHeader},
     stream,
 };
-use std::{net::SocketAddr, sync::Arc};
+use std::{
+    net::SocketAddr,
+    sync::{Arc, RwLock},
+};
+
+use crate::congestion::TokenBucketPacer;
+
+pub type PacingHook = Arc<dyn Fn() -> (u32, u32) + Send + Sync>;
+
+static PACING_HOOK: RwLock<Option<PacingHook>> = RwLock::new(None);
+
+/// Registers a callback returning `(pacing_rate_kbps, max_burst_bytes)` for
+/// smoothing KCP/UDP video bursts. Returning `(0, _)` disables pacing.
+pub fn set_pacing_hook(hook: Option<PacingHook>) {
+    if let Ok(mut guard) = PACING_HOOK.write() {
+        *guard = hook;
+    }
+}
+
+fn current_pacing_params() -> (u32, u32) {
+    PACING_HOOK
+        .read()
+        .ok()
+        .and_then(|g| g.as_ref().map(|f| f()))
+        .unwrap_or((0, 0))
+}
 
 /// Runtime tuning options for a KCP endpoint.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -193,6 +218,7 @@ impl KcpStream {
         let udp = udp_socket.clone();
         tokio::spawn(async move {
             let mut buf = vec![0; 1500];
+            let mut pacer = TokenBucketPacer::new();
             // Socket errors are ICMP unreachable on a connected UDP socket — advisory, and
             // routine while a hole forms — so treat them as loss and let KCP's pong timeout reap
             // a link that is really dead. One throttle PER DIRECTION: the error is reported once
@@ -204,7 +230,13 @@ impl KcpStream {
                         break;
                     }
                     Some(data) = output.recv() => {
-                        if let Err(e) = udp.send(&data.inner()).await {
+                        let pkt = data.inner();
+                        let (pacing_kbps, max_burst) = current_pacing_params();
+                        let wait = pacer.delay_for(pkt.len(), pacing_kbps, max_burst);
+                        if !wait.is_zero() {
+                            tokio::time::sleep(wait).await;
+                        }
+                        if let Err(e) = udp.send(&pkt).await {
                             if let Some(n) = KCP_SEND_ERR_LOG.due() {
                                 log::debug!("KCP send error x{n} (treated as loss), last: {e}");
                             }

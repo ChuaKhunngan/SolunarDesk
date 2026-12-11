@@ -14,8 +14,9 @@ use dlopen::raw::Library;
 use hbb_common::{anyhow::anyhow, bail, ResultType};
 use soluna_protocol::{
     plugin_abi::{
-        KcpTuningV1, PluginEntryFn, RendezvousPortProbe, SolunaNetPluginV1,
-        ABI_ERR_BUFFER_TOO_SMALL, ABI_ERR_EOF, ABI_ERR_TIMEOUT, ABI_OK, PLUGIN_ENTRY_SYMBOL,
+        CongestionFeedbackV1, CongestionSampleV1, KcpTuningV1, PluginEntryFn, RendezvousPortProbe,
+        SolunaNetPluginV1, ABI_ERR_BUFFER_TOO_SMALL, ABI_ERR_EOF, ABI_ERR_TIMEOUT, ABI_OK,
+        PLUGIN_ENTRY_SYMBOL,
     },
     port_hint::PortHint,
     punch::PUNCH_PACKET_LEN,
@@ -188,6 +189,45 @@ impl LoadedNetPlugin {
             vtable: self.vtable,
             ptr,
         })
+    }
+
+    /// Create a stateful congestion controller owned by the loaded plugin (ABI v3).
+    pub fn create_congestion_controller(
+        &self,
+        initial_bitrate_kbps: u32,
+    ) -> ResultType<PluginCongestionController> {
+        let ptr = (self.vtable.cc_create)(initial_bitrate_kbps);
+        if ptr.is_null() {
+            bail!("plugin cc_create failed");
+        }
+        Ok(PluginCongestionController {
+            _lib: self._lib.clone(),
+            vtable: self.vtable,
+            ptr,
+        })
+    }
+}
+
+pub struct PluginCongestionController {
+    _lib: Arc<Library>,
+    vtable: &'static SolunaNetPluginV1,
+    ptr: *mut c_void,
+}
+
+unsafe impl Send for PluginCongestionController {}
+
+impl PluginCongestionController {
+    pub fn on_sample(&mut self, sample: CongestionSampleV1) -> CongestionFeedbackV1 {
+        (self.vtable.cc_on_sample)(self.ptr, sample)
+    }
+}
+
+impl Drop for PluginCongestionController {
+    fn drop(&mut self) {
+        if !self.ptr.is_null() {
+            (self.vtable.cc_destroy)(self.ptr);
+            self.ptr = std::ptr::null_mut();
+        }
     }
 }
 

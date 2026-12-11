@@ -96,7 +96,7 @@ class SolunarAppState extends ChangeNotifier {
 
   /// Real backend runtime status (-1 connecting, 0 offline, 1 ready).
   int serverConnectStatus = 0;
-  String kernelLabel = '内置内核 soluna-transport v0.1.0';
+  String kernelLabel = '内置内核 soluna-transport v0.2.0';
   bool isLiveBackend = false;
 
   /// Active platform permission / portable-install notice (macOS / Windows).

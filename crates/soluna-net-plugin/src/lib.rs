@@ -21,14 +21,15 @@ use hbb_common::{
 };
 use soluna_protocol::{
     plugin_abi::{
-        KcpTuningV1, RendezvousPortProbe, SolunaNetPluginV1, ABI_ERR_BUFFER_TOO_SMALL, ABI_ERR_EOF,
-        ABI_ERR_FAILED, ABI_ERR_INVALID_ARG, ABI_ERR_TIMEOUT, ABI_OK, PUNCH_FLAGS_SOLUNAR_DEFAULT,
+        CongestionFeedbackV1, CongestionSampleV1, KcpTuningV1, RendezvousPortProbe,
+        SolunaNetPluginV1, ABI_ERR_BUFFER_TOO_SMALL, ABI_ERR_EOF, ABI_ERR_FAILED,
+        ABI_ERR_INVALID_ARG, ABI_ERR_TIMEOUT, ABI_OK, PUNCH_FLAGS_SOLUNAR_DEFAULT,
     },
     port_hint::{pack_port_hint, unpack_port_hint, PortHint},
     punch::{punch_packet, punch_tid, PUNCH_ACK, PUNCH_PACKET_LEN, PUNCH_PROBE},
     NET_PLUGIN_ABI_VERSION, TRANSPORT_PROTOCOL_VERSION,
 };
-use soluna_transport::{input_lane, KcpOptions, KcpStream};
+use soluna_transport::{input_lane, KcpOptions, KcpStream, SolunaCongestionController};
 
 const PLUGIN_NAME: &[u8] = b"soluna-net-default\0";
 const PLUGIN_VERSION: &[u8] = concat!(env!("CARGO_PKG_VERSION"), "\0").as_bytes();
@@ -327,6 +328,31 @@ extern "C" fn abi_punch_strategy_flags() -> u32 {
     PUNCH_FLAGS_SOLUNAR_DEFAULT
 }
 
+extern "C" fn abi_cc_create(initial_bitrate_kbps: u32) -> *mut c_void {
+    Box::into_raw(Box::new(SolunaCongestionController::new(
+        initial_bitrate_kbps,
+    ))) as *mut c_void
+}
+
+extern "C" fn abi_cc_on_sample(
+    cc: *mut c_void,
+    sample: CongestionSampleV1,
+) -> CongestionFeedbackV1 {
+    if cc.is_null() {
+        return CongestionFeedbackV1::default();
+    }
+    let controller = unsafe { &mut *(cc as *mut SolunaCongestionController) };
+    controller.on_sample(sample)
+}
+
+extern "C" fn abi_cc_destroy(cc: *mut c_void) {
+    if !cc.is_null() {
+        unsafe {
+            drop(Box::from_raw(cc as *mut SolunaCongestionController));
+        }
+    }
+}
+
 static PLUGIN_V1: SolunaNetPluginV1 = SolunaNetPluginV1 {
     abi_version: NET_PLUGIN_ABI_VERSION,
     protocol_version: TRANSPORT_PROTOCOL_VERSION,
@@ -350,6 +376,9 @@ static PLUGIN_V1: SolunaNetPluginV1 = SolunaNetPluginV1 {
     choose_rendezvous_port: abi_choose_rendezvous_port,
     kcp_tuning: abi_kcp_tuning,
     punch_strategy_flags: abi_punch_strategy_flags,
+    cc_create: abi_cc_create,
+    cc_on_sample: abi_cc_on_sample,
+    cc_destroy: abi_cc_destroy,
 };
 
 #[no_mangle]
@@ -373,6 +402,24 @@ pub extern "C" fn soluna_kcp_tuning(congestion_control_hint: u8) -> KcpTuningV1 
 #[no_mangle]
 pub extern "C" fn soluna_punch_strategy_flags() -> u32 {
     abi_punch_strategy_flags()
+}
+
+#[no_mangle]
+pub extern "C" fn soluna_cc_create(initial_bitrate_kbps: u32) -> *mut c_void {
+    abi_cc_create(initial_bitrate_kbps)
+}
+
+#[no_mangle]
+pub extern "C" fn soluna_cc_on_sample(
+    cc: *mut c_void,
+    sample: CongestionSampleV1,
+) -> CongestionFeedbackV1 {
+    abi_cc_on_sample(cc, sample)
+}
+
+#[no_mangle]
+pub extern "C" fn soluna_cc_destroy(cc: *mut c_void) {
+    abi_cc_destroy(cc)
 }
 
 #[cfg(test)]
@@ -412,5 +459,22 @@ mod tests {
 
         let flags = (vt.punch_strategy_flags)();
         assert_eq!(flags, PUNCH_FLAGS_SOLUNAR_DEFAULT);
+
+        let cc = (vt.cc_create)(8_000);
+        assert!(!cc.is_null());
+        let fb = (vt.cc_on_sample)(
+            cc,
+            CongestionSampleV1 {
+                rtt_ms: 140,
+                min_rtt_ms: 20,
+                owd_gradient_ms: 40,
+                loss_permille: 60,
+                ..Default::default()
+            },
+        );
+        assert_eq!(fb.congestion_level, soluna_protocol::plugin_abi::CONGESTION_LEVEL_CONGESTED);
+        assert!(fb.target_bitrate_kbps < 8_000);
+        assert!(fb.drop_video_after_ms <= 80);
+        (vt.cc_destroy)(cc);
     }
 }

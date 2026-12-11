@@ -492,6 +492,29 @@ impl VideoQoS {
             user.delay.add_delay(delay);
             let mut avg_delay = user.delay.avg_delay();
             avg_delay = avg_delay.max(10);
+            let min_rtt_ms = user.delay.rtt_calculator.get_rtt().unwrap_or(0);
+            let owd_gradient_ms = if old_avg_delay > 0 {
+                (delay as i32).saturating_sub(old_avg_delay as i32)
+            } else {
+                0
+            };
+            let current_bitrate_kbps = self.bitrate_store;
+            if let Some(fb) = crate::net_kernel::record_congestion_sample(
+                soluna_transport::CongestionSampleV1 {
+                    rtt_ms: delay,
+                    min_rtt_ms,
+                    owd_gradient_ms,
+                    loss_permille: 0,
+                    inflight_bytes: 0,
+                    acked_bytes: 0,
+                    elapsed_ms: 0,
+                    current_bitrate_kbps,
+                },
+            ) {
+                if fb.congestion_level >= soluna_transport::CONGESTION_LEVEL_CONGESTED {
+                    reduce_bitrate = true;
+                }
+            }
             // Each viewer adapts from its own target, starts at INIT_FPS and is capped
             // by its own limit.  The stream follows the slowest viewer in adjust_fps;
             // neither that minimum nor another viewer's limit feeds back into it.
@@ -791,6 +814,24 @@ impl VideoQoS {
                 && current_ratio >= BR_SPEED
             {
                 v = ratio_add_150kbps;
+            }
+        }
+
+        // Apply active net-kernel (built-in or hot-loaded `libsoluna_net` plugin)
+        // target bitrate ceiling when congestion is detected so the encoder drains
+        // router queues smoothly without waiting for the 3-second legacy staircase.
+        if current_bitrate > 0 {
+            if let Some(plugin_target_kbps) = crate::net_kernel::congestion_target_bitrate_kbps() {
+                if crate::net_kernel::congestion_level()
+                    >= soluna_transport::CONGESTION_LEVEL_ELEVATED
+                    && plugin_target_kbps < current_bitrate
+                {
+                    let plugin_ratio =
+                        (plugin_target_kbps as f32 / current_bitrate as f32) * current_ratio;
+                    if plugin_ratio < v {
+                        v = plugin_ratio;
+                    }
+                }
             }
         }
 
