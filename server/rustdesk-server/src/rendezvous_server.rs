@@ -1742,8 +1742,10 @@ impl RendezvousServer {
 
     async fn forget_tcp(&self, addr: SocketAddr) {
         let mut out = self.tcp_out.lock().await;
+        let mut seen = self.tcp_seen.lock().await;
         for key in Self::addr_keys(addr) {
             out.remove(&key);
+            seen.remove(&key);
         }
     }
 
