@@ -119,12 +119,9 @@ class _DesktopServerPageState extends State<DesktopServerPage>
     );
 
     final overrideTypes = <Object>{SolunarColors, TabbarTheme};
-    final mergedExtensions = <ThemeExtension<dynamic>>[
-      for (final ext in parentTheme.extensions.values)
-        if (!overrideTypes.contains(ext.type)) ext,
-      c,
-      cmTabbarTheme,
-    ];
+    final mergedExtensions = parentTheme.extensions.values
+        .where((ext) => !overrideTypes.contains(ext.type))
+        .followedBy([c, cmTabbarTheme]);
 
     return baseSolunar.copyWith(
       scaffoldBackgroundColor: c.bgWindow,
