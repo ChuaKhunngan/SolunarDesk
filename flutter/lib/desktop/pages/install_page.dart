@@ -159,7 +159,7 @@ class _InstallPageBodyState extends State<_InstallPageBody>
   Widget build(BuildContext context) {
     final c = context.solunar;
     return Scaffold(
-      backgroundColor: c.bgApp,
+      backgroundColor: c.bgWindow,
       body: Column(
         children: [
           // SolunarDesk custom draggable titlebar
@@ -199,12 +199,17 @@ class _InstallPageBodyState extends State<_InstallPageBody>
                   ),
                   const Spacer(),
                   Obx(
-                    () => SolunarIconButton(
-                      icon: Icons.close_rounded,
-                      tooltip: st('关闭'),
-                      onPressed: cancelEnabled.value
-                          ? () => windowManager.close()
-                          : null,
+                    () => Opacity(
+                      opacity: cancelEnabled.value ? 1.0 : 0.4,
+                      child: SolunarIconButton(
+                        icon: Icons.close_rounded,
+                        tooltip: st('关闭'),
+                        onPressed: () {
+                          if (cancelEnabled.value) {
+                            windowManager.close();
+                          }
+                        },
+                      ),
                     ),
                   ),
                 ],
@@ -328,12 +333,17 @@ class _InstallPageBodyState extends State<_InstallPageBody>
                             ),
                             const SizedBox(width: 10),
                             Obx(
-                              () => SolunarButton(
-                                label: st('更改路径'),
-                                icon: Icons.folder_outlined,
-                                onPressed: btnEnabled.value
-                                    ? selectInstallPath
-                                    : null,
+                              () => Opacity(
+                                opacity: btnEnabled.value ? 1.0 : 0.45,
+                                child: SolunarButton(
+                                  label: st('更改路径'),
+                                  icon: Icons.folder_outlined,
+                                  onPressed: () {
+                                    if (btnEnabled.value) {
+                                      selectInstallPath();
+                                    }
+                                  },
+                                ),
                               ),
                             ),
                           ],
@@ -376,7 +386,7 @@ class _InstallPageBodyState extends State<_InstallPageBody>
                     decoration: BoxDecoration(
                       color: c.accentPrimarySoft,
                       borderRadius: BorderRadius.circular(12),
-                      border: Border.all(color: c.accentPrimaryBorder),
+                      border: Border.all(color: c.borderAccent),
                     ),
                     child: Row(
                       crossAxisAlignment: CrossAxisAlignment.start,
@@ -473,31 +483,49 @@ class _InstallPageBodyState extends State<_InstallPageBody>
                 ),
                 const SizedBox(width: 12),
                 Obx(
-                  () => SolunarButton(
-                    label: st('取消'),
-                    variant: SolunarButtonVariant.ghost,
-                    onPressed:
-                        cancelEnabled.value ? () => windowManager.close() : null,
+                  () => Opacity(
+                    opacity: cancelEnabled.value ? 1.0 : 0.45,
+                    child: SolunarButton(
+                      label: st('取消'),
+                      variant: SolunarButtonVariant.ghost,
+                      onPressed: () {
+                        if (cancelEnabled.value) {
+                          windowManager.close();
+                        }
+                      },
+                    ),
                   ),
                 ),
                 if (!bind.installShowRunWithoutInstall()) ...[
                   const SizedBox(width: 8),
                   Obx(
-                    () => SolunarButton(
-                      label: st('无需安装直接运行'),
-                      onPressed: btnEnabled.value
-                          ? () => bind.installRunWithoutInstall()
-                          : null,
+                    () => Opacity(
+                      opacity: btnEnabled.value ? 1.0 : 0.45,
+                      child: SolunarButton(
+                        label: st('无需安装直接运行'),
+                        onPressed: () {
+                          if (btnEnabled.value) {
+                            bind.installRunWithoutInstall();
+                          }
+                        },
+                      ),
                     ),
                   ),
                 ],
                 const SizedBox(width: 8),
                 Obx(
-                  () => SolunarButton(
-                    label: st('同意并安装'),
-                    icon: Icons.check_rounded,
-                    variant: SolunarButtonVariant.primary,
-                    onPressed: btnEnabled.value ? install : null,
+                  () => Opacity(
+                    opacity: btnEnabled.value ? 1.0 : 0.45,
+                    child: SolunarButton(
+                      label: st('同意并安装'),
+                      icon: Icons.check_rounded,
+                      variant: SolunarButtonVariant.primary,
+                      onPressed: () {
+                        if (btnEnabled.value) {
+                          install();
+                        }
+                      },
+                    ),
                   ),
                 ),
               ],
