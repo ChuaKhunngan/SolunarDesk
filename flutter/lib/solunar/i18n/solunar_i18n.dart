@@ -155,9 +155,6 @@ class SolunarI18n {
       '멀티포트 탐색, UPnP/NAT-PMP, KCP 독립 입력 레인',
       'Sondeo multipuerto, UPnP/NAT-PMP, KCP y canal de entrada dedicado',
     ],
-    '推荐 · 使用中': ['推薦 · 使用中', 'Active · Rec.', '推奨 · 使用中', '추천 · 사용 중', 'Activo · Rec.'],
-    '使用中': ['使用中', 'Active', '使用中', '사용 중', 'Activo'],
-    'RustDesk 原生': ['RustDesk 原生', 'RustDesk Native', 'RustDesk ネイティブ', 'RustDesk 네이티브', 'RustDesk Nativo'],
     '原版 RustDesk 内核兼容模式（标准 21116 与原生打洞）': [
       '原版 RustDesk 核心相容模式（標準 21116 與原生打洞）',
       'Vanilla RustDesk compatibility mode (standard 21116 & native punch)',
