@@ -394,12 +394,10 @@ class SolunarAppState extends ChangeNotifier {
       themeMode = ThemeMode.dark;
     }
 
-    final langRaw = await backend.readSetting('solunar-lang') ??
-        await backend.readSetting('lang');
-    if (langRaw != null && langRaw.isNotEmpty) {
-      appLanguage = SolunarI18n.displayFromCode(langRaw);
-      SolunarI18n.setLanguage(appLanguage);
-    }
+    final solunarLang = await backend.readSetting('solunar-lang');
+    final rustLang = await backend.readSetting('lang');
+    SolunarI18n.initFromSaved(solunarLang, rustLang);
+    appLanguage = SolunarI18n.displayName;
 
     final permSetRaw = await backend.readSetting('permanent-password-set');
     if (permSetRaw != null) {
@@ -462,12 +460,10 @@ class SolunarAppState extends ChangeNotifier {
         _rawSystemNotice = live.systemNotice;
         changed = true;
       }
-      final langRaw = await backend.readSetting('solunar-lang') ??
-        await backend.readSetting('lang');
-    if (langRaw != null && langRaw.isNotEmpty) {
-      appLanguage = SolunarI18n.displayFromCode(langRaw);
-      SolunarI18n.setLanguage(appLanguage);
-    }
+      final solunarLang = await backend.readSetting('solunar-lang');
+    final rustLang = await backend.readSetting('lang');
+    SolunarI18n.initFromSaved(solunarLang, rustLang);
+    appLanguage = SolunarI18n.displayName;
 
     final permSetRaw = await backend.readSetting('permanent-password-set');
       if (permSetRaw != null) {
@@ -578,7 +574,7 @@ class SolunarAppState extends ChangeNotifier {
   String get oneTimePw => _oneTimePw;
 
   // General Settings
-  String appLanguage = '简体中文';
+  String appLanguage = SolunarI18n.displayName;
   bool hwCodecEnabled = true;
   String audioOutputDevice = '系统默认输出';
   bool autoRecordSession = false;

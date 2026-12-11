@@ -4,13 +4,17 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/desktop/widgets/install_directory_confirmation.dart';
-import 'package:flutter_hbb/desktop/widgets/tabbar_widget.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:flutter_hbb/models/state_model.dart';
+import 'package:flutter_hbb/solunar/i18n/solunar_i18n.dart';
+import 'package:flutter_hbb/solunar/theme/solunar_theme.dart';
+import 'package:flutter_hbb/solunar/widgets/common_widgets.dart';
 import 'package:get/get.dart';
 import 'package:path/path.dart';
 import 'package:url_launcher/url_launcher_string.dart';
 import 'package:window_manager/window_manager.dart';
+
+const String _kSolunarRepoUrl = 'https://github.com/ChuaKhunngan/SolunarDesk';
 
 class InstallPage extends StatefulWidget {
   const InstallPage({Key? key}) : super(key: key);
@@ -20,35 +24,20 @@ class InstallPage extends StatefulWidget {
 }
 
 class _InstallPageState extends State<InstallPage> {
-  final tabController = DesktopTabController(tabType: DesktopTabType.main);
-
-  _InstallPageState() {
-    Get.put<DesktopTabController>(tabController);
-    const label = "install";
-    tabController.add(TabInfo(
-        key: label,
-        label: label,
-        closable: false,
-        page: _InstallPageBody(
-          key: const ValueKey(label),
-        )));
-  }
-
-  @override
-  void dispose() {
-    super.dispose();
-    Get.delete<DesktopTabController>();
-  }
-
   @override
   Widget build(BuildContext context) {
-    return DragToResizeArea(
-      resizeEdgeSize: stateGlobal.resizeEdgeSize.value,
-      enableResizeEdges: windowManagerEnableResizeEdges,
-      child: Container(
-        child: Scaffold(
-            backgroundColor: Theme.of(context).colorScheme.background,
-            body: DesktopTab(controller: tabController)),
+    final platformDark =
+        MediaQuery.platformBrightnessOf(context) == Brightness.dark;
+    final pref = MyTheme.getThemeModePreference();
+    final isDark = pref == ThemeMode.dark ||
+        (pref == ThemeMode.system && platformDark) ||
+        MyTheme.currentThemeMode() == ThemeMode.dark;
+    return Theme(
+      data: SolunarTheme.build(isDark),
+      child: DragToResizeArea(
+        resizeEdgeSize: stateGlobal.resizeEdgeSize.value,
+        enableResizeEdges: windowManagerEnableResizeEdges,
+        child: const _InstallPageBody(),
       ),
     );
   }
@@ -72,12 +61,6 @@ class _InstallPageBodyState extends State<_InstallPageBody>
   final RxBool showProgress = false.obs;
   final RxBool btnEnabled = true.obs;
   final RxBool cancelEnabled = true.obs;
-
-  // todo move to theme.
-  final buttonStyle = OutlinedButton.styleFrom(
-    textStyle: TextStyle(fontSize: 14, fontWeight: FontWeight.normal),
-    padding: EdgeInsets.symmetric(vertical: 15, horizontal: 12),
-  );
 
   _InstallPageBodyState() {
     controller = TextEditingController(text: bind.installInstallPath());
@@ -119,6 +102,7 @@ class _InstallPageBodyState extends State<_InstallPageBody>
   @override
   void dispose() {
     windowManager.removeListener(this);
+    controller.dispose();
     super.dispose();
   }
 
@@ -130,177 +114,404 @@ class _InstallPageBodyState extends State<_InstallPageBody>
     windowManager.close();
   }
 
-  InkWell Option(RxBool option, {String label = ''}) {
-    return InkWell(
-      // todo mouseCursor: "SystemMouseCursors.forbidden" or no cursor on btnEnabled == false
-      borderRadius: BorderRadius.circular(6),
-      onTap: () => btnEnabled.value ? option.value = !option.value : null,
-      child: Row(
-        children: [
-          Obx(
-            () => Checkbox(
-              visualDensity: VisualDensity(horizontal: -4, vertical: -4),
-              value: option.value,
-              onChanged: (v) =>
-                  btnEnabled.value ? option.value = !option.value : null,
-            ).marginOnly(right: 8),
+  Widget _buildOptionRow(SolunarColors c, RxBool option, String labelKey) {
+    return Obx(
+      () => InkWell(
+        borderRadius: BorderRadius.circular(8),
+        onTap: btnEnabled.value ? () => option.value = !option.value : null,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
+          child: Row(
+            children: [
+              SizedBox(
+                width: 20,
+                height: 20,
+                child: Checkbox(
+                  value: option.value,
+                  activeColor: c.accentPrimary,
+                  checkColor: Colors.white,
+                  side: BorderSide(color: c.borderStrong, width: 1.4),
+                  shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(4)),
+                  onChanged: btnEnabled.value
+                      ? (_) => option.value = !option.value
+                      : null,
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(
+                  st(labelKey),
+                  style: TextStyle(
+                    fontSize: 13,
+                    color: c.textPrimary,
+                  ),
+                ),
+              ),
+            ],
           ),
-          Expanded(
-            child: Text(translate(label)),
-          ),
-        ],
+        ),
       ),
     );
   }
 
   @override
   Widget build(BuildContext context) {
-    final double em = 13;
-    final isDarkTheme = MyTheme.currentThemeMode() == ThemeMode.dark;
+    final c = context.solunar;
     return Scaffold(
-        backgroundColor: null,
-        body: SingleChildScrollView(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(translate('Installation'),
-                  style: Theme.of(context).textTheme.headlineMedium),
-              Table(
-                columnWidths: const {
-                  0: IntrinsicColumnWidth(),
-                  2: IntrinsicColumnWidth(),
-                },
-                defaultVerticalAlignment: TableCellVerticalAlignment.middle,
+      backgroundColor: c.bgApp,
+      body: Column(
+        children: [
+          // SolunarDesk custom draggable titlebar
+          GestureDetector(
+            behavior: HitTestBehavior.translucent,
+            onPanStart: (_) => windowManager.startDragging(),
+            child: Container(
+              height: 44,
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              decoration: BoxDecoration(
+                color: c.bgSidebar,
+                border: Border(bottom: BorderSide(color: c.borderSubtle)),
+              ),
+              child: Row(
                 children: [
-                  TableRow(
-                    children: [
-                      Text('${translate('Installation Path')}:')
-                          .marginOnly(right: 10),
-                      TextField(
-                        controller: controller,
-                        readOnly: true,
-                        decoration: InputDecoration(
-                          contentPadding: EdgeInsets.all(0.75 * em),
+                  const SolunarBrandMark(),
+                  const SizedBox(width: 9),
+                  Text.rich(
+                    TextSpan(
+                      text: 'Solunar',
+                      style: TextStyle(
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w700,
+                        letterSpacing: -0.3,
+                        color: c.textPrimary,
+                      ),
+                      children: [
+                        TextSpan(
+                          text: 'Desk',
+                          style: TextStyle(
+                            fontWeight: FontWeight.w400,
+                            color: c.textSecondary,
+                          ),
                         ),
-                      ).workaroundFreezeLinuxMint().marginOnly(right: 10),
-                      Obx(
-                        () => OutlinedButton.icon(
-                          icon: Icon(Icons.folder_outlined, size: 16),
-                          onPressed:
-                              btnEnabled.value ? selectInstallPath : null,
-                          style: buttonStyle,
-                          label: Text(translate('Change Path')),
+                      ],
+                    ),
+                  ),
+                  const Spacer(),
+                  Obx(
+                    () => SolunarIconButton(
+                      icon: Icons.close_rounded,
+                      tooltip: st('关闭'),
+                      onPressed: cancelEnabled.value
+                          ? () => windowManager.close()
+                          : null,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+
+          // Main installer content
+          Expanded(
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.fromLTRB(32, 24, 32, 20),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  // Hero header
+                  Row(
+                    children: [
+                      Container(
+                        width: 44,
+                        height: 44,
+                        decoration: BoxDecoration(
+                          gradient: c.brandGradient,
+                          borderRadius: BorderRadius.circular(12),
+                          boxShadow: [
+                            BoxShadow(
+                              color: c.accentPrimary.withOpacity(0.32),
+                              blurRadius: 16,
+                              offset: const Offset(0, 4),
+                            ),
+                          ],
+                        ),
+                        child: const Center(
+                          child: Icon(Icons.nightlight_round,
+                              size: 24, color: Colors.white),
+                        ),
+                      ),
+                      const SizedBox(width: 14),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              st('安装 SolunarDesk'),
+                              style: TextStyle(
+                                fontSize: 19,
+                                fontWeight: FontWeight.w700,
+                                color: c.textPrimary,
+                                letterSpacing: -0.3,
+                              ),
+                            ),
+                            const SizedBox(height: 3),
+                            Text(
+                              st('将 SolunarDesk 安装到本机系统目录，并注册后台服务以支持无人值守远程访问。'),
+                              style: TextStyle(
+                                fontSize: 12.5,
+                                color: c.textSecondary,
+                              ),
+                            ),
+                          ],
                         ),
                       ),
                     ],
                   ),
-                  TableRow(
-                    children: [
-                      const SizedBox.shrink(),
-                      ValueListenableBuilder<TextEditingValue>(
-                        valueListenable: controller,
-                        builder: (context, value, child) =>
-                            InstallDirectoryWarning(directoryPath: value.text),
-                      ).marginOnly(right: 10),
-                      const SizedBox.shrink(),
-                    ],
-                  ),
-                ],
-              ).marginSymmetric(vertical: 2 * em),
-              Option(startmenu, label: 'Create start menu shortcuts')
-                  .marginOnly(bottom: 7),
-              Option(desktopicon, label: 'Create desktop icon')
-                  .marginOnly(bottom: 7),
-              Option(printer, label: 'Install {$appName} Printer'),
-              Container(
-                  padding: EdgeInsets.all(12),
-                  decoration: BoxDecoration(
-                    color: isDarkTheme
-                        ? Color.fromARGB(135, 87, 87, 90)
-                        : Colors.grey[100],
-                    borderRadius: BorderRadius.circular(8),
-                    border: Border.all(color: Colors.grey),
-                  ),
-                  child: Row(
-                    children: [
-                      Icon(Icons.info_outline_rounded, size: 32)
-                          .marginOnly(right: 16),
-                      Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(translate('agreement_tip'))
-                              .marginOnly(bottom: em),
-                          InkWell(
-                            hoverColor: Colors.transparent,
-                            onTap: () => launchUrlString(
-                                'https://rustdesk.com/privacy.html'),
-                            child: Tooltip(
-                              message: 'https://rustdesk.com/privacy.html',
-                              child: Row(children: [
-                                Icon(Icons.launch_outlined, size: 16)
-                                    .marginOnly(right: 5),
-                                Text(
-                                  translate('End-user license agreement'),
-                                  style: const TextStyle(
-                                      decoration: TextDecoration.underline),
-                                )
-                              ]),
-                            ),
+
+                  const SizedBox(height: 22),
+
+                  // Installation path card
+                  Container(
+                    padding: const EdgeInsets.all(16),
+                    decoration: BoxDecoration(
+                      color: c.bgSurface,
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: c.borderDefault),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          st('安装路径'),
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                            color: c.textSecondary,
                           ),
-                        ],
-                      )
-                    ],
-                  )).marginSymmetric(vertical: 2 * em),
-              Row(
-                children: [
-                  Expanded(
-                    // NOT use Offstage to wrap LinearProgressIndicator
-                    child: Obx(() => showProgress.value
-                        ? LinearProgressIndicator().marginOnly(right: 10)
-                        : Offstage()),
-                  ),
-                  Obx(
-                    () => OutlinedButton.icon(
-                      icon: Icon(Icons.close_rounded, size: 16),
-                      label: Text(translate('Cancel')),
-                      onPressed: cancelEnabled.value
-                          ? () => windowManager.close()
-                          : null,
-                      style: buttonStyle,
-                    ).marginOnly(right: 10),
-                  ),
-                  Obx(
-                    () => ElevatedButton.icon(
-                      icon: Icon(Icons.done_rounded, size: 16),
-                      label: Text(translate('Accept and Install')),
-                      onPressed: btnEnabled.value ? install : null,
-                      style: buttonStyle,
+                        ),
+                        const SizedBox(height: 10),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: TextField(
+                                controller: controller,
+                                readOnly: true,
+                                style: TextStyle(
+                                  fontSize: 12.5,
+                                  fontFamily: SolunarTheme.monoFont,
+                                  color: c.textPrimary,
+                                ),
+                                decoration: InputDecoration(
+                                  isDense: true,
+                                  filled: true,
+                                  fillColor: c.bgInput,
+                                  contentPadding: const EdgeInsets.symmetric(
+                                      horizontal: 12, vertical: 10),
+                                  border: OutlineInputBorder(
+                                    borderRadius: BorderRadius.circular(8),
+                                    borderSide:
+                                        BorderSide(color: c.borderDefault),
+                                  ),
+                                  enabledBorder: OutlineInputBorder(
+                                    borderRadius: BorderRadius.circular(8),
+                                    borderSide:
+                                        BorderSide(color: c.borderDefault),
+                                  ),
+                                  focusedBorder: OutlineInputBorder(
+                                    borderRadius: BorderRadius.circular(8),
+                                    borderSide:
+                                        BorderSide(color: c.accentPrimary),
+                                  ),
+                                ),
+                              ).workaroundFreezeLinuxMint(),
+                            ),
+                            const SizedBox(width: 10),
+                            Obx(
+                              () => SolunarButton(
+                                label: st('更改路径'),
+                                icon: Icons.folder_outlined,
+                                onPressed: btnEnabled.value
+                                    ? selectInstallPath
+                                    : null,
+                              ),
+                            ),
+                          ],
+                        ),
+                        ValueListenableBuilder<TextEditingValue>(
+                          valueListenable: controller,
+                          builder: (context, value, child) =>
+                              InstallDirectoryWarning(
+                                  directoryPath: value.text),
+                        ),
+                      ],
                     ),
                   ),
-                  Offstage(
-                    offstage: bind.installShowRunWithoutInstall(),
-                    child: Obx(
-                      () => OutlinedButton.icon(
-                        icon: Icon(Icons.screen_share_outlined, size: 16),
-                        label: Text(translate('Run without install')),
-                        onPressed: btnEnabled.value
-                            ? () => bind.installRunWithoutInstall()
-                            : null,
-                        style: buttonStyle,
-                      ).marginOnly(left: 10),
+
+                  const SizedBox(height: 14),
+
+                  // Install options card
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 12, vertical: 10),
+                    decoration: BoxDecoration(
+                      color: c.bgSurface,
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: c.borderDefault),
+                    ),
+                    child: Column(
+                      children: [
+                        _buildOptionRow(c, startmenu, '创建开始菜单快捷方式'),
+                        _buildOptionRow(c, desktopicon, '创建桌面图标'),
+                        _buildOptionRow(c, printer, '安装虚拟打印机驱动'),
+                      ],
+                    ),
+                  ),
+
+                  const SizedBox(height: 14),
+
+                  // Open-source license info card (SolunarDesk GitHub, zero rustdesk.com links)
+                  Container(
+                    padding: const EdgeInsets.all(14),
+                    decoration: BoxDecoration(
+                      color: c.accentPrimarySoft,
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: c.accentPrimaryBorder),
+                    ),
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Icon(Icons.info_outline_rounded,
+                            size: 18, color: c.accentPrimary),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                st('SolunarDesk 基于 AGPL-3.0 协议开源，点击安装即表示您同意按开源许可条款使用本软件。'),
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  color: c.textPrimary,
+                                  height: 1.45,
+                                ),
+                              ),
+                              const SizedBox(height: 6),
+                              InkWell(
+                                borderRadius: BorderRadius.circular(6),
+                                onTap: () => launchUrlString(_kSolunarRepoUrl),
+                                child: Tooltip(
+                                  message: _kSolunarRepoUrl,
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Icon(Icons.open_in_new_rounded,
+                                          size: 13, color: c.accentPrimary),
+                                      const SizedBox(width: 5),
+                                      Text(
+                                        st('查看项目主页与开源协议 (GitHub)'),
+                                        style: TextStyle(
+                                          fontSize: 12,
+                                          fontWeight: FontWeight.w600,
+                                          color: c.accentPrimary,
+                                          decoration: TextDecoration.underline,
+                                          decorationColor: c.accentPrimary,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
                     ),
                   ),
                 ],
-              )
-            ],
-          ).paddingSymmetric(horizontal: 4 * em, vertical: 3 * em),
-        ));
+              ),
+            ),
+          ),
+
+          // Bottom action bar
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 14),
+            decoration: BoxDecoration(
+              color: c.bgSidebar,
+              border: Border(top: BorderSide(color: c.borderSubtle)),
+            ),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Obx(
+                    () => showProgress.value
+                        ? Row(
+                            children: [
+                              SizedBox(
+                                width: 15,
+                                height: 15,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                  color: c.accentPrimary,
+                                ),
+                              ),
+                              const SizedBox(width: 10),
+                              Flexible(
+                                child: Text(
+                                  st('正在安装 SolunarDesk...'),
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    color: c.textSecondary,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          )
+                        : const SizedBox.shrink(),
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Obx(
+                  () => SolunarButton(
+                    label: st('取消'),
+                    variant: SolunarButtonVariant.ghost,
+                    onPressed:
+                        cancelEnabled.value ? () => windowManager.close() : null,
+                  ),
+                ),
+                if (!bind.installShowRunWithoutInstall()) ...[
+                  const SizedBox(width: 8),
+                  Obx(
+                    () => SolunarButton(
+                      label: st('无需安装直接运行'),
+                      onPressed: btnEnabled.value
+                          ? () => bind.installRunWithoutInstall()
+                          : null,
+                    ),
+                  ),
+                ],
+                const SizedBox(width: 8),
+                Obx(
+                  () => SolunarButton(
+                    label: st('同意并安装'),
+                    icon: Icons.check_rounded,
+                    variant: SolunarButtonVariant.primary,
+                    onPressed: btnEnabled.value ? install : null,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
   }
 
   Future<void> install() async {
     if (!btnEnabled.value) return;
     final installPath = controller.text;
-    do_install() {
+    doInstall() {
       btnEnabled.value = false;
       cancelEnabled.value = false;
       showProgress.value = true;
@@ -316,17 +527,17 @@ class _InstallPageBodyState extends State<_InstallPageBody>
       final confirmed =
           await confirmInstallDirectory(this.context, targetPath: installPath);
       if (!mounted || !confirmed) return;
-      do_install();
+      doInstall();
     } finally {
       if (mounted && !showProgress.value) btnEnabled.value = true;
     }
   }
 
   void selectInstallPath() async {
-    String? install_path = await FilePicker.platform
+    String? installPath = await FilePicker.platform
         .getDirectoryPath(initialDirectory: controller.text);
-    if (install_path != null) {
-      controller.text = join(install_path, await bind.mainGetAppName());
+    if (installPath != null) {
+      controller.text = join(installPath, await bind.mainGetAppName());
     }
   }
 }

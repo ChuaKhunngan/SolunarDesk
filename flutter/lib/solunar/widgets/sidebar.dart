@@ -630,7 +630,7 @@ class _SidebarNavItemState extends State<_SidebarNavItem> {
                   ),
                 ),
               ),
-              if (widget.unimplemented) const SolunarUnimplementedTag(),
+              if (widget.unimplemented) SolunarUnimplementedTag(),
               if (widget.showBadgeDot)
                 Container(
                   width: 7,

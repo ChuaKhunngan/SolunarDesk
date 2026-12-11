@@ -27,6 +27,7 @@ import './kb_layout_type_chooser.dart';
 import 'package:flutter_hbb/utils/scale.dart';
 import 'package:flutter_hbb/common/widgets/custom_scale_base.dart';
 import 'package:flutter_hbb/solunar/i18n/solunar_i18n.dart';
+import 'package:flutter_hbb/solunar/theme/solunar_theme.dart';
 
 enum _ToolbarEdge { top, right, bottom, left }
 
@@ -359,14 +360,19 @@ class _ToolbarTheme {
       MyTheme.color(context).divider;
 
   static MenuStyle defaultMenuStyle(BuildContext context) => MenuStyle(
-        side: MaterialStateProperty.all(BorderSide(
+        backgroundColor: const MaterialStatePropertyAll(Color(0xF5151822)),
+        surfaceTintColor: const MaterialStatePropertyAll(Colors.transparent),
+        shadowColor: MaterialStatePropertyAll(Colors.black.withOpacity(0.55)),
+        elevation: const MaterialStatePropertyAll(12),
+        side: MaterialStatePropertyAll(BorderSide(
           width: 1,
-          color: borderColor(context),
+          color: Colors.white.withOpacity(0.12),
         )),
         shape: MaterialStatePropertyAll(RoundedRectangleBorder(
             borderRadius:
                 BorderRadius.circular(_ToolbarTheme.menuBorderRadius))),
-        padding: MaterialStateProperty.all(_ToolbarTheme.menuPadding),
+        padding: const MaterialStatePropertyAll(
+            EdgeInsets.symmetric(horizontal: 6, vertical: 8)),
       );
   static final defaultMenuButtonStyle = ButtonStyle(
     backgroundColor: const MaterialStatePropertyAll(Colors.transparent),
@@ -1065,21 +1071,94 @@ class _RemoteToolbarState extends State<RemoteToolbar> {
   }
 
   ThemeData themeData() {
-    return Theme.of(context).copyWith(
+    final base = Theme.of(context);
+    final darkScheme = ColorScheme.dark(
+      primary: _ToolbarTheme.blueColor,
+      onPrimary: Colors.white,
+      surface: const Color(0xFF151822),
+      onSurface: const Color(0xFFE2E6F3),
+      surfaceContainerHighest: const Color(0xFF1E2333),
+      outline: Colors.white.withOpacity(0.14),
+    );
+    return ThemeData(
+      brightness: Brightness.dark,
+      useMaterial3: true,
+      colorScheme: darkScheme,
+      fontFamily: SolunarTheme.uiFont,
+      fontFamilyFallback: SolunarTheme.uiFontFallback,
+      extensions: base.extensions.values,
+      iconTheme: const IconThemeData(color: Color(0xFFB6BED6), size: 16),
+      textTheme: ThemeData.dark().textTheme.apply(
+            bodyColor: const Color(0xFFE2E6F3),
+            displayColor: const Color(0xFFE2E6F3),
+            fontFamily: SolunarTheme.uiFont,
+            fontFamilyFallback: SolunarTheme.uiFontFallback,
+          ),
+      checkboxTheme: CheckboxThemeData(
+        fillColor: MaterialStateProperty.resolveWith((states) {
+          if (states.contains(MaterialState.selected)) {
+            return _ToolbarTheme.blueColor;
+          }
+          return Colors.transparent;
+        }),
+        checkColor: const MaterialStatePropertyAll(Colors.white),
+        side: BorderSide(color: Colors.white.withOpacity(0.32), width: 1.4),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(4)),
+      ),
+      radioTheme: RadioThemeData(
+        fillColor: MaterialStateProperty.resolveWith((states) {
+          if (states.contains(MaterialState.selected)) {
+            return _ToolbarTheme.blueColor;
+          }
+          return Colors.white.withOpacity(0.45);
+        }),
+      ),
+      menuTheme: MenuThemeData(
+        style: _ToolbarTheme.defaultMenuStyle(context),
+      ),
       menuButtonTheme: MenuButtonThemeData(
         style: ButtonStyle(
-          minimumSize: MaterialStatePropertyAll(Size(64, 32)),
+          minimumSize: const MaterialStatePropertyAll(Size(64, 34)),
+          padding: const MaterialStatePropertyAll(
+            EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+          ),
+          backgroundColor: MaterialStateProperty.resolveWith((states) {
+            if (states.contains(MaterialState.hovered) ||
+                states.contains(MaterialState.focused)) {
+              return Colors.white.withOpacity(0.08);
+            }
+            return Colors.transparent;
+          }),
+          overlayColor:
+              MaterialStatePropertyAll(Colors.white.withOpacity(0.06)),
+          foregroundColor: MaterialStateProperty.resolveWith((states) {
+            if (states.contains(MaterialState.disabled)) {
+              return const Color(0xFF6B7280);
+            }
+            return const Color(0xFFE2E6F3);
+          }),
+          iconColor: MaterialStateProperty.resolveWith((states) {
+            if (states.contains(MaterialState.disabled)) {
+              return const Color(0xFF6B7280);
+            }
+            return const Color(0xFFB6BED6);
+          }),
           textStyle: MaterialStatePropertyAll(
-            TextStyle(fontWeight: FontWeight.normal),
+            TextStyle(
+              fontSize: 12.5,
+              fontWeight: FontWeight.w500,
+              fontFamily: SolunarTheme.uiFont,
+              fontFamilyFallback: SolunarTheme.uiFontFallback,
+            ),
           ),
           shape: MaterialStatePropertyAll(RoundedRectangleBorder(
-              borderRadius:
-                  BorderRadius.circular(_ToolbarTheme.menuButtonBorderRadius))),
+              borderRadius: BorderRadius.circular(8))),
         ),
       ),
       dividerTheme: DividerThemeData(
         space: _ToolbarTheme.dividerSpaceToAction,
-        color: _ToolbarTheme.dividerColor(context),
+        thickness: 1,
+        color: Colors.white.withOpacity(0.10),
       ),
       menuBarTheme: const MenuBarThemeData(
         style: _ToolbarTheme.transparentMenuBarStyle,

@@ -321,7 +321,7 @@ class _NetworkStatusButton extends StatelessWidget {
   Widget build(BuildContext context) {
     final c = context.solunar;
     return PopupMenuButton<String>(
-      tooltip: '查看服务器与传输状态',
+      tooltip: st('查看服务器与传输状态'),
       offset: const Offset(0, 36),
       color: c.bgSurfaceElevated,
       shape: RoundedRectangleBorder(
@@ -383,7 +383,7 @@ class _NetworkStatusButton extends StatelessWidget {
                   c,
                   st('当前网络内核'),
                   state.isLiveBackend
-                      ? state.kernelLabel
+                      ? _formatKernelLabel(state.kernelLabel)
                       : (state.activeNetModule == 'quic'
                           ? 'Solunar QUIC'
                           : state.activeNetModule == 'plugin'
@@ -459,6 +459,16 @@ class _NetworkStatusButton extends StatelessWidget {
     );
   }
 
+  String _formatKernelLabel(String raw) {
+    if (raw.startsWith('内置内核 ')) {
+      return '${st('内置内核')} ${raw.substring('内置内核 '.length)}';
+    }
+    if (raw.startsWith('外部插件 ')) {
+      return '${st('外部插件')} ${raw.substring('外部插件 '.length)}';
+    }
+    return st(raw);
+  }
+
   Widget _netRow(SolunarColors c, String label, String val) {
     return Padding(
       padding: const EdgeInsets.only(bottom: 6),
@@ -466,12 +476,18 @@ class _NetworkStatusButton extends StatelessWidget {
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
           Text(label, style: TextStyle(fontSize: 11.5, color: c.textTertiary)),
-          Text(
-            val,
-            style: TextStyle(
-              fontSize: 11.5,
-              fontFamily: SolunarTheme.monoFont,
-              color: c.textPrimary,
+          const SizedBox(width: 10),
+          Flexible(
+            child: Text(
+              val,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              textAlign: TextAlign.right,
+              style: TextStyle(
+                fontSize: 11.5,
+                fontFamily: SolunarTheme.monoFont,
+                color: c.textPrimary,
+              ),
             ),
           ),
         ],

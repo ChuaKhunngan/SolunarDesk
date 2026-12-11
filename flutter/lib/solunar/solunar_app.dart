@@ -113,7 +113,10 @@ class _SolunarDeskShellHostState extends State<SolunarDeskShellHost>
         final isDark = _state.resolveIsDark(platformBrightness);
         return Theme(
           data: SolunarTheme.build(isDark),
-          child: _SolunarShell(state: _state),
+          child: KeyedSubtree(
+            key: ValueKey(_state.appLanguage),
+            child: _SolunarShell(state: _state),
+          ),
         );
       },
     );

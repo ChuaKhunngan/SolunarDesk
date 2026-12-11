@@ -8,6 +8,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common/widgets/overlay.dart';
 import 'package:flutter_hbb/solunar/backend/rust_solunar_backend.dart';
+import 'package:flutter_hbb/solunar/i18n/solunar_i18n.dart';
 import 'package:flutter_hbb/solunar/solunar_app.dart';
 import 'package:flutter_hbb/desktop/pages/install_page.dart';
 import 'package:flutter_hbb/desktop/pages/server_page.dart';
@@ -122,6 +123,17 @@ Future<void> initEnv(String appType) async {
   // for convenience, use global FFI on mobile platform
   // focus on multi-ffi on desktop first
   await initGlobalFFI();
+  // Initialize SolunarDesk 6-language i18n for EVERY window/isolate (main,
+  // remote session, file transfer, terminal, installer).
+  final savedSolunarLang = await bind.mainGetLocalOption(key: 'solunar-lang');
+  final savedRustLang = await bind.mainGetLocalOption(key: 'lang');
+  SolunarI18n.initFromSaved(savedSolunarLang, savedRustLang);
+  if (savedSolunarLang.isEmpty && savedRustLang.isEmpty) {
+    await bind.mainSetLocalOption(
+      key: 'lang',
+      value: SolunarI18n.rustLangCode(SolunarI18n.langCode),
+    );
+  }
   // await Firebase.initializeApp();
   _registerEventHandler();
   // Update the system theme.

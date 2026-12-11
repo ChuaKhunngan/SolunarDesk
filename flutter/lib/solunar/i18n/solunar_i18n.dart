@@ -1,3 +1,5 @@
+import 'dart:ui' show PlatformDispatcher;
+
 /// SolunarDesk 6-language i18n dictionary:
 /// 简体中文 (zh-CN), 繁體中文 (zh-TW), English (en), 日本語 (ja), 한국어 (ko), Español (es).
 ///
@@ -15,10 +17,51 @@ class SolunarI18n {
     'Español',
   ];
 
-  static String _langCode = 'zh-CN';
+  static String _langCode = detectSystemLanguage();
   static String get langCode => _langCode;
 
-  static String get displayName => _codeToDisplay[_langCode] ?? '简体中文';
+  static String get displayName => _codeToDisplay[_langCode] ?? 'English';
+
+  /// Detects the OS locale and maps it to one of the 6 supported languages.
+  /// Any unsupported locale falls back to English ('en').
+  static String detectSystemLanguage() {
+    try {
+      final locale = PlatformDispatcher.instance.locale;
+      final lang = locale.languageCode.toLowerCase();
+      final script = (locale.scriptCode ?? '').toLowerCase();
+      final country = (locale.countryCode ?? '').toUpperCase();
+      if (lang == 'zh') {
+        if (script == 'hant' ||
+            country == 'TW' ||
+            country == 'HK' ||
+            country == 'MO') {
+          return 'zh-TW';
+        }
+        return 'zh-CN';
+      }
+      if (lang == 'ja') return 'ja';
+      if (lang == 'ko') return 'ko';
+      if (lang == 'es') return 'es';
+      return 'en';
+    } catch (_) {
+      return 'en';
+    }
+  }
+
+  /// Initializes the active language for any window/isolate (main, remote,
+  /// installer, etc.) from persisted options, falling back to system locale
+  /// (or English if unsupported).
+  static void initFromSaved(String? savedSolunarLang, String? savedRustLang) {
+    if (savedSolunarLang != null && savedSolunarLang.trim().isNotEmpty) {
+      setLanguage(displayFromCode(savedSolunarLang.trim()));
+      return;
+    }
+    if (savedRustLang != null && savedRustLang.trim().isNotEmpty) {
+      setLanguage(displayFromCode(savedRustLang.trim()));
+      return;
+    }
+    setLanguage(detectSystemLanguage());
+  }
 
   static const Map<String, String> _displayToCode = {
     '简体中文': 'zh-CN',
@@ -48,25 +91,30 @@ class SolunarI18n {
       'ja' => 'ja',
       'ko' => 'ko',
       'es' => 'es',
-      _ => 'cn',
+      _ => 'en',
     };
   }
 
   static String displayFromCode(String? raw) {
-    if (raw == null || raw.isEmpty) return '简体中文';
+    if (raw == null || raw.isEmpty) {
+      return _codeToDisplay[detectSystemLanguage()] ?? 'English';
+    }
     final lower = raw.toLowerCase();
     if (lower == 'cn' || lower == 'zh-cn' || lower == 'zh_cn') return '简体中文';
     if (lower == 'tw' || lower == 'zh-tw' || lower == 'zh_tw') return '繁體中文';
-    if (lower == 'en' || lower.startsWith('en-')) return 'English';
-    if (lower == 'ja' || lower == 'jp') return '日本語';
-    if (lower == 'ko' || lower == 'kr') return '한국어';
-    if (lower == 'es') return 'Español';
-    return _codeToDisplay[raw] ?? (supportedLanguages.contains(raw) ? raw : '简体中文');
+    if (lower == 'en' || lower.startsWith('en-') || lower.startsWith('en_')) {
+      return 'English';
+    }
+    if (lower == 'ja' || lower == 'jp' || lower.startsWith('ja')) return '日本語';
+    if (lower == 'ko' || lower == 'kr' || lower.startsWith('ko')) return '한국어';
+    if (lower == 'es' || lower.startsWith('es')) return 'Español';
+    return _codeToDisplay[raw] ??
+        (supportedLanguages.contains(raw) ? raw : 'English');
   }
 
   static void setLanguage(String displayOrCode) {
     _langCode = _displayToCode[displayOrCode] ??
-        (_codeToDisplay.containsKey(displayOrCode) ? displayOrCode : 'zh-CN');
+        (_codeToDisplay.containsKey(displayOrCode) ? displayOrCode : 'en');
   }
 
   static String tr(String zh, [Map<String, String>? args]) {
@@ -98,6 +146,33 @@ class SolunarI18n {
   // Value order per key: [zh-TW, en, ja, ko, es]
   static const Map<String, List<String>> _dict = {
     // Common & badges
+    '内置内核': ['內建核心', 'Built-in Kernel', '内蔵カーネル', '내장 커널', 'Núcleo integrado'],
+    '外部插件': ['外部外掛', 'External Plugin', '外部プラグイン', '외부 플러그인', 'Complemento externo'],
+    // Installer page
+    '安装 SolunarDesk': ['安裝 SolunarDesk', 'Install SolunarDesk', 'SolunarDesk をインストール', 'SolunarDesk 설치', 'Instalar SolunarDesk'],
+    '将 SolunarDesk 安装到本机系统目录，并注册后台服务以支持无人值守远程访问。': [
+      '將 SolunarDesk 安裝到本機系統目錄，並註冊背景服務以支援無人值守遠端存取。',
+      'Install SolunarDesk to your system and register the background service for unattended remote access.',
+      'SolunarDesk をシステムにインストールし、無人リモートアクセス用のバックグラウンドサービスを登録します。',
+      'SolunarDesk를 시스템에 설치하고 무인 원격 액세스용 백그라운드 서비스를 등록합니다.',
+      'Instala SolunarDesk en tu sistema y registra el servicio en segundo plano para acceso desatendido.',
+    ],
+    '安装路径': ['安裝路徑', 'Installation Path', 'インストール先', '설치 경로', 'Ruta de instalación'],
+    '更改路径': ['變更路徑', 'Change Path', 'パスを変更', '경로 변경', 'Cambiar ruta'],
+    '创建开始菜单快捷方式': ['建立開始功能表捷徑', 'Create Start Menu shortcuts', 'スタートメニューにショートカットを作成', '시작 메뉴 바로가기 만들기', 'Crear accesos en el menú Inicio'],
+    '创建桌面图标': ['建立桌面圖示', 'Create Desktop icon', 'デスクトップアイコンを作成', '바탕 화면 아이콘 만들기', 'Crear icono en el escritorio'],
+    '安装虚拟打印机驱动': ['安裝虛擬印表機驅動', 'Install SolunarDesk Virtual Printer', '仮想プリンタードライバーをインストール', '가상 프린터 드라이버 설치', 'Instalar impresora virtual'],
+    'SolunarDesk 基于 AGPL-3.0 协议开源，点击安装即表示您同意按开源许可条款使用本软件。': [
+      'SolunarDesk 基於 AGPL-3.0 授權開源，點擊安裝即表示您同意依開源授權條款使用本軟體。',
+      'SolunarDesk is open-source software licensed under AGPL-3.0. By installing, you agree to the license terms.',
+      'SolunarDesk は AGPL-3.0 ライセンスのオープンソースソフトウェアです。インストールすることでライセンス条項に同意したものとみなされます。',
+      'SolunarDesk는 AGPL-3.0 라이선스 오픈소스 소프트웨어입니다. 설치 시 라이선스 약관에 동의하게 됩니다.',
+      'SolunarDesk es software de código abierto bajo licencia AGPL-3.0. Al instalar, aceptas los términos de la licencia.',
+    ],
+    '查看项目主页与开源协议 (GitHub)': ['檢視專案主頁與開源授權 (GitHub)', 'View Repository & License (GitHub)', 'リポジトリとライセンスを見る (GitHub)', '저장소 및 라이선스 보기 (GitHub)', 'Ver repositorio y licencia (GitHub)'],
+    '同意并安装': ['同意並安裝', 'Accept & Install', '同意してインストール', '동의 및 설치', 'Aceptar e instalar'],
+    '无需安装直接运行': ['無需安裝直接執行', 'Run without installing', 'インストールせずに実行', '설치 없이 실행', 'Ejecutar sin instalar'],
+    '正在安装 SolunarDesk...': ['正在安裝 SolunarDesk...', 'Installing SolunarDesk...', 'SolunarDesk をインストール中...', 'SolunarDesk 설치 중...', 'Instalando SolunarDesk...'],
     '未生效': ['未生效', 'WIP', '未実装', '미구현', 'WIP'],
     '取消': ['取消', 'Cancel', 'キャンセル', '취소', 'Cancelar'],
     '应用': ['套用', 'Apply', '適用', '적용', 'Aplicar'],
