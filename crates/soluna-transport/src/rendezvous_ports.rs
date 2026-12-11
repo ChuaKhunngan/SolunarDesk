@@ -19,7 +19,7 @@ use hbb_common::{
 pub const CANDIDATES: &[u16] = soluna_protocol::ports::RENDEZVOUS_CANDIDATES;
 /// hbbr listens on 21117. 31117 is the redirect that the office can open.
 pub const RELAY_CANDIDATES: &[u16] = soluna_protocol::ports::RELAY_CANDIDATES;
-const PROBE_TIMEOUT: Duration = Duration::from_millis(1200);
+const PROBE_TIMEOUT: Duration = Duration::from_millis(2000);
 
 struct Cache {
     key: String,
@@ -189,13 +189,16 @@ fn port_candidates() -> Vec<u16> {
 }
 
 fn choose_port(results: &[(u16, bool, bool)]) -> Option<u16> {
-    if let Some((port, _, _)) = results.iter().copied().find(|(_, udp, _)| *udp) {
+    if let Some((port, _, _)) = results.iter().copied().find(|(_, udp, tcp)| *udp && *tcp) {
+        return Some(port);
+    }
+    if let Some((port, _, _)) = results.iter().copied().find(|(_, _, tcp)| *tcp) {
         return Some(port);
     }
     results
         .iter()
         .copied()
-        .find(|(_, _, tcp)| *tcp)
+        .find(|(_, udp, _)| *udp)
         .map(|(port, _, _)| port)
 }
 
@@ -372,6 +375,12 @@ mod tests {
     fn udp_answer_beats_a_tcp_handshake_on_the_blocked_port() {
         let results = [(21116, false, true), (31116, true, true)];
         assert_eq!(choose_port(&results), Some(31116));
+        // A port that answered TCP must beat a port where only UDP answered
+        // (signaling/punch requests require TCP on the selected port).
+        assert_eq!(
+            choose_port(&[(21116, false, true), (31116, true, false)]),
+            Some(21116)
+        );
         assert_eq!(choose_port(&[(21116, true, false)]), Some(21116));
         assert_eq!(choose_port(&[(21116, false, true)]), Some(21116));
         assert_eq!(choose_port(&[(21116, false, false)]), None);
