@@ -876,13 +876,13 @@ class _RemoteToolbarState extends State<RemoteToolbar> {
       );
       toolbarItems.add(
         Obx(() => _IconMenuButton(
-              iconData: widget.state.fullscreen.isTrue
+              iconData: stateGlobal.fullscreen.isTrue
                   ? Icons.fullscreen_exit_rounded
                   : Icons.fullscreen_rounded,
-              tooltip: widget.state.fullscreen.isTrue
+              tooltip: stateGlobal.fullscreen.isTrue
                   ? 'Exit Fullscreen'
                   : 'Fullscreen',
-              onPressed: () => _setFullscreen(!widget.state.fullscreen.value),
+              onPressed: () => _setFullscreen(!stateGlobal.fullscreen.value),
               color: Colors.transparent,
               hoverColor: Colors.white.withOpacity(0.10),
             )),
@@ -893,7 +893,7 @@ class _RemoteToolbarState extends State<RemoteToolbar> {
               ? Icons.keyboard_arrow_down_rounded
               : Icons.keyboard_arrow_up_rounded,
           tooltip: st('折叠'),
-          onPressed: () => collapse.value = true,
+          onPressed: () => widget.state.switchCollapse(widget.ffi.sessionId),
           color: Colors.transparent,
           hoverColor: Colors.white.withOpacity(0.10),
         ),
