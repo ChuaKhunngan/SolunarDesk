@@ -321,6 +321,10 @@ class SolunarAppState extends ChangeNotifier {
       otpNumericOnly = _decodeBoolOption(otpNumRaw, defaultTrue: false);
     }
 
+    final autoRaw = await backend.readSetting('solunar-auto-mode');
+    if (autoRaw != null) {
+      autoNetworkMode = autoRaw == 'Y';
+    }
     final wsRaw = await backend.readSetting('allow-websocket');
     if (wsRaw != null) {
       netUseWebSocket = _decodeBoolOption(wsRaw, defaultTrue: false);
@@ -448,6 +452,10 @@ class SolunarAppState extends ChangeNotifier {
       }
       if (live.publicKey != serverPublicKey) {
         serverPublicKey = live.publicKey;
+        changed = true;
+      }
+      if (live.autoMode != autoNetworkMode) {
+        autoNetworkMode = live.autoMode;
         changed = true;
       }
       if (live.systemNotice?.kind != _rawSystemNotice?.kind) {
@@ -922,9 +930,12 @@ class SolunarAppState extends ChangeNotifier {
     autoNetworkMode = value;
     if (value) {
       activeNetModule = 'quic';
-      netUseWebSocket = false;
-      netInsecureTls = false;
-      netDisableUdp = false;
+      // Preserve server-level WebSocket / TLS settings so Auto Mode does not
+      // break servers that require WebSocket or self-signed TLS, while ensuring
+      // UDP/P2P punching is enabled whenever direct transport is allowed.
+      if (!netUseWebSocket) {
+        netDisableUdp = false;
+      }
     }
     _pushNetworkConfig();
     if (notify) {

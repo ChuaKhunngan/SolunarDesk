@@ -1,5 +1,6 @@
 import 'dart:ui';
 import 'package:flutter/material.dart';
+import '../i18n/solunar_i18n.dart';
 import '../state/app_state.dart';
 import '../theme/solunar_theme.dart';
 import '../widgets/common_widgets.dart';
@@ -196,15 +197,15 @@ class _RemoteViewState extends State<RemoteView> {
                                     border: Border.all(
                                         color: const Color(0x66F5B963)),
                                   ),
-                                  child: const Row(
+                                  child: Row(
                                     mainAxisSize: MainAxisSize.min,
                                     children: [
-                                      Icon(Icons.lock_outline,
+                                      const Icon(Icons.lock_outline,
                                           size: 13, color: Color(0xFFF5B963)),
-                                      SizedBox(width: 6),
+                                      const SizedBox(width: 6),
                                       Text(
-                                        '隐私模式已开启 · 对方物理屏幕已黑屏',
-                                        style: TextStyle(
+                                        st('隐私模式已开启 · 对方物理屏幕已黑屏'),
+                                        style: const TextStyle(
                                           fontSize: 11.5,
                                           fontWeight: FontWeight.w600,
                                           color: Color(0xFFF5B963),
@@ -282,13 +283,13 @@ class _RemoteViewState extends State<RemoteView> {
                               onTap: () {
                                 s.remoteAudioMuted = !s.remoteAudioMuted;
                                 s.showToast(s.remoteAudioMuted
-                                    ? '已静音远程音频'
-                                    : '已开启远程音频');
+                                    ? st('已静音远程音频')
+                                    : st('已开启远程音频'));
                               },
                             ),
                             _hudIconBtn(
                               Icons.camera_alt_outlined,
-                              onTap: () => s.showToast('已截取远程屏幕并存入剪贴板'),
+                              onTap: () => s.showToast(st('已截取远程屏幕并存入剪贴板')),
                             ),
                             _hudBtn(
                               s.recording ? '00:12' : '录屏',
@@ -297,8 +298,8 @@ class _RemoteViewState extends State<RemoteView> {
                               onTap: () {
                                 s.recording = !s.recording;
                                 s.showToast(s.recording
-                                    ? '开始录制远程会话'
-                                    : '录屏已保存至 ~/Movies/SolunarDesk');
+                                    ? st('开始录制远程会话')
+                                    : st('录屏已保存至 ~/Movies/SolunarDesk'));
                               },
                             ),
                             _hudBtn(
@@ -319,7 +320,7 @@ class _RemoteViewState extends State<RemoteView> {
                               onTap: () {
                                 setState(() => _openPopover = null);
                                 s.setView(AppView.home);
-                                s.showToast('已断开远程会话');
+                                s.showToast(st('已断开远程会话'));
                               },
                             ),
                           ],
@@ -456,7 +457,7 @@ class _RemoteViewState extends State<RemoteView> {
                 const SizedBox(width: 5),
               ],
               Text(
-                label,
+                st(label),
                 style: TextStyle(
                   fontSize: 11.5,
                   fontWeight: FontWeight.w500,
@@ -544,7 +545,7 @@ class _RemoteViewState extends State<RemoteView> {
         Row(
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: [
-            Text('串流遥测与管线耗时',
+            Text(st('串流遥测与管线耗时'),
                 style: TextStyle(
                     fontSize: 13,
                     fontWeight: FontWeight.w700,
@@ -576,8 +577,9 @@ class _RemoteViewState extends State<RemoteView> {
           c,
           '帧率 / 丢帧率',
           isVfr
-              ? '实时 ${s.liveVfrFps} / 上限 ${s.targetFps} fps · 0.0%'
-              : '恒定 ${s.targetFps}.0 fps · 0.0%',
+              ? st('实时 {live} / 上限 {max} fps · 0.0%',
+                  {'live': '${s.liveVfrFps}', 'max': '${s.targetFps}'})
+              : st('恒定 {fps}.0 fps · 0.0%', {'fps': '${s.targetFps}'}),
           mono: true,
         ),
         _popRow(c, '硬件管线', 'H.265 10-bit · VideoToolbox', mono: true),
@@ -587,13 +589,13 @@ class _RemoteViewState extends State<RemoteView> {
         Row(
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: [
-            Text('画面常驻性能浮层 (HUD)',
+            Text(st('画面常驻性能浮层 (HUD)'),
                 style: TextStyle(fontSize: 12.5, color: c.textPrimary)),
             SolunarSwitch(
               value: s.showPerfOverlay,
               onChanged: (v) {
                 s.showPerfOverlay = v;
-                s.showToast(v ? '已开启画面常驻性能浮层' : '已隐藏性能浮层');
+                s.showToast(v ? st('已开启画面常驻性能浮层') : st('已隐藏性能浮层'));
               },
             ),
           ],
@@ -614,7 +616,7 @@ class _RemoteViewState extends State<RemoteView> {
         ),
         child: Column(
           children: [
-            Text(label, style: TextStyle(fontSize: 10.5, color: c.textTertiary)),
+            Text(st(label), style: TextStyle(fontSize: 10.5, color: c.textTertiary)),
             const SizedBox(height: 2),
             Text(
               val,
@@ -646,7 +648,7 @@ class _RemoteViewState extends State<RemoteView> {
         Row(
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: [
-            Text('串流与画质',
+            Text(st('串流与画质'),
                 style: TextStyle(
                     fontSize: 13,
                     fontWeight: FontWeight.w700,
@@ -655,7 +657,7 @@ class _RemoteViewState extends State<RemoteView> {
           ],
         ),
         const SizedBox(height: 12),
-        Text('场景预设（自动匹配帧率模式与码率）',
+        Text(st('场景预设（自动匹配帧率模式与码率）'),
             style: TextStyle(fontSize: 11.5, color: c.textTertiary)),
         const SizedBox(height: 6),
         SolunarSegment(
@@ -669,7 +671,7 @@ class _RemoteViewState extends State<RemoteView> {
           },
         ),
         const SizedBox(height: 12),
-        Text('帧率模式', style: TextStyle(fontSize: 11.5, color: c.textTertiary)),
+        Text(st('帧率模式'), style: TextStyle(fontSize: 11.5, color: c.textTertiary)),
         const SizedBox(height: 6),
         SolunarSegment(
           compact: true,
@@ -681,12 +683,12 @@ class _RemoteViewState extends State<RemoteView> {
         const SizedBox(height: 6),
         Text(
           isVfr
-              ? '画面静止时自动降帧省流量，动态操作最高至帧率上限（RustDesk 风格）'
-              : '恒定帧率持续推流，消除帧间隔抖动，适合游戏与剪辑（Moonlight 风格）',
+              ? st('画面静止时自动降帧省流量，动态操作最高至帧率上限（RustDesk 风格）')
+              : st('恒定帧率持续推流，消除帧间隔抖动，适合游戏与剪辑（Moonlight 风格）'),
           style: TextStyle(fontSize: 11, color: c.textTertiary, height: 1.4),
         ),
         const SizedBox(height: 12),
-        Text(isVfr ? '帧率上限' : '目标帧率',
+        Text(isVfr ? st('帧率上限') : st('目标帧率'),
             style: TextStyle(fontSize: 11.5, color: c.textTertiary)),
         const SizedBox(height: 6),
         SolunarSegment(
@@ -699,7 +701,7 @@ class _RemoteViewState extends State<RemoteView> {
         Row(
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: [
-            Text('码率上限', style: TextStyle(fontSize: 11.5, color: c.textTertiary)),
+            Text(st('码率上限'), style: TextStyle(fontSize: 11.5, color: c.textTertiary)),
             Text('${s.maxBitrateMbps} Mbps',
                 style: TextStyle(
                     fontFamily: SolunarTheme.monoFont,
@@ -724,7 +726,7 @@ class _RemoteViewState extends State<RemoteView> {
             onChanged: (v) => s.setMaxBitrate(v.round()),
           ),
         ),
-        Text('视频编码', style: TextStyle(fontSize: 11.5, color: c.textTertiary)),
+        Text(st('视频编码'), style: TextStyle(fontSize: 11.5, color: c.textTertiary)),
         const SizedBox(height: 6),
         SolunarSegment(
           compact: true,
@@ -732,18 +734,18 @@ class _RemoteViewState extends State<RemoteView> {
           selected: s.sessionCodec,
           onSelected: (v) {
             s.sessionCodec = v;
-            s.showToast('已切换视频编码：$v');
+            s.showToast(st('已切换视频编码：{codec}', {'codec': st(v)}));
           },
         ),
         Divider(color: c.borderSubtle, height: 20),
         _switchRow(c, 'HDR10 高动态范围', s.hdr10Enabled, (v) {
           s.hdr10Enabled = v;
-          s.showToast(v ? '已开启 HDR10' : '已关闭 HDR10');
+          s.showToast(v ? st('已开启 HDR10') : st('已关闭 HDR10'));
         }),
         const SizedBox(height: 8),
         _switchRow(c, '真彩色无损色度 (YUV 4:4:4)', s.chroma444Enabled, (v) {
           s.chroma444Enabled = v;
-          s.showToast(v ? '已开启 YUV 4:4:4' : '已关闭 YUV 4:4:4');
+          s.showToast(v ? st('已开启 YUV 4:4:4') : st('已关闭 YUV 4:4:4'));
         }),
       ],
     );
@@ -753,7 +755,7 @@ class _RemoteViewState extends State<RemoteView> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Text('远程显示器 (2 块物理屏)',
+        Text(st('远程显示器 (2 块物理屏)'),
             style: TextStyle(
                 fontSize: 13,
                 fontWeight: FontWeight.w700,
@@ -767,19 +769,19 @@ class _RemoteViewState extends State<RemoteView> {
                 label: '显示器 1（主）',
                 small: true,
                 variant: SolunarButtonVariant.primary,
-                onPressed: () => s.showToast('已切换至显示器 1')),
+                onPressed: () => s.showToast(st('已切换至显示器 1'))),
             SolunarButton(
                 label: '显示器 2',
                 small: true,
-                onPressed: () => s.showToast('已切换至显示器 2')),
+                onPressed: () => s.showToast(st('已切换至显示器 2'))),
             SolunarButton(
                 label: '全部显示器',
                 small: true,
-                onPressed: () => s.showToast('已合并显示全部显示器')),
+                onPressed: () => s.showToast(st('已合并显示全部显示器'))),
             SolunarButton(
                 label: '+ 虚拟显示器',
                 small: true,
-                onPressed: () => s.showToast('已创建远程虚拟显示器')),
+                onPressed: () => s.showToast(st('已创建远程虚拟显示器'))),
           ],
         ),
       ],
@@ -790,7 +792,7 @@ class _RemoteViewState extends State<RemoteView> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Text('远程控制操作',
+        Text(st('远程控制操作'),
             style: TextStyle(
                 fontSize: 13,
                 fontWeight: FontWeight.w700,
@@ -813,14 +815,14 @@ class _RemoteViewState extends State<RemoteView> {
               SolunarButton(
                 label: act,
                 small: true,
-                onPressed: () => s.showToast('已执行：$act'),
+                onPressed: () => s.showToast(st('已执行：{act}', {'act': st(act)})),
               ),
           ],
         ),
         Divider(color: c.borderSubtle, height: 20),
         _switchRow(c, '隐私模式（对方黑屏）', s.privacyMode, (v) {
           s.privacyMode = v;
-          s.showToast(v ? '已开启隐私模式（对方黑屏）' : '已关闭隐私模式');
+          s.showToast(v ? st('已开启隐私模式（对方黑屏）') : st('已关闭隐私模式'));
         }),
       ],
     );
@@ -830,7 +832,7 @@ class _RemoteViewState extends State<RemoteView> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Text('键鼠与手柄输入',
+        Text(st('键鼠与手柄输入'),
             style: TextStyle(
                 fontSize: 13,
                 fontWeight: FontWeight.w700,
@@ -838,12 +840,12 @@ class _RemoteViewState extends State<RemoteView> {
         const SizedBox(height: 12),
         _switchRow(c, '相对鼠标锁定（游戏模式）', s.mouseLockEnabled, (v) {
           s.mouseLockEnabled = v;
-          s.showToast(v ? '已开启相对鼠标锁定' : '已关闭相对鼠标锁定');
+          s.showToast(v ? st('已开启相对鼠标锁定') : st('已关闭相对鼠标锁定'));
         }),
         const SizedBox(height: 10),
         _switchRow(c, '手柄透传 (Xbox / DualSense)', s.gamepadPassthrough, (v) {
           s.gamepadPassthrough = v;
-          s.showToast(v ? '已开启手柄透传' : '已关闭手柄透传');
+          s.showToast(v ? st('已开启手柄透传') : st('已关闭手柄透传'));
         }),
       ],
     );
@@ -856,7 +858,7 @@ class _RemoteViewState extends State<RemoteView> {
         Row(
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: [
-            Text('会话聊天',
+            Text(st('会话聊天'),
                 style: TextStyle(
                     fontSize: 13,
                     fontWeight: FontWeight.w700,
@@ -865,7 +867,7 @@ class _RemoteViewState extends State<RemoteView> {
               label: '语音通话',
               icon: Icons.call_outlined,
               small: true,
-              onPressed: () => s.showToast('正在发起端到端加密语音通话...'),
+              onPressed: () => s.showToast(st('正在发起端到端加密语音通话...')),
             ),
           ],
         ),
@@ -915,7 +917,7 @@ class _RemoteViewState extends State<RemoteView> {
                 },
                 style: TextStyle(fontSize: 12.5, color: c.textPrimary),
                 decoration: InputDecoration(
-                  hintText: '发送消息给对方...',
+                  hintText: st('发送消息给对方...'),
                   isDense: true,
                   filled: true,
                   fillColor: c.bgInput,
@@ -951,9 +953,9 @@ class _RemoteViewState extends State<RemoteView> {
       child: Row(
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
-          Text(label, style: TextStyle(fontSize: 12, color: c.textTertiary)),
+          Text(st(label), style: TextStyle(fontSize: 12, color: c.textTertiary)),
           Text(
-            val,
+            st(val),
             style: TextStyle(
               fontFamily: mono ? SolunarTheme.monoFont : null,
               fontSize: 12,
@@ -971,7 +973,7 @@ class _RemoteViewState extends State<RemoteView> {
     return Row(
       mainAxisAlignment: MainAxisAlignment.spaceBetween,
       children: [
-        Text(label, style: TextStyle(fontSize: 12.5, color: c.textPrimary)),
+        Text(st(label), style: TextStyle(fontSize: 12.5, color: c.textPrimary)),
         SolunarSwitch(value: value, onChanged: onChanged),
       ],
     );

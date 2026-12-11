@@ -97,14 +97,14 @@ class SolunarTitlebar extends StatelessWidget {
                     ),
                   if (state.terminalTabOpen)
                     _WinTab(
-                      label: '终端 · Ubuntu 网关',
+                      label: st('终端 · Ubuntu 网关'),
                       active: state.currentView == AppView.terminal,
                       onTap: () => state.setView(AppView.terminal),
                       onClose: () => state.closeSessionTab(AppView.terminal),
                     ),
                   if (state.filesTabOpen)
                     _WinTab(
-                      label: '文件 · Win11 节点',
+                      label: st('文件 · Win11 节点'),
                       active: state.currentView == AppView.files,
                       onTap: () => state.setView(AppView.files),
                       onClose: () => state.closeSessionTab(AppView.files),
@@ -444,7 +444,7 @@ class _NetworkStatusButton extends StatelessWidget {
                       : state.serverConnectStatus == -1
                           ? st('正在连接信令...')
                           : st('未连接服务器'))
-                  : '直连就绪 · 14ms',
+                  : st('直连就绪 · 14ms'),
               style: TextStyle(
                 fontSize: 11.5,
                 fontWeight: FontWeight.w600,

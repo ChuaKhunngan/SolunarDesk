@@ -935,7 +935,7 @@ impl Client {
         let mut our_upnp_port = 0i32;
         let mut local_symmetric = false;
         if let Some(sock) = udp.0.as_ref() {
-            if udp_nat_port > 0 || !interface.is_force_relay() {
+            if udp_nat_port > 0 {
                 let adv = crate::direct_p2p::advertise_udp(
                     sock,
                     udp_nat_port,
@@ -1018,15 +1018,17 @@ impl Client {
             )
             .await;
         }
-        let info = crate::direct_p2p::our_direct_info(lan_port);
-        if info.hard {
-            log::info!("p2p: egress IP varies");
-            local_symmetric = true;
+        if udp_port_field > 0 {
+            let info = crate::direct_p2p::our_direct_info(lan_port);
+            if info.hard {
+                log::info!("p2p: egress IP varies");
+                local_symmetric = true;
+            }
+            crate::direct_p2p::write_direct_blob(
+                &mut punch_request,
+                &crate::direct_p2p::encode_direct(&info),
+            );
         }
-        crate::direct_p2p::write_direct_blob(
-            &mut punch_request,
-            &crate::direct_p2p::encode_direct(&info),
-        );
         crate::rendezvous_ports::write_reach(&mut punch_request);
         crate::direct_p2p::write_text(
             &mut punch_request,
@@ -1122,7 +1124,7 @@ impl Client {
                             // Leave the NAT-test socket unconnected. Connecting it would pin
                             // send/recv to one peer port and drop the symmetric-NAT spray.
                             let s = udp.0.take();
-                            if udp_nat_port > 0 && ph.is_udp {
+                            if udp_port_field > 0 && ph.is_udp {
                                 if let Some(s) = s {
                                     udp.0 = Some(s);
                                 }

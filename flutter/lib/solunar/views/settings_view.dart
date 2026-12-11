@@ -380,7 +380,7 @@ class _GeneralPane extends StatelessWidget {
                 label: '重启服务',
                 small: true,
                 unimplemented: true,
-                onPressed: () => state.showToast('「重启后台服务」暂未生效'),
+                onPressed: () => state.showToast(st('「重启后台服务」暂未生效')),
               ),
             ),
             _SettingRow(
@@ -403,7 +403,7 @@ class _GeneralPane extends StatelessWidget {
               trailing: _SettingDropdown(
                 value: state.audioOutputDevice,
                 options: const ['系统默认输出', 'Mac Studio 扬声器', '外接音频接口'],
-                onChanged: (_) => state.showToast('「音频输出设备选择」暂未生效'),
+                onChanged: (_) => state.showToast(st('「音频输出设备选择」暂未生效')),
               ),
             ),
             _SettingRow(
@@ -568,7 +568,7 @@ class _SecurityPane extends StatelessWidget {
               unimplemented: true,
               trailing: SolunarSwitch(
                 value: state.enable2fa,
-                onChanged: (_) => state.showToast('「双因素验证 (2FA)」暂未生效'),
+                onChanged: (_) => state.showToast(st('「双因素验证 (2FA)」暂未生效')),
               ),
             ),
           ],
@@ -579,13 +579,13 @@ class _SecurityPane extends StatelessWidget {
           children: [
             _SettingRow(
               title: '修改 ID',
-              hint: '当前本机 ID：${state.localId}',
+              hint: st('当前本机 ID：{id}', {'id': state.localId}),
               showDivider: false,
               trailing: SolunarButton(
                 label: '修改 ID',
                 small: true,
                 unimplemented: true,
-                onPressed: () => state.showToast('「修改本机设备 ID」暂未生效'),
+                onPressed: () => state.showToast(st('「修改本机设备 ID」暂未生效')),
               ),
             ),
           ],
@@ -751,7 +751,7 @@ class _NetworkPaneState extends State<_NetworkPane> {
   void _onManualInputEdit() {
     if (widget.state.autoNetworkMode) {
       widget.state.setAutoNetworkMode(false, notify: false);
-      widget.state.showToast('已修改自定义网络地址（自动模式已关闭）');
+      widget.state.showToast(st('已修改自定义网络地址（自动模式已关闭）'));
     }
   }
 
@@ -821,7 +821,7 @@ class _NetworkPaneState extends State<_NetworkPane> {
           children: [
             _SettingRow(
               title: '当前活跃网络模块',
-              hint: '当前内核：${state.kernelLabel}',
+              hint: st('当前内核：{kernel}', {'kernel': state.kernelLabel}),
               trailing: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
@@ -835,7 +835,7 @@ class _NetworkPaneState extends State<_NetworkPane> {
                     label: '加载外部模块',
                     small: true,
                     unimplemented: true,
-                    onPressed: () => state.showToast('「选择外部动态库文件」暂未生效'),
+                    onPressed: () => state.showToast(st('「选择外部动态库文件」暂未生效')),
                   ),
                 ],
               ),
@@ -889,14 +889,14 @@ class _NetworkPaneState extends State<_NetworkPane> {
                     label: '导入',
                     small: true,
                     unimplemented: true,
-                    onPressed: () => state.showToast('「从剪贴板导入服务器配置」暂未生效'),
+                    onPressed: () => state.showToast(st('「从剪贴板导入服务器配置」暂未生效')),
                   ),
                   const SizedBox(width: 6),
                   SolunarButton(
                     label: '导出',
                     small: true,
                     unimplemented: true,
-                    onPressed: () => state.showToast('「导出服务器配置」暂未生效'),
+                    onPressed: () => state.showToast(st('「导出服务器配置」暂未生效')),
                   ),
                   const SizedBox(width: 6),
                   SolunarButton(
@@ -1014,7 +1014,7 @@ class _NetworkPaneState extends State<_NetworkPane> {
           color: c.textPrimary,
         ),
         decoration: InputDecoration(
-          hintText: hint,
+          hintText: st(hint),
           hintStyle: TextStyle(fontSize: 11.5, color: c.textTertiary),
           filled: true,
           fillColor: c.bgSurface,
@@ -1089,7 +1089,7 @@ class _NetworkPaneState extends State<_NetworkPane> {
                   ],
                 ),
                 const SizedBox(height: 8),
-                Text(desc,
+                Text(st(desc),
                     style: TextStyle(
                         fontSize: 11.5, color: c.textTertiary, height: 1.4)),
               ],
@@ -1150,7 +1150,7 @@ class _DisplayPane extends StatelessWidget {
               trailing: SolunarSegment(
                 options: const ['随场景自动', '可变帧率 (VFR)', '固定帧率 (CFR)'],
                 selected: state.defaultFpsModeSetting,
-                onSelected: (_) => state.showToast('「VFR / CFR 帧率模式」暂未生效'),
+                onSelected: (_) => state.showToast(st('「VFR / CFR 帧率模式」暂未生效')),
               ),
             ),
             _SettingRow(
@@ -1252,12 +1252,12 @@ class _AboutPane extends StatelessWidget {
                 label: '打开日志',
                 small: true,
                 unimplemented: true,
-                onPressed: () => state.showToast('「打开本地日志目录」暂未生效'),
+                onPressed: () => state.showToast(st('「打开本地日志目录」暂未生效')),
               ),
               const SizedBox(width: 8),
               if (state.availableUpdate != null)
                 SolunarButton(
-                  label: '更新 ${state.availableUpdate!.tagName}',
+                  label: st('更新 {tag}', {'tag': state.availableUpdate!.tagName}),
                   small: true,
                   variant: SolunarButtonVariant.primary,
                   onPressed: () => showUpdateModal(context, state),

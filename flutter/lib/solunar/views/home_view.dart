@@ -453,10 +453,10 @@ class _DeviceCardState extends State<_DeviceCard> {
                                 unimplemented: widget.state.isLiveBackend,
                                 onPressed: () {
                                   if (widget.state.isLiveBackend) {
-                                    widget.state.showToast('「卡片快捷文件传输」暂未生效');
+                                    widget.state.showToast(st('「卡片快捷文件传输」暂未生效'));
                                   } else {
                                     widget.state.setView(AppView.files);
-                                    widget.state.showToast('已打开 ${d.name} 文件传输');
+                                    widget.state.showToast(st('已打开 {name} 文件传输', {'name': d.name}));
                                   }
                                 },
                               ),
@@ -698,7 +698,7 @@ class _DeviceMenuButton extends StatelessWidget {
           return;
         }
         if (state.isLiveBackend) {
-          state.showToast('该快捷菜单项暂未生效，请先点击「连接桌面」');
+          state.showToast(st('该快捷菜单项暂未生效，请先点击「连接桌面」'));
           return;
         }
         switch (v) {
@@ -707,9 +707,9 @@ class _DeviceMenuButton extends StatelessWidget {
           case 'terminal':
             state.setView(AppView.terminal);
           case 'wol':
-            state.showToast('已向 ${device.id} 发送局域网唤醒包 (WoL)');
+            state.showToast(st('已向 {id} 发送局域网唤醒包 (WoL)', {'id': device.id}));
           default:
-            state.showToast('执行操作：$v (${device.id})');
+            state.showToast(st('执行操作：{action} ({id})', {'action': v, 'id': device.id}));
         }
       },
       itemBuilder: (_) {

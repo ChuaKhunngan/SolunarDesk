@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../i18n/solunar_i18n.dart';
 import '../state/app_state.dart';
 import '../theme/solunar_theme.dart';
 import '../widgets/common_widgets.dart';
@@ -24,7 +25,7 @@ class FilesView extends StatelessWidget {
                 children: [
                   Row(
                     children: [
-                      Text('文件传输 · Win11 渲染节点 01',
+                      Text(st('文件传输 · Win11 渲染节点 01'),
                           style: TextStyle(
                               fontSize: 18,
                               fontWeight: FontWeight.w700,
@@ -34,7 +35,7 @@ class FilesView extends StatelessWidget {
                     ],
                   ),
                   const SizedBox(height: 4),
-                  Text('选中文件后点击中间传输箭头，支持断点续传与目录批量同步',
+                  Text(st('选中文件后点击中间传输箭头，支持断点续传与目录批量同步'),
                       style: TextStyle(fontSize: 12, color: c.textTertiary)),
                 ],
               ),
@@ -69,7 +70,9 @@ class FilesView extends StatelessWidget {
                     files: s.localFiles,
                     onToggleSelect: (f) {
                       f.selected = !f.selected;
-                      s.showToast(f.selected ? '已选中 ${f.name}' : '已取消选中');
+                      s.showToast(f.selected
+                          ? st('已选中 {name}', {'name': f.name})
+                          : st('已取消选中'));
                     },
                   ),
                 ),
@@ -104,7 +107,9 @@ class FilesView extends StatelessWidget {
                     files: s.remoteFiles,
                     onToggleSelect: (f) {
                       f.selected = !f.selected;
-                      s.showToast(f.selected ? '已选中 ${f.name}' : '已取消选中');
+                      s.showToast(f.selected
+                          ? st('已选中 {name}', {'name': f.name})
+                          : st('已取消选中'));
                     },
                   ),
                 ),
@@ -129,8 +134,9 @@ class FilesView extends StatelessWidget {
                   children: [
                     Text(
                       s.transferQueue.isEmpty
-                          ? '传输队列（当前空闲）'
-                          : '传输队列（${s.transferQueue.length} 项进行中）',
+                          ? st('传输队列（当前空闲）')
+                          : st('传输队列（{count} 项进行中）',
+                              {'count': '${s.transferQueue.length}'}),
                       style: TextStyle(
                           fontSize: 12,
                           fontWeight: FontWeight.w600,
@@ -190,7 +196,7 @@ class FilesView extends StatelessWidget {
                           small: true,
                           onPressed: () {
                             task.paused = !task.paused;
-                            s.showToast(task.paused ? '已暂停传输' : '已恢复传输');
+                            s.showToast(task.paused ? st('已暂停传输') : st('已恢复传输'));
                           },
                         ),
                         const SizedBox(width: 4),
@@ -200,7 +206,7 @@ class FilesView extends StatelessWidget {
                           variant: SolunarButtonVariant.ghost,
                           onPressed: () {
                             s.transferQueue.remove(task);
-                            s.showToast('已取消传输任务');
+                            s.showToast(st('已取消传输任务'));
                           },
                         ),
                       ],
@@ -249,14 +255,14 @@ class _FilePane extends StatelessWidget {
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
                 Text(
-                  title,
+                  st(title),
                   style: TextStyle(
                     fontSize: 13,
                     fontWeight: FontWeight.w600,
                     color: accentTitle ? c.accentPrimary : c.textPrimary,
                   ),
                 ),
-                Text('新建文件夹',
+                Text(st('新建文件夹'),
                     style: TextStyle(fontSize: 11.5, color: c.textSecondary)),
               ],
             ),
@@ -293,14 +299,14 @@ class _FilePane extends StatelessWidget {
             child: Row(
               children: [
                 Expanded(
-                    child: Text('名称',
+                    child: Text(st('名称'),
                         style: TextStyle(
                             fontSize: 11,
                             fontWeight: FontWeight.w600,
                             color: c.textTertiary))),
                 SizedBox(
                     width: 68,
-                    child: Text('大小',
+                    child: Text(st('大小'),
                         textAlign: TextAlign.right,
                         style: TextStyle(
                             fontSize: 11,
@@ -308,7 +314,7 @@ class _FilePane extends StatelessWidget {
                             color: c.textTertiary))),
                 SizedBox(
                     width: 78,
-                    child: Text('修改时间',
+                    child: Text(st('修改时间'),
                         textAlign: TextAlign.right,
                         style: TextStyle(
                             fontSize: 11,
@@ -393,7 +399,8 @@ class _FilePane extends StatelessWidget {
                   const BorderRadius.vertical(bottom: Radius.circular(11)),
             ),
             child: Text(
-              '已选 $selectedCnt 项 · 共 ${files.length} 项',
+              st('已选 {sel} 项 · 共 {total} 项',
+                  {'sel': '$selectedCnt', 'total': '${files.length}'}),
               style: TextStyle(fontSize: 11, color: c.textTertiary),
             ),
           ),

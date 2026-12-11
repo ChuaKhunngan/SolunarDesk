@@ -113,6 +113,25 @@ class RustSolunarBackend extends SolunarBackend {
     }
   }
 
+  static const Set<String> _localOptionKeys = {
+    'lang',
+    'theme',
+    'enable-confirm-closing-tabs',
+    'enable-open-new-connections-in-tabs',
+    'use-texture-render',
+    'enable-check-update',
+    'enable-tcp-punch',
+    'enable-udp-punch',
+    'enable-ipv6-punch',
+    'enable-port-forward-mux',
+    'enable-webrtc',
+    'relay-fallback-delay',
+    'allow-sync-clipboard-between-sessions',
+    'keep-awake-during-outgoing-sessions',
+    'allow-ask-for-note',
+    'allow-auto-record-outgoing',
+  };
+
   @override
   Future<BackendResult<void>> applyNetworkConfig(
     NetworkConfigPayload config,
@@ -150,10 +169,16 @@ class RustSolunarBackend extends SolunarBackend {
         key: kOptionDisableUdp,
         value: config.disableUdp ? 'Y' : '',
       );
-      await bind.mainSetOption(
+      await bind.mainSetLocalOption(
         key: kOptionEnableUdpPunch,
         value: config.disableUdp ? 'N' : 'Y',
       );
+      if (config.autoMode) {
+        await bind.mainSetLocalOption(
+          key: kOptionEnableTcpPunch,
+          value: 'Y',
+        );
+      }
       await bind.mainCheckConnectStatus();
       return const BackendResult.ok();
     } catch (e) {
@@ -258,8 +283,8 @@ class RustSolunarBackend extends SolunarBackend {
   Future<BackendResult<void>> syncSetting(String key, Object value) async {
     try {
       final strVal = value is bool ? (value ? 'Y' : '') : value.toString();
-      if (key == 'lang') {
-        await bind.mainSetLocalOption(key: 'lang', value: strVal);
+      if (_localOptionKeys.contains(key)) {
+        await bind.mainSetLocalOption(key: key, value: strVal);
       } else {
         await bind.mainSetOption(key: key, value: strVal);
       }
@@ -272,6 +297,9 @@ class RustSolunarBackend extends SolunarBackend {
   @override
   Future<String?> readSetting(String key) async {
     try {
+      if (_localOptionKeys.contains(key)) {
+        return bind.mainGetLocalOption(key: key);
+      }
       return await bind.mainGetOption(key: key);
     } catch (_) {
       return null;
@@ -367,7 +395,7 @@ class RustSolunarBackend extends SolunarBackend {
         relayServer: relayServer,
         apiServer: apiServer,
         publicKey: publicKey,
-        autoMode: autoRaw != 'N' && autoRaw != 'false',
+        autoMode: autoRaw == 'Y',
         kernelLabel: kernelLabel,
         peers: merged.values.toList(),
         systemNotice: _detectSystemNotice(),

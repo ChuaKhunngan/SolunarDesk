@@ -90,7 +90,7 @@ class _ModalShell extends StatelessWidget {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          title,
+                          st(title),
                           style: TextStyle(
                             fontSize: 15.5,
                             fontWeight: FontWeight.w700,
@@ -99,7 +99,7 @@ class _ModalShell extends StatelessWidget {
                         ),
                         const SizedBox(height: 3),
                         Text(
-                          subtitle,
+                          st(subtitle),
                           style: TextStyle(fontSize: 12, color: c.textTertiary),
                         ),
                       ],
@@ -153,22 +153,23 @@ class _ConnectModalState extends State<_ConnectModal> {
   void _submit() {
     final raw = _ctrl.text.trim();
     if (raw.isEmpty) {
-      widget.state.showToast('请输入远程设备 ID 或局域网 IP');
+      widget.state.showToast(st('请输入远程设备 ID 或局域网 IP'));
       return;
     }
     if (widget.state.isLiveBackend && _mode != 'control') {
-      widget.state.showToast('当前仅支持「控制桌面」直连，其他模式暂未生效');
+      widget.state.showToast(st('当前仅支持「控制桌面」直连，其他模式暂未生效'));
       return;
     }
     Navigator.of(context).pop();
     if (_mode == 'file') {
       widget.state.setView(AppView.files);
-      widget.state.showToast('已打开 $raw 文件传输');
+      widget.state.showToast(st('已打开 {id} 文件传输', {'id': raw}));
     } else if (_mode == 'terminal') {
       widget.state.setView(AppView.terminal);
-      widget.state.showToast('已连接 $raw 远程终端');
+      widget.state.showToast(st('已连接 {id} 远程终端', {'id': raw}));
     } else if (_mode == 'camera' || _mode == 'tunnel') {
-      widget.state.showToast('正在以 $_mode 模式连接 $raw...');
+      widget.state.showToast(
+          st('正在以 {mode} 模式连接 {id}...', {'mode': _mode, 'id': raw}));
     } else {
       showAuthModal(context, widget.state, raw);
     }
@@ -247,7 +248,8 @@ class _ConnectModalState extends State<_ConnectModal> {
               child: GestureDetector(
                 onTap: () {
                   if (unimpl) {
-                    widget.state.showToast('「${m.$2}」快捷入口暂未生效');
+                    widget.state.showToast(
+                        st('「{name}」快捷入口暂未生效', {'name': st(m.$2)}));
                   } else {
                     setState(() => _mode = m.$1);
                   }
@@ -508,7 +510,7 @@ class _IncomingModalState extends State<_IncomingModal> {
                           fontWeight: FontWeight.w600,
                           color: c.textPrimary)),
                   const SizedBox(height: 2),
-                  Text('ID 604 118 920 · 192.168.1.18 (局域网直连)',
+                  Text(st('ID 604 118 920 · 192.168.1.18 (局域网直连)'),
                       style: TextStyle(
                           fontFamily: SolunarTheme.monoFont,
                           fontSize: 11.5,
@@ -537,7 +539,7 @@ class _IncomingModalState extends State<_IncomingModal> {
               child: Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  Text(e.key, style: TextStyle(fontSize: 12, color: c.textPrimary)),
+                  Text(st(e.key), style: TextStyle(fontSize: 12, color: c.textPrimary)),
                   SolunarSwitch(
                     value: e.value,
                     onChanged: (v) => setState(() => _perms[e.key] = v),
@@ -563,7 +565,7 @@ class _IncomingModalState extends State<_IncomingModal> {
               small: true,
               onPressed: () {
                 Navigator.of(context).pop();
-                widget.state.showToast('已允许普通权限连接');
+                widget.state.showToast(st('已允许普通权限连接'));
               },
             ),
             const SizedBox(width: 8),
@@ -573,7 +575,7 @@ class _IncomingModalState extends State<_IncomingModal> {
               variant: SolunarButtonVariant.primary,
               onPressed: () {
                 Navigator.of(context).pop();
-                widget.state.showToast('已允许连接并授予管理员权限');
+                widget.state.showToast(st('已允许连接并授予管理员权限'));
               },
             ),
           ],
@@ -608,11 +610,11 @@ class _SetPasswordModalState extends State<_SetPasswordModal> {
     final pw = _pwCtrl.text;
     final confirm = _confirmCtrl.text;
     if (pw.length < 6) {
-      setState(() => _errorText = '固定密码长度至少为 6 位');
+      setState(() => _errorText = st('固定密码长度至少为 6 位'));
       return;
     }
     if (pw != confirm) {
-      setState(() => _errorText = '两次输入的密码不一致');
+      setState(() => _errorText = st('两次输入的密码不一致'));
       return;
     }
     setState(() {

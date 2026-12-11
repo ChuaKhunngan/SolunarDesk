@@ -268,7 +268,7 @@ class _SolunarIconButtonState extends State<SolunarIconButton> {
       ),
     );
     if (widget.tooltip != null) {
-      return Tooltip(message: widget.tooltip!, child: child);
+      return Tooltip(message: st(widget.tooltip!), child: child);
     }
     return child;
   }
@@ -294,7 +294,7 @@ class PillTag extends StatelessWidget {
         borderRadius: BorderRadius.circular(99),
       ),
       child: Text(
-        label,
+        st(label),
         style: TextStyle(
           fontSize: 11,
           fontWeight: FontWeight.w600,

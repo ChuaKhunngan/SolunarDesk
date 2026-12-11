@@ -88,7 +88,7 @@ class SolunarSidebar extends StatelessWidget {
                   unimplemented: state.isLiveBackend,
                   onTap: () {
                     if (state.isLiveBackend) {
-                      state.showToast('「独立文件传输页」暂未生效（请在远程会话窗口中使用）');
+                      state.showToast(st('「独立文件传输页」暂未生效（请在远程会话窗口中使用）'));
                     } else {
                       state.setView(AppView.files);
                     }
@@ -102,7 +102,7 @@ class SolunarSidebar extends StatelessWidget {
                   unimplemented: state.isLiveBackend,
                   onTap: () {
                     if (state.isLiveBackend) {
-                      state.showToast('「独立远程终端页」暂未生效（请在远程会话窗口中使用）');
+                      state.showToast(st('「独立远程终端页」暂未生效（请在远程会话窗口中使用）'));
                     } else {
                       state.setView(AppView.terminal);
                     }
@@ -207,7 +207,7 @@ class _LocalHostCard extends StatelessWidget {
                 tooltip: '复制本机 ID',
                 onPressed: () {
                   Clipboard.setData(ClipboardData(text: state.localId));
-                  state.showToast('已复制本机 ID：${state.localId}');
+                  state.showToast(st('已复制本机 ID：{id}', {'id': state.localId}));
                 },
               ),
             ],
@@ -261,7 +261,7 @@ class _LocalHostCard extends StatelessWidget {
                         onPressed: () {
                           Clipboard.setData(
                               ClipboardData(text: state.oneTimePw));
-                          state.showToast('已复制密码：${state.oneTimePw}');
+                          state.showToast(st('已复制密码：{pw}', {'pw': state.oneTimePw}));
                         },
                       ),
                     ],
@@ -313,38 +313,9 @@ class _LocalHostCard extends StatelessWidget {
             ),
           const SizedBox(height: 9),
           Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              MouseRegion(
-                cursor: SystemMouseCursors.click,
-                child: GestureDetector(
-                  onTap: () => state.setView(
-                    AppView.settings,
-                    targetSettings: SettingsTab.security,
-                  ),
-                  child: Text(st(modeLabel),
-                      style: TextStyle(fontSize: 11, color: c.textTertiary)),
-                ),
-              ),
-              if (permEnabled)
-                MouseRegion(
-                  cursor: SystemMouseCursors.click,
-                  child: GestureDetector(
-                    onTap: onOpenSetPassword,
-                    child: Text(
-                      state.hasPermanentPassword
-                          ? st('修改固定密码')
-                          : st('设置固定密码'),
-                      style: TextStyle(
-                        fontSize: 11,
-                        fontWeight: FontWeight.w600,
-                        color: c.accentPrimary,
-                      ),
-                    ),
-                  ),
-                )
-              else
-                MouseRegion(
+              Expanded(
+                child: MouseRegion(
                   cursor: SystemMouseCursors.click,
                   child: GestureDetector(
                     onTap: () => state.setView(
@@ -352,15 +323,56 @@ class _LocalHostCard extends StatelessWidget {
                       targetSettings: SettingsTab.security,
                     ),
                     child: Text(
-                      st('密码设置'),
-                      style: TextStyle(
-                        fontSize: 11,
-                        fontWeight: FontWeight.w600,
-                        color: c.accentPrimary,
-                      ),
+                      st(modeLabel),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(fontSize: 11, color: c.textTertiary),
                     ),
                   ),
                 ),
+              ),
+              const SizedBox(width: 8),
+              Flexible(
+                flex: 0,
+                child: permEnabled
+                    ? MouseRegion(
+                        cursor: SystemMouseCursors.click,
+                        child: GestureDetector(
+                          onTap: onOpenSetPassword,
+                          child: Text(
+                            state.hasPermanentPassword
+                                ? st('修改固定密码')
+                                : st('设置固定密码'),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w600,
+                              color: c.accentPrimary,
+                            ),
+                          ),
+                        ),
+                      )
+                    : MouseRegion(
+                        cursor: SystemMouseCursors.click,
+                        child: GestureDetector(
+                          onTap: () => state.setView(
+                            AppView.settings,
+                            targetSettings: SettingsTab.security,
+                          ),
+                          child: Text(
+                            st('密码设置'),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w600,
+                              color: c.accentPrimary,
+                            ),
+                          ),
+                        ),
+                      ),
+              ),
             ],
           ),
         ],

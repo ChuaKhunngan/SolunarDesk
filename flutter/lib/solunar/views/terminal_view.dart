@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../i18n/solunar_i18n.dart';
 import '../state/app_state.dart';
 import '../theme/solunar_theme.dart';
 import '../widgets/common_widgets.dart';
@@ -36,7 +37,7 @@ class _TerminalViewState extends State<TerminalView> {
                 children: [
                   Row(
                     children: [
-                      Text('远程终端 · Ubuntu 生产网关',
+                      Text(st('远程终端 · Ubuntu 生产网关'),
                           style: TextStyle(
                               fontSize: 18,
                               fontWeight: FontWeight.w700,
@@ -46,7 +47,7 @@ class _TerminalViewState extends State<TerminalView> {
                     ],
                   ),
                   const SizedBox(height: 4),
-                  Text('目标 ID：891 440 219 · 无需开启 SSH，直接通过端到端加密通道交互 Shell',
+                  Text(st('目标 ID：891 440 219 · 无需开启 SSH，直接通过端到端加密通道交互 Shell'),
                       style: TextStyle(fontSize: 12, color: c.textTertiary)),
                 ],
               ),
@@ -113,8 +114,8 @@ class _TerminalViewState extends State<TerminalView> {
                                 child: GestureDetector(
                                   onTap: () {
                                     s.activeTerminalTab = idx;
-                                    s.showToast(
-                                        '已切换终端标签：${s.terminalTabs[idx]}');
+                                    s.showToast(st('已切换终端标签：{tab}',
+                                        {'tab': s.terminalTabs[idx]}));
                                   },
                                   child: Container(
                                     height: 26,
@@ -146,8 +147,8 @@ class _TerminalViewState extends State<TerminalView> {
                         ),
                         TextButton(
                           onPressed: () => s.runTerminalCommand('clear'),
-                          child: const Text('清屏',
-                              style: TextStyle(
+                          child: Text(st('清屏'),
+                              style: const TextStyle(
                                   fontSize: 11.5, color: Color(0xFF8C96AC))),
                         ),
                       ],
@@ -160,8 +161,8 @@ class _TerminalViewState extends State<TerminalView> {
                     color: const Color(0xFF0C1019),
                     child: Row(
                       children: [
-                        const Text('快捷指令',
-                            style: TextStyle(
+                        Text(st('快捷指令'),
+                            style: const TextStyle(
                                 fontSize: 11, color: Color(0xFF616B82))),
                         const SizedBox(width: 8),
                         for (final cmd in [
@@ -189,7 +190,7 @@ class _TerminalViewState extends State<TerminalView> {
                                   ),
                                   child: Text(
                                     cmd == 'systemctl status rustdesk-hbbs'
-                                        ? 'hbbs 状态'
+                                        ? st('hbbs 状态')
                                         : cmd,
                                     style: TextStyle(
                                       fontFamily: SolunarTheme.monoFont,
@@ -251,11 +252,11 @@ class _TerminalViewState extends State<TerminalView> {
                               fontSize: 12.5,
                               color: Color(0xFFEEF1F8),
                             ),
-                            decoration: const InputDecoration(
+                            decoration: InputDecoration(
                               isDense: true,
                               border: InputBorder.none,
-                              hintText: '输入命令并回车（uptime / df -h / free -h / ls / clear）...',
-                              hintStyle: TextStyle(
+                              hintText: st('输入命令并回车（uptime / df -h / free -h / ls / clear）...'),
+                              hintStyle: const TextStyle(
                                   fontSize: 12, color: Color(0xFF525C72)),
                             ),
                           ),
