@@ -79,9 +79,9 @@ impl EncoderApi for VpxEncoder {
                 c.g_timebase.num = 1;
                 c.g_timebase.den = 1000; // Output timestamp precision
                 c.rc_undershoot_pct = 95;
-                // When the data buffer falls below this percentage of fullness, a dropped frame is indicated. Set the threshold to zero (0) to disable this feature.
-                // In dynamic scenes, low bitrate gets low fps while high bitrate gets high fps.
-                c.rc_dropframe_thresh = 25;
+                // Disable encoder-side frame dropping so dragging windows or high-motion
+                // scenes never get artificially throttled down to ~30fps in VP8/VP9/I444.
+                c.rc_dropframe_thresh = 0;
                 c.g_threads = codec_thread_num(64) as _;
                 c.g_error_resilient = VPX_ERROR_RESILIENT_DEFAULT;
                 // https://developers.google.com/media/vp9/bitrate-modes/
@@ -140,7 +140,7 @@ impl EncoderApi for VpxEncoder {
                     Higher numbers (7 or 8) will be lower quality but more manageable for lower latency
                     use cases and also for lower CPU power devices such as mobile.
                     */
-                    call_vpx!(vpx_codec_control_(&mut ctx, VP8E_SET_CPUUSED as _, 7,));
+                    call_vpx!(vpx_codec_control_(&mut ctx, VP8E_SET_CPUUSED as _, 8,));
                     // set row level multi-threading
                     /*
                     as some people in comments and below have already commented,

@@ -3751,17 +3751,37 @@ impl LoginConfigHandler {
             msg.custom_image_quality = quality << 8;
         }
         #[cfg(feature = "flutter")]
-        if let Some(custom_fps) = self.options.get("custom-fps") {
-            let mut custom_fps = custom_fps.parse().unwrap_or(30);
-            let allow_more = !crate::using_public_server() || self.direct == Some(true);
-            if !allow_more && custom_fps > 30 {
-                custom_fps = 30;
+        {
+            let custom_fps_opt = self
+                .options
+                .get("custom-fps")
+                .filter(|v| !v.is_empty())
+                .cloned()
+                .or_else(|| {
+                    let g = Config::get_option("custom-fps");
+                    (!g.is_empty()).then_some(g)
+                });
+            if let Some(custom_fps) = custom_fps_opt {
+                let mut custom_fps = custom_fps.parse().unwrap_or(30);
+                let allow_more = !crate::using_public_server() || self.direct == Some(true);
+                if !allow_more && custom_fps > 30 {
+                    custom_fps = 30;
+                }
+                custom_fps = custom_fps.clamp(5, 144);
+                msg.custom_fps = custom_fps;
+                *self.custom_fps.lock().unwrap() = Some(custom_fps as _);
             }
-            custom_fps = custom_fps.clamp(5, 144);
-            msg.custom_fps = custom_fps;
-            *self.custom_fps.lock().unwrap() = Some(custom_fps as _);
         }
-        if let Some(fps_mode) = self.options.get("solunar-fps-mode") {
+        let fps_mode_opt = self
+            .options
+            .get("solunar-fps-mode")
+            .filter(|v| !v.is_empty())
+            .cloned()
+            .or_else(|| {
+                let g = Config::get_option("solunar-fps-mode");
+                (!g.is_empty() && !g.eq_ignore_ascii_case("auto")).then_some(g)
+            });
+        if let Some(fps_mode) = fps_mode_opt {
             let mode_val: u64 = if fps_mode.eq_ignore_ascii_case("cfr") {
                 2
             } else {
@@ -3771,7 +3791,16 @@ impl LoginConfigHandler {
                 .mut_unknown_fields()
                 .add_varint(soluna_transport::OPTION_FPS_MODE_FIELD, mode_val);
         }
-        if let Some(max_bitrate) = self.options.get("solunar-max-bitrate-kbps") {
+        let max_bitrate_opt = self
+            .options
+            .get("solunar-max-bitrate-kbps")
+            .filter(|v| !v.is_empty())
+            .cloned()
+            .or_else(|| {
+                let g = Config::get_option("solunar-max-bitrate-kbps");
+                (!g.is_empty()).then_some(g)
+            });
+        if let Some(max_bitrate) = max_bitrate_opt {
             if let Ok(kbps) = max_bitrate.parse::<u64>() {
                 msg.special_fields
                     .mut_unknown_fields()

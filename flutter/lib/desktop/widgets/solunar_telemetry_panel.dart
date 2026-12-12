@@ -35,12 +35,21 @@ class _SolunarTelemetryPanelState extends State<SolunarTelemetryPanel> {
 
   Future<void> _loadOptions() async {
     try {
-      final fpsModeRaw = await bind.sessionGetOption(
+      final peerFpsMode = await bind.sessionGetOption(
           sessionId: _sessionId, arg: 'solunar-fps-mode');
-      final fpsRaw =
+      final fpsModeRaw = (peerFpsMode != null && peerFpsMode.isNotEmpty)
+          ? peerFpsMode
+          : await bind.mainGetOption(key: 'solunar-fps-mode');
+      final peerFps =
           await bind.sessionGetOption(sessionId: _sessionId, arg: 'custom-fps');
-      final bitrateRaw = await bind.sessionGetOption(
+      final fpsRaw = (peerFps != null && peerFps.isNotEmpty)
+          ? peerFps
+          : await bind.mainGetOption(key: 'custom-fps');
+      final peerBitrate = await bind.sessionGetOption(
           sessionId: _sessionId, arg: 'solunar-max-bitrate-kbps');
+      final bitrateRaw = (peerBitrate != null && peerBitrate.isNotEmpty)
+          ? peerBitrate
+          : await bind.mainGetOption(key: 'solunar-max-bitrate-kbps');
       final showHud = bind.sessionGetToggleOptionSync(
           sessionId: _sessionId, arg: 'show-quality-monitor');
       if (!mounted) return;

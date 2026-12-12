@@ -263,6 +263,9 @@ impl VRamEncoder {
     }
 
     pub fn available_for_display(display_name: &str, format: CodecFormat) -> Vec<FeatureContext> {
+        if !crate::codec::enable_hwcodec_option() {
+            return vec![];
+        }
         if !display_name.is_empty() {
             let fallbacks = FALLBACK_GDI_DISPLAYS.lock().unwrap();
             if fallbacks.contains(display_name) {

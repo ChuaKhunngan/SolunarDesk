@@ -1026,8 +1026,8 @@ pub fn codec_thread_num(limit: usize) -> usize {
         info = format!("cpu loadavg: {}", avg.one);
         res = (((max as f64) - avg.one) * 0.5).round() as usize;
     }
-    res = std::cmp::min(res, max / 2);
-    res = std::cmp::min(res, memory as usize / 2);
+    res = std::cmp::min(res, (max * 3 / 4).max(1));
+    res = std::cmp::min(res, (memory as usize).max(2));
     //  Use common thread count
     res = match res {
         _ if res >= 64 => 64,

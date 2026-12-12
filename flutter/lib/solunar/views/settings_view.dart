@@ -1189,12 +1189,56 @@ class _DisplayPane extends StatelessWidget {
             ),
             _SettingRow(
               title: '默认帧率模式 (Frame rate mode)',
-              hint: '按场景自动在 VFR（省流按需帧）与 CFR（恒定帧率）间切换',
-              unimplemented: true,
+              hint: '新会话默认使用 VFR（省流按需帧）或 CFR（恒定高帧），可在悬浮窗随时覆写',
               trailing: SolunarSegment(
                 options: const ['随场景自动', '可变帧率 (VFR)', '固定帧率 (CFR)'],
                 selected: state.defaultFpsModeSetting,
-                onSelected: (_) => state.showToast(st('「VFR / CFR 帧率模式」暂未生效')),
+                onSelected: state.setDefaultFpsMode,
+              ),
+            ),
+            _SettingRow(
+              title: '默认帧率上限 (Default FPS cap)',
+              hint: '新会话默认帧率上限（需被控端与显示器刷新率支持）',
+              trailing: SolunarSegment(
+                options: const ['30 fps', '60 fps', '120 fps', '144 fps'],
+                selected: state.defaultFpsCap,
+                onSelected: state.setDefaultFpsCap,
+              ),
+            ),
+            _SettingRow(
+              title: '默认码率上限 (Default max bitrate)',
+              hint: '设为「自动」由拥塞控制自适应，或手动锁定 Mbps 上限',
+              trailing: SizedBox(
+                width: 280,
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Slider(
+                        min: 0,
+                        max: 100,
+                        divisions: 20,
+                        value: state.defaultMaxBitrateMbps.toDouble(),
+                        activeColor: c.accentPrimary,
+                        onChanged: (v) =>
+                            state.setDefaultMaxBitrateMbps(v.round()),
+                      ),
+                    ),
+                    SizedBox(
+                      width: 64,
+                      child: Text(
+                        state.defaultMaxBitrateMbps == 0
+                            ? st('自动')
+                            : '${state.defaultMaxBitrateMbps} Mbps',
+                        textAlign: TextAlign.right,
+                        style: TextStyle(
+                          fontFamily: SolunarTheme.monoFont,
+                          fontSize: 12.5,
+                          color: c.textPrimary,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
               ),
             ),
             _SettingRow(

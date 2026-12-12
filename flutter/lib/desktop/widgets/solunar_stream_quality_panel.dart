@@ -50,12 +50,21 @@ class _SolunarStreamQualityPanelState extends State<SolunarStreamQualityPanel> {
 
   Future<void> _loadCurrentState() async {
     try {
-      final fpsModeRaw =
+      final peerFpsMode =
           await bind.sessionGetOption(sessionId: _sessionId, arg: _kOptFpsMode);
-      final fpsRaw =
+      final fpsModeRaw = (peerFpsMode != null && peerFpsMode.isNotEmpty)
+          ? peerFpsMode
+          : await bind.mainGetOption(key: _kOptFpsMode);
+      final peerFps =
           await bind.sessionGetOption(sessionId: _sessionId, arg: 'custom-fps');
-      final bitrateRaw = await bind.sessionGetOption(
+      final fpsRaw = (peerFps != null && peerFps.isNotEmpty)
+          ? peerFps
+          : await bind.mainGetOption(key: 'custom-fps');
+      final peerBitrate = await bind.sessionGetOption(
           sessionId: _sessionId, arg: _kOptMaxBitrateKbps);
+      final bitrateRaw = (peerBitrate != null && peerBitrate.isNotEmpty)
+          ? peerBitrate
+          : await bind.mainGetOption(key: _kOptMaxBitrateKbps);
       final codecRaw = await bind.sessionGetOption(
           sessionId: _sessionId, arg: kOptionCodecPreference);
       final altCodecsRaw =

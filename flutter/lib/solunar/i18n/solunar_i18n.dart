@@ -910,6 +910,43 @@ class SolunarI18n {
     '跟随远程鼠标自动切屏': ['跟隨遠端滑鼠自動切屏', 'Follow remote cursor across displays', 'リモートカーソルに追従して自動切替', '원격 커서를 따라 자동 화면 전환', 'Seguir cursor remoto entre pantallas'],
     '静音远程音频': ['靜音遠端音訊', 'Mute remote audio', 'リモート音声をミュート', '원격 오디오 음소거', 'Silenciar audio remoto'],
     '禁用剪贴板同步': ['停用剪貼簿同步', 'Disable clipboard sync', 'クリップボード同期を無効化', '클립보드 동기화 비활성화', 'Desactivar portapapeles'],
+
+    // Settings Stream Defaults
+    '新会话默认使用 VFR（省流按需帧）或 CFR（恒定高帧），可在悬浮窗随时覆写': [
+      '新工作階段預設使用 VFR（省流按需幀）或 CFR（恆定高幀），可在懸浮窗隨時覆寫',
+      'Default VFR (bandwidth-saving) or CFR (constant FPS) for new sessions; override anytime in toolbar',
+      '新規セッションの既定 VFR/CFR モード（ツールバーから随時変更可能）',
+      '새 세션의 기본 VFR/CFR 모드 (툴바에서 언제든 변경 가능)',
+      'Modo VFR/CFR predeterminado para nuevas sesiones (editable en la barra)',
+    ],
+    '默认帧率上限 (Default FPS cap)': [
+      '預設幀率上限 (Default FPS cap)',
+      'Default FPS Cap',
+      'デフォルト FPS 上限',
+      '기본 FPS 상한',
+      'Límite de FPS predeterminado',
+    ],
+    '新会话默认帧率上限（需被控端与显示器刷新率支持）': [
+      '新工作階段預設幀率上限（需被控端與顯示器更新率支援）',
+      'Default max FPS for new sessions (subject to host & display refresh rate)',
+      '新規セッションの既定最大 FPS（ホスト側リフレッシュレート依存）',
+      '새 세션의 기본 최대 FPS (호스트 및 모니터 주사율 지원 필요)',
+      'FPS máximos predeterminados para nuevas sesiones',
+    ],
+    '默认码率上限 (Default max bitrate)': [
+      '預設碼率上限 (Default max bitrate)',
+      'Default Max Bitrate',
+      'デフォルト最大ビットレート',
+      '기본 최대 비트레이트',
+      'Bitrate máximo predeterminado',
+    ],
+    '设为「自动」由拥塞控制自适应，或手动锁定 Mbps 上限': [
+      '設為「自動」由擁塞控制自適應，或手動鎖定 Mbps 上限',
+      'Set to Auto for adaptive congestion control, or lock a manual Mbps cap',
+      '「自動」で輻輳制御に任せるか、手動で Mbps 上限を設定',
+      '「자동」으로 혼잡 제어에 맡기거나 수동으로 Mbps 상한 고정',
+      'Automático para control adaptativo o fija un límite manual en Mbps',
+    ],
   };
 }
 

@@ -379,6 +379,33 @@ class SolunarAppState extends ChangeNotifier {
         defaultCodec = 'Auto';
       }
     }
+    final fpsMode = await backend.readSetting('solunar-fps-mode');
+    if (fpsMode == 'vfr') {
+      defaultFpsModeSetting = '可变帧率 (VFR)';
+    } else if (fpsMode == 'cfr') {
+      defaultFpsModeSetting = '固定帧率 (CFR)';
+    } else {
+      defaultFpsModeSetting = '随场景自动';
+    }
+    final fpsCapRaw = await backend.readSetting('custom-fps');
+    final parsedFpsCap = int.tryParse(fpsCapRaw ?? '');
+    if (parsedFpsCap != null) {
+      if (parsedFpsCap <= 30) {
+        defaultFpsCap = '30 fps';
+      } else if (parsedFpsCap <= 60) {
+        defaultFpsCap = '60 fps';
+      } else if (parsedFpsCap <= 120) {
+        defaultFpsCap = '120 fps';
+      } else {
+        defaultFpsCap = '144 fps';
+      }
+    }
+    final bitrateRaw = await backend.readSetting('solunar-max-bitrate-kbps');
+    final parsedBitrate = int.tryParse(bitrateRaw ?? '');
+    if (parsedBitrate != null) {
+      defaultMaxBitrateMbps =
+          (((parsedBitrate / 1000).round().clamp(0, 100) + 2) ~/ 5) * 5;
+    }
     final trackpadRaw = await backend.readSetting('trackpad-speed');
     final parsedTrackpad = double.tryParse(trackpadRaw ?? '');
     if (parsedTrackpad != null) {
@@ -649,6 +676,8 @@ class SolunarAppState extends ChangeNotifier {
   String defaultScrollStyle = 'ScrollAuto';
   String defaultQuality = '均衡';
   String defaultFpsModeSetting = '随场景自动';
+  String defaultFpsCap = '60 fps';
+  int defaultMaxBitrateMbps = 0; // 0 = auto
   String defaultCodec = 'Auto';
   double trackpadSpeed = 100;
   String keyboardMode = 'Map mode（键位映射）';
@@ -1299,6 +1328,33 @@ class SolunarAppState extends ChangeNotifier {
                 : 'balanced';
     backend.syncSetting('image_quality', rustVal);
     showToast('已切换：$v');
+  }
+
+  void setDefaultFpsMode(String v) {
+    defaultFpsModeSetting = v;
+    final rustVal = v.contains('CFR')
+        ? 'cfr'
+        : v.contains('VFR')
+            ? 'vfr'
+            : 'auto';
+    backend.syncSetting('solunar-fps-mode', rustVal);
+    notifyListeners();
+    showToast('默认帧率模式：$v');
+  }
+
+  void setDefaultFpsCap(String v) {
+    defaultFpsCap = v;
+    final fps = int.tryParse(v.replaceAll(RegExp(r'[^0-9]'), '')) ?? 60;
+    backend.syncSetting('custom-fps', fps.toString());
+    notifyListeners();
+    showToast('默认帧率上限：$v');
+  }
+
+  void setDefaultMaxBitrateMbps(int mbps) {
+    defaultMaxBitrateMbps = mbps.clamp(0, 100);
+    backend.syncSetting(
+        'solunar-max-bitrate-kbps', '${defaultMaxBitrateMbps * 1000}');
+    notifyListeners();
   }
 
   void setDefaultCodec(String v) {

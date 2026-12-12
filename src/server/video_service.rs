@@ -712,6 +712,7 @@ fn run(vs: VideoService) -> ResultType<()> {
 
     let mut frame_controller = VideoFrameController::new(display_idx);
 
+    let initial_hwcodec = scrap::codec::enable_hwcodec_option();
     let start = time::Instant::now();
     let mut next_frame_deadline = time::Instant::now();
     let mut last_check_displays = time::Instant::now();
@@ -768,6 +769,15 @@ fn run(vs: VideoService) -> ResultType<()> {
                 let _ = try_broadcast_display_changed(&sp, display_idx, &c, true);
             }
             log::info!("switch to refresh");
+            bail!("SWITCH");
+        }
+        if scrap::codec::enable_hwcodec_option() != initial_hwcodec {
+            log::info!(
+                "switch due to enable-hwcodec changed: {} -> {}",
+                initial_hwcodec,
+                scrap::codec::enable_hwcodec_option()
+            );
+            Encoder::update(scrap::codec::EncodingUpdate::Check);
             bail!("SWITCH");
         }
         if codec_format != Encoder::negotiated_codec() {
