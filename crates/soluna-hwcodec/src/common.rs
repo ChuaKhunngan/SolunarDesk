@@ -86,6 +86,14 @@ pub(crate) fn get_video_toolbox_codec_support() -> (bool, bool, bool, bool) {
     )
 }
 
+#[cfg(target_os = "macos")]
+pub(crate) fn get_video_toolbox_av1_decode_support() -> bool {
+    extern "C" {
+        fn checkVideoToolboxAv1DecodeSupport() -> i32;
+    }
+    unsafe { checkVideoToolboxAv1DecodeSupport() == 1 }
+}
+
 pub fn get_gpu_signature() -> u64 {
     #[cfg(any(windows, target_os = "macos"))]
     {

@@ -105,6 +105,8 @@ pub struct Decoder {
     vp9: Option<VpxDecoder>,
     av1: Option<AomDecoder>,
     #[cfg(feature = "hwcodec")]
+    av1_ram: Option<HwRamDecoder>,
+    #[cfg(feature = "hwcodec")]
     h264_ram: Option<HwRamDecoder>,
     #[cfg(feature = "hwcodec")]
     h265_ram: Option<HwRamDecoder>,
@@ -540,7 +542,7 @@ impl Decoder {
         log::info!("try create new decoder, format: {format:?}, _luid: {_luid:?}");
         let (mut vp8, mut vp9, mut av1) = (None, None, None);
         #[cfg(feature = "hwcodec")]
-        let (mut h264_ram, mut h265_ram) = (None, None);
+        let (mut av1_ram, mut h264_ram, mut h265_ram) = (None, None, None);
         #[cfg(feature = "vram")]
         let (mut h264_vram, mut h265_vram) = (None, None);
         #[cfg(feature = "mediacodec")]
@@ -567,11 +569,31 @@ impl Decoder {
                 valid = vp9.is_some();
             }
             CodecFormat::AV1 => {
+                #[cfg(feature = "hwcodec")]
+                if enable_hwcodec_option() && HwRamDecoder::try_get(format).is_some() {
+                    match HwRamDecoder::new(format) {
+                        Ok(v) => {
+                            log::info!("AV1 hardware decoder active (VideoToolbox/FFmpeg)");
+                            av1_ram = Some(v);
+                        }
+                        Err(e) => log::warn!(
+                            "create AV1 hardware decoder failed, falling back to AomDecoder: {}",
+                            e
+                        ),
+                    }
+                }
                 match AomDecoder::new() {
                     Ok(v) => av1 = Some(v),
                     Err(e) => log::error!("create AV1 decoder failed: {}", e),
                 }
-                valid = av1.is_some();
+                #[cfg(feature = "hwcodec")]
+                {
+                    valid = av1_ram.is_some() || av1.is_some();
+                }
+                #[cfg(not(feature = "hwcodec"))]
+                {
+                    valid = av1.is_some();
+                }
             }
             CodecFormat::H264 => {
                 #[cfg(feature = "vram")]
@@ -639,6 +661,8 @@ impl Decoder {
             vp9,
             av1,
             #[cfg(feature = "hwcodec")]
+            av1_ram,
+            #[cfg(feature = "hwcodec")]
             h264_ram,
             #[cfg(feature = "hwcodec")]
             h265_ram,
@@ -690,6 +714,22 @@ impl Decoder {
                 }
             }
             video_frame::Union::Av1s(av1s) => {
+                #[cfg(feature = "hwcodec")]
+                if let Some(hw_av1) = &mut self.av1_ram {
+                    match Decoder::handle_hwram_video_frame(hw_av1, av1s, rgb, &mut self.i420) {
+                        Ok(res) => {
+                            *chroma = Some(Chroma::I420);
+                            return Ok(res);
+                        }
+                        Err(e) => {
+                            log::warn!(
+                                "AV1 hardware decode failed ({}), seamlessly falling back to AomDecoder",
+                                e
+                            );
+                            self.av1_ram = None;
+                        }
+                    }
+                }
                 if let Some(av1) = &mut self.av1 {
                     Decoder::handle_av1s_video_frame(av1, av1s, rgb, chroma)
                 } else {

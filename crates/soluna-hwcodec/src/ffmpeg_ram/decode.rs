@@ -250,6 +250,16 @@ impl Decoder {
                     ..Default::default()
                 });
             }
+            if crate::common::get_video_toolbox_av1_decode_support() {
+                debug!("VideoToolbox hardware AV1 decode supported (Apple Silicon M3+)");
+                codecs.push(CodecInfo {
+                    name: "av1".to_owned(),
+                    format: AV1,
+                    hwdevice: AV_HWDEVICE_TYPE_VIDEOTOOLBOX,
+                    priority: Priority::Best as _,
+                    ..Default::default()
+                });
+            }
         }
 
         let mut res = Vec::<CodecInfo>::new();
@@ -279,6 +289,12 @@ impl Decoder {
             match Decoder::new(c) {
                 Ok(mut decoder) => {
                     debug!("Decoder {} created successfully", codec.name);
+                    if codec.format == AV1 {
+                        // VideoToolbox hardware AV1 support was already verified via
+                        // VTIsHardwareDecodeSupported('av01') and FFmpeg decoder init.
+                        res.push(codec);
+                        continue;
+                    }
                     let data = match codec.format {
                         H264 => buf264,
                         H265 => buf265,

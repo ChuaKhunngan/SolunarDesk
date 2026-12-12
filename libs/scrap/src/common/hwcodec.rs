@@ -348,6 +348,11 @@ impl HwRamDecoder {
                         info = Some(v);
                     }
                 }
+                CodecFormat::AV1 => {
+                    if let Some(v) = best.av1 {
+                        info = Some(v);
+                    }
+                }
                 _ => {}
             }
         }
