@@ -2,7 +2,6 @@ import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common.dart';
-import 'package:flutter_hbb/common/shared_state.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/models/model.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
@@ -39,9 +38,7 @@ class _SolunarStreamQualityPanelState extends State<SolunarStreamQualityPanel> {
     'vp9': true,
     'h264': false,
   };
-  String _viewMode = 'adaptive'; // 'adaptive' | 'original' | 'scroll'
   bool _i444 = false;
-  bool _showRemoteCursor = true;
 
   SessionID get _sessionId => widget.ffi.sessionId;
 
@@ -63,14 +60,8 @@ class _SolunarStreamQualityPanelState extends State<SolunarStreamQualityPanel> {
           sessionId: _sessionId, arg: kOptionCodecPreference);
       final altCodecsRaw =
           await bind.sessionAlternativeCodecs(sessionId: _sessionId);
-      final viewStyleRaw =
-          await bind.sessionGetViewStyle(sessionId: _sessionId);
-      final scrollStyleRaw =
-          await bind.sessionGetScrollStyle(sessionId: _sessionId);
       final i444 = bind.sessionGetToggleOptionSync(
           sessionId: _sessionId, arg: 'i444');
-      final showCursor = bind.sessionGetToggleOptionSync(
-          sessionId: _sessionId, arg: 'show-remote-cursor');
 
       final parsedFps = int.tryParse(fpsRaw ?? '') ?? 60;
       int snappedFps = 60;
@@ -108,12 +99,6 @@ class _SolunarStreamQualityPanelState extends State<SolunarStreamQualityPanel> {
         }
       } catch (_) {}
 
-      String viewMode = 'adaptive';
-      if (viewStyleRaw == kRemoteViewStyleOriginal) {
-        viewMode =
-            scrollStyleRaw == kRemoteScrollStyleBar ? 'scroll' : 'original';
-      }
-
       if (!mounted) return;
       setState(() {
         _fpsMode = (fpsModeRaw?.toLowerCase() == 'cfr') ? 'cfr' : 'vfr';
@@ -121,9 +106,7 @@ class _SolunarStreamQualityPanelState extends State<SolunarStreamQualityPanel> {
         _bitrateMbps = bitrateMbps;
         _codec = (codecRaw == null || codecRaw.isEmpty) ? 'auto' : codecRaw;
         _codecSupport = support;
-        _viewMode = viewMode;
         _i444 = i444;
-        _showRemoteCursor = showCursor;
         _loaded = true;
       });
     } catch (_) {
@@ -259,44 +242,11 @@ class _SolunarStreamQualityPanelState extends State<SolunarStreamQualityPanel> {
     await bind.sessionChangePreferCodec(sessionId: _sessionId);
   }
 
-  Future<void> _setViewMode(String mode) async {
-    if (_viewMode == mode) return;
-    setState(() => _viewMode = mode);
-    if (mode == 'adaptive') {
-      await bind.sessionSetViewStyle(
-          sessionId: _sessionId, value: kRemoteViewStyleAdaptive);
-      widget.ffi.canvasModel.updateViewStyle();
-    } else if (mode == 'original') {
-      await bind.sessionSetViewStyle(
-          sessionId: _sessionId, value: kRemoteViewStyleOriginal);
-      await bind.sessionSetScrollStyle(
-          sessionId: _sessionId, value: kRemoteScrollStyleAuto);
-      widget.ffi.canvasModel.updateViewStyle();
-      widget.ffi.canvasModel.updateScrollStyle();
-    } else if (mode == 'scroll') {
-      await bind.sessionSetViewStyle(
-          sessionId: _sessionId, value: kRemoteViewStyleOriginal);
-      await bind.sessionSetScrollStyle(
-          sessionId: _sessionId, value: kRemoteScrollStyleBar);
-      widget.ffi.canvasModel.updateViewStyle();
-      widget.ffi.canvasModel.updateScrollStyle();
-    }
-  }
-
   Future<void> _toggleI444(bool value) async {
     if (_i444 == value) return;
     setState(() => _i444 = value);
     await bind.sessionToggleOption(sessionId: _sessionId, value: 'i444');
     await bind.sessionChangePreferCodec(sessionId: _sessionId);
-  }
-
-  Future<void> _toggleRemoteCursor(bool value) async {
-    if (_showRemoteCursor == value) return;
-    setState(() => _showRemoteCursor = value);
-    await bind.sessionToggleOption(
-        sessionId: _sessionId, value: 'show-remote-cursor');
-    final cursorState = ShowRemoteCursorState.find(widget.id);
-    cursorState.value = value;
   }
 
   @override
@@ -485,26 +435,10 @@ class _SolunarStreamQualityPanelState extends State<SolunarStreamQualityPanel> {
                 ),
                 const SizedBox(height: 12),
 
-                // View Style
-                _sectionLabel(st('视图比例'), mutedText),
-                const SizedBox(height: 6),
-                _segmentedRow<String>(
-                  bg: surfaceCard,
-                  selectedBg: selectedBg,
-                  items: [
-                    _SegItem('adaptive', st('自适应')),
-                    _SegItem('original', st('原始 1:1')),
-                    _SegItem('scroll', st('滚动视图')),
-                  ],
-                  selected: _viewMode,
-                  onTap: _setViewMode,
-                ),
-                const SizedBox(height: 12),
-
                 Divider(height: 1, color: Colors.white.withOpacity(0.08)),
                 const SizedBox(height: 8),
 
-                // Bottom toggles
+                // Bottom toggles (encoding-specific only; display/cursor moved to Display panel)
                 _toggleRow(
                   label: st('HDR10 高动态范围'),
                   value: false,
@@ -518,23 +452,6 @@ class _SolunarStreamQualityPanelState extends State<SolunarStreamQualityPanel> {
                   value: _i444,
                   enabled: true,
                   onChanged: _toggleI444,
-                  accent: accent,
-                ),
-                _toggleRow(
-                  label: st('显示远程鼠标光标'),
-                  value: _showRemoteCursor,
-                  enabled: !widget.ffi.ffiModel.viewOnly,
-                  onChanged: widget.ffi.ffiModel.viewOnly
-                      ? null
-                      : _toggleRemoteCursor,
-                  accent: accent,
-                ),
-                _toggleRow(
-                  label: st('自适应远程分辨率'),
-                  value: false,
-                  enabled: false,
-                  badge: st('未生效'),
-                  onChanged: null,
                   accent: accent,
                 ),
               ],

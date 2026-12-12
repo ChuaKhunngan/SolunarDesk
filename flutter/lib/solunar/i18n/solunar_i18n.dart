@@ -898,6 +898,17 @@ class SolunarI18n {
     '帧率 / 上限': ['幀率 / 上限', 'FPS / Cap', 'FPS / 上限', 'FPS / 상한', 'FPS / Límite'],
     '视频编码 / 色度': ['視訊編碼 / 色度', 'Codec / Chroma', 'コーデック / 色度', '코덱 / 크로마', 'Códec / Croma'],
     '分辨率 / 码率上限': ['解析度 / 碼率上限', 'Resolution / Cap', '解像度 / 帯域上限', '해상도 / 비트레이트 상한', 'Resolución / Límite'],
+
+    // Display Panel
+    '远程显示器': ['遠端顯示器', 'Remote Displays', 'リモートディスプレイ', '원격 디스플레이', 'Pantallas remotas'],
+    '块物理屏': ['塊實體螢幕', 'physical', '台の物理モニター', '개의 물리 모니터', 'físicas'],
+    '显示器 1 (主)': ['顯示器 1 (主)', 'Display 1 (Primary)', 'ディスプレイ 1 (メイン)', '디스플레이 1 (주)', 'Pantalla 1 (Principal)'],
+    '远程分辨率': ['遠端解析度', 'Remote Resolution', 'リモート解像度', '원격 해상도', 'Resolución remota'],
+    '原始': ['原始', 'Original', 'オリジナル', '원본', 'Original'],
+    '以独立窗口打开每个显示器': ['以獨立視窗開啟每個顯示器', 'Open each display in its own window', '各ディスプレイを別ウィンドウで開く', '각 디스플레이를 별도 창으로 열기', 'Abrir cada pantalla en ventana independiente'],
+    '跟随远程鼠标自动切屏': ['跟隨遠端滑鼠自動切屏', 'Follow remote cursor across displays', 'リモートカーソルに追従して自動切替', '원격 커서를 따라 자동 화면 전환', 'Seguir cursor remoto entre pantallas'],
+    '静音远程音频': ['靜音遠端音訊', 'Mute remote audio', 'リモート音声をミュート', '원격 오디오 음소거', 'Silenciar audio remoto'],
+    '禁用剪贴板同步': ['停用剪貼簿同步', 'Disable clipboard sync', 'クリップボード同期を無効化', '클립보드 동기화 비활성화', 'Desactivar portapapeles'],
   };
 }
 

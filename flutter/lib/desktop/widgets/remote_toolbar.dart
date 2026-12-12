@@ -26,6 +26,7 @@ import './popup_menu.dart';
 import './kb_layout_type_chooser.dart';
 import './solunar_stream_quality_panel.dart';
 import './solunar_telemetry_panel.dart';
+import './solunar_display_panel.dart';
 import 'package:flutter_hbb/utils/scale.dart';
 import 'package:flutter_hbb/common/widgets/custom_scale_base.dart';
 import 'package:flutter_hbb/solunar/i18n/solunar_i18n.dart';
@@ -916,21 +917,21 @@ class _RemoteToolbarState extends State<RemoteToolbar> {
       }
     }));
 
-    toolbarItems
-        .add(_ControlMenu(id: widget.id, ffi: widget.ffi, state: widget.state));
     if (bind.mainGetBuildinOption(key: kOptionHideToolbarDisplaySettings) !=
         'Y') {
-      toolbarItems.add(_StreamQualityMenu(
-        id: widget.id,
-        ffi: widget.ffi,
-      ));
       toolbarItems.add(_DisplayMenu(
         id: widget.id,
         ffi: widget.ffi,
         state: widget.state,
         setFullscreen: _setFullscreen,
       ));
+      toolbarItems.add(_StreamQualityMenu(
+        id: widget.id,
+        ffi: widget.ffi,
+      ));
     }
+    toolbarItems
+        .add(_ControlMenu(id: widget.id, ffi: widget.ffi, state: widget.state));
     // Do not show keyboard for camera connection type.
     if (widget.ffi.connType == ConnType.defaultConn &&
         bind.mainGetBuildinOption(key: kOptionHideToolbarKeyboardSettings) !=
@@ -2186,13 +2187,25 @@ class _DisplayMenuState extends State<_DisplayMenu> {
     }
 
     return _IconSubmenuButton(
-      tooltip: st('显示'),
+      tooltip: st('远程显示器'),
       iconData: Icons.desktop_windows_outlined,
-      label: st('显示'),
+      label: st('显示器'),
       ffi: widget.ffi,
       color: Colors.transparent,
       hoverColor: Colors.white.withOpacity(0.10),
-      menuChildrenGetter: menuChildrenGetter,
+      menuStyle: _ToolbarTheme.defaultMenuStyle(context).copyWith(
+        padding: const MaterialStatePropertyAll(EdgeInsets.zero),
+        backgroundColor: const MaterialStatePropertyAll(Color(0xFF111521)),
+        shape: MaterialStatePropertyAll(
+          RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(14),
+            side: BorderSide(color: Colors.white.withOpacity(0.12)),
+          ),
+        ),
+      ),
+      menuChildrenGetter: (_) => [
+        SolunarDisplayPanel(id: widget.id, ffi: widget.ffi),
+      ],
     );
   }
 
