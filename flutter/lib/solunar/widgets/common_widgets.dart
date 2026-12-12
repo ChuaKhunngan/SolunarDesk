@@ -373,27 +373,35 @@ class SolunarSegment extends StatelessWidget {
 }
 
 class SolunarBrandMark extends StatelessWidget {
-  const SolunarBrandMark({super.key});
+  const SolunarBrandMark({super.key, this.size = 22});
+
+  final double size;
 
   @override
   Widget build(BuildContext context) {
     final c = context.solunar;
     return Container(
-      width: 22,
-      height: 22,
+      width: size,
+      height: size,
       decoration: BoxDecoration(
-        gradient: c.brandGradient,
-        borderRadius: BorderRadius.circular(6),
+        borderRadius: BorderRadius.circular(size * 0.27),
         boxShadow: [
           BoxShadow(
-            color: c.accentPrimary.withOpacity(0.32),
+            color: c.accentPrimary.withOpacity(0.28),
             blurRadius: 10,
             offset: const Offset(0, 2),
           ),
         ],
       ),
-      child: const Center(
-        child: Icon(Icons.nightlight_round, size: 13, color: Colors.white),
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(size * 0.27),
+        child: Image.asset(
+          'assets/solunar_logo.png',
+          width: size,
+          height: size,
+          fit: BoxFit.cover,
+          filterQuality: FilterQuality.high,
+        ),
       ),
     );
   }
