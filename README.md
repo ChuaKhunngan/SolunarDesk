@@ -1,68 +1,121 @@
 <div align="center">
-  <img src="res/128x128@2x.png" alt="SolunarDesk" width="108" height="108" />
-  <h1>SolunarDesk</h1>
-  <p><strong>Aggressive P2P NAT Traversal · Dedicated Input Lane · Hot-Swappable Network Kernel</strong></p>
 
-  <p>
-    <img src="https://img.shields.io/badge/STATUS-UNDER%20CONSTRUCTION-f59e0b?style=for-the-badge&logo=hardhat&logoColor=white" alt="Under Construction" />
-    <img src="https://img.shields.io/badge/LICENSE-AGPL--3.0-7c5df0?style=for-the-badge" alt="AGPL-3.0" />
-    <img src="https://img.shields.io/badge/PLATFORMS-Windows%20%7C%20macOS%20%7C%20Linux%20Server-3b82f6?style=for-the-badge" alt="Platforms" />
-  </p>
+<img src="res/128x128@2x.png" width="92" height="92" alt="SolunarDesk" />
+
+<h1>SolunarDesk</h1>
+
+<p>
+  <strong>Low-latency remote desktop rebuilt for modern 64-bit operating systems.</strong>
+</p>
+
+<p>
+  <img src="https://img.shields.io/badge/release-v0.4.0%20Early%20Access-6B7CFF?style=flat-square" alt="Release v0.4.0 Early Access" />&nbsp;
+  <img src="https://img.shields.io/badge/base-RustDesk%201.5.4-4B5563?style=flat-square" alt="Based on RustDesk 1.5.4" />&nbsp;
+  <img src="https://img.shields.io/badge/UI-Flutter%203.44.9-02569B?style=flat-square" alt="Flutter 3.44.9" />&nbsp;
+  <img src="https://img.shields.io/badge/platforms-Windows%20x64%20%7C%20macOS%20arm64%20%7C%20Linux%20Signal-10B981?style=flat-square" alt="Platforms" />&nbsp;
+  <img src="https://img.shields.io/badge/license-AGPL--3.0-F59E0B?style=flat-square" alt="License AGPL-3.0" />
+</p>
+
+<p>
+  <a href="#why-solunardesk">Why SolunarDesk</a> &nbsp;·&nbsp;
+  <a href="#whats-improved">What's Improved</a> &nbsp;·&nbsp;
+  <a href="#architecture--modules">Architecture &amp; Modules</a> &nbsp;·&nbsp;
+  <a href="#codec--hardware-matrix">Codec Matrix</a> &nbsp;·&nbsp;
+  <a href="#roadmap">Roadmap</a>
+</p>
+
 </div>
 
-> [!WARNING]
-> **🚧 WORK IN PROGRESS — UNDER ACTIVE CONSTRUCTION 🚧**
->
-> SolunarDesk is currently in early active development. UI controls, wire protocols, configuration layouts, and builds are changing rapidly and are **not yet ready for production use**.
+> [!NOTE]
+> **v0.4.0 Early Access** — SolunarDesk is actively developed and already usable for daily **Windows x64 (Host / Viewer)** and **macOS Apple Silicon (Viewer)** sessions with a standalone **`solunar-signal`** P2P server. Legacy 32-bit Windows and Intel x86 macOS targets are intentionally dropped to focus on modern hardware pipelines.
 
 ---
 
-**SolunarDesk** (*Sun + Lunar*) is an open-source, self-hosted remote desktop client and signaling server focused on **aggressive P2P NAT traversal**, **dedicated low-latency input**, a **hot-swappable network kernel**, and **high-framerate desktop streaming**.
+<h2 id="why-solunardesk">🧭 Why SolunarDesk</h2>
 
-This project is an independent fork derived from [RustDesk](https://github.com/rustdesk/rustdesk) (`v1.5.4`, commit `3996bcf`) and [rustdesk-server](https://github.com/rustdesk/rustdesk-server) (commit `691a45e8`). SolunarDesk ships with **no hardcoded upstream RustDesk public servers** — you bring your own self-hosted `solunar-signal` server.
+First, huge thanks to the **RustDesk** team and open-source community. SolunarDesk originated from **RustDesk 1.5.4** and `rustdesk-server`, and their foundation made this project possible.
 
-## ✨ Current Status & Highlights
+**SolunarDesk is not a UI reskin.** To maintain decade-old operating systems and enterprise portals, traditional remote desktop clients accept compromises in networking, capture latency, and codec flexibility. SolunarDesk combines **aggressive P2P NAT traversal** with **Moonlight-inspired GPU zero-copy high-framerate streaming** in a clean, personal-first desktop workspace:
 
-- **Aggressive P2P Hole-Punching & Dedicated Input Lane**: Improved direct UDP/TCP NAT traversal paired with a dedicated encrypted input channel so keyboard and mouse events do not contend with video frames.
-- **Modular, Hot-Swappable Network Kernel**:
-  - `crates/soluna-protocol`: Shared wire protocol & C-ABI v1 contract (`SolunaNetPluginV1`) between client and server.
-  - `crates/soluna-transport`: Standalone pure-network transport crate (`direct_p2p`, `rendezvous_ports`, `kcp_stream`, `input_lane`) with fast local unit testing.
-  - `crates/soluna-net-plugin`: Independently compiled dynamic library (`libsoluna_net.{dylib,so}` / `soluna_net.dll`) with safe runtime fallback to the builtin transport.
-- **Modernized Flutter Desktop UI**: Redesigned Lunar (dark) / Solar (light) interface with a minimal home view, one-click **Auto Mode**, and full advanced settings. Unfinished controls are explicitly badged in the UI.
-- **Decoupled Runtime Identity**: Independent app name, config directory, Windows service (`SolunarDesk`), macOS bundle (`com.solunardesk.SolunarDesk`), and signaling server (`solunar-signal`).
+| Layer | 🏛️ Upstream / Legacy-First Clients | ⚡ SolunarDesk (`v0.4.0`) |
+| :--- | :--- | :--- |
+| **🌐 Network &amp; Signal** | Monolithic transport, quick fallback to relays, coupled `hbbs/hbbr` naming | **Decoupled P2P core + `solunar-signal`**, delay-gradient congestion control, token-bucket pacing &amp; **hot-loadable Plugin ABI v3** (`libsoluna_net`) |
+| **🖥️ Capture &amp; Encode** | 30fps VRAM cap, global GDI veto on virtual displays, H.264/H.265 only | **Per-display D3D11 VRAM zero-copy** (NVENC / AMF / QSV) up to **120/144Hz**, **cross-vendor hardware AV1**, and automatic CPU fallback |
+| **🎞️ Frame Pacing &amp; Bitrate** | VFR-only office pacing; coarse quality tiers | **VFR (bandwidth-saving)** + **CFR (constant frame pacing)**, scene presets, live **Mbps bitrate ceiling slider**, and **YUV 4:4:4** true color |
+| **🍏 Apple Silicon Decode** | Software AV1 only | **VideoToolbox hardware decode** for H.265, H.264, and **AV1 (M3/M4)** with seamless fallback to `AomDecoder` on M1/M2 |
+| **🎨 Desktop Client** | Enterprise clutter &amp; coupled branding | Modern **Flutter 3.44.9** workspace (**Lunar Dark / Solar Light / System**), 6 languages, zero-overlap session HUD, and completely isolated configs/services |
 
-## 🖥️ Target Platforms
+---
 
-SolunarDesk targets modern 64-bit operating systems:
-- **Host (Controlled)**: Windows 10/11 (`x86_64`)
-- **Client (Controller)**: Windows 10/11 (`x86_64`) and macOS 14+ (`Apple Silicon / arm64`)
-- **Signaling Server**: Linux (`x86_64-unknown-linux-musl` static binary)
+<h2 id="whats-improved">⚡ What's Improved</h2>
 
-Legacy 32-bit Windows (`i686` / Sciter), Windows 7/8, and Intel `x86_64` macOS are intentionally dropped. Linux desktop and mobile builds are deferred until the Windows/macOS core stabilizes.
+### 1. Cross-Vendor GPU Zero-Copy Streaming (`soluna-hwcodec v0.9.0`)
+- **Vendor-Agnostic D3D11 VRAM Pipeline**: Works across **NVIDIA NVENC**, **AMD AMF**, and **Intel QSV** without locking to a single GPU vendor, with automatic multi-tier fallback (`VRAM → HWRAM → CPU`).
+- **Per-Display VRAM Isolation**: Virtual displays (e.g., emulator or dummy display adapters) no longer trigger a global GDI fallback that disables VRAM zero-copy on physical monitors.
+- **Hardware AV1 Zero-Copy Encoding**: Native probe &amp; encode support for `av1_nvenc` (RTX 40+), `av1_amf` (RX 7000+), and `av1_qsv` (Intel Arc / Core Ultra), automatically falling back to multi-threaded `libaom` on older GPUs or when hardware encoding is disabled.
+- **True 120 / 144Hz VFR &amp; CFR Modes**: Removed the legacy 30fps VRAM hardcoding. Added Moonlight-style **CFR** (zero-timeout poll + absolute-deadline frame pacing with 1.5ms tail spin) alongside **VFR** idle frame dropping.
+- **Live Bitrate Control &amp; YUV 4:4:4**: Real-time Mbps ceiling slider (`Auto` / `5–100 Mbps`) synced directly with encoder rate control; toggling **YUV 4:4:4** automatically negotiates VP9/AV1 4:4:4 instead of being silently ignored on H.264/H.265.
+- **Settings Linkage**: Global **Hardware Codec** toggle (`enable-hwcodec`) hot-switches active sessions between GPU zero-copy and software fallback without restarting; global FPS mode, FPS cap, and bitrate defaults automatically populate new sessions.
 
-## 🗺️ Roadmap
+### 2. Modular Network Kernel &amp; Aggressive P2P (`libsoluna_net v0.2.0`)
+- **Stateful Congestion Control &amp; Pacing**: Delay-gradient + packet-loss bandwidth estimator (`SolunaCongestionController`) paired with a `TokenBucketPacer` so interactive keyboard/mouse packets bypass video bursts, feeding real-time target bitrate into `VideoQoS`.
+- **Runtime Kernel Switching**: Switch live between **Solunar P2P**, **RustDesk Native**, or an **External Plugin** (`.dylib` / `.dll` / `.so`) loaded via C-ABI v3, synced with sidebar **Auto Mode**.
+- **Independent Signaling Server (`solunar-signal`)**: Fixed rendezvous port selection (`udp && tcp` preference) and TCP state tracking for reliable direct LAN &amp; WAN hole punching.
 
-- [x] Aggressive P2P hole-punching + dedicated input lane
-- [x] Decoupled runtime identity & self-hosted `solunar-signal` server
-- [x] Modular network kernel (`soluna-protocol`, `soluna-transport`, `soluna-net-plugin`)
-- [x] Redesigned Flutter desktop shell with Rust FFI settings integration
-- [ ] Single-binary unified server (merging relay fallback into `solunar-signal`)
-- [ ] GPU zero-copy capture & Moonlight-style low-latency streaming pipeline (VFR/CFR, HDR10)
-- [ ] Improved transport congestion control for lossy / high-jitter links
+### 3. Modern Desktop Workspace &amp; Zero-Overlap Session HUD
+- **Brand &amp; Runtime Decoupling**: Independent config directories, logs, IPC pipes, Windows installer, and incoming connection manager — can coexist safely alongside upstream RustDesk with zero conflicts.
+- **Redesigned Floating Session HUD**:
+  - **Remote Displays Panel**: Multi-monitor grid switching, view scaling (`Adaptive / Original 1:1 / Scroll`), quick remote resolution chips, cursor/audio/clipboard toggles.
+  - **Stream Quality Panel**: One-click scene presets (`Office Eco`, `Balanced`, `Editing 4:4:4`, `Gaming Low-Latency`), VFR/CFR switch, `30/60/120/144 fps` cap, `Mbps` bitrate slider, codec selector, and YUV 4:4:4 toggle.
+  - **Live Telemetry Dropdown**: Click the compact top-left status pill to inspect live FPS, latency, speed, target bitrate, active codec/chroma (`H.265 · 4:2:0`, `AV1 · 4:2:0`, `VP9 · 4:4:4`), transport path (`Direct UDP/TCP` or `Relay`), and persistent HUD toggle.
+- **6-Language i18n &amp; Native Typography**: Auto-detects system locale (`zh-CN`, `zh-TW`, `en`, `ja`, `ko`, `es`) with full multi-window isolate sync; native `Segoe UI Variable` + `Cascadia Mono` on Windows and SF Pro / Menlo on macOS.
+- **Honest WIP Labeling**: Unimplemented features (HDR10, virtual display creation, standalone file/terminal tabs) are explicitly labeled as inactive rather than acting as fake switches.
 
-## 🛠️ Building
+---
 
-All CI workflows are manually triggered (`workflow_dispatch`) in GitHub Actions:
-- **Build Desktop Client (SolunarDesk)** (`.github/workflows/solunar-desktop-build.yml`) — Windows & macOS desktop clients
-- **Build Net Kernel (soluna-net-plugin)** (`.github/workflows/solunar-net-kernel-build.yml`) — Standalone hot-swappable transport plugins
-- **Build Server (solunar-signal)** (`.github/workflows/solunar-server-build.yml`) — Static Linux `musl` P2P signaling server
+<h2 id="codec--hardware-matrix">🎬 Codec &amp; Hardware Matrix</h2>
 
-For lightweight local verification of the protocol and transport crates:
+| Codec | Chroma | Windows Host (Encode) | macOS Viewer (Decode) | Fallback |
+| :--- | :--- | :--- | :--- | :--- |
+| **H.265 (HEVC)** *(Default)* | `4:2:0` | D3D11 VRAM Zero-Copy (`NVENC / AMF / QSV`) | VideoToolbox Hardware (M1–M4) | HWRAM → VP9 |
+| **AV1** | `4:2:0` / `4:4:4` | D3D11 VRAM Zero-Copy (`av1_nvenc / av1_amf / av1_qsv`) | VideoToolbox Hardware (**M3/M4**); `AomDecoder` (**M1/M2**) | Multi-threaded `libaom` CPU |
+| **H.264 (AVC)** | `4:2:0` | D3D11 VRAM Zero-Copy (`NVENC / AMF / QSV`) | VideoToolbox Hardware (M1–M4) | HWRAM → VP9 |
+| **VP9** | `4:2:0` / `4:4:4` | Multi-threaded `libvpx` (no frame drop, speed 8) | Software (`libvpx`) | Universal fallback |
 
-```bash
-cargo test -p soluna-protocol -p soluna-transport
-```
+---
 
-## 📄 License
+<h2 id="architecture--modules">🧱 Architecture &amp; Module Versions</h2>
 
-SolunarDesk is licensed under the **GNU Affero General Public License v3.0 (AGPL-3.0)**, inheriting the license of upstream RustDesk. See [LICENCE](LICENCE) for details.
+SolunarDesk uses per-module semantic versioning so independent transport and codec layers can evolve and be verified cleanly:
+
+| Module | Path | Version | Role |
+| :--- | :--- | :---: | :--- |
+| **SolunarDesk Client** | `Cargo.toml` / `flutter/` | `0.4.0` | Desktop Host &amp; Viewer (Windows x64, macOS arm64) |
+| **soluna-hwcodec** | `crates/soluna-hwcodec` | `0.9.0` | Cross-vendor GPU zero-copy encode &amp; VideoToolbox decode layer |
+| **soluna-protocol** | `crates/soluna-protocol` | `0.2.0` | Shared wire constants (`OptionMessage` fields 40/41, C-ABI v3) |
+| **soluna-transport** | `crates/soluna-transport` | `0.2.0` | P2P NAT traversal, port probing, KCP, congestion control &amp; pacer |
+| **soluna-net-plugin** | `crates/soluna-net-plugin` | `0.2.0` | Hot-swappable dynamic library (`libsoluna_net.{dll,dylib,so}`) |
+| **solunar-signal** | `server/rustdesk-server` | `0.2.0` | Standalone Linux P2P rendezvous &amp; signaling server |
+
+---
+
+<h2 id="roadmap">🗺️ Roadmap</h2>
+
+| Milestone | Scope | Status |
+| :--- | :--- | :---: |
+| **v0.1 – v0.2** | Brand &amp; runtime decoupling, modern Flutter 3.44.9 shell (Lunar/Solar/System, 6 languages), standalone `solunar-signal` | 🟢 Done |
+| **v0.3** | Modular network kernel (`libsoluna_net v0.2.0`, ABI v3), delay-gradient congestion control, token-bucket pacing, runtime plugin hot-load | 🟢 Done |
+| **v0.4** *(Current)* | Windows cross-vendor VRAM zero-copy 120/144Hz (VFR/CFR + Mbps cap), `soluna-hwcodec v0.9.0` hardware AV1 encode, macOS VideoToolbox AV1 decode + fallback, redesigned Display / Stream Quality / Telemetry HUD panels | 🟢 Done |
+| **v0.5** *(Next)* | **GPU Hardware HEVC 4:4:4** zero-copy pipeline (D3D11 YUV444 shader + macOS 4:4:4 decode routing) for smooth 120fps true-color editing; **Full Hot-Swappable Network Stack** (move full session setup &amp; data plane into external kernel plugin) | 🟡 Planned |
+| **v0.6** | **HDR10 (10-bit P010)** end-to-end streaming, virtual display driver integration, adaptive remote resolution, and weak-network transport tuning | 🔵 Planned |
+| **v0.7+** | Standalone dual-pane File Transfer &amp; multi-tab Remote Terminal workspace views, Linux PipeWire/DMA-BUF desktop support, and mobile viewer | 🟣 Planned |
+
+---
+
+<h2 id="license">📄 License</h2>
+
+SolunarDesk is licensed under the **GNU Affero General Public License v3.0 (AGPL-3.0)**, inherited from upstream RustDesk.
+
+<div align="center">
+  <sub>🌙 Built from RustDesk 1.5.4 — engineered for modern desktops.</sub>
+</div>
