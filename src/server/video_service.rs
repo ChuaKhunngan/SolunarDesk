@@ -713,6 +713,7 @@ fn run(vs: VideoService) -> ResultType<()> {
     let mut frame_controller = VideoFrameController::new(display_idx);
 
     let start = time::Instant::now();
+    let mut next_frame_deadline = time::Instant::now();
     let mut last_check_displays = time::Instant::now();
     #[cfg(windows)]
     let mut try_gdi = 1;
@@ -1074,10 +1075,31 @@ fn run(vs: VideoService) -> ResultType<()> {
         DISPLAY_CONN_IDS.lock().unwrap().remove(&display_idx);
 
         let elapsed = now.elapsed();
-        // may need to enable frame(timeout)
         log::trace!("{:?} {:?}", time::Instant::now(), elapsed);
-        if elapsed < spf {
-            std::thread::sleep(spf - elapsed);
+        if is_cfr || spf <= Duration::from_millis(20) {
+            // Absolute-deadline pacing with 1.5ms tail spin avoids Windows
+            // thread::sleep 1-3ms oversleep drift at 60/120/144Hz.
+            next_frame_deadline += spf;
+            let now_after = time::Instant::now();
+            if next_frame_deadline <= now_after {
+                if now_after.duration_since(next_frame_deadline) > spf.saturating_mul(2) {
+                    next_frame_deadline = now_after;
+                }
+            } else {
+                let remaining = next_frame_deadline - now_after;
+                let spin_margin = Duration::from_micros(1500);
+                if remaining > spin_margin {
+                    std::thread::sleep(remaining - spin_margin);
+                }
+                while time::Instant::now() < next_frame_deadline {
+                    std::hint::spin_loop();
+                }
+            }
+        } else {
+            next_frame_deadline = time::Instant::now();
+            if elapsed < spf {
+                std::thread::sleep(spf - elapsed);
+            }
         }
     }
 

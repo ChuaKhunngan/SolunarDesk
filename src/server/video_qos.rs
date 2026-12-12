@@ -378,7 +378,14 @@ impl VideoQoS {
 
     // Store bitrate for later use
     pub fn store_bitrate(&mut self, bitrate: u32) {
+        let was_uninitialized = self.bitrate_store == 0;
         self.bitrate_store = bitrate;
+        if was_uninitialized && bitrate > 0 && self.ratio > 0.0 {
+            if let Some(cap_kbps) = self.effective_max_bitrate_kbps() {
+                self.ratio = ((cap_kbps as f32 / bitrate as f32) * self.ratio)
+                    .clamp(BR_MIN_HIGH_RESOLUTION, BR_MAX);
+            }
+        }
     }
 
     // Get stored bitrate
@@ -467,7 +474,7 @@ impl VideoQoS {
             let current_bitrate = self.bitrate();
             if current_bitrate > 0 && self.ratio > 0.0 {
                 let desired_ratio = ((cap_kbps as f32 / current_bitrate as f32) * self.ratio)
-                    .clamp(BR_MIN_HIGH_RESOLUTION, 10.0);
+                    .clamp(BR_MIN_HIGH_RESOLUTION, BR_MAX);
                 self.ratio = desired_ratio;
             }
         } else {
@@ -882,7 +889,7 @@ impl VideoQoS {
         if current_bitrate > 0 {
             if let Some(user_cap_kbps) = self.effective_max_bitrate_kbps() {
                 let cap_ratio = ((user_cap_kbps as f32 / current_bitrate as f32) * current_ratio)
-                    .clamp(BR_MIN_HIGH_RESOLUTION, 10.0);
+                    .clamp(BR_MIN_HIGH_RESOLUTION, BR_MAX);
                 max = max.max(cap_ratio);
             }
         }

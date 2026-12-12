@@ -56,6 +56,7 @@ pub struct VRamEncoder {
     pub format: DataFormat,
     ctx: EncodeContext,
     bitrate: u32,
+    #[allow(dead_code)]
     max_bitrate_kbps: Option<u32>,
 }
 
@@ -66,15 +67,13 @@ impl EncoderApi for VRamEncoder {
     {
         match cfg {
             EncoderCfg::VRAM(config) => {
-                let mut bitrate = Self::bitrate(
+                let bitrate = Self::bitrate(
                     config.feature.data_format,
                     config.width,
                     config.height,
                     config.quality,
-                );
-                if let Some(cap) = config.max_bitrate_kbps.filter(|&c| c > 0) {
-                    bitrate = bitrate.min(cap);
-                }
+                )
+                .clamp(400, 150_000);
                 let framerate = config.framerate.clamp(15, 240);
                 let gop = config.keyframe_interval.unwrap_or(MAX_GOP as _) as i32;
                 let ctx = EncodeContext {
@@ -187,17 +186,23 @@ impl EncoderApi for VRamEncoder {
     }
 
     fn set_quality(&mut self, ratio: f32) -> ResultType<()> {
-        let mut bitrate = Self::bitrate(
+        let bitrate = Self::bitrate(
             self.ctx.f.data_format,
             self.ctx.d.width as _,
             self.ctx.d.height as _,
             ratio,
-        );
-        if let Some(cap) = self.max_bitrate_kbps.filter(|&c| c > 0) {
-            bitrate = bitrate.min(cap);
-        }
+        )
+        .clamp(400, 150_000);
         if bitrate > 0 {
-            if self.encoder.set_bitrate((bitrate) as _).is_ok() {
+            if self.encoder.set_bitrate(bitrate as _).is_ok() {
+                if self.bitrate.abs_diff(bitrate) >= 500 {
+                    log::info!(
+                        "VRAM encoder bitrate updated: {} -> {} kbps (ratio={:.2})",
+                        self.bitrate,
+                        bitrate,
+                        ratio
+                    );
+                }
                 self.bitrate = bitrate;
             }
         }

@@ -889,6 +889,15 @@ class SolunarI18n {
     '滚动视图': ['捲動檢視', 'Scroll View', 'スクロール表示', '스크롤 보기', 'Vista con desplazamiento'],
     '显示远程鼠标光标': ['顯示遠端滑鼠游標', 'Show Remote Cursor', 'リモートカーソルを表示', '원격 마우스 커서 표시', 'Mostrar cursor remoto'],
     '自适应远程分辨率': ['自適應遠端解析度', 'Adaptive Remote Resolution', 'リモート解像度を自動調整', '원격 해상도 자동 맞춤', 'Resolución remota adaptativa'],
+
+    // Telemetry Panel
+    '实时帧率': ['即時幀率', 'Live FPS', '現在FPS', '실시간 FPS', 'FPS actuales'],
+    '网络延迟': ['網路延遲', 'Latency', '遅延', '지연 시간', 'Latencia'],
+    '实时速率': ['即時速率', 'Live Speed', '転送速度', '실시간 속도', 'Velocidad'],
+    '目标码率': ['目標碼率', 'Target Bitrate', '目標ビットレート', '목표 비트레이트', 'Bitrate objetivo'],
+    '帧率 / 上限': ['幀率 / 上限', 'FPS / Cap', 'FPS / 上限', 'FPS / 상한', 'FPS / Límite'],
+    '视频编码 / 色度': ['視訊編碼 / 色度', 'Codec / Chroma', 'コーデック / 色度', '코덱 / 크로마', 'Códec / Croma'],
+    '分辨率 / 码率上限': ['解析度 / 碼率上限', 'Resolution / Cap', '解像度 / 帯域上限', '해상도 / 비트레이트 상한', 'Resolución / Límite'],
   };
 }
 

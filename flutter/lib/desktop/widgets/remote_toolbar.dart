@@ -25,6 +25,7 @@ import '../../common/shared_state.dart';
 import './popup_menu.dart';
 import './kb_layout_type_chooser.dart';
 import './solunar_stream_quality_panel.dart';
+import './solunar_telemetry_panel.dart';
 import 'package:flutter_hbb/utils/scale.dart';
 import 'package:flutter_hbb/common/widgets/custom_scale_base.dart';
 import 'package:flutter_hbb/solunar/i18n/solunar_i18n.dart';
@@ -1004,43 +1005,89 @@ class _RemoteToolbarState extends State<RemoteToolbar> {
                 return Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    Container(
-                      width: 7,
-                      height: 7,
-                      decoration: const BoxDecoration(
-                        shape: BoxShape.circle,
-                        color: Color(0xFF34D399),
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    ConstrainedBox(
-                      constraints: const BoxConstraints(maxWidth: 130),
-                      child: Text(
-                        peerLabel,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          fontSize: 12,
-                          fontWeight: FontWeight.w600,
-                          color: Color(0xFFEEF1F8),
+                    MenuBar(
+                      style: _ToolbarTheme.transparentMenuBarStyle,
+                      children: [
+                        SubmenuButton(
+                          menuStyle: _ToolbarTheme.defaultMenuStyle(context)
+                              .copyWith(
+                            padding:
+                                const MaterialStatePropertyAll(EdgeInsets.zero),
+                            backgroundColor: const MaterialStatePropertyAll(
+                                Color(0xFF111521)),
+                            shape: MaterialStatePropertyAll(
+                              RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(14),
+                                side: BorderSide(
+                                    color: Colors.white.withOpacity(0.12)),
+                              ),
+                            ),
+                          ),
+                          style: _ToolbarTheme.defaultMenuButtonStyle.copyWith(
+                            minimumSize:
+                                const MaterialStatePropertyAll(Size(0, 28)),
+                            padding: const MaterialStatePropertyAll(
+                                EdgeInsets.symmetric(horizontal: 6)),
+                          ),
+                          menuChildren: [
+                            _buildPointerTrackWidget(
+                              SolunarTelemetryPanel(
+                                id: widget.id,
+                                ffi: widget.ffi,
+                              ),
+                              widget.ffi,
+                            ),
+                          ],
+                          child: Tooltip(
+                            message: st('串流遥测与管线耗时'),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Container(
+                                  width: 7,
+                                  height: 7,
+                                  decoration: const BoxDecoration(
+                                    shape: BoxShape.circle,
+                                    color: Color(0xFF34D399),
+                                  ),
+                                ),
+                                const SizedBox(width: 8),
+                                ConstrainedBox(
+                                  constraints:
+                                      const BoxConstraints(maxWidth: 130),
+                                  child: Text(
+                                    peerLabel,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w600,
+                                      color: Color(0xFFEEF1F8),
+                                    ),
+                                  ),
+                                ),
+                                _SolunarProtocolBadge(
+                                    id: widget.id, ffi: widget.ffi),
+                                const SizedBox(width: 8),
+                                Text(
+                                  metricText,
+                                  style: const TextStyle(
+                                    fontFamily: 'monospace',
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w600,
+                                    color: Color(0xFF34D399),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
                         ),
-                      ),
-                    ),
-                    _SolunarProtocolBadge(id: widget.id, ffi: widget.ffi),
-                    const SizedBox(width: 8),
-                    Text(
-                      metricText,
-                      style: const TextStyle(
-                        fontFamily: 'monospace',
-                        fontSize: 11,
-                        fontWeight: FontWeight.w600,
-                        color: Color(0xFF34D399),
-                      ),
+                      ],
                     ),
                     Container(
                       width: 1,
                       height: 16,
-                      margin: const EdgeInsets.symmetric(horizontal: 8),
+                      margin: const EdgeInsets.symmetric(horizontal: 6),
                       color: Colors.white.withOpacity(0.14),
                     ),
                   ],
