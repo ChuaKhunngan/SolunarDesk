@@ -18,9 +18,10 @@
 
 <p>
   <a href="#why-solunardesk">Why SolunarDesk</a> &nbsp;·&nbsp;
+  <a href="#interface">Interface</a> &nbsp;·&nbsp;
   <a href="#whats-improved">What's Improved</a> &nbsp;·&nbsp;
-  <a href="#architecture--modules">Architecture &amp; Modules</a> &nbsp;·&nbsp;
   <a href="#codec--hardware-matrix">Codec Matrix</a> &nbsp;·&nbsp;
+  <a href="#architecture--modules">Architecture</a> &nbsp;·&nbsp;
   <a href="#roadmap">Roadmap</a>
 </p>
 
@@ -28,6 +29,10 @@
 
 > [!NOTE]
 > **v0.4.0 Early Access** — SolunarDesk is actively developed and already usable for daily **Windows x64 (Host / Viewer)** and **macOS Apple Silicon (Viewer)** sessions with a standalone **`solunar-signal`** P2P server. Legacy 32-bit Windows and Intel x86 macOS targets are intentionally dropped to focus on modern hardware pipelines.
+
+<div align="center">
+  <img src="docs/screenshots/home-lunar.png" alt="SolunarDesk — Lunar Dark" width="100%" />
+</div>
 
 ---
 
@@ -70,6 +75,60 @@ First, huge thanks to the **RustDesk** team and open-source community. SolunarDe
   - **Live Telemetry Dropdown**: Click the compact top-left status pill to inspect live FPS, latency, speed, target bitrate, active codec/chroma (`H.265 · 4:2:0`, `AV1 · 4:2:0`, `VP9 · 4:4:4`), transport path (`Direct UDP/TCP` or `Relay`), and persistent HUD toggle.
 - **6-Language i18n &amp; Native Typography**: Auto-detects system locale (`zh-CN`, `zh-TW`, `en`, `ja`, `ko`, `es`) with full multi-window isolate sync; native `Segoe UI Variable` + `Cascadia Mono` on Windows and SF Pro / Menlo on macOS.
 - **Honest WIP Labeling**: Unimplemented features (HDR10, virtual display creation, standalone file/terminal tabs) are explicitly labeled as inactive rather than acting as fake switches.
+
+---
+
+<h2 id="interface">📸 Interface</h2>
+
+### 🌗 Lunar Dark &amp; Solar Light
+
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <img src="docs/screenshots/home-lunar.png" alt="Lunar Dark Theme" width="100%" />
+      <br />
+      <sub>🌙 <strong>Lunar Dark</strong></sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="docs/screenshots/home-solar.png" alt="Solar Light Theme" width="100%" />
+      <br />
+      <sub>☀️ <strong>Solar Light</strong></sub>
+    </td>
+  </tr>
+</table>
+
+### 🎮 Remote Session, Stream Quality &amp; Live Telemetry HUD
+
+<div align="center">
+  <img src="docs/screenshots/remote-session.png" alt="Remote Session &amp; Telemetry HUD" width="100%" />
+  <br />
+  <sub>📊 Floating session HUD with scene presets, VFR/CFR &amp; bitrate controls, multi-monitor switching, and live telemetry dropdown.</sub>
+</div>
+
+### 🔌 Hot-Swappable Network Kernel (`libsoluna_net v0.2.0`)
+
+<div align="center">
+  <img src="docs/screenshots/settings-network.png" alt="Hot-Swappable Network Modules &amp; Auto Mode" width="100%" />
+  <br />
+  <sub>⚡ Live transport module switching (Solunar P2P / RustDesk Native / External Plugin) synced with sidebar <strong>Auto Mode</strong>.</sub>
+</div>
+
+### 📁 File Transfer &amp; 💻 Remote Terminal *(Standalone Views Planned for v0.7+)*
+
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <img src="docs/screenshots/file-transfer.png" alt="Dual-Pane File Transfer Preview" width="100%" />
+      <br />
+      <sub>📁 <strong>Dual-Pane File Transfer</strong> — Design preview (currently available inside active sessions)</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="docs/screenshots/remote-terminal.png" alt="Multi-Tab Remote Terminal Preview" width="100%" />
+      <br />
+      <sub>💻 <strong>Remote Terminal</strong> — Design preview (currently available inside active sessions)</sub>
+    </td>
+  </tr>
+</table>
 
 ---
 
