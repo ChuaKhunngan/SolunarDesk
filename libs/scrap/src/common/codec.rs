@@ -430,6 +430,14 @@ impl Encoder {
         }
     }
 
+    pub fn prefer_i444() -> bool {
+        let decodings = PEER_DECODINGS.lock().unwrap().clone();
+        !decodings.is_empty()
+            && decodings
+                .iter()
+                .all(|d| d.1.prefer_chroma == Chroma::I444.into())
+    }
+
     pub fn use_i444(config: &EncoderCfg) -> bool {
         let decodings = PEER_DECODINGS.lock().unwrap().clone();
         let prefer_i444 = decodings

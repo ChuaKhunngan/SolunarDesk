@@ -1245,7 +1245,7 @@ class _DisplayPane extends StatelessWidget {
               title: '默认编解码器 (Default codec)',
               showDivider: false,
               trailing: SolunarSegment(
-                options: const ['Auto', 'VP8', 'VP9', 'AV1', 'H264', 'H265'],
+                options: const ['Auto', 'AV1', 'H265', 'VP9', 'H264'],
                 selected: state.defaultCodec,
                 onSelected: state.setDefaultCodec,
               ),

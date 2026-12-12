@@ -133,6 +133,7 @@ impl EncoderApi for HwRamEncoder {
             match self.format {
                 DataFormat::H264 => vf.set_h264s(frames),
                 DataFormat::H265 => vf.set_h265s(frames),
+                DataFormat::AV1 => vf.set_av1s(frames),
                 _ => bail!("unsupported format: {:?}", self.format),
             }
             Ok(vf)
@@ -224,6 +225,11 @@ impl HwRamEncoder {
             }
             CodecFormat::H265 => {
                 if let Some(v) = best.h265 {
+                    info = Some(v);
+                }
+            }
+            CodecFormat::AV1 => {
+                if let Some(v) = best.av1 {
                     info = Some(v);
                 }
             }
@@ -611,7 +617,7 @@ impl HwCodecConfig {
                     log::info!("try load cached hwcodec config");
                     let c = hbb_common::config::common_load::<HwCodecConfig2>("_hwcodec");
                     let c: HwCodecConfig = serde_json::from_str(&c.config).unwrap_or_default();
-                    let new_signature = hwcodec::common::get_gpu_signature();
+                    let new_signature = hwcodec::common::get_gpu_signature() ^ 0x534F_4C55_0002;
                     if c.signature == new_signature {
                         log::debug!("load cached hwcodec config: {c:?}");
                         *CONFIG.lock().unwrap() = Some(c.clone());
@@ -711,7 +717,7 @@ pub fn check_available_hwcodec() -> String {
         vram_encode: vram.0,
         #[cfg(feature = "vram")]
         vram_decode: vram.1,
-        signature: hwcodec::common::get_gpu_signature(),
+        signature: hwcodec::common::get_gpu_signature() ^ 0x534F_4C55_0002,
     };
     log::debug!("{c:?}");
     serde_json::to_string(&c).unwrap_or_default()

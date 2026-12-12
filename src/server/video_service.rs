@@ -793,7 +793,9 @@ fn run(vs: VideoService) -> ResultType<()> {
             log::info!("switch due to portable service running changed");
             bail!("SWITCH");
         }
-        if Encoder::use_i444(&encoder_cfg) != use_i444 {
+        if Encoder::use_i444(&encoder_cfg) != use_i444
+            || (codec_format == CodecFormat::AV1 && Encoder::prefer_i444() != use_i444)
+        {
             log::info!("switch due to i444 changed");
             bail!("SWITCH");
         }
@@ -1255,12 +1257,49 @@ fn get_encoder_config(
             },
             keyframe_interval,
         }),
-        CodecFormat::AV1 => EncoderCfg::AOM(AomEncoderConfig {
-            width: c.width as _,
-            height: c.height as _,
-            quality,
-            keyframe_interval,
-        }),
+        CodecFormat::AV1 => {
+            if !Encoder::prefer_i444() {
+                #[cfg(feature = "vram")]
+                if let Some(feature) =
+                    VRamEncoder::try_get_for_display(&name, &c.device(), CodecFormat::AV1)
+                {
+                    let (target_fps, max_bitrate_kbps) = {
+                        let qos = VIDEO_QOS.lock().unwrap();
+                        (
+                            qos.target_fps_cap().clamp(30, 144),
+                            qos.effective_max_bitrate_kbps(),
+                        )
+                    };
+                    return EncoderCfg::VRAM(VRamEncoderConfig {
+                        device: c.device(),
+                        width: c.width,
+                        height: c.height,
+                        quality,
+                        feature,
+                        keyframe_interval,
+                        framerate: target_fps,
+                        max_bitrate_kbps,
+                    });
+                }
+                #[cfg(feature = "hwcodec")]
+                if let Some(hw) = HwRamEncoder::try_get(CodecFormat::AV1) {
+                    return EncoderCfg::HWRAM(HwRamEncoderConfig {
+                        name: hw.name,
+                        mc_name: hw.mc_name,
+                        width: c.width,
+                        height: c.height,
+                        quality,
+                        keyframe_interval,
+                    });
+                }
+            }
+            EncoderCfg::AOM(AomEncoderConfig {
+                width: c.width as _,
+                height: c.height as _,
+                quality,
+                keyframe_interval,
+            })
+        }
         _ => EncoderCfg::VPX(VpxEncoderConfig {
             width: c.width as _,
             height: c.height as _,

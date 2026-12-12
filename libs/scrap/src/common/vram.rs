@@ -160,6 +160,7 @@ impl EncoderApi for VRamEncoder {
             match self.format {
                 DataFormat::H264 => vf.set_h264s(frames),
                 DataFormat::H265 => vf.set_h265s(frames),
+                DataFormat::AV1 => vf.set_av1s(frames),
                 _ => bail!("{:?} not supported", self.format),
             }
             Ok(vf)
@@ -281,6 +282,7 @@ impl VRamEncoder {
         let data_format = match format {
             CodecFormat::H264 => DataFormat::H264,
             CodecFormat::H265 => DataFormat::H265,
+            CodecFormat::AV1 => DataFormat::AV1,
             _ => return vec![],
         };
         crate::hwcodec::HwCodecConfig::get()
@@ -359,6 +361,7 @@ impl VRamDecoder {
         let data_format = match format {
             CodecFormat::H264 => DataFormat::H264,
             CodecFormat::H265 => DataFormat::H265,
+            CodecFormat::AV1 => DataFormat::AV1,
             _ => return vec![],
         };
         crate::hwcodec::HwCodecConfig::get()
