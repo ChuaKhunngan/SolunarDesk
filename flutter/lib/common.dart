@@ -370,9 +370,9 @@ class MyTheme {
     // https://stackoverflow.com/questions/77537315/after-upgrading-to-flutter-3-16-the-app-bar-background-color-button-size-and
     useMaterial3: false,
     brightness: Brightness.light,
-    fontFamily: isWindows ? 'Microsoft YaHei UI' : (isMacOS ? '.AppleSystemUIFont' : null),
+    fontFamily: isWindows ? 'Segoe UI Variable' : (isMacOS ? '.AppleSystemUIFont' : null),
     fontFamilyFallback: isWindows
-        ? const ['Microsoft YaHei UI', 'Microsoft YaHei', 'Segoe UI', 'Yu Gothic UI', 'Malgun Gothic', 'sans-serif']
+        ? const ['Segoe UI', 'Microsoft YaHei UI', 'Microsoft YaHei', 'Yu Gothic UI', 'Malgun Gothic', 'sans-serif']
         : const ['PingFang SC', 'PingFang TC', 'Hiragino Sans', 'Apple SD Gothic Neo', 'Noto Sans CJK SC', 'sans-serif'],
     hoverColor: Color.fromARGB(255, 224, 224, 224),
     scaffoldBackgroundColor: Colors.white,
@@ -474,9 +474,9 @@ class MyTheme {
   static ThemeData darkTheme = ThemeData(
     useMaterial3: false,
     brightness: Brightness.dark,
-    fontFamily: isWindows ? 'Microsoft YaHei UI' : (isMacOS ? '.AppleSystemUIFont' : null),
+    fontFamily: isWindows ? 'Segoe UI Variable' : (isMacOS ? '.AppleSystemUIFont' : null),
     fontFamilyFallback: isWindows
-        ? const ['Microsoft YaHei UI', 'Microsoft YaHei', 'Segoe UI', 'Yu Gothic UI', 'Malgun Gothic', 'sans-serif']
+        ? const ['Segoe UI', 'Microsoft YaHei UI', 'Microsoft YaHei', 'Yu Gothic UI', 'Malgun Gothic', 'sans-serif']
         : const ['PingFang SC', 'PingFang TC', 'Hiragino Sans', 'Apple SD Gothic Neo', 'Noto Sans CJK SC', 'sans-serif'],
     hoverColor: Color.fromARGB(255, 45, 46, 53),
     scaffoldBackgroundColor: Color(0xFF18191E),

@@ -139,14 +139,14 @@ class SolunarColors extends ThemeExtension<SolunarColors> {
 
 class SolunarTheme {
   static String get uiFont => Platform.isWindows
-      ? 'Microsoft YaHei UI'
+      ? 'Segoe UI Variable'
       : (Platform.isMacOS ? '.AppleSystemUIFont' : 'Noto Sans CJK SC');
 
   static List<String> get uiFontFallback => Platform.isWindows
       ? const [
+          'Segoe UI',
           'Microsoft YaHei UI',
           'Microsoft YaHei',
-          'Segoe UI',
           'Yu Gothic UI',
           'Malgun Gothic',
           'sans-serif',
@@ -169,11 +169,11 @@ class SolunarTheme {
             ];
 
   static String get monoFont => Platform.isWindows
-      ? 'Consolas'
+      ? 'Cascadia Mono'
       : (Platform.isMacOS ? 'Menlo' : 'monospace');
 
   static List<String> get monoFontFallback => Platform.isWindows
-      ? const ['Cascadia Mono', 'Consolas', 'Microsoft YaHei UI', 'monospace']
+      ? const ['Consolas', 'Microsoft YaHei UI', 'monospace']
       : Platform.isMacOS
           ? const ['SF Mono', 'Menlo', 'PingFang SC', 'monospace']
           : const ['JetBrains Mono', 'DejaVu Sans Mono', 'Noto Sans CJK SC', 'monospace'];
