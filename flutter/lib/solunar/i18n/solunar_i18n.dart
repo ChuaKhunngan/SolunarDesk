@@ -891,6 +891,7 @@ class SolunarI18n {
     '自适应远程分辨率': ['自適應遠端解析度', 'Adaptive Remote Resolution', 'リモート解像度を自動調整', '원격 해상도 자동 맞춤', 'Resolución remota adaptativa'],
 
     // Telemetry Panel
+    '串流遥测': ['串流遙測', 'Stream Telemetry', 'ストリーム計測', '스트림 텔레메트리', 'Telemetría'],
     '实时帧率': ['即時幀率', 'Live FPS', '現在FPS', '실시간 FPS', 'FPS actuales'],
     '网络延迟': ['網路延遲', 'Latency', '遅延', '지연 시간', 'Latencia'],
     '实时速率': ['即時速率', 'Live Speed', '転送速度', '실시간 속도', 'Velocidad'],

@@ -114,11 +114,11 @@ class _SolunarTelemetryPanelState extends State<SolunarTelemetryPanel> {
     final streamType = fm.cachedPeerData.streamType.trim();
     final proto = streamType.isNotEmpty ? streamType : 'UDP';
     if (direct == true) {
-      return 'E2E NaCl · Direct $proto';
+      return 'Direct $proto';
     } else if (direct == false) {
-      return 'E2E NaCl · Relay';
+      return 'Relay';
     }
-    return 'E2E NaCl · $proto';
+    return proto;
   }
 
   @override
@@ -165,15 +165,19 @@ class _SolunarTelemetryPanelState extends State<SolunarTelemetryPanel> {
                 // Header
                 Row(
                   children: [
-                    Text(
-                      st('串流遥测与管线耗时'),
-                      style: TextStyle(
-                        fontSize: 13.5,
-                        fontWeight: FontWeight.w600,
-                        color: primaryText,
+                    Expanded(
+                      child: Text(
+                        st('串流遥测'),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w600,
+                          color: primaryText,
+                        ),
                       ),
                     ),
-                    const Spacer(),
+                    const SizedBox(width: 8),
                     Container(
                       padding: const EdgeInsets.symmetric(
                           horizontal: 8, vertical: 3),
@@ -184,13 +188,24 @@ class _SolunarTelemetryPanelState extends State<SolunarTelemetryPanel> {
                           color: green.withOpacity(0.35),
                         ),
                       ),
-                      child: Text(
-                        _transportBadge(),
-                        style: TextStyle(
-                          fontSize: 10.5,
-                          fontWeight: FontWeight.w600,
-                          color: green,
-                        ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            Icons.lock_outline_rounded,
+                            size: 11,
+                            color: green,
+                          ),
+                          const SizedBox(width: 4),
+                          Text(
+                            _transportBadge(),
+                            style: TextStyle(
+                              fontSize: 10.5,
+                              fontWeight: FontWeight.w600,
+                              color: green,
+                            ),
+                          ),
+                        ],
                       ),
                     ),
                   ],

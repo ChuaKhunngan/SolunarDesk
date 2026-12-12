@@ -819,7 +819,10 @@ fn run(vs: VideoService) -> ResultType<()> {
         let is_cfr =
             VIDEO_QOS.lock().unwrap().effective_fps_mode() == video_qos::FpsMode::Cfr;
         let capture_timeout = if is_cfr {
-            spf.min(Duration::from_millis(4))
+            // Non-blocking poll in CFR mode so static frames never burn 5-7ms
+            // waiting on Windows timer granularity before EncodeInput::Repeat;
+            // outer next_frame_deadline handles exact 60/120/144Hz pacing.
+            Duration::ZERO
         } else {
             spf
         };
