@@ -815,7 +815,14 @@ fn run(vs: VideoService) -> ResultType<()> {
 
         let time = now - start;
         let ms = (time.as_secs() * 1000 + time.subsec_millis() as u64) as i64;
-        let res = match c.frame(spf) {
+        let is_cfr =
+            VIDEO_QOS.lock().unwrap().effective_fps_mode() == video_qos::FpsMode::Cfr;
+        let capture_timeout = if is_cfr {
+            spf.min(Duration::from_millis(4))
+        } else {
+            spf
+        };
+        let res = match c.frame(capture_timeout) {
             Ok(frame) => {
                 repeat_encode_counter = 0;
                 if frame.valid() {
@@ -930,7 +937,52 @@ fn run(vs: VideoService) -> ResultType<()> {
                         }
                     }
                 }
-                if !encoder.latency_free() && yuv.len() > 0 {
+                let mut cfr_sent = false;
+                if is_cfr && !first_frame {
+                    if !yuv.is_empty() {
+                        let send_conn_ids = handle_one_frame(
+                            display_idx,
+                            &sp,
+                            EncodeInput::YUV(&yuv),
+                            ms,
+                            &mut encoder,
+                            recorder.clone(),
+                            &mut encode_fail_counter,
+                            &mut first_frame,
+                            &mut encoder_warmed_up,
+                            capture_width,
+                            capture_height,
+                        )?
+                        .send_conn_ids;
+                        static_refresh.on_encoded(!send_conn_ids.is_empty());
+                        frame_controller.set_send(now, send_conn_ids);
+                        send_counter += 1;
+                        cfr_sent = true;
+                    } else {
+                        #[cfg(all(windows, feature = "vram"))]
+                        if encoder.input_texture() {
+                            let send_conn_ids = handle_one_frame(
+                                display_idx,
+                                &sp,
+                                EncodeInput::Repeat,
+                                ms,
+                                &mut encoder,
+                                recorder.clone(),
+                                &mut encode_fail_counter,
+                                &mut first_frame,
+                                &mut encoder_warmed_up,
+                                capture_width,
+                                capture_height,
+                            )?
+                            .send_conn_ids;
+                            static_refresh.on_encoded(!send_conn_ids.is_empty());
+                            frame_controller.set_send(now, send_conn_ids);
+                            send_counter += 1;
+                            cfr_sent = true;
+                        }
+                    }
+                }
+                if !cfr_sent && !encoder.latency_free() && yuv.len() > 0 {
                     // yun.len() > 0 means the frame is not texture.
                     if repeat_encode_counter < repeat_encode_max {
                         repeat_encode_counter += 1;

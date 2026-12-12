@@ -444,10 +444,8 @@ impl VideoQoS {
         }
         if let Some(user) = self.users.get_mut(&id) {
             user.custom_fps = Some(fps);
-            if user.fps_mode == FpsMode::Cfr {
-                user.delay.fps = Some(user.fps_cap());
-                self.adjust_fps();
-            }
+            user.delay.fps = Some(user.fps_cap());
+            self.adjust_fps();
         }
     }
 
@@ -464,6 +462,16 @@ impl VideoQoS {
     pub fn user_max_bitrate_kbps(&mut self, id: i32, kbps: Option<u32>) {
         if let Some(user) = self.users.get_mut(&id) {
             user.max_bitrate_kbps = kbps.filter(|&v| v >= 400);
+        }
+        if let Some(cap_kbps) = self.effective_max_bitrate_kbps() {
+            let current_bitrate = self.bitrate();
+            if current_bitrate > 0 && self.ratio > 0.0 {
+                let desired_ratio = ((cap_kbps as f32 / current_bitrate as f32) * self.ratio)
+                    .clamp(BR_MIN_HIGH_RESOLUTION, 10.0);
+                self.ratio = desired_ratio;
+            }
+        } else {
+            self.ratio = self.latest_quality().ratio();
         }
     }
 
@@ -870,7 +878,14 @@ impl VideoQoS {
         };
 
         let min = self.min_ratio();
-        let max = target_ratio * MAX_BR_MULTIPLE;
+        let mut max = target_ratio * MAX_BR_MULTIPLE;
+        if current_bitrate > 0 {
+            if let Some(user_cap_kbps) = self.effective_max_bitrate_kbps() {
+                let cap_ratio = ((user_cap_kbps as f32 / current_bitrate as f32) * current_ratio)
+                    .clamp(BR_MIN_HIGH_RESOLUTION, 10.0);
+                max = max.max(cap_ratio);
+            }
+        }
 
         let mut v = current_ratio;
 

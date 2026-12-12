@@ -154,6 +154,7 @@ class _SolunarStreamQualityPanelState extends State<SolunarStreamQualityPanel> {
     late int fpsCap;
     late int bitrateMbps;
     late bool wantI444;
+    late String wantQuality;
     String? wantCodec;
 
     switch (preset) {
@@ -162,6 +163,7 @@ class _SolunarStreamQualityPanelState extends State<SolunarStreamQualityPanel> {
         fpsCap = 30;
         bitrateMbps = 10;
         wantI444 = false;
+        wantQuality = kRemoteImageQualityLow;
         wantCodec = 'auto';
         break;
       case 'balanced':
@@ -169,6 +171,7 @@ class _SolunarStreamQualityPanelState extends State<SolunarStreamQualityPanel> {
         fpsCap = 60;
         bitrateMbps = 25;
         wantI444 = false;
+        wantQuality = kRemoteImageQualityBalanced;
         wantCodec = 'auto';
         break;
       case 'editing':
@@ -176,6 +179,7 @@ class _SolunarStreamQualityPanelState extends State<SolunarStreamQualityPanel> {
         fpsCap = 60;
         bitrateMbps = 40;
         wantI444 = true;
+        wantQuality = kRemoteImageQualityBest;
         wantCodec = 'auto';
         break;
       case 'gaming':
@@ -183,6 +187,7 @@ class _SolunarStreamQualityPanelState extends State<SolunarStreamQualityPanel> {
         fpsCap = 120;
         bitrateMbps = 50;
         wantI444 = false;
+        wantQuality = kRemoteImageQualityBest;
         if (_codecSupport['h265'] == true) {
           wantCodec = 'h265';
         } else if (_codecSupport['h264'] == true) {
@@ -204,6 +209,8 @@ class _SolunarStreamQualityPanelState extends State<SolunarStreamQualityPanel> {
       if (wantCodec != null) _codec = wantCodec;
     });
 
+    await bind.sessionSetImageQuality(
+        sessionId: _sessionId, value: wantQuality);
     await bind.sessionPeerOption(
         sessionId: _sessionId, name: _kOptFpsMode, value: fpsMode);
     await bind.sessionSetCustomFps(sessionId: _sessionId, fps: fpsCap);

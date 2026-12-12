@@ -5229,6 +5229,12 @@ impl Connection<'_> {
                 }
             }
             if fps_mode_opt.is_some() || max_bitrate_opt.is_some() {
+                log::info!(
+                    "Solunar stream option applied (conn {}): fps_mode={:?}, max_bitrate_kbps={:?}",
+                    self.inner.id(),
+                    fps_mode_opt,
+                    max_bitrate_opt
+                );
                 let mut qos = video_service::VIDEO_QOS.lock().unwrap();
                 if let Some(mode) = fps_mode_opt {
                     qos.user_fps_mode(self.inner.id(), mode);
