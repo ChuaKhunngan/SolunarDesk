@@ -7,7 +7,9 @@
 pub const TRANSPORT_PROTOCOL_VERSION: u32 = 1;
 
 /// C-ABI version for `libsoluna_net` dynamic plugin loading.
-pub const NET_PLUGIN_ABI_VERSION: u32 = 3;
+/// v4 adds Mihomo-style host-datagram transport attachment (`transport_attach` /
+/// `session_feed_datagram`) so external plugins own the full transport data plane.
+pub const NET_PLUGIN_ABI_VERSION: u32 = 4;
 
 pub mod plugin_abi;
 

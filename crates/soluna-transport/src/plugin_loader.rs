@@ -8,18 +8,29 @@ use std::{
     ffi::{c_void, CStr, CString},
     fs::File,
     io::Read,
+    net::SocketAddr,
     path::{Path, PathBuf},
     sync::Arc,
 };
 
 use dlopen::raw::Library;
-use hbb_common::{anyhow::anyhow, bail, ResultType};
+use hbb_common::{
+    anyhow::anyhow,
+    bail,
+    bytes::Bytes,
+    bytes_codec::BytesCodec,
+    config,
+    futures::{SinkExt, StreamExt},
+    tcp::{DynTcpStream, FramedStream},
+    tokio::{self, sync::mpsc},
+    tokio_util, ResultType, Stream,
+};
 use sha2::{Digest, Sha256};
 use soluna_protocol::{
     plugin_abi::{
-        CongestionFeedbackV1, CongestionSampleV1, KcpTuningV1, PluginEntryFn, RendezvousPortProbe,
-        SolunaNetPluginV1, ABI_ERR_BUFFER_TOO_SMALL, ABI_ERR_EOF, ABI_ERR_TIMEOUT, ABI_OK,
-        PLUGIN_ENTRY_SYMBOL,
+        CongestionFeedbackV1, CongestionSampleV1, DatagramSendFn, KcpTuningV1, PluginEntryFn,
+        RendezvousPortProbe, SolunaNetPluginV1, ABI_ERR_BUFFER_TOO_SMALL, ABI_ERR_EOF,
+        ABI_ERR_TIMEOUT, ABI_OK, PLUGIN_ENTRY_SYMBOL,
     },
     port_hint::PortHint,
     punch::PUNCH_PACKET_LEN,
@@ -302,10 +313,97 @@ pub struct PluginRuntime {
     ptr: *mut c_void,
 }
 
+// SAFETY: PluginRuntime wraps a `tokio::runtime::Runtime` which is thread-safe (`Send + Sync`).
 unsafe impl Send for PluginRuntime {}
 unsafe impl Sync for PluginRuntime {}
 
 impl PluginRuntime {
+    /// Create a Mihomo-style attached transport session over host-owned UDP datagrams
+    /// (ABI v4 step 1). Returns immediately with `(session, outbound_datagram_rx)` so the
+    /// host can begin pumping UDP TX/RX before calling [`PluginRuntime::session_handshake`].
+    pub fn transport_create_datagram(
+        &self,
+        cc_enabled: bool,
+        init_packet: Option<&[u8]>,
+    ) -> ResultType<(PluginKcpSession, mpsc::UnboundedReceiver<Bytes>)> {
+        extern "C" fn host_send_datagram(ctx: *mut c_void, data: *const u8, len: usize) -> i32 {
+            if ctx.is_null() || (data.is_null() && len > 0) {
+                return soluna_protocol::plugin_abi::ABI_ERR_INVALID_ARG;
+            }
+            let tx = unsafe { &*(ctx as *const mpsc::UnboundedSender<Bytes>) };
+            let bytes = if len == 0 {
+                Bytes::new()
+            } else {
+                Bytes::copy_from_slice(unsafe { std::slice::from_raw_parts(data, len) })
+            };
+            if tx.send(bytes).is_ok() {
+                ABI_OK
+            } else {
+                ABI_ERR_EOF
+            }
+        }
+
+        fn drop_sender_ctx(ctx: *mut c_void) {
+            if !ctx.is_null() {
+                unsafe {
+                    drop(Box::from_raw(ctx as *mut mpsc::UnboundedSender<Bytes>));
+                }
+            }
+        }
+
+        let (tx, rx) = mpsc::unbounded_channel::<Bytes>();
+        let ctx_ptr = Box::into_raw(Box::new(tx)) as *mut c_void;
+        let (init_ptr, init_len) = match init_packet {
+            Some(p) if !p.is_empty() => (p.as_ptr(), p.len()),
+            _ => (std::ptr::null(), 0),
+        };
+        let mut session = std::ptr::null_mut();
+        let rc = (self.vtable.transport_create)(
+            self.ptr,
+            u8::from(cc_enabled),
+            ctx_ptr,
+            host_send_datagram as DatagramSendFn,
+            init_ptr,
+            init_len,
+            &mut session,
+        );
+        if rc != ABI_OK || session.is_null() {
+            drop_sender_ctx(ctx_ptr);
+            bail!("plugin transport_create failed with code {rc}");
+        }
+        Ok((
+            PluginKcpSession {
+                _lib: self._lib.clone(),
+                vtable: self.vtable,
+                ptr: session,
+                host_ctx: Some(ctx_ptr),
+                drop_host_ctx: Some(drop_sender_ctx),
+            },
+            rx,
+        ))
+    }
+
+    /// Complete the connect/accept handshake on an attached datagram session (ABI v4 step 2).
+    pub fn session_handshake(
+        &self,
+        session: &PluginKcpSession,
+        is_server: bool,
+        timeout_ms: u64,
+    ) -> ResultType<PluginLane> {
+        let mut lane = std::ptr::null_mut();
+        let rc = (self.vtable.session_handshake)(
+            self.ptr,
+            session.ptr,
+            u8::from(is_server),
+            timeout_ms,
+            &mut lane,
+        );
+        if rc != ABI_OK || lane.is_null() {
+            bail!("plugin session_handshake failed with code {rc}");
+        }
+        Ok(PluginLane::from_raw(self._lib.clone(), self.vtable, lane))
+    }
+
     pub fn kcp_connect(
         &self,
         local_addr: &str,
@@ -334,12 +432,10 @@ impl PluginRuntime {
                 _lib: self._lib.clone(),
                 vtable: self.vtable,
                 ptr: session,
+                host_ctx: None,
+                drop_host_ctx: None,
             },
-            PluginLane {
-                _lib: self._lib.clone(),
-                vtable: self.vtable,
-                ptr: lane,
-            },
+            PluginLane::from_raw(self._lib.clone(), self.vtable, lane),
         ))
     }
 
@@ -371,12 +467,10 @@ impl PluginRuntime {
                 _lib: self._lib.clone(),
                 vtable: self.vtable,
                 ptr: session,
+                host_ctx: None,
+                drop_host_ctx: None,
             },
-            PluginLane {
-                _lib: self._lib.clone(),
-                vtable: self.vtable,
-                ptr: lane,
-            },
+            PluginLane::from_raw(self._lib.clone(), self.vtable, lane),
         ))
     }
 
@@ -397,15 +491,19 @@ impl PluginRuntime {
         if rc != ABI_OK {
             bail!("plugin kcp_open_input_lane failed with code {rc}");
         }
-        Ok(PluginLane {
-            _lib: self._lib.clone(),
-            vtable: self.vtable,
-            ptr: lane,
-        })
+        Ok(PluginLane::from_raw(self._lib.clone(), self.vtable, lane))
     }
 
     pub fn send_bytes(&self, lane: &PluginLane, data: &[u8]) -> ResultType<()> {
-        let rc = (self.vtable.lane_send_bytes)(self.ptr, lane.ptr, data.as_ptr(), data.len());
+        self.send_bytes_raw_ptr(lane.raw.ptr, data)
+    }
+
+    pub fn send_bytes_tx(&self, lane: &PluginLaneTx, data: &[u8]) -> ResultType<()> {
+        self.send_bytes_raw_ptr(lane.raw.ptr, data)
+    }
+
+    fn send_bytes_raw_ptr(&self, lane_ptr: *mut c_void, data: &[u8]) -> ResultType<()> {
+        let rc = (self.vtable.lane_send_bytes)(self.ptr, lane_ptr, data.as_ptr(), data.len());
         if rc != ABI_OK {
             bail!("plugin lane_send_bytes failed with code {rc}");
         }
@@ -413,19 +511,56 @@ impl PluginRuntime {
     }
 
     pub fn send_raw(&self, lane: &PluginLane, data: &[u8]) -> ResultType<()> {
-        let rc = (self.vtable.lane_send_raw)(self.ptr, lane.ptr, data.as_ptr(), data.len());
+        let rc = (self.vtable.lane_send_raw)(self.ptr, lane.raw.ptr, data.as_ptr(), data.len());
         if rc != ABI_OK {
             bail!("plugin lane_send_raw failed with code {rc}");
         }
         Ok(())
     }
 
-    pub fn recv(&self, lane: &PluginLane, timeout_ms: u64, max_len: usize) -> ResultType<Vec<u8>> {
+    pub fn recv(&self, lane: &mut PluginLane, timeout_ms: u64, max_len: usize) -> ResultType<Vec<u8>> {
+        self.recv_raw_ptr(lane.raw.ptr, timeout_ms, max_len)
+    }
+
+    /// Receive a single frame on an exclusively owned [`PluginLaneRx`] half.
+    /// Returns `Ok(Some(bytes))` on frame, `Ok(None)` on timeout, `Err` on EOF/fatal error.
+    pub fn recv_rx(
+        &self,
+        lane: &mut PluginLaneRx,
+        timeout_ms: u64,
+        buf: &mut Vec<u8>,
+    ) -> ResultType<Option<Bytes>> {
+        let mut out_len = 0usize;
+        let rc = (self.vtable.lane_recv)(
+            self.ptr,
+            lane.raw.ptr,
+            timeout_ms,
+            buf.as_mut_ptr(),
+            buf.len(),
+            &mut out_len,
+        );
+        match rc {
+            ABI_OK => Ok(Some(Bytes::copy_from_slice(&buf[..out_len]))),
+            ABI_ERR_TIMEOUT => Ok(None),
+            ABI_ERR_EOF => bail!("plugin lane_recv reached EOF"),
+            ABI_ERR_BUFFER_TOO_SMALL => {
+                bail!("plugin lane_recv buffer too small (needed {out_len}, cap {})", buf.len())
+            }
+            other => bail!("plugin lane_recv failed with code {other}"),
+        }
+    }
+
+    fn recv_raw_ptr(
+        &self,
+        lane_ptr: *mut c_void,
+        timeout_ms: u64,
+        max_len: usize,
+    ) -> ResultType<Vec<u8>> {
         let mut buf = vec![0u8; max_len];
         let mut out_len = 0usize;
         let rc = (self.vtable.lane_recv)(
             self.ptr,
-            lane.ptr,
+            lane_ptr,
             timeout_ms,
             buf.as_mut_ptr(),
             buf.len(),
@@ -456,8 +591,12 @@ pub struct PluginKcpSession {
     _lib: Arc<Library>,
     vtable: &'static SolunaNetPluginV1,
     ptr: *mut c_void,
+    host_ctx: Option<*mut c_void>,
+    drop_host_ctx: Option<fn(*mut c_void)>,
 }
 
+// SAFETY: PluginSessionHandle internally synchronizes state via StdMutex and
+// uses lock-free mpsc::UnboundedSender for `feed_datagram`.
 unsafe impl Send for PluginKcpSession {}
 unsafe impl Sync for PluginKcpSession {}
 
@@ -466,26 +605,152 @@ impl PluginKcpSession {
         let v = (self.vtable.kcp_peer_silent_ms)(self.ptr);
         (v >= 0).then_some(v as u64)
     }
+
+    /// Feed an inbound UDP datagram received by the host into this attached plugin session.
+    pub fn feed_datagram(&self, data: &[u8]) -> ResultType<()> {
+        let rc = (self.vtable.session_feed_datagram)(self.ptr, data.as_ptr(), data.len());
+        if rc != ABI_OK {
+            bail!("plugin session_feed_datagram failed with code {rc}");
+        }
+        Ok(())
+    }
 }
 
 impl Drop for PluginKcpSession {
     fn drop(&mut self) {
+        // CRITICAL DROP ORDER: Destroy plugin session FIRST so the plugin synchronously
+        // disarms its datagram callback under mutex before we free `host_ctx`.
         (self.vtable.kcp_session_destroy)(self.ptr);
+        if let (Some(ctx), Some(drop_fn)) = (self.host_ctx.take(), self.drop_host_ctx.take()) {
+            drop_fn(ctx);
+        }
     }
 }
 
-pub struct PluginLane {
+struct PluginLaneRaw {
     _lib: Arc<Library>,
     vtable: &'static SolunaNetPluginV1,
     ptr: *mut c_void,
 }
 
-unsafe impl Send for PluginLane {}
-unsafe impl Sync for PluginLane {}
+unsafe impl Send for PluginLaneRaw {}
+unsafe impl Sync for PluginLaneRaw {}
 
-impl Drop for PluginLane {
+impl Drop for PluginLaneRaw {
     fn drop(&mut self) {
         (self.vtable.lane_destroy)(self.ptr);
+    }
+}
+
+/// Owned handle to a plugin transport lane. Intentionally `!Sync` so concurrent
+/// callers cannot alias `&mut` access; use [`PluginLane::split`] to obtain separate
+/// thread-safe TX and exclusive RX halves.
+pub struct PluginLane {
+    raw: Arc<PluginLaneRaw>,
+}
+
+unsafe impl Send for PluginLane {}
+
+/// Send-only half of a [`PluginLane`]. Thread-safe (`Send + Sync`) because the plugin's
+/// `lane_send_*` entry points only push to an internal `mpsc::Sender`.
+#[derive(Clone)]
+pub struct PluginLaneTx {
+    raw: Arc<PluginLaneRaw>,
+}
+
+unsafe impl Send for PluginLaneTx {}
+unsafe impl Sync for PluginLaneTx {}
+
+/// Receive-only half of a [`PluginLane`]. Intentionally `!Sync` so only a single
+/// exclusive reader can call `recv_rx(&mut self)` at any time.
+pub struct PluginLaneRx {
+    raw: Arc<PluginLaneRaw>,
+}
+
+unsafe impl Send for PluginLaneRx {}
+
+impl PluginLane {
+    fn from_raw(lib: Arc<Library>, vtable: &'static SolunaNetPluginV1, ptr: *mut c_void) -> Self {
+        Self {
+            raw: Arc::new(PluginLaneRaw {
+                _lib: lib,
+                vtable,
+                ptr,
+            }),
+        }
+    }
+
+    pub fn split(self) -> (PluginLaneTx, PluginLaneRx) {
+        (
+            PluginLaneTx {
+                raw: self.raw.clone(),
+            },
+            PluginLaneRx { raw: self.raw },
+        )
+    }
+
+    /// Adapt this external plugin lane into a standard framed `hbb_common::Stream`
+    /// backed by `tokio::io::duplex`, bridging framed messages seamlessly to/from
+    /// the plugin's C-ABI TX/RX halves without blocking host tokio worker threads.
+    pub fn into_framed_stream(
+        self,
+        runtime: Arc<PluginRuntime>,
+        local_addr: Option<SocketAddr>,
+    ) -> Stream {
+        let (host_end, bridge_end) = tokio::io::duplex(256 * 1024);
+        let (mut bridge_sink, mut bridge_stream) =
+            tokio_util::codec::Framed::new(bridge_end, BytesCodec::new()).split();
+        let (lane_tx, mut lane_rx) = self.split();
+
+        let rt_tx = runtime.clone();
+        tokio::spawn(async move {
+            while let Some(Ok(frame)) = bridge_stream.next().await {
+                let bytes = frame.freeze();
+                let rt_c = rt_tx.clone();
+                let tx_c = lane_tx.clone();
+                let res = tokio::task::spawn_blocking(move || rt_c.send_bytes_tx(&tx_c, &bytes))
+                    .await;
+                if !matches!(res, Ok(Ok(()))) {
+                    break;
+                }
+            }
+        });
+
+        tokio::spawn(async move {
+            let (out_tx, mut out_rx) = mpsc::channel::<Bytes>(128);
+            let rt_rx = runtime;
+            // Dedicated blocking RX reader thread on tokio's blocking pool so the
+            // plugin's `lane_recv` never parks a host async worker thread.
+            tokio::task::spawn_blocking(move || {
+                let mut buf = vec![0u8; 2 * 1024 * 1024];
+                loop {
+                    if out_tx.is_closed() {
+                        break;
+                    }
+                    match rt_rx.recv_rx(&mut lane_rx, 200, &mut buf) {
+                        Ok(Some(bytes)) => {
+                            if out_tx.blocking_send(bytes).is_err() {
+                                break;
+                            }
+                        }
+                        Ok(None) => continue,
+                        Err(_) => break,
+                    }
+                }
+            });
+            while let Some(bytes) = out_rx.recv().await {
+                if bridge_sink.send(bytes).await.is_err() {
+                    break;
+                }
+            }
+        });
+
+        Stream::Tcp(FramedStream(
+            tokio_util::codec::Framed::new(DynTcpStream(Box::new(host_end)), BytesCodec::new()),
+            local_addr.unwrap_or(config::Config::get_any_listen_addr(true)),
+            None,
+            0,
+        ))
     }
 }
 

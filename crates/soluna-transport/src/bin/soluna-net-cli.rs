@@ -144,7 +144,7 @@ fn run_plugin_test(path: Option<&str>) -> ResultType<()> {
         rt_accept.kcp_accept(&b_for_accept, &a_for_accept, 5000, false)
     });
     let (dialer_sess, video_tx) = rt.kcp_connect(&addr_a, &addr_b, 5000, false)?;
-    let (listener_sess, video_rx) = accept_thread.join().expect("accept thread panicked")?;
+    let (listener_sess, mut video_rx) = accept_thread.join().expect("accept thread panicked")?;
     println!("plugin primary KCP lane connected in {:?}", t0.elapsed());
 
     let key = secretbox::gen_key().0;
@@ -155,7 +155,7 @@ fn run_plugin_test(path: Option<&str>) -> ResultType<()> {
         Ok::<_, hbb_common::anyhow::Error>((listener_sess, lane))
     });
     let input_tx = rt.open_input_lane(&dialer_sess, &key, true)?;
-    let (_listener_sess, input_rx) = input_accept_thread
+    let (_listener_sess, mut input_rx) = input_accept_thread
         .join()
         .expect("input accept thread panicked")?;
     println!("plugin encrypted input lane attached in {:?}", t1.elapsed());
@@ -164,8 +164,8 @@ fn run_plugin_test(path: Option<&str>) -> ResultType<()> {
     rt.send_bytes(&video_tx, &vec![0xCD; 64 * 1024])?;
     rt.send_raw(&input_tx, b"mouse-move:120,240")?;
 
-    let got_input = rt.recv(&input_rx, 2000, 4096)?;
-    let got_video = rt.recv(&video_rx, 2000, 128 * 1024)?;
+    let got_input = rt.recv(&mut input_rx, 2000, 4096)?;
+    let got_video = rt.recv(&mut video_rx, 2000, 128 * 1024)?;
     assert_eq!(got_input, b"mouse-move:120,240");
     assert_eq!(got_video.len(), 64 * 1024);
     println!(

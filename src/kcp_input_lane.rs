@@ -1,4 +1,26 @@
-pub(crate) use soluna_transport::input_lane::{open, PendingLane};
+use hbb_common::{sodiumoxide::crypto::secretbox::Key, tokio, ResultType, Stream};
+pub(crate) use soluna_transport::input_lane::PendingLane;
+
+use crate::kcp_stream::KcpSibling;
+
+pub(crate) async fn open(sibling: KcpSibling, key: Key, dial: bool) -> ResultType<Stream> {
+    match sibling {
+        KcpSibling::Builtin(inner) => soluna_transport::input_lane::open(inner, key, dial).await,
+        KcpSibling::Plugin {
+            session,
+            runtime,
+            local_addr,
+        } => {
+            let rt_c = runtime.clone();
+            let key_bytes = key.0;
+            let lane = tokio::task::spawn_blocking(move || {
+                rt_c.open_input_lane(&session, &key_bytes, dial)
+            })
+            .await??;
+            Ok(lane.into_framed_stream(runtime, local_addr))
+        }
+    }
+}
 
 pub(crate) fn is_input(msg: &base::message_proto::Message) -> bool {
     use base::message_proto::message::Union;

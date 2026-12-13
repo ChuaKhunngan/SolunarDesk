@@ -8,10 +8,11 @@ use hbb_common::{
     tokio_util, ResultType, Stream,
 };
 use kcp_sys::{
-    endpoint::{ConnId, KcpEndpoint},
+    endpoint::ConnId,
     packet_def::{KcpPacket, KcpPacketHeader},
     stream,
 };
+pub use kcp_sys::endpoint::KcpEndpoint;
 use std::{
     collections::HashMap,
     net::SocketAddr,
@@ -364,6 +365,145 @@ impl KcpStream {
         } else {
             Err(anyhow::anyhow!("Failed to create KcpStream"))
         }
+    }
+
+    /// Create an attached KCP endpoint over a custom datagram carrier (ABI v4 step 1).
+    /// Returns immediately so the host can begin feeding inbound datagrams before
+    /// calling [`KcpStream::complete_datagram_handshake`].
+    pub async fn create_datagram_endpoint<F>(
+        init_packet: Option<BytesMut>,
+        options: KcpOptions,
+        send_datagram: F,
+    ) -> ResultType<(Arc<KcpEndpoint>, oneshot::Sender<()>, mpsc::UnboundedSender<Bytes>)>
+    where
+        F: Fn(&[u8]) -> bool + Send + Sync + 'static,
+    {
+        let mut endpoint = KcpEndpoint::new();
+        Self::apply_kcp_config(&mut endpoint, options);
+        endpoint.run().await;
+
+        let (input, output) = (
+            endpoint.input_sender(),
+            endpoint
+                .output_receiver()
+                .ok_or_else(|| anyhow::anyhow!("Failed to get output receiver"))?,
+        );
+        let (stop_sender, stop_receiver) = oneshot::channel();
+        if let Some(packet) = init_packet {
+            if packet.len() >= std::mem::size_of::<KcpPacketHeader>() {
+                input.send(packet.into()).await?;
+            }
+        }
+        let (rx_tx, rx_rx) = mpsc::unbounded_channel::<Bytes>();
+        Self::kcp_io_datagram(input, output, rx_rx, stop_receiver, send_datagram).await;
+        Ok((Arc::new(endpoint), stop_sender, rx_tx))
+    }
+
+    /// Complete connect/accept handshake on an attached datagram endpoint (ABI v4 step 2).
+    pub async fn complete_datagram_handshake(
+        endpoint: Arc<KcpEndpoint>,
+        stop_sender: oneshot::Sender<()>,
+        is_server: bool,
+        timeout: std::time::Duration,
+    ) -> ResultType<(Self, Stream)> {
+        let conn_id = if is_server {
+            tokio::time::timeout(timeout, endpoint.accept()).await??
+        } else {
+            endpoint.connect(timeout, 0, 0, Bytes::new()).await?
+        };
+        if let Some(stream) = stream::KcpStream::new(&endpoint, conn_id) {
+            Ok((
+                Self {
+                    endpoint,
+                    conn_id,
+                    stop_sender: Some(stop_sender),
+                    local_addr: None,
+                },
+                Self::create_framed(stream, None),
+            ))
+        } else {
+            Err(anyhow::anyhow!("Failed to create attached KcpStream"))
+        }
+    }
+
+    async fn kcp_io_datagram<F>(
+        input: mpsc::Sender<KcpPacket>,
+        mut output: mpsc::Receiver<KcpPacket>,
+        mut rx_rx: mpsc::UnboundedReceiver<Bytes>,
+        stop_receiver: oneshot::Receiver<()>,
+        send_datagram: F,
+    ) where
+        F: Fn(&[u8]) -> bool + Send + Sync + 'static,
+    {
+        let (stop_tx, stop_rx_tx) = tokio::sync::watch::channel(false);
+        let mut stop_rx_rx = stop_rx_tx.clone();
+        let mut stop_rx_send = stop_rx_tx;
+
+        tokio::spawn(async move {
+            let _ = stop_receiver.await;
+            let _ = stop_tx.send(true);
+        });
+
+        // Dedicated TX task (paced, with KCP retransmit telemetry)
+        tokio::spawn(async move {
+            let mut pacer = TokenBucketPacer::new();
+            let mut max_sn_by_stream: HashMap<(u32, u32), u32> = HashMap::new();
+            loop {
+                let data = tokio::select! {
+                    biased;
+                    _ = stop_rx_send.changed() => break,
+                    pkt = output.recv() => match pkt {
+                        Some(d) => d,
+                        None => break,
+                    }
+                };
+                let pkt = data.inner();
+                let (data_segs, retrans_segs) = inspect_kcp_tx_packet(&pkt, &mut max_sn_by_stream);
+                STAT_TX_PACKETS.fetch_add(1, Ordering::Relaxed);
+                STAT_TX_BYTES.fetch_add(pkt.len() as u64, Ordering::Relaxed);
+                if data_segs > 0 {
+                    STAT_TX_DATA_PACKETS.fetch_add(data_segs, Ordering::Relaxed);
+                }
+                if retrans_segs > 0 {
+                    STAT_RETRANSMIT_PACKETS.fetch_add(retrans_segs, Ordering::Relaxed);
+                }
+                let (pacing_kbps, max_burst) = current_pacing_params();
+                let wait = pacer.delay_for(pkt.len(), pacing_kbps, max_burst);
+                if !wait.is_zero() {
+                    tokio::select! {
+                        biased;
+                        _ = stop_rx_send.changed() => break,
+                        _ = tokio::time::sleep(wait) => {}
+                    }
+                }
+                if !send_datagram(&pkt) {
+                    STAT_SEND_ERRORS.fetch_add(1, Ordering::Relaxed);
+                    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                }
+            }
+        });
+
+        // Dedicated RX task (receives host-fed datagrams, never blocked by TX pacing)
+        tokio::spawn(async move {
+            loop {
+                let pkt = tokio::select! {
+                    biased;
+                    _ = stop_rx_rx.changed() => break,
+                    p = rx_rx.recv() => match p {
+                        Some(d) => d,
+                        None => break,
+                    }
+                };
+                if pkt.len() < std::mem::size_of::<KcpPacketHeader>() {
+                    continue;
+                }
+                STAT_RX_PACKETS.fetch_add(1, Ordering::Relaxed);
+                STAT_RX_BYTES.fetch_add(pkt.len() as u64, Ordering::Relaxed);
+                if input.send(BytesMut::from(pkt.as_ref()).into()).await.is_err() {
+                    break;
+                }
+            }
+        });
     }
 
     async fn kcp_io(

@@ -20,7 +20,7 @@ use hbb_common::{
 use serde_derive::Serialize;
 use soluna_transport::{
     kcp_stream,
-    plugin_loader::{default_plugin_filename, PLUGIN_ENV_VAR},
+    plugin_loader::{default_plugin_filename, PluginRuntime, PLUGIN_ENV_VAR},
     rendezvous_ports, CongestionFeedbackV1, CongestionSampleV1, KcpTuningV1, LoadedNetPlugin,
     PluginCongestionController, RendezvousPortProbe, SolunaCongestionController,
     CONGESTION_LEVEL_NORMAL, NET_PLUGIN_ABI_VERSION, PUNCH_FLAGS_RUSTDESK_NATIVE,
@@ -246,6 +246,7 @@ impl NetKernelInfo {
 
 struct KernelState {
     plugin: Option<Arc<LoadedNetPlugin>>,
+    runtime: Option<Arc<PluginRuntime>>,
     info: NetKernelInfo,
 }
 
@@ -284,6 +285,7 @@ fn init_kernel_state_inner() -> KernelState {
 
     KernelState {
         plugin: None,
+        runtime: None,
         info: NetKernelInfo::builtin("", ""),
     }
 }
@@ -329,6 +331,7 @@ fn load_or_fallback(path: &Path) -> KernelState {
                 log::warn!("Refused external plugin `{}`: {}", path.display(), err_msg);
                 return KernelState {
                     plugin: None,
+                    runtime: None,
                     info: NetKernelInfo::builtin(path.display().to_string(), err_msg),
                 };
             }
@@ -336,6 +339,13 @@ fn load_or_fallback(path: &Path) -> KernelState {
     }
     match LoadedNetPlugin::load(path) {
         Ok(plugin) => {
+            let runtime = match plugin.create_runtime() {
+                Ok(rt) => Some(Arc::new(rt)),
+                Err(err) => {
+                    log::warn!("External plugin `{}` runtime_create failed: {}", plugin.name(), err);
+                    None
+                }
+            };
             let info = NetKernelInfo::from_plugin(&plugin);
             log::info!(
                 "Loaded external net-kernel plugin `{}` v{} (abi={}, proto={}, sha256={}) from {}",
@@ -348,6 +358,7 @@ fn load_or_fallback(path: &Path) -> KernelState {
             );
             KernelState {
                 plugin: Some(Arc::new(plugin)),
+                runtime,
                 info,
             }
         }
@@ -361,6 +372,7 @@ fn load_or_fallback(path: &Path) -> KernelState {
             );
             KernelState {
                 plugin: None,
+                runtime: None,
                 info: NetKernelInfo::builtin(path.display().to_string(), err_msg),
             }
         }
@@ -377,6 +389,18 @@ pub fn active_plugin() -> Option<Arc<LoadedNetPlugin>> {
         .read()
         .ok()
         .and_then(|state| state.plugin.clone())
+}
+
+/// Returns the active external plugin's isolated async runtime for full C-ABI v4
+/// data-plane execution (`transport_create` / `session_handshake` / `open_input_lane`).
+pub fn active_plugin_runtime() -> Option<Arc<PluginRuntime>> {
+    if current_profile() != NetProfile::Plugin {
+        return None;
+    }
+    KERNEL_STATE
+        .read()
+        .ok()
+        .and_then(|state| state.runtime.clone())
 }
 
 enum CongestionBackend {
@@ -666,6 +690,7 @@ pub fn reload_net_plugin(path: &str) -> Result<String, String> {
         let json = serde_json::to_string(&info).unwrap_or_default();
         if let Ok(mut guard) = KERNEL_STATE.write() {
             guard.plugin = None;
+            guard.runtime = None;
             guard.info = info;
         }
         sync_transport_hooks(None);

@@ -112,6 +112,12 @@ impl Default for CongestionFeedbackV1 {
     }
 }
 
+/// Callback invoked by an attached transport plugin to emit an outbound datagram
+/// over the host's NAT-punched UDP socket (or virtual link).
+///
+/// Must be non-blocking and return `ABI_OK` (0) on success.
+pub type DatagramSendFn = extern "C" fn(ctx: *mut c_void, data: *const u8, len: usize) -> i32;
+
 /// Function table returned by `soluna_net_plugin_v1()`.
 #[repr(C)]
 pub struct SolunaNetPluginV1 {
@@ -186,6 +192,33 @@ pub struct SolunaNetPluginV1 {
     pub cc_on_sample:
         extern "C" fn(cc: *mut c_void, sample: CongestionSampleV1) -> CongestionFeedbackV1,
     pub cc_destroy: extern "C" fn(cc: *mut c_void),
+
+    // Mihomo-style full data-plane transport attachment over host-owned datagrams (ABI v4).
+    // Preserves host NAT-punched UDP sockets without duplicating OS FDs across FFI:
+    // 1. Host calls `transport_create` (non-blocking) to get `out_session`.
+    // 2. Host starts feeding inbound UDP datagrams via `session_feed_datagram`.
+    // 3. Host calls `session_handshake` to complete connect/accept and get `out_primary_lane`.
+    pub transport_create: extern "C" fn(
+        rt: *mut c_void,
+        cc_enabled: u8,
+        host_ctx: *mut c_void,
+        send_datagram: DatagramSendFn,
+        init_packet: *const u8,
+        init_len: usize,
+        out_session: *mut *mut c_void,
+    ) -> i32,
+    pub session_handshake: extern "C" fn(
+        rt: *mut c_void,
+        session: *mut c_void,
+        is_server: u8,
+        timeout_ms: u64,
+        out_primary_lane: *mut *mut c_void,
+    ) -> i32,
+    pub session_feed_datagram: extern "C" fn(
+        session: *mut c_void,
+        data: *const u8,
+        len: usize,
+    ) -> i32,
 }
 
 pub type PluginEntryFn = unsafe extern "C" fn() -> *const SolunaNetPluginV1;
