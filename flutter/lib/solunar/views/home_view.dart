@@ -744,7 +744,7 @@ class _DeviceMenuButton extends StatelessWidget {
               value: 'remove_recent',
               child: Text(
                 st('从最近移除'),
-                style: TextStyle(color: c.statusOffline),
+                style: TextStyle(color: c.statusDanger),
               ),
             ),
           const PopupMenuDivider(),

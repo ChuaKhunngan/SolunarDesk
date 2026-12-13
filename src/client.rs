@@ -3809,7 +3809,7 @@ impl LoginConfigHandler {
                 if !allow_more && custom_fps > 30 {
                     custom_fps = 30;
                 }
-                custom_fps = custom_fps.clamp(5, 144);
+                custom_fps = custom_fps.clamp(5, 480);
                 msg.custom_fps = custom_fps;
                 *self.custom_fps.lock().unwrap() = Some(custom_fps as _);
             }

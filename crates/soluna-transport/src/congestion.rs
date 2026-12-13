@@ -15,7 +15,7 @@ use soluna_protocol::plugin_abi::{
 };
 
 const MIN_BITRATE_KBPS: u32 = 400;
-const MAX_BITRATE_KBPS: u32 = 200_000;
+const MAX_BITRATE_KBPS: u32 = 500_000;
 const DEFAULT_INITIAL_BITRATE_KBPS: u32 = 6_000;
 
 /// Delay-gradient + loss bandwidth estimator inspired by WebRTC GCC / Moonlight streaming.

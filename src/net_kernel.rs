@@ -88,8 +88,27 @@ pub fn get_net_profile_option() -> String {
     current_profile().as_str().to_owned()
 }
 
-pub const BUILTIN_KERNEL_NAME: &str = "soluna-transport";
-pub const BUILTIN_KERNEL_VERSION: &str = "0.5.0";
+pub const BUILTIN_KERNEL_NAME: &str = "solunar-pulse";
+pub const BUILTIN_KERNEL_VERSION: &str = "1.4.1";
+
+lazy_static::lazy_static! {
+    /// Statically embedded default Solunar Pulse v1.4.1 kernel (zero `dlopen`, exact C-ABI v4 vtable).
+    static ref BUILTIN_PULSE: Option<(Arc<LoadedNetPlugin>, Arc<PluginRuntime>)> = {
+        match LoadedNetPlugin::from_builtin(soluna_pulse::soluna_net_plugin_v1()) {
+            Ok(plugin) => match plugin.create_runtime() {
+                Ok(rt) => Some((Arc::new(plugin), Arc::new(rt))),
+                Err(e) => {
+                    log::error!("Built-in solunar-pulse runtime_create failed: {e}");
+                    None
+                }
+            },
+            Err(e) => {
+                log::error!("Built-in solunar-pulse vtable load failed: {e}");
+                None
+            }
+        }
+    };
+}
 
 /// JSON payload returned by [`get_net_kernel_info_json`] and `solunar-net-kernel-info`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -381,28 +400,32 @@ fn load_or_fallback(path: &Path) -> KernelState {
     }
 }
 
-/// Returns the currently active external plugin, or `None` when using built-in
-/// `soluna-transport` or `"rustdesk-native"` compatibility mode.
+/// Returns the currently active kernel (`solunar-pulse` built-in for `"solunar"`,
+/// external `.dylib/.dll` for `"plugin"`, or `None` for `"rustdesk-native"` compatibility mode).
 pub fn active_plugin() -> Option<Arc<LoadedNetPlugin>> {
-    if current_profile() != NetProfile::Plugin {
-        return None;
+    match current_profile() {
+        NetProfile::RustDeskNative => None,
+        NetProfile::Solunar => BUILTIN_PULSE.as_ref().map(|(p, _)| p.clone()),
+        NetProfile::Plugin => KERNEL_STATE
+            .read()
+            .ok()
+            .and_then(|state| state.plugin.clone())
+            .or_else(|| BUILTIN_PULSE.as_ref().map(|(p, _)| p.clone())),
     }
-    KERNEL_STATE
-        .read()
-        .ok()
-        .and_then(|state| state.plugin.clone())
 }
 
-/// Returns the active external plugin's isolated async runtime for full C-ABI v4
+/// Returns the active kernel's isolated async runtime for full C-ABI v4
 /// data-plane execution (`transport_create` / `session_handshake` / `open_input_lane`).
 pub fn active_plugin_runtime() -> Option<Arc<PluginRuntime>> {
-    if current_profile() != NetProfile::Plugin {
-        return None;
+    match current_profile() {
+        NetProfile::RustDeskNative => None,
+        NetProfile::Solunar => BUILTIN_PULSE.as_ref().map(|(_, rt)| rt.clone()),
+        NetProfile::Plugin => KERNEL_STATE
+            .read()
+            .ok()
+            .and_then(|state| state.runtime.clone())
+            .or_else(|| BUILTIN_PULSE.as_ref().map(|(_, rt)| rt.clone())),
     }
-    KERNEL_STATE
-        .read()
-        .ok()
-        .and_then(|state| state.runtime.clone())
 }
 
 enum CongestionBackend {
@@ -436,14 +459,17 @@ lazy_static::lazy_static! {
 }
 
 fn reset_congestion_controller(plugin: Option<&Arc<LoadedNetPlugin>>) {
-    let next = if current_profile() == NetProfile::Plugin {
-        plugin
-            .and_then(|p| p.create_congestion_controller(6_000).ok())
-            .map(CongestionBackend::Plugin)
-            .unwrap_or_else(|| CongestionBackend::Builtin(SolunaCongestionController::new(6_000)))
-    } else {
-        CongestionBackend::Builtin(SolunaCongestionController::new(6_000))
+    let active = match current_profile() {
+        NetProfile::RustDeskNative => None,
+        NetProfile::Solunar => BUILTIN_PULSE.as_ref().map(|(p, _)| p.clone()),
+        NetProfile::Plugin => plugin
+            .cloned()
+            .or_else(|| BUILTIN_PULSE.as_ref().map(|(p, _)| p.clone())),
     };
+    let next = active
+        .and_then(|p| p.create_congestion_controller(18_000).ok())
+        .map(CongestionBackend::Plugin)
+        .unwrap_or_else(|| CongestionBackend::Builtin(SolunaCongestionController::new(6_000)));
     if let Ok(mut guard) = CONGESTION_CTRL.lock() {
         *guard = next;
     }
@@ -528,7 +554,7 @@ fn plugin_choose_rendezvous_port(probes: &[RendezvousPortProbe]) -> Option<u16> 
 
 fn sync_transport_hooks(plugin: Option<&Arc<LoadedNetPlugin>>) {
     let profile = current_profile();
-    if plugin.is_some() && profile == NetProfile::Plugin {
+    if profile != NetProfile::RustDeskNative && active_plugin().is_some() {
         rendezvous_ports::set_port_chooser(Some(plugin_choose_rendezvous_port));
     } else {
         rendezvous_ports::set_port_chooser(None);
@@ -546,10 +572,9 @@ fn sync_transport_hooks(plugin: Option<&Arc<LoadedNetPlugin>>) {
 pub fn punch_strategy_flags() -> u32 {
     match current_profile() {
         NetProfile::RustDeskNative => PUNCH_FLAGS_RUSTDESK_NATIVE,
-        NetProfile::Plugin => active_plugin()
+        NetProfile::Solunar | NetProfile::Plugin => active_plugin()
             .map(|plugin| plugin.punch_strategy_flags())
             .unwrap_or(PUNCH_FLAGS_SOLUNAR_DEFAULT),
-        NetProfile::Solunar => PUNCH_FLAGS_SOLUNAR_DEFAULT,
     }
 }
 
@@ -562,18 +587,13 @@ pub fn kcp_tuning(congestion_control_hint: bool) -> KcpTuningV1 {
             direct_input_lane: 0,
             relay_fallback_delay_ms: 0,
         },
-        NetProfile::Plugin => active_plugin()
+        NetProfile::Solunar | NetProfile::Plugin => active_plugin()
             .map(|plugin| plugin.kcp_tuning(congestion_control_hint))
             .unwrap_or(KcpTuningV1 {
                 congestion_control: u8::from(congestion_control_hint),
                 direct_input_lane: 1,
                 relay_fallback_delay_ms: 0,
             }),
-        NetProfile::Solunar => KcpTuningV1 {
-            congestion_control: u8::from(congestion_control_hint),
-            direct_input_lane: 1,
-            relay_fallback_delay_ms: 0,
-        },
     }
 }
 

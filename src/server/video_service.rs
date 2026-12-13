@@ -1212,7 +1212,7 @@ fn get_encoder_config(
                 let (target_fps, max_bitrate_kbps) = {
                     let qos = VIDEO_QOS.lock().unwrap();
                     (
-                        qos.target_fps_cap().clamp(30, 144),
+                        qos.target_fps_cap().clamp(30, 480),
                         qos.effective_max_bitrate_kbps(),
                     )
                 };
@@ -1266,7 +1266,7 @@ fn get_encoder_config(
                     let (target_fps, max_bitrate_kbps) = {
                         let qos = VIDEO_QOS.lock().unwrap();
                         (
-                            qos.target_fps_cap().clamp(30, 144),
+                            qos.target_fps_cap().clamp(30, 480),
                             qos.effective_max_bitrate_kbps(),
                         )
                     };

@@ -909,6 +909,13 @@ class SolunarI18n {
     '以独立窗口打开每个显示器': ['以獨立視窗開啟每個顯示器', 'Open each display in its own window', '各ディスプレイを別ウィンドウで開く', '각 디스플레이를 별도 창으로 열기', 'Abrir cada pantalla en ventana independiente'],
     '跟随远程鼠标自动切屏': ['跟隨遠端滑鼠自動切屏', 'Follow remote cursor across displays', 'リモートカーソルに追従して自動切替', '원격 커서를 따라 자동 화면 전환', 'Seguir cursor remoto entre pantallas'],
     '静音远程音频': ['靜音遠端音訊', 'Mute remote audio', 'リモート音声をミュート', '원격 오디오 음소거', 'Silenciar audio remoto'],
+  '静音被控端扬声器': ['靜音被控端揚聲器', 'Mute remote speakers', 'リモートスピーカーをミュート', '원격 스피커 음소거', 'Silenciar altavoces remotos'],
+  '静音本地播放': ['靜音本地播放', 'Mute local playback', 'ローカル再生をミュート', '로컬 재생 음소거', 'Silenciar reproducción local'],
+  '快捷操作': ['快捷操作', 'Quick Actions', 'クイック操作', '빠른 작업', 'Acciones rápidas'],
+  '系统控制': ['系統控制', 'System Controls', 'システム制御', '시스템 제어', 'Controles del sistema'],
+  '键鼠与输入': ['鍵鼠與輸入', 'Keyboard & Mouse', 'キーボードとマウス', '키보드 및 마우스', 'Teclado y ratón'],
+  '语音与聊天': ['語音與聊天', 'Chat & Voice', 'チャットと通話', '채팅 및 음성', 'Chat y voz'],
+  '暂无可用操作': ['暫無可用操作', 'No actions available', '利用可能な操作がありません', '사용 가능한 작업 없음', 'Sin acciones disponibles'],
     '禁用剪贴板同步': ['停用剪貼簿同步', 'Disable clipboard sync', 'クリップボード同期を無効化', '클립보드 동기화 비활성화', 'Desactivar portapapeles'],
 
     // Settings Stream Defaults

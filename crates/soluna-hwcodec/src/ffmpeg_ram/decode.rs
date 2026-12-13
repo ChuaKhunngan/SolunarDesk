@@ -141,6 +141,20 @@ impl Decoder {
             frame.linesize.push(linesizes[2]);
 
             frames.push(frame);
+        } else if pixfmt == AVPixelFormat::AV_PIX_FMT_YUV444P as c_int {
+            let y = from_raw_parts(datas[0], (linesizes[0] * height) as usize).to_vec();
+            let u = from_raw_parts(datas[1], (linesizes[1] * height) as usize).to_vec();
+            let v = from_raw_parts(datas[2], (linesizes[2] * height) as usize).to_vec();
+
+            frame.data.push(y);
+            frame.data.push(u);
+            frame.data.push(v);
+
+            frame.linesize.push(linesizes[0]);
+            frame.linesize.push(linesizes[1]);
+            frame.linesize.push(linesizes[2]);
+
+            frames.push(frame);
         } else if pixfmt == AVPixelFormat::AV_PIX_FMT_NV12 as c_int {
             let y = from_raw_parts(datas[0], (linesizes[0] * height) as usize).to_vec();
             let uv = from_raw_parts(datas[1], (linesizes[1] * height / 2) as usize).to_vec();

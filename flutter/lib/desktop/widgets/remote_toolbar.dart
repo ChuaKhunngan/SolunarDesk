@@ -363,7 +363,7 @@ class _ToolbarTheme {
       MyTheme.color(context).divider;
 
   static MenuStyle defaultMenuStyle(BuildContext context) => MenuStyle(
-        backgroundColor: const MaterialStatePropertyAll(Color(0xF5151822)),
+        backgroundColor: const MaterialStatePropertyAll(Color(0xFF111521)),
         surfaceTintColor: const MaterialStatePropertyAll(Colors.transparent),
         shadowColor: MaterialStatePropertyAll(Colors.black.withOpacity(0.55)),
         elevation: const MaterialStatePropertyAll(12),
@@ -372,10 +372,9 @@ class _ToolbarTheme {
           color: Colors.white.withOpacity(0.12),
         )),
         shape: MaterialStatePropertyAll(RoundedRectangleBorder(
-            borderRadius:
-                BorderRadius.circular(_ToolbarTheme.menuBorderRadius))),
+            borderRadius: BorderRadius.circular(14))),
         padding: const MaterialStatePropertyAll(
-            EdgeInsets.symmetric(horizontal: 6, vertical: 8)),
+            EdgeInsets.symmetric(horizontal: 8, vertical: 8)),
       );
   static final defaultMenuButtonStyle = ButtonStyle(
     backgroundColor: const MaterialStatePropertyAll(Colors.transparent),
@@ -1646,51 +1645,101 @@ class _ControlMenu extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final mutedText = const Color(0xFF8E96B0);
+    final primaryText = const Color(0xFFF1F4FD);
     return _IconSubmenuButton(
-        tooltip: st('操作'),
-        iconData: Icons.tune_rounded,
-        label: st('操作'),
-        color: Colors.transparent,
-        hoverColor: Colors.white.withOpacity(0.10),
-        ffi: ffi,
-        menuChildrenGetter: (_) => toolbarControls(context, id, ffi).map((e) {
-              if (e.divider) {
-                return Divider();
-              } else {
-                final hint = e.actionId == null
-                    ? null
-                    : ShortcutDisplay.formatFor(e.actionId!);
-                final child = hint == null
-                    ? e.child
-                    : Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Flexible(child: e.child),
-                          Flexible(
-                            child: Padding(
-                              padding: const EdgeInsets.only(left: 16),
-                              child: Text(
-                                hint,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: Theme.of(context)
-                                    .textTheme
-                                    .bodySmall
-                                    ?.copyWith(
-                                      color: Theme.of(context).hintColor,
-                                    ),
-                              ),
+      tooltip: st('操作'),
+      iconData: Icons.tune_rounded,
+      label: st('操作'),
+      color: Colors.transparent,
+      hoverColor: Colors.white.withOpacity(0.10),
+      ffi: ffi,
+      menuStyle: _ToolbarTheme.defaultMenuStyle(context).copyWith(
+        padding: const MaterialStatePropertyAll(
+            EdgeInsets.symmetric(horizontal: 10, vertical: 10)),
+      ),
+      menuChildrenGetter: (_) {
+        final controls = toolbarControls(context, id, ffi);
+        final items = <Widget>[
+          Padding(
+            padding: const EdgeInsets.fromLTRB(8, 2, 8, 8),
+            child: Row(
+              children: [
+                Text(
+                  st('快捷操作'),
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                    color: primaryText,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          Divider(height: 1, color: Colors.white.withOpacity(0.08)),
+          const SizedBox(height: 4),
+        ];
+        if (controls.isEmpty) {
+          items.add(Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 10),
+            child: Text(
+              st('暂无可用操作'),
+              style: TextStyle(fontSize: 12, color: mutedText),
+            ),
+          ));
+          return items;
+        }
+        for (final e in controls) {
+          if (e.divider) {
+            items.add(Padding(
+              padding: const EdgeInsets.symmetric(vertical: 4),
+              child: Divider(height: 1, color: Colors.white.withOpacity(0.08)),
+            ));
+          } else {
+            final hint = e.actionId == null
+                ? null
+                : ShortcutDisplay.formatFor(e.actionId!);
+            final child = DefaultTextStyle.merge(
+              style: TextStyle(fontSize: 12.5, color: primaryText),
+              child: hint == null
+                  ? e.child
+                  : Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Flexible(child: e.child),
+                        const SizedBox(width: 12),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 6, vertical: 2),
+                          decoration: BoxDecoration(
+                            color: Colors.white.withOpacity(0.07),
+                            borderRadius: BorderRadius.circular(5),
+                          ),
+                          child: Text(
+                            hint,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 10.5,
+                              color: mutedText,
+                              fontWeight: FontWeight.w500,
                             ),
                           ),
-                        ],
-                      );
-                return MenuButton(
-                    child: child,
-                    onPressed: e.onPressed,
-                    ffi: ffi,
-                    trailingIcon: e.trailingIcon);
-              }
-            }).toList());
+                        ),
+                      ],
+                    ),
+            );
+            items.add(MenuButton(
+              child: child,
+              onPressed: e.onPressed,
+              ffi: ffi,
+              trailingIcon: e.trailingIcon,
+            ));
+          }
+        }
+        return items;
+      },
+    );
   }
 }
 
@@ -2967,16 +3016,39 @@ class _KeyboardMenu extends StatelessWidget {
         ffi: ffi,
         color: Colors.transparent,
         hoverColor: Colors.white.withOpacity(0.10),
+        menuStyle: _ToolbarTheme.defaultMenuStyle(context).copyWith(
+          padding: const MaterialStatePropertyAll(
+              EdgeInsets.symmetric(horizontal: 10, vertical: 10)),
+        ),
         menuChildrenGetter: (_) => [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(8, 2, 8, 8),
+                child: Text(
+                  st('键鼠与输入'),
+                  style: const TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                    color: Color(0xFFF1F4FD),
+                  ),
+                ),
+              ),
+              Divider(height: 1, color: Colors.white.withOpacity(0.08)),
+              const SizedBox(height: 4),
               keyboardMode(),
               localKeyboardType(),
               inputSource(),
-              Divider(),
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 4),
+                child: Divider(height: 1, color: Colors.white.withOpacity(0.08)),
+              ),
               viewMode(),
               if ([kPeerPlatformWindows, kPeerPlatformMacOS, kPeerPlatformLinux]
                   .contains(pi.platform))
                 showMyCursor(),
-              Divider(),
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 4),
+                child: Divider(height: 1, color: Colors.white.withOpacity(0.08)),
+              ),
               ...toolbarToggles(),
               ...mouseSpeed(),
               ...mobileActions(),
@@ -3236,7 +3308,27 @@ class _ChatMenuState extends State<_ChatMenu> {
           ffi: widget.ffi,
           color: Colors.transparent,
           hoverColor: Colors.white.withOpacity(0.10),
-          menuChildrenGetter: (_) => [textChat(), voiceCall()]);
+          menuStyle: _ToolbarTheme.defaultMenuStyle(context).copyWith(
+            padding: const MaterialStatePropertyAll(
+                EdgeInsets.symmetric(horizontal: 10, vertical: 10)),
+          ),
+          menuChildrenGetter: (_) => [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(8, 2, 8, 8),
+                  child: Text(
+                    st('语音与聊天'),
+                    style: const TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w600,
+                      color: Color(0xFFF1F4FD),
+                    ),
+                  ),
+                ),
+                Divider(height: 1, color: Colors.white.withOpacity(0.08)),
+                const SizedBox(height: 4),
+                textChat(),
+                voiceCall(),
+              ]);
     }
   }
 

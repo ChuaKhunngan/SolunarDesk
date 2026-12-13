@@ -17,7 +17,9 @@ pub use congestion::{SolunaCongestionController, TokenBucketPacer};
 pub use kcp_stream::{KcpOptions, KcpProfile, KcpSibling, KcpStream};
 pub use plugin_loader::{LoadedNetPlugin, PluginCongestionController};
 pub use soluna_protocol::{
-    fields::{OPTION_FPS_MODE_FIELD, OPTION_MAX_BITRATE_KBPS_FIELD},
+    fields::{
+        OPTION_FPS_MODE_FIELD, OPTION_MAX_BITRATE_KBPS_FIELD, OPTION_MUTE_REMOTE_SPEAKERS_FIELD,
+    },
     plugin_abi::{
         CongestionFeedbackV1, CongestionSampleV1, KcpTuningV1, RendezvousPortProbe,
         CONGESTION_LEVEL_CONGESTED, CONGESTION_LEVEL_ELEVATED, CONGESTION_LEVEL_NORMAL,

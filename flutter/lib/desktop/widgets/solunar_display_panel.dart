@@ -29,6 +29,7 @@ class _SolunarDisplayPanelState extends State<SolunarDisplayPanel> {
   bool _individualWindows = false;
   bool _followRemoteCursor = false;
   bool _showRemoteCursor = true;
+  bool _muteRemoteSpeakers = false;
   bool _muteAudio = false;
   bool _disableClipboard = false;
 
@@ -54,6 +55,9 @@ class _SolunarDisplayPanelState extends State<SolunarDisplayPanel> {
           sessionId: _sessionId, arg: 'follow-remote-cursor');
       final showCursor = bind.sessionGetToggleOptionSync(
           sessionId: _sessionId, arg: 'show-remote-cursor');
+      final muteRemoteSpeakersRaw = await bind.sessionGetOption(
+          sessionId: _sessionId, arg: 'solunar-mute-remote-speakers');
+      final muteRemoteSpeakers = muteRemoteSpeakersRaw == 'Y';
       final muteAudio = bind.sessionGetToggleOptionSync(
           sessionId: _sessionId, arg: 'disable-audio');
       final disableClipboard = bind.sessionGetToggleOptionSync(
@@ -72,6 +76,7 @@ class _SolunarDisplayPanelState extends State<SolunarDisplayPanel> {
         _individualWindows = individual;
         _followRemoteCursor = followCursor;
         _showRemoteCursor = showCursor;
+        _muteRemoteSpeakers = muteRemoteSpeakers;
         _muteAudio = muteAudio;
         _disableClipboard = disableClipboard;
         _loaded = true;
@@ -148,6 +153,15 @@ class _SolunarDisplayPanelState extends State<SolunarDisplayPanel> {
     try {
       ShowRemoteCursorState.find(widget.id).value = value;
     } catch (_) {}
+  }
+
+  Future<void> _toggleMuteRemoteSpeakers(bool value) async {
+    setState(() => _muteRemoteSpeakers = value);
+    await bind.sessionPeerOption(
+      sessionId: _sessionId,
+      name: 'solunar-mute-remote-speakers',
+      value: value ? 'Y' : 'N',
+    );
   }
 
   Future<void> _toggleMuteAudio(bool value) async {
@@ -381,7 +395,14 @@ class _SolunarDisplayPanelState extends State<SolunarDisplayPanel> {
                   accent: accent,
                 ),
                 _toggleRow(
-                  label: st('静音远程音频'),
+                  label: st('静音被控端扬声器'),
+                  value: _muteRemoteSpeakers,
+                  enabled: !viewOnly,
+                  onChanged: viewOnly ? null : _toggleMuteRemoteSpeakers,
+                  accent: accent,
+                ),
+                _toggleRow(
+                  label: st('静音本地播放'),
                   value: _muteAudio,
                   enabled: true,
                   onChanged: _toggleMuteAudio,

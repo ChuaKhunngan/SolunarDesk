@@ -29,6 +29,11 @@ static int calculate_offset_length(int pix_fmt, int height, const int *linesize,
     offset[1] = offset[0] + linesize[1] * height / 2;
     *length = offset[1] + linesize[2] * height / 2;
     break;
+  case AV_PIX_FMT_YUV444P:
+    offset[0] = linesize[0] * height;
+    offset[1] = offset[0] + linesize[1] * height;
+    *length = offset[1] + linesize[2] * height;
+    break;
   case AV_PIX_FMT_NV12:
     offset[0] = linesize[0] * height;
     *length = offset[0] + linesize[1] * height / 2;
@@ -390,6 +395,18 @@ private:
                   ", linesize[0]:" + std::to_string(frame->linesize[0]) +
                   ", linesize[1]:" + std::to_string(frame->linesize[1]) +
                   ", linesize[2]:" + std::to_string(frame->linesize[2]));
+        return -1;
+      }
+      frame->data[0] = data;
+      frame->data[1] = data + offset[0];
+      frame->data[2] = data + offset[1];
+      break;
+    case AV_PIX_FMT_YUV444P:
+      if (data_length <
+          frame->height *
+              (frame->linesize[0] + frame->linesize[1] + frame->linesize[2])) {
+        LOG_ERROR(std::string("fill_frame: 444P data length error. data_length:") +
+                  std::to_string(data_length));
         return -1;
       }
       frame->data[0] = data;

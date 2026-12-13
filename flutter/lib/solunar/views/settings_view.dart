@@ -1292,10 +1292,22 @@ class _DisplayPane extends StatelessWidget {
             _SettingRow(
               title: '默认帧率上限 (Default FPS cap)',
               hint: '新会话默认帧率上限（需被控端与显示器刷新率支持）',
-              trailing: SolunarSegment(
-                options: const ['30 fps', '60 fps', '120 fps', '144 fps'],
-                selected: state.defaultFpsCap,
-                onSelected: state.setDefaultFpsCap,
+              trailing: Column(
+                crossAxisAlignment: CrossAxisAlignment.end,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  SolunarSegment(
+                    options: const ['30 fps', '60 fps', '90 fps', '120 fps'],
+                    selected: state.defaultFpsCap,
+                    onSelected: state.setDefaultFpsCap,
+                  ),
+                  const SizedBox(height: 6),
+                  SolunarSegment(
+                    options: const ['144 fps', '240 fps', '360 fps', '480 fps'],
+                    selected: state.defaultFpsCap,
+                    onSelected: state.setDefaultFpsCap,
+                  ),
+                ],
               ),
             ),
             _SettingRow(

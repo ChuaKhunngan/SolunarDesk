@@ -7205,6 +7205,7 @@ dependencies = [
  "shared_memory",
  "shutdown_hooks",
  "softbuffer",
+ "soluna-pulse",
  "soluna-transport",
  "stunclient",
  "sys-locale",

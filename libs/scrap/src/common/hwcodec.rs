@@ -61,7 +61,7 @@ pub struct HwRamEncoder {
 }
 
 impl EncoderApi for HwRamEncoder {
-    fn new(cfg: EncoderCfg, _i444: bool) -> ResultType<Self>
+    fn new(cfg: EncoderCfg, i444: bool) -> ResultType<Self>
     where
         Self: Sized,
     {
@@ -72,12 +72,21 @@ impl EncoderApi for HwRamEncoder {
                     Self::bitrate(&config.name, config.width, config.height, config.quality);
                 bitrate = Self::check_bitrate_range(&config, bitrate);
                 let gop = config.keyframe_interval.unwrap_or(DEFAULT_GOP as _) as i32;
-                let ctx = EncodeContext {
+                // Hardware True-Color YUV 4:4:4 on NVENC (H.264 High 4:4:4 / HEVC RExt) with automatic NV12 fallback.
+                let prefer_hw_444 = i444
+                    && config.name.contains("nvenc")
+                    && (config.name.contains("h264") || config.name.contains("hevc"));
+                let pixfmt = if prefer_hw_444 {
+                    AVPixelFormat::AV_PIX_FMT_YUV444P
+                } else {
+                    DEFAULT_PIXFMT
+                };
+                let mut ctx = EncodeContext {
                     name: config.name.clone(),
                     mc_name: config.mc_name.clone(),
                     width: config.width as _,
                     height: config.height as _,
-                    pixfmt: DEFAULT_PIXFMT,
+                    pixfmt,
                     align: HW_STRIDE_ALIGN as _,
                     kbs: bitrate as i32,
                     fps: DEFAULT_FPS,
@@ -104,6 +113,23 @@ impl EncoderApi for HwRamEncoder {
                         bitrate,
                         config,
                     }),
+                    Err(_) if prefer_hw_444 => {
+                        log::warn!(
+                            "Hardware YUV 4:4:4 failed on {}; falling back to NV12",
+                            config.name
+                        );
+                        ctx.pixfmt = DEFAULT_PIXFMT;
+                        match Encoder::new(ctx.clone()) {
+                            Ok(encoder) => Ok(HwRamEncoder {
+                                encoder,
+                                format,
+                                pixfmt: ctx.pixfmt,
+                                bitrate,
+                                config,
+                            }),
+                            Err(_) => Err(anyhow!(format!("Failed to create encoder"))),
+                        }
+                    }
                     Err(_) => Err(anyhow!(format!("Failed to create encoder"))),
                 }
             }
@@ -143,10 +169,10 @@ impl EncoderApi for HwRamEncoder {
     }
 
     fn yuvfmt(&self) -> crate::EncodeYuvFormat {
-        let pixfmt = if self.pixfmt == AVPixelFormat::AV_PIX_FMT_NV12 {
-            Pixfmt::NV12
-        } else {
-            Pixfmt::I420
+        let pixfmt = match self.pixfmt {
+            AVPixelFormat::AV_PIX_FMT_NV12 => Pixfmt::NV12,
+            AVPixelFormat::AV_PIX_FMT_YUV444P => Pixfmt::I444,
+            _ => Pixfmt::I420,
         };
         let stride = self
             .encoder
@@ -470,6 +496,25 @@ impl HwRamDecoderImage<'_> {
                 let f = match rgb.fmt() {
                     ImageFormat::ARGB => I420ToARGB,
                     ImageFormat::ABGR => I420ToABGR,
+                    _ => bail!("unsupported format: {:?} -> {:?}", frame.pixfmt, rgb.fmt()),
+                };
+                call_yuv!(f(
+                    frame.data[0].as_ptr(),
+                    frame.linesize[0],
+                    frame.data[1].as_ptr(),
+                    frame.linesize[1],
+                    frame.data[2].as_ptr(),
+                    frame.linesize[2],
+                    rgb.raw.as_mut_ptr(),
+                    bytes_per_row as _,
+                    width,
+                    height,
+                ));
+            }
+            AVPixelFormat::AV_PIX_FMT_YUV444P => {
+                let f = match rgb.fmt() {
+                    ImageFormat::ARGB => I444ToARGB,
+                    ImageFormat::ABGR => I444ToABGR,
                     _ => bail!("unsupported format: {:?} -> {:?}", frame.pixfmt, rgb.fmt()),
                 };
                 call_yuv!(f(

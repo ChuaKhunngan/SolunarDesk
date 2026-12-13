@@ -423,6 +423,7 @@ pub struct Connection<'a> {
     disable_clipboard: bool,
     // by peer
     disable_audio: bool,
+    remote_speakers_muted: bool,
     // by peer
     #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
     enable_file_transfer: bool,
@@ -665,6 +666,7 @@ impl Connection<'_> {
             multi_ui_session: false,
             ip: "".to_owned(),
             disable_audio: false,
+            remote_speakers_muted: false,
             #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
             enable_file_transfer: false,
             disable_clipboard: false,
@@ -5269,6 +5271,7 @@ impl Connection<'_> {
             use hbb_common::protobuf::UnknownValueRef;
             let mut fps_mode_opt = None;
             let mut max_bitrate_opt = None;
+            let mut mute_speakers_opt = None;
             for (field_num, value) in o.special_fields.unknown_fields().iter() {
                 if let UnknownValueRef::Varint(v) = value {
                     if field_num == soluna_transport::OPTION_FPS_MODE_FIELD {
@@ -5279,7 +5282,20 @@ impl Connection<'_> {
                         });
                     } else if field_num == soluna_transport::OPTION_MAX_BITRATE_KBPS_FIELD {
                         max_bitrate_opt = Some(if v == 0 { None } else { Some(v as u32) });
+                    } else if field_num == soluna_transport::OPTION_MUTE_REMOTE_SPEAKERS_FIELD {
+                        mute_speakers_opt = Some(v == 2);
                     }
+                }
+            }
+            if let Some(mute) = mute_speakers_opt {
+                if self.remote_speakers_muted != mute {
+                    self.remote_speakers_muted = mute;
+                    set_host_speakers_muted(mute);
+                    log::info!(
+                        "Solunar remote host speakers mute set to {} (conn {})",
+                        mute,
+                        self.inner.id()
+                    );
                 }
             }
             if fps_mode_opt.is_some() || max_bitrate_opt.is_some() {
@@ -7198,6 +7214,10 @@ impl Default for PortableState {
 
 impl Drop for Connection<'_> {
     fn drop(&mut self) {
+        if self.remote_speakers_muted {
+            self.remote_speakers_muted = false;
+            set_host_speakers_muted(false);
+        }
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         self.release_pressed_modifiers();
 
@@ -7213,6 +7233,55 @@ impl Drop for Connection<'_> {
                 };
             }
         }
+    }
+}
+
+/// Mute or unmute the host machine's physical speakers (used by SolunarDesk's
+/// "Mute remote speakers" toggle; automatically restored on session disconnect).
+fn set_host_speakers_muted(mute: bool) {
+    #[cfg(target_os = "macos")]
+    {
+        let script = if mute {
+            "set volume with output muted"
+        } else {
+            "set volume without output muted"
+        };
+        let _ = std::process::Command::new("osascript")
+            .args(["-e", script])
+            .status();
+    }
+    #[cfg(target_os = "windows")]
+    {
+        use windows::Win32::Media::Audio::{
+            eConsole, eRender, Endpoints::IAudioEndpointVolume, IMMDeviceEnumerator,
+            MMDeviceEnumerator,
+        };
+        use windows::Win32::System::Com::{
+            CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_ALL, COINIT_MULTITHREADED,
+        };
+        unsafe {
+            let hr = CoInitializeEx(None, COINIT_MULTITHREADED);
+            let should_uninit = hr.is_ok();
+            if let Ok(enumerator) =
+                CoCreateInstance::<_, IMMDeviceEnumerator>(&MMDeviceEnumerator, None, CLSCTX_ALL)
+            {
+                if let Ok(device) = enumerator.GetDefaultAudioEndpoint(eRender, eConsole) {
+                    if let Ok(vol) = device.Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None) {
+                        let _ = vol.SetMute(mute, std::ptr::null());
+                    }
+                }
+            }
+            if should_uninit {
+                CoUninitialize();
+            }
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let val = if mute { "1" } else { "0" };
+        let _ = std::process::Command::new("pactl")
+            .args(["set-sink-mute", "@DEFAULT_SINK@", val])
+            .status();
     }
 }
 

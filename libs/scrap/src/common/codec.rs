@@ -452,7 +452,10 @@ impl Encoder {
             },
             EncoderCfg::AOM(_) => decodings.iter().all(|d| d.1.i444.av1),
             #[cfg(feature = "hwcodec")]
-            EncoderCfg::HWRAM(_) => false,
+            EncoderCfg::HWRAM(cfg) => {
+                cfg.name.contains("nvenc")
+                    && (cfg.name.contains("h264") || cfg.name.contains("hevc"))
+            }
             #[cfg(feature = "vram")]
             EncoderCfg::VRAM(_) => false,
         };

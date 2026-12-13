@@ -50,7 +50,7 @@ delay:
 // Constants
 pub const FPS: u32 = 30;
 pub const MIN_FPS: u32 = 1;
-pub const MAX_FPS: u32 = 144;
+pub const MAX_FPS: u32 = 480;
 pub const INIT_FPS: u32 = 15;
 const MIN_AUTO_FPS: u32 = 5;
 
@@ -74,7 +74,7 @@ impl FpsMode {
 }
 
 // Bitrate ratio constants for different quality levels
-const BR_MAX: f32 = 40.0; // 2000 * 2 / 100
+const BR_MAX: f32 = 100.0; // 2000 * 2 / 100
 const BR_MIN: f32 = 0.2;
 const BR_MIN_HIGH_RESOLUTION: f32 = 0.1; // For high resolution, BR_MIN is still too high, so we set a lower limit
 const MAX_BR_MULTIPLE: f32 = 1.0;

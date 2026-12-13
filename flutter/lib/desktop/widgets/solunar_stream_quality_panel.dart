@@ -26,9 +26,23 @@ class _SolunarStreamQualityPanelState extends State<SolunarStreamQualityPanel> {
   static const _kOptFpsMode = 'solunar-fps-mode';
   static const _kOptMaxBitrateKbps = 'solunar-max-bitrate-kbps';
   static const List<int> _kBitrateStopsMbps = [
-    0, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 60, 70, 80, 90, 100, 125, 150,
-    175, 200,
+    0, 5, 10, 15, 20, 25, 30, 40, 50, 60, 80, 100, 125, 150, 200, 250, 300,
+    400, 500,
   ];
+  static const List<int> _kFpsStops = [30, 60, 90, 120, 144, 240, 360, 480];
+
+  static int _snapFps(int fps) {
+    int best = _kFpsStops.first;
+    int bestDist = (fps - best).abs();
+    for (final stop in _kFpsStops) {
+      final d = (fps - stop).abs();
+      if (d < bestDist) {
+        bestDist = d;
+        best = stop;
+      }
+    }
+    return best;
+  }
 
   static int _snapBitrateMbps(int mbps) {
     int best = _kBitrateStopsMbps.first;
@@ -96,21 +110,12 @@ class _SolunarStreamQualityPanelState extends State<SolunarStreamQualityPanel> {
           sessionId: _sessionId, arg: 'i444');
 
       final parsedFps = int.tryParse(fpsRaw ?? '') ?? 60;
-      int snappedFps = 60;
-      if (parsedFps <= 30) {
-        snappedFps = 30;
-      } else if (parsedFps <= 60) {
-        snappedFps = 60;
-      } else if (parsedFps <= 120) {
-        snappedFps = 120;
-      } else {
-        snappedFps = 144;
-      }
+      final snappedFps = _snapFps(parsedFps);
 
       int bitrateMbps = 0;
       if (bitrateRaw != null && bitrateRaw.isNotEmpty) {
         final kbps = int.tryParse(bitrateRaw) ?? 0;
-        bitrateMbps = _snapBitrateMbps((kbps / 1000).round().clamp(0, 200));
+        bitrateMbps = _snapBitrateMbps((kbps / 1000).round().clamp(0, 500));
       }
 
       final support = <String, bool>{
@@ -387,7 +392,7 @@ class _SolunarStreamQualityPanelState extends State<SolunarStreamQualityPanel> {
                 ),
                 const SizedBox(height: 12),
 
-                // FPS Cap
+                // FPS Cap (30 / 60 / 90 / 120 / 144 / 240 / 360 / 480 Hz)
                 _sectionLabel(st('帧率上限'), mutedText),
                 const SizedBox(height: 6),
                 _segmentedRow<int>(
@@ -396,8 +401,21 @@ class _SolunarStreamQualityPanelState extends State<SolunarStreamQualityPanel> {
                   items: const [
                     _SegItem(30, '30 fps'),
                     _SegItem(60, '60 fps'),
+                    _SegItem(90, '90 fps'),
                     _SegItem(120, '120 fps'),
+                  ],
+                  selected: _fpsCap,
+                  onTap: _setFpsCap,
+                ),
+                const SizedBox(height: 6),
+                _segmentedRow<int>(
+                  bg: surfaceCard,
+                  selectedBg: selectedBg,
+                  items: const [
                     _SegItem(144, '144 fps'),
+                    _SegItem(240, '240 fps'),
+                    _SegItem(360, '360 fps'),
+                    _SegItem(480, '480 fps'),
                   ],
                   selected: _fpsCap,
                   onTap: _setFpsCap,

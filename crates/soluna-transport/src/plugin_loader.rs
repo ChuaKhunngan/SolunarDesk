@@ -103,9 +103,9 @@ pub fn default_plugin_filename() -> &'static str {
     }
 }
 
-/// Safe wrapper over a dynamically loaded `libsoluna_net` plugin.
+/// Safe wrapper over a dynamically loaded or statically embedded `libsoluna_net` kernel.
 pub struct LoadedNetPlugin {
-    _lib: Arc<Library>,
+    _lib: Option<Arc<Library>>,
     vtable: &'static SolunaNetPluginV1,
     path: PathBuf,
     name: String,
@@ -178,12 +178,42 @@ impl LoadedNetPlugin {
             .to_string_lossy()
             .into_owned();
         Ok(Self {
-            _lib: Arc::new(lib),
+            _lib: Some(Arc::new(lib)),
             vtable,
             path: path.to_path_buf(),
             name,
             version,
             sha256,
+        })
+    }
+
+    /// Wrap a statically linked built-in kernel (e.g. `soluna-pulse`) through the exact same
+    /// C-ABI v4 vtable without `dlopen`.
+    pub fn from_builtin(vtable_ptr: *const SolunaNetPluginV1) -> ResultType<Self> {
+        if vtable_ptr.is_null() {
+            bail!("Built-in transport kernel returned null vtable");
+        }
+        let vtable: &'static SolunaNetPluginV1 = unsafe { &*vtable_ptr };
+        if vtable.abi_version != NET_PLUGIN_ABI_VERSION {
+            bail!(
+                "Built-in transport kernel ABI mismatch: host expects v{}, kernel provides v{}",
+                NET_PLUGIN_ABI_VERSION,
+                vtable.abi_version
+            );
+        }
+        let name = unsafe { CStr::from_ptr(vtable.plugin_name) }
+            .to_string_lossy()
+            .into_owned();
+        let version = unsafe { CStr::from_ptr(vtable.plugin_version) }
+            .to_string_lossy()
+            .into_owned();
+        Ok(Self {
+            _lib: None,
+            vtable,
+            path: PathBuf::new(),
+            name,
+            version,
+            sha256: String::new(),
         })
     }
 
@@ -285,7 +315,7 @@ impl LoadedNetPlugin {
 }
 
 pub struct PluginCongestionController {
-    _lib: Arc<Library>,
+    _lib: Option<Arc<Library>>,
     vtable: &'static SolunaNetPluginV1,
     ptr: *mut c_void,
 }
@@ -308,7 +338,7 @@ impl Drop for PluginCongestionController {
 }
 
 pub struct PluginRuntime {
-    _lib: Arc<Library>,
+    _lib: Option<Arc<Library>>,
     vtable: &'static SolunaNetPluginV1,
     ptr: *mut c_void,
 }
@@ -588,7 +618,7 @@ impl Drop for PluginRuntime {
 }
 
 pub struct PluginKcpSession {
-    _lib: Arc<Library>,
+    _lib: Option<Arc<Library>>,
     vtable: &'static SolunaNetPluginV1,
     ptr: *mut c_void,
     host_ctx: Option<*mut c_void>,
@@ -628,7 +658,7 @@ impl Drop for PluginKcpSession {
 }
 
 struct PluginLaneRaw {
-    _lib: Arc<Library>,
+    _lib: Option<Arc<Library>>,
     vtable: &'static SolunaNetPluginV1,
     ptr: *mut c_void,
 }
@@ -670,7 +700,7 @@ pub struct PluginLaneRx {
 unsafe impl Send for PluginLaneRx {}
 
 impl PluginLane {
-    fn from_raw(lib: Arc<Library>, vtable: &'static SolunaNetPluginV1, ptr: *mut c_void) -> Self {
+    fn from_raw(lib: Option<Arc<Library>>, vtable: &'static SolunaNetPluginV1, ptr: *mut c_void) -> Self {
         Self {
             raw: Arc::new(PluginLaneRaw {
                 _lib: lib,

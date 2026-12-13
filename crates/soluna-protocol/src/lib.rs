@@ -34,6 +34,8 @@ pub mod fields {
     pub const OPTION_FPS_MODE_FIELD: u32 = 40;
     /// Viewer-requested explicit bitrate ceiling on `OptionMessage` in kbps (varint, 0 = auto).
     pub const OPTION_MAX_BITRATE_KBPS_FIELD: u32 = 41;
+    /// Custom varint unknown field on `OptionMessage`: `2` = mute host physical speakers, `1` = unmute.
+    pub const OPTION_MUTE_REMOTE_SPEAKERS_FIELD: u32 = 42;
 }
 
 /// Default rendezvous and relay port groups probed when no explicit port is configured.

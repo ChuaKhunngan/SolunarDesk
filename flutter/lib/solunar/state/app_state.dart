@@ -390,21 +390,23 @@ class SolunarAppState extends ChangeNotifier {
     final fpsCapRaw = await backend.readSetting('custom-fps');
     final parsedFpsCap = int.tryParse(fpsCapRaw ?? '');
     if (parsedFpsCap != null) {
-      if (parsedFpsCap <= 30) {
-        defaultFpsCap = '30 fps';
-      } else if (parsedFpsCap <= 60) {
-        defaultFpsCap = '60 fps';
-      } else if (parsedFpsCap <= 120) {
-        defaultFpsCap = '120 fps';
-      } else {
-        defaultFpsCap = '144 fps';
+      const stops = [30, 60, 90, 120, 144, 240, 360, 480];
+      int best = stops.first;
+      int bestDist = (parsedFpsCap - best).abs();
+      for (final s in stops) {
+        final d = (parsedFpsCap - s).abs();
+        if (d < bestDist) {
+          bestDist = d;
+          best = s;
+        }
       }
+      defaultFpsCap = '$best fps';
     }
     final bitrateRaw = await backend.readSetting('solunar-max-bitrate-kbps');
     final parsedBitrate = int.tryParse(bitrateRaw ?? '');
     if (parsedBitrate != null) {
       defaultMaxBitrateMbps =
-          snapBitrateStopMbps((parsedBitrate / 1000).round().clamp(0, 200));
+          snapBitrateStopMbps((parsedBitrate / 1000).round().clamp(0, 500));
     }
     final trackpadRaw = await backend.readSetting('trackpad-speed');
     final parsedTrackpad = double.tryParse(trackpadRaw ?? '');
@@ -1435,8 +1437,8 @@ class SolunarAppState extends ChangeNotifier {
   }
 
   static const List<int> bitrateStopsMbps = [
-    0, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 60, 70, 80, 90, 100, 125, 150,
-    175, 200,
+    0, 5, 10, 15, 20, 25, 30, 40, 50, 60, 80, 100, 125, 150, 200, 250, 300,
+    400, 500,
   ];
 
   static int snapBitrateStopMbps(int mbps) {
@@ -1458,7 +1460,7 @@ class SolunarAppState extends ChangeNotifier {
   }
 
   void setDefaultMaxBitrateMbps(int mbps) {
-    defaultMaxBitrateMbps = snapBitrateStopMbps(mbps.clamp(0, 200));
+    defaultMaxBitrateMbps = snapBitrateStopMbps(mbps.clamp(0, 500));
     backend.syncSetting(
         'solunar-max-bitrate-kbps', '${defaultMaxBitrateMbps * 1000}');
     notifyListeners();

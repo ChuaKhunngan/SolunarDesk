@@ -11,7 +11,7 @@ use soluna_protocol::plugin_abi::{
 
 const MIN_BITRATE_KBPS: u32 = 1_500;
 const LAN_FLOOR_BITRATE_KBPS: u32 = 6_000;
-const MAX_BITRATE_KBPS: u32 = 150_000;
+const MAX_BITRATE_KBPS: u32 = 500_000;
 
 /// Windowed min/max filter for BBRv3 `RTprop` (min RTT) and `BtlBw` (max delivery rate).
 pub struct PulseBbrState {

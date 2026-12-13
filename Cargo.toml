@@ -56,6 +56,7 @@ async-trait = "0.1"
 scrap = { path = "libs/scrap", features = ["wayland"] }
 hbb_common = { path = "libs/hbb_common", features = ["webrtc"] }
 soluna-transport = { path = "crates/soluna-transport" }
+soluna-pulse = { path = "crates/soluna-pulse" }
 base = { path = "libs/base" }
 serde_derive = "1.0"
 serde = "1.0"
@@ -135,6 +136,8 @@ windows = { version = "0.61", features = [
     "Wdk_Storage_FileSystem",
     "Win32",
     "Win32_Foundation",
+    "Win32_Media_Audio",
+    "Win32_Media_Audio_Endpoints",
     "Win32_Security",
     "Win32_Security_Authorization",
     "Win32_Storage_FileSystem",
