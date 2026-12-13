@@ -23,8 +23,8 @@ use std::{
 use bytes::Bytes;
 use soluna_protocol::{
     plugin_abi::{
-        CongestionFeedbackV1, CongestionSampleV1, DatagramSendFn, KcpTuningV1,
-        RendezvousPortProbe, SolunaNetPluginV1, ABI_ERR_BUFFER_TOO_SMALL, ABI_ERR_EOF,
+        with_tcp_fallback_delay_ms, CongestionFeedbackV1, CongestionSampleV1, DatagramSendFn,
+        KcpTuningV1, RendezvousPortProbe, SolunaNetPluginV1, ABI_ERR_BUFFER_TOO_SMALL, ABI_ERR_EOF,
         ABI_ERR_FAILED, ABI_ERR_INVALID_ARG, ABI_ERR_TIMEOUT, ABI_OK, PUNCH_FLAGS_SOLUNAR_DEFAULT,
     },
     port_hint::{pack_port_hint, unpack_port_hint, PortHint},
@@ -567,7 +567,9 @@ extern "C" fn abi_kcp_tuning(_congestion_control_hint: u8) -> KcpTuningV1 {
 }
 
 extern "C" fn abi_punch_strategy_flags() -> u32 {
-    PUNCH_FLAGS_SOLUNAR_DEFAULT
+    // Give UDP+SLNP punch 2800ms before firing pure-TCP fallback (UDP+NAT probe takes ~1.9s),
+    // guaranteeing 100% Direct Solunar Pulse win rate on LAN without TCP stealing the race.
+    with_tcp_fallback_delay_ms(PUNCH_FLAGS_SOLUNAR_DEFAULT, 2800)
 }
 
 extern "C" fn abi_cc_create(initial_bitrate_kbps: u32) -> *mut c_void {

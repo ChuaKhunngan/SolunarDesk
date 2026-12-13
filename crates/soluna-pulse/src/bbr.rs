@@ -148,13 +148,18 @@ impl PulseBbrState {
         self.loss_permille >= 10 || self.rttvar_us >= 12_000 || self.rtprop_us >= 25_000
     }
 
-    /// Maximum bounded inflight bytes (`3.0 × BDP`, clamped to `[192 KB, 1.5 MB]`).
-    /// Absorbs high-RTT WAN + 120Hz IDR bursts while making 6000ms bufferbloat impossible.
+    /// Maximum bounded inflight bytes (`2.0 × BDP` on LAN, `3.0 × BDP` on WAN).
+    /// Tight LAN cap (`96 KB .. 384 KB`) prevents post-AWDL 200ms+ drain spikes!
     pub fn inflight_cap_bytes(&self) -> usize {
-        let bw_bytes_per_sec = (self.btlbw_kbps.max(25_000) as u64) * 125;
+        let is_lan = self.rtprop_us <= 25_000;
+        let bw_bytes_per_sec = (self.btlbw_kbps.max(20_000) as u64) * 125;
         let rtt_us = self.srtt_us.max(self.rtprop_us).max(8_000) as u64;
         let bdp = (bw_bytes_per_sec * rtt_us) / 1_000_000;
-        (bdp * 3).clamp(192 * 1024, 1_500 * 1024) as usize
+        if is_lan {
+            (bdp * 2).clamp(96 * 1024, 384 * 1024) as usize
+        } else {
+            (bdp * 3).clamp(192 * 1024, 1_500 * 1024) as usize
+        }
     }
 
     /// Current pacing rate (kbps) & burst ceiling (bytes) for fresh video fragments.
@@ -191,11 +196,21 @@ impl PulseBbrState {
             self.loss_permille = (self.loss_permille * 2 + sample.loss_permille) / 3;
         }
 
-        let is_lan = self.rtprop_us <= 15_000;
+        let is_lan = self.rtprop_us <= 25_000;
         let floor_kbps = if is_lan && sample.loss_permille < 100 {
             LAN_FLOOR_BITRATE_KBPS as f64
         } else {
             MIN_BITRATE_KBPS as f64
+        };
+
+        // Real physical ceiling: once BtlBw is measured from SACKs, keep the encoder
+        // strictly inside `0.85 × BtlBw` so maxing UI slider to 200 Mbps on a 40 Mbps Wi-Fi
+        // link never floods the AP or builds 1000ms startup queues!
+        let btl_cap_kbps = if !self.bw_window.is_empty() {
+            ((self.btlbw_kbps as f64) * 0.85).clamp(floor_kbps, MAX_BITRATE_KBPS as f64)
+        } else {
+            // Before first SACK delivery sample, start conservatively at 35 Mbps instead of 200 Mbps!
+            35_000.0
         };
 
         let queue_delay_ms = sample
@@ -203,6 +218,9 @@ impl PulseBbrState {
             .saturating_sub((self.rtprop_us / 1000).max(1));
 
         // 2-sample hysteresis filters single macOS AWDL 100ms Wi-Fi spikes!
+        // Also report ELEVATED whenever the encoder is pushing above `btl_cap_kbps * 1.08`
+        // so `video_qos.rs` immediately applies our measured `btl_cap_kbps` ceiling.
+        let encoder_over_link = sample.current_bitrate_kbps as f64 > btl_cap_kbps * 1.08;
         let level = if sample.loss_permille >= 60 || queue_delay_ms >= 220 {
             self.overuse_streak = self.overuse_streak.saturating_add(1);
             self.clean_streak = 0;
@@ -215,7 +233,7 @@ impl PulseBbrState {
             } else {
                 CONGESTION_LEVEL_ELEVATED
             }
-        } else if sample.loss_permille >= 25 || queue_delay_ms >= 40 {
+        } else if sample.loss_permille >= 25 || queue_delay_ms >= 40 || encoder_over_link {
             self.overuse_streak = self.overuse_streak.saturating_add(1);
             self.clean_streak = 0;
             CONGESTION_LEVEL_ELEVATED
@@ -228,34 +246,36 @@ impl PulseBbrState {
         match level {
             CONGESTION_LEVEL_CONGESTED => {
                 self.target_bitrate_kbps = (self.target_bitrate_kbps * 0.80)
-                    .clamp(floor_kbps, MAX_BITRATE_KBPS as f64);
+                    .clamp(floor_kbps, btl_cap_kbps);
             }
             CONGESTION_LEVEL_ELEVATED => {
-                if self.overuse_streak >= 2 {
-                    self.target_bitrate_kbps = (self.target_bitrate_kbps * 0.93)
-                        .clamp(floor_kbps, MAX_BITRATE_KBPS as f64);
+                if encoder_over_link {
+                    self.target_bitrate_kbps = btl_cap_kbps;
+                } else if self.overuse_streak >= 2 {
+                    self.target_bitrate_kbps = (self.target_bitrate_kbps * 0.92)
+                        .clamp(floor_kbps, btl_cap_kbps);
                 }
             }
             _ => {
                 if sample.current_bitrate_kbps as f64 > self.target_bitrate_kbps {
                     self.target_bitrate_kbps = (sample.current_bitrate_kbps as f64)
-                        .clamp(floor_kbps, MAX_BITRATE_KBPS as f64);
+                        .clamp(floor_kbps, btl_cap_kbps);
                 }
-                let mult = if is_lan { 1.20 } else { 1.10 };
-                let add = if is_lan { 1_500.0 } else { 400.0 };
+                let mult = if is_lan { 1.15 } else { 1.08 };
+                let add = if is_lan { 1_000.0 } else { 300.0 };
                 self.target_bitrate_kbps = (self.target_bitrate_kbps * mult + add)
-                    .clamp(floor_kbps, MAX_BITRATE_KBPS as f64);
+                    .clamp(floor_kbps, btl_cap_kbps);
             }
         }
 
         let target = (self.target_bitrate_kbps.round() as u32)
-            .clamp(floor_kbps as u32, MAX_BITRATE_KBPS);
+            .clamp(floor_kbps as u32, btl_cap_kbps as u32);
         let (pacing_rate_kbps, max_burst_bytes) = self.pacing_params();
-        // AoI frame deadline: drop stale frames BEFORE NaCl encryption when congested.
+        // Tight AoI frame deadline: drop stale frames BEFORE NaCl encryption!
         let drop_video_after_ms = match level {
-            CONGESTION_LEVEL_CONGESTED => 75,
-            CONGESTION_LEVEL_ELEVATED => 110,
-            _ => 160,
+            CONGESTION_LEVEL_CONGESTED => 60,
+            CONGESTION_LEVEL_ELEVATED => 85,
+            _ => 120,
         };
         CongestionFeedbackV1 {
             target_bitrate_kbps: target,

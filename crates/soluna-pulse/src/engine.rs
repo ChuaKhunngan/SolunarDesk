@@ -417,9 +417,9 @@ impl PulseSession {
         }
         let (datagram_in, mut dg_rx) = mpsc::unbounded_channel::<Bytes>();
         let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel::<EngineCmd>();
-        // Bounded to 8 frames: enforces true end-to-end backpressure so CFR 120Hz
-        // never builds a 4000ms queue inside the plugin!
-        let (primary_in_tx, mut primary_in_rx) = mpsc::channel::<Bytes>(8);
+        // Bounded to 2 frames (~16ms at 120Hz): enforces immediate end-to-end backpressure
+        // so 200 Mbps CFR bursts NEVER build a 1000ms queue inside the plugin!
+        let (primary_in_tx, mut primary_in_rx) = mpsc::channel::<Bytes>(2);
         let stats = Arc::new(PulseAtomicStats::default());
         stats.last_rx_ms.store(-1, Ordering::Relaxed);
         let epoch = Instant::now();
