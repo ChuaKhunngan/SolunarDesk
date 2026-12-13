@@ -279,8 +279,210 @@ fn run_scenario(
     let _ = client.cmd_tx.send(EngineCmd::Shutdown);
 }
 
+fn run_net_server(bind_addr: &str, fps: u64, mbps: u64, secs: u64) {
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(4)
+        .enable_all()
+        .build()
+        .unwrap();
+    let sock = rt.block_on(async {
+        let s = tokio::net::UdpSocket::bind(bind_addr).await.unwrap();
+        let mut buf = [0u8; 2048];
+        let (n, peer) = s.recv_from(&mut buf).await.unwrap();
+        s.connect(peer).await.unwrap();
+        (Arc::new(s), Bytes::copy_from_slice(&buf[..n]), peer)
+    });
+    println!("net-server accepted {peer} ({fps} fps, {mbps} Mbps, {secs}s)", peer = sock.2);
+    let bbr = Arc::new(Mutex::new(PulseBbrState::new((mbps * 1000) as u32)));
+    let (udp_tx_in, mut udp_tx_rx) = mpsc::unbounded_channel::<Vec<u8>>();
+    let s_tx = sock.0.clone();
+    let send_err = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let send_err_c = send_err.clone();
+    rt.spawn(async move {
+        while let Some(pkt) = udp_tx_rx.recv().await {
+            if s_tx.send(&pkt).await.is_err() {
+                send_err_c.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
+        }
+    });
+    let session = PulseSession::spawn(&rt, Some(sock.1), bbr, move |pkt: &[u8]| {
+        udp_tx_in.send(pkt.to_vec()).is_ok()
+    });
+    let dg_in = session.datagram_in.clone();
+    let s_rx = sock.0;
+    rt.spawn(async move {
+        let mut buf = [0u8; 4096];
+        while let Ok(n) = s_rx.recv(&mut buf).await {
+            if dg_in.send(Bytes::copy_from_slice(&buf[..n])).is_err() {
+                break;
+            }
+        }
+    });
+    let (tx, rx) = oneshot::channel();
+    let _ = session.cmd_tx.send(EngineCmd::Handshake { is_server: true, reply: tx });
+    let lane = rt.block_on(async { tokio::time::timeout(Duration::from_secs(5), rx).await.unwrap().unwrap().unwrap() });
+
+    let total_frames = fps * secs;
+    let avg_bytes = ((mbps * 1_000_000 / 8) / fps.max(1)).max(1024) as usize;
+    let idr_bytes = (avg_bytes * 3).min(200 * 1024);
+    let interval = Duration::from_nanos(1_000_000_000 / fps.max(1));
+    let start = Instant::now();
+    let stats_mon = session.stats.clone();
+    let mon = std::thread::spawn(move || {
+        for sec in 1..=4 {
+            std::thread::sleep(Duration::from_secs(1));
+            let st = stats_mon.snapshot();
+            eprintln!(
+                "[win-server {sec}s] tx_data={} fec={} retx={} send_err={} rtprop={:.2}ms btlbw={:.1}Mbps",
+                st.tx_data_pkts,
+                st.tx_fec_pkts,
+                st.tx_retrans_pkts,
+                send_err.load(std::sync::atomic::Ordering::Relaxed),
+                st.rtprop_us as f64 / 1000.0,
+                st.btlbw_kbps as f64 / 1000.0
+            );
+        }
+    });
+    for i in 0..total_frames {
+        let target = start + interval * (i as u32);
+        let now = Instant::now();
+        if target > now {
+            let wait = target - now;
+            if wait > Duration::from_millis(2) {
+                std::thread::sleep(wait - Duration::from_millis(2));
+            }
+            while Instant::now() < target {
+                std::hint::spin_loop();
+            }
+        }
+        let sz = if i % (fps * 2) == 0 { idr_bytes } else { avg_bytes };
+        let mut payload = vec![0x5Au8; sz];
+        let ts_us = start.elapsed().as_micros() as u64;
+        payload[0..8].copy_from_slice(&ts_us.to_le_bytes());
+        if !lane.send(Bytes::from(payload)) {
+            break;
+        }
+    }
+    std::thread::sleep(Duration::from_millis(200));
+    let st = session.stats.snapshot();
+    let retx = if st.tx_data_pkts > 0 { (st.tx_retrans_pkts as f64 * 100.0) / st.tx_data_pkts as f64 } else { 0.0 };
+    println!(
+        "net-server done: sent={total_frames} in {:.2}s | data_pkts={} fec_pkts={} retx={} ({:.2}%) rtprop={:.2}ms btlbw={:.1}Mbps",
+        start.elapsed().as_secs_f64(),
+        st.tx_data_pkts,
+        st.tx_fec_pkts,
+        st.tx_retrans_pkts,
+        retx,
+        st.rtprop_us as f64 / 1000.0,
+        st.btlbw_kbps as f64 / 1000.0,
+    );
+    let _ = mon.join();
+    let _ = session.cmd_tx.send(EngineCmd::Shutdown);
+}
+
+fn run_net_client(peer_addr: &str, secs: u64) {
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(4)
+        .enable_all()
+        .build()
+        .unwrap();
+    let sock = rt.block_on(async {
+        let s = tokio::net::UdpSocket::bind("0.0.0.0:0").await.unwrap();
+        s.connect(peer_addr).await.unwrap();
+        Arc::new(s)
+    });
+    let bbr = Arc::new(Mutex::new(PulseBbrState::new(60_000)));
+    let (udp_tx_in, mut udp_tx_rx) = mpsc::unbounded_channel::<Vec<u8>>();
+    let s_tx = sock.clone();
+    rt.spawn(async move {
+        while let Some(pkt) = udp_tx_rx.recv().await {
+            let _ = s_tx.send(&pkt).await;
+        }
+    });
+    let session = PulseSession::spawn(&rt, None, bbr, move |pkt: &[u8]| {
+        udp_tx_in.send(pkt.to_vec()).is_ok()
+    });
+    let rx_raw_pkts = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let rx_raw_c = rx_raw_pkts.clone();
+    let dg_in = session.datagram_in.clone();
+    let s_rx = sock;
+    rt.spawn(async move {
+        let mut buf = [0u8; 4096];
+        while let Ok(n) = s_rx.recv(&mut buf).await {
+            rx_raw_c.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            if dg_in.send(Bytes::copy_from_slice(&buf[..n])).is_err() {
+                break;
+            }
+        }
+    });
+    let (tx, rx) = oneshot::channel();
+    let _ = session.cmd_tx.send(EngineCmd::Handshake { is_server: false, reply: tx });
+    let lane = rt.block_on(async { tokio::time::timeout(Duration::from_secs(5), rx).await.unwrap().unwrap().unwrap() });
+    println!("net-client connected to {peer_addr}");
+
+    let start = Instant::now();
+    let mut last_rx = Instant::now();
+    let mut gaps = Vec::new();
+    let mut stalls = 0u64;
+    let mut frames = 0u64;
+    let mut rx_bytes = 0u64;
+    let deadline = start + Duration::from_secs(secs + 2);
+    rt.block_on(async {
+        let mut r = lane.rx.lock().unwrap();
+        while Instant::now() < deadline {
+            match tokio::time::timeout(Duration::from_millis(2000), r.recv()).await {
+                Ok(Some(Some(data))) => {
+                    let now = Instant::now();
+                    if frames > 0 {
+                        let gap = now.duration_since(last_rx).as_secs_f64() * 1000.0;
+                        if gap > 33.3 {
+                            stalls += 1;
+                        }
+                        gaps.push(gap);
+                    }
+                    last_rx = now;
+                    rx_bytes += data.len() as u64;
+                    frames += 1;
+                }
+                _ => break,
+            }
+        }
+    });
+    gaps.sort_by(|a, b| a.partial_cmp(b).unwrap_or(Ordering::Equal));
+    let pct = |p: f64| if gaps.is_empty() { 0.0 } else { gaps[((gaps.len() - 1) as f64 * p).round() as usize] };
+    let elapsed = start.elapsed().as_secs_f64().max(0.001);
+    let st = session.stats.snapshot();
+    println!(
+        "net-client summary: frames={frames} ({:.1} fps) rx={:.1}Mbps | raw_rx_pkts={} | gap p50={:.2}ms p95={:.2}ms p99={:.2}ms max={:.2}ms | stalls(>33ms)={stalls} | fec_0rtt_recovered={}",
+        frames as f64 / elapsed,
+        (rx_bytes as f64 * 8.0) / (elapsed * 1_000_000.0),
+        rx_raw_pkts.load(std::sync::atomic::Ordering::Relaxed),
+        pct(0.50),
+        pct(0.95),
+        pct(0.99),
+        pct(1.0),
+        st.rx_fec_recovered,
+    );
+    let _ = session.cmd_tx.send(EngineCmd::Shutdown);
+}
+
 fn main() {
-    println!("=== Solunar Pulse v1.0.0 Multi-Scenario Benchmark ===");
+    let args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(|s| s.as_str()) == Some("--net-server") {
+        let bind = args.get(2).map(|s| s.as_str()).unwrap_or("0.0.0.0:39555");
+        let fps: u64 = args.get(3).and_then(|s| s.parse().ok()).unwrap_or(120);
+        let mbps: u64 = args.get(4).and_then(|s| s.parse().ok()).unwrap_or(60);
+        let secs: u64 = args.get(5).and_then(|s| s.parse().ok()).unwrap_or(5);
+        run_net_server(bind, fps, mbps, secs);
+        return;
+    }
+    if args.get(1).map(|s| s.as_str()) == Some("--net-client") {
+        let peer = args.get(2).map(|s| s.as_str()).unwrap_or("192.168.0.195:39555");
+        let secs: u64 = args.get(3).and_then(|s| s.parse().ok()).unwrap_or(5);
+        run_net_client(peer, secs);
+        return;
+    }
+    println!("=== Solunar Pulse v1.1.0 Multi-Scenario Benchmark ===");
     run_scenario("1_LAN_120Hz_60M", 2.0, 0.5, 0.0, false, 120, 60, 4);
     run_scenario("2_WiFi_AWDL_120Hz_40M", 4.0, 2.0, 0.5, true, 120, 40, 4);
     run_scenario("3_Metro_40ms_1pct_25M", 40.0, 8.0, 1.0, false, 60, 25, 4);

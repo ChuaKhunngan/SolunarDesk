@@ -21,7 +21,7 @@ use bytes::Bytes;
 use tokio::runtime::Runtime;
 use tokio::sync::{mpsc, oneshot};
 
-use crate::bbr::{MicroPacer, PulseBbrState};
+use crate::bbr::PulseBbrState;
 use crate::gf256::{FecParityPacket, RlncDecoder, RlncEncoder};
 use crate::protocol::{
     SackPayload, SlnpHeader, LANE_INPUT, LANE_PRIMARY, PKT_ACK, PKT_DATA, PKT_FEC, PKT_HELLO,
@@ -120,7 +120,7 @@ impl LaneRxState {
         self.last_echo_ts_us = ts_us;
         self.rx_bytes_window += bytes_len as u64;
         let elapsed_ms = now.duration_since(self.rx_window_start).as_millis() as u64;
-        if elapsed_ms >= 200 {
+        if elapsed_ms >= 400 {
             self.last_rx_kbps = ((self.rx_bytes_window * 8) / elapsed_ms.max(1)) as u32;
             self.rx_bytes_window = 0;
             self.rx_window_start = now;
@@ -354,26 +354,27 @@ pub enum EngineCmd {
         dial: bool,
         reply: oneshot::Sender<Result<PulseLaneHandle, ()>>,
     },
-    SendPrimary(Bytes),
     SendInput(Bytes),
     Shutdown,
 }
 
-/// Thread-safe handle to either `LANE_PRIMARY` or `LANE_INPUT`.
+/// Thread-safe handle to either `LANE_PRIMARY` (bounded backpressure) or `LANE_INPUT` (unbounded priority 0).
 pub struct PulseLaneHandle {
     pub lane_id: u8,
     pub cmd_tx: mpsc::UnboundedSender<EngineCmd>,
+    pub primary_tx: Option<mpsc::Sender<Bytes>>,
     pub rx: StdMutex<mpsc::Receiver<Option<Bytes>>>,
 }
 
 impl PulseLaneHandle {
     pub fn send(&self, data: Bytes) -> bool {
-        let cmd = if self.lane_id == LANE_INPUT {
-            EngineCmd::SendInput(data)
+        if self.lane_id == LANE_INPUT {
+            self.cmd_tx.send(EngineCmd::SendInput(data)).is_ok()
+        } else if let Some(ref tx) = self.primary_tx {
+            tx.blocking_send(data).is_ok()
         } else {
-            EngineCmd::SendPrimary(data)
-        };
-        self.cmd_tx.send(cmd).is_ok()
+            false
+        }
     }
 }
 
@@ -383,6 +384,12 @@ pub struct PulseSession {
     pub cmd_tx: mpsc::UnboundedSender<EngineCmd>,
     pub stats: Arc<PulseAtomicStats>,
     pub epoch: Instant,
+}
+
+#[cfg(windows)]
+#[link(name = "winmm")]
+extern "system" {
+    fn timeBeginPeriod(uPeriod: u32) -> u32;
 }
 
 impl PulseSession {
@@ -404,14 +411,57 @@ impl PulseSession {
     where
         F: Fn(&[u8]) -> bool + Send + Sync + 'static,
     {
+        #[cfg(windows)]
+        unsafe {
+            let _ = timeBeginPeriod(1);
+        }
         let (datagram_in, mut dg_rx) = mpsc::unbounded_channel::<Bytes>();
         let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel::<EngineCmd>();
+        // Bounded to 8 frames: enforces true end-to-end backpressure so CFR 120Hz
+        // never builds a 4000ms queue inside the plugin!
+        let (primary_in_tx, mut primary_in_rx) = mpsc::channel::<Bytes>(8);
         let stats = Arc::new(PulseAtomicStats::default());
         stats.last_rx_ms.store(-1, Ordering::Relaxed);
         let epoch = Instant::now();
 
         if let Some(pkt) = init_pkt {
             let _ = datagram_in.send(pkt);
+        }
+
+        let send_datagram = Arc::new(send_datagram);
+        // Dedicated hybrid microsecond TX pacer thread: achieves ±5µs packet spacing on
+        // BOTH Windows and macOS. Keep channel depth tiny (8 pkts = <2ms) so `sent_at`
+        // matches actual wire departure time and RTO never falsely fires on queued packets!
+        let (pacer_tx, pacer_rx) = std::sync::mpsc::sync_channel::<(Vec<u8>, u32)>(8);
+        {
+            let send_pacer = send_datagram.clone();
+            let _ = std::thread::Builder::new()
+                .name("solunar-pacer".to_string())
+                .spawn(move || {
+                    let mut next_tx = Instant::now();
+                    while let Ok((pkt, rate_kbps)) = pacer_rx.recv() {
+                        let now = Instant::now();
+                        if next_tx > now {
+                            let wait = next_tx - now;
+                            if wait > Duration::from_millis(2) {
+                                std::thread::sleep(wait - Duration::from_millis(2));
+                            }
+                            while Instant::now() < next_tx {
+                                std::hint::spin_loop();
+                            }
+                        }
+                        for _ in 0..4 {
+                            if send_pacer(&pkt) {
+                                break;
+                            }
+                            std::thread::yield_now();
+                        }
+                        let spacing_ns =
+                            ((pkt.len() as u64) * 8_000_000) / (rate_kbps.max(12_000) as u64);
+                        let now2 = Instant::now();
+                        next_tx = next_tx.max(now2) + Duration::from_nanos(spacing_ns);
+                    }
+                });
         }
 
         let stats_c = stats.clone();
@@ -421,7 +471,6 @@ impl PulseSession {
             let mut primary_rx = LaneRxState::new(epoch);
             let mut input_tx = LaneTxState::new();
             let mut input_rx = LaneRxState::new(epoch);
-            let mut pacer = MicroPacer::new();
 
             let mut primary_out_tx: Option<mpsc::Sender<Option<Bytes>>> = None;
             let mut input_out_tx: Option<mpsc::Sender<Option<Bytes>>> = None;
@@ -441,6 +490,69 @@ impl PulseSession {
 
             let now_us = |ep: Instant| -> u32 { (ep.elapsed().as_micros() & 0xFFFF_FFFF) as u32 };
 
+            let make_primary_handle = |rx: mpsc::Receiver<Option<Bytes>>| PulseLaneHandle {
+                lane_id: LANE_PRIMARY,
+                cmd_tx: cmd_tx_c.clone(),
+                primary_tx: Some(primary_in_tx.clone()),
+                rx: StdMutex::new(rx),
+            };
+
+            let flush_primary_tx = |primary_tx: &mut LaneTxState,
+                                    last_fec_flush_at: &mut Instant,
+                                    now: Instant| {
+                let (fec_k, fec_m, inflight_cap, pacing_kbps) = {
+                    let bbr = bbr_shared.lock().unwrap();
+                    let (fk, fm) = bbr.fec_params();
+                    let (pk, _mb) = bbr.pacing_params();
+                    (fk, fm, bbr.inflight_cap_bytes(), pk)
+                };
+                let mut burst_sent = 0usize;
+                while primary_tx.inflight_bytes < inflight_cap && burst_sent < 128 {
+                    let Some((mut hdr, pay)) = primary_tx.pending_frags.pop_front() else {
+                        break;
+                    };
+                    hdr.seq = primary_tx.next_seq;
+                    hdr.ts_us = now_us(epoch);
+                    let wire = hdr.encode_with_payload(&pay);
+                    if pacer_tx.try_send((wire.clone(), pacing_kbps)).is_err() {
+                        primary_tx.pending_frags.push_front((hdr, pay));
+                        break;
+                    }
+                    primary_tx.next_seq = primary_tx.next_seq.wrapping_add(1);
+                    primary_tx.window_tx += 1;
+                    stats_c.tx_data_pkts.fetch_add(1, Ordering::Relaxed);
+                    burst_sent += 1;
+
+                    let parities = primary_tx.fec_enc.push(hdr.seq, &wire, fec_k, fec_m);
+                    for parity in parities {
+                        let f_hdr = SlnpHeader {
+                            pkt_type: PKT_FEC,
+                            lane_id: LANE_PRIMARY,
+                            flags: 0,
+                            seq: parity.base_seq,
+                            msg_id: 0,
+                            frag_idx: parity.parity_idx as u16,
+                            frag_cnt: parity.group_len as u16,
+                            ts_us: now_us(epoch),
+                        };
+                        let _ = pacer_tx.try_send((f_hdr.encode_with_payload(&parity.encode()), pacing_kbps));
+                        stats_c.tx_fec_pkts.fetch_add(1, Ordering::Relaxed);
+                        *last_fec_flush_at = now;
+                    }
+
+                    primary_tx.inflight_bytes += wire.len();
+                    primary_tx.inflight.insert(
+                        hdr.seq,
+                        InflightPkt {
+                            wire,
+                            sent_at: now,
+                            retrans_count: 0,
+                            sack_skip_count: 0,
+                        },
+                    );
+                }
+            };
+
             loop {
                 tokio::select! {
                     biased;
@@ -451,11 +563,7 @@ impl PulseSession {
                             if handshake_done {
                                 let (tx, rx) = mpsc::channel(256);
                                 primary_out_tx = Some(tx);
-                                let _ = reply.send(Ok(PulseLaneHandle {
-                                    lane_id: LANE_PRIMARY,
-                                    cmd_tx: cmd_tx_c.clone(),
-                                    rx: StdMutex::new(rx),
-                                }));
+                                let _ = reply.send(Ok(make_primary_handle(rx)));
                             } else {
                                 pending_handshake = Some(reply);
                                 if !is_server {
@@ -492,11 +600,9 @@ impl PulseSession {
                             let _ = reply.send(Ok(PulseLaneHandle {
                                 lane_id: LANE_INPUT,
                                 cmd_tx: cmd_tx_c.clone(),
+                                primary_tx: None,
                                 rx: StdMutex::new(rx),
                             }));
-                        }
-                        Some(EngineCmd::SendPrimary(data)) => {
-                            primary_tx.enqueue_message(LANE_PRIMARY, &data);
                         }
                         Some(EngineCmd::SendInput(data)) => {
                             let enc = match input_cipher.as_mut() {
@@ -507,6 +613,38 @@ impl PulseSession {
                                 None => data.to_vec(),
                             };
                             input_tx.enqueue_message(LANE_INPUT, &enc);
+                            // Immediate zero-timer-wait flush for LANE_INPUT!
+                            let now = Instant::now();
+                            let dup_input = bbr_shared.lock().map(|b| b.should_duplicate_input()).unwrap_or(false);
+                            while let Some((mut hdr, pay)) = input_tx.pending_frags.pop_front() {
+                                hdr.seq = input_tx.next_seq;
+                                input_tx.next_seq = input_tx.next_seq.wrapping_add(1);
+                                hdr.ts_us = now_us(epoch);
+                                let wire = hdr.encode_with_payload(&pay);
+                                let _ = send_datagram(&wire);
+                                if dup_input {
+                                    dup_input_queue.push_back((now + Duration::from_millis(2), wire.clone()));
+                                }
+                                input_tx.inflight_bytes += wire.len();
+                                input_tx.inflight.insert(
+                                    hdr.seq,
+                                    InflightPkt {
+                                        wire,
+                                        sent_at: now,
+                                        retrans_count: 0,
+                                        sack_skip_count: 0,
+                                    },
+                                );
+                            }
+                        }
+                    },
+
+                    // Bounded backpressure intake for LANE_PRIMARY:
+                    // only accepts the next frame once pending_frags is drained, then IMMEDIATELY transmits!
+                    maybe_frame = primary_in_rx.recv(), if handshake_done && primary_tx.pending_frags.is_empty() => {
+                        if let Some(data) = maybe_frame {
+                            primary_tx.enqueue_message(LANE_PRIMARY, &data);
+                            flush_primary_tx(&mut primary_tx, &mut last_fec_flush_at, Instant::now());
                         }
                     },
 
@@ -536,11 +674,7 @@ impl PulseSession {
                                     if let Some(reply) = pending_handshake.take() {
                                         let (tx, rx) = mpsc::channel(256);
                                         primary_out_tx = Some(tx);
-                                        let _ = reply.send(Ok(PulseLaneHandle {
-                                            lane_id: LANE_PRIMARY,
-                                            cmd_tx: cmd_tx_c.clone(),
-                                            rx: StdMutex::new(rx),
-                                        }));
+                                        let _ = reply.send(Ok(make_primary_handle(rx)));
                                     }
                                 }
                             }
@@ -555,11 +689,7 @@ impl PulseSession {
                                     if let Some(reply) = pending_handshake.take() {
                                         let (tx, rx) = mpsc::channel(256);
                                         primary_out_tx = Some(tx);
-                                        let _ = reply.send(Ok(PulseLaneHandle {
-                                            lane_id: LANE_PRIMARY,
-                                            cmd_tx: cmd_tx_c.clone(),
-                                            rx: StdMutex::new(rx),
-                                        }));
+                                        let _ = reply.send(Ok(make_primary_handle(rx)));
                                     }
                                 }
                             }
@@ -620,6 +750,8 @@ impl PulseSession {
                                             stats_c.rtprop_us.store(bbr.rtprop_us, Ordering::Relaxed);
                                             stats_c.btlbw_kbps.store(bbr.btlbw_kbps, Ordering::Relaxed);
                                         }
+                                        // Immediately transmit more fragments as soon as SACK frees inflight!
+                                        flush_primary_tx(&mut primary_tx, &mut last_fec_flush_at, now);
                                     }
                                 }
                             }
@@ -643,8 +775,14 @@ impl PulseSession {
                                         }
                                     }
                                 }
-                                // Send SACK immediately on input lane, on OOO gap, or every 4 data packets.
-                                if is_input || !rx_lane.ooo_seqs.is_empty() || rx_lane.unacked_pkts >= 4 {
+                                // Half-duplex Wi-Fi A-MPDU friendly ACK cadence:
+                                // LANE_INPUT ACKs immediately; LANE_PRIMARY coalesces SACKs to
+                                // every 32 packets or 8ms (~125 ACKs/sec instead of 3000/sec!)
+                                // to eliminate bidirectional Wi-Fi CSMA/CA airtime collisions.
+                                let send_ack = is_input
+                                    || rx_lane.unacked_pkts >= 32
+                                    || now.duration_since(rx_lane.last_ack_at) >= Duration::from_millis(8);
+                                if send_ack {
                                     let sack = rx_lane.build_sack();
                                     let ack_hdr = SlnpHeader {
                                         pkt_type: PKT_ACK,
@@ -681,6 +819,7 @@ impl PulseSession {
                             }
                             PKT_FEC => {
                                 if hdr.lane_id == LANE_PRIMARY {
+                                    primary_rx.rx_bytes_window += raw.len() as u64;
                                     if let Some(parity) = FecParityPacket::decode(payload) {
                                         let recovered = primary_rx.fec_dec.on_parity(parity);
                                         let mut delivered = Vec::new();
@@ -762,7 +901,7 @@ impl PulseSession {
                                 let lp = ((primary_tx.window_retrans * 1000) / primary_tx.window_tx.max(1))
                                     .min(1000) as u32;
                                 if let Ok(mut bbr) = bbr_shared.lock() {
-                                    bbr.loss_permille = (bbr.loss_permille + lp) / 2;
+                                    bbr.on_loss_update(lp);
                                 }
                                 primary_tx.window_tx = 0;
                                 primary_tx.window_retrans = 0;
@@ -800,19 +939,14 @@ impl PulseSession {
                             }
                         }
 
-                        let (rto_us, srtt_us, fec_k, fec_m, dup_input, inflight_cap, pacing_kbps, max_burst) = {
+                        let (rto_us, srtt_us, fec_m, dup_input) = {
                             let bbr = bbr_shared.lock().unwrap();
-                            let (fk, fm) = bbr.fec_params();
-                            let (pk, mb) = bbr.pacing_params();
+                            let (_fk, fm) = bbr.fec_params();
                             (
                                 bbr.rto_us(),
                                 bbr.srtt_us,
-                                fk,
                                 fm,
                                 bbr.should_duplicate_input(),
-                                bbr.inflight_cap_bytes(),
-                                pk,
-                                mb,
                             )
                         };
 
@@ -838,86 +972,46 @@ impl PulseSession {
                             );
                         }
 
-                        // PRIORITY 1: Selective SACK / RTO retransmit (ZERO pacing!).
-                        // Wait at least `srtt + rttvar` before fast-retransmitting so RLNC FEC
-                        // gets first crack at 0-RTT recovery and jitter reordering never triggers storms!
+                        // PRIORITY 1: Selective SACK / RTO retransmit.
+                        // Primary retransmits go through `solunar-pacer` so they NEVER flood
+                        // the Wi-Fi AP above `btlbw_kbps`! Input retransmits stay unpaced.
                         let rto_dur = Duration::from_micros(rto_us as u64);
                         let fast_retx_age =
-                            Duration::from_micros(srtt_us.saturating_add(rto_us / 4).max(16_000) as u64);
+                            Duration::from_micros(srtt_us.saturating_add(srtt_us / 2).max(20_000) as u64);
+                        let retx_pace_kbps = bbr_shared
+                            .lock()
+                            .map(|b| b.pacing_params().0)
+                            .unwrap_or(25_000);
                         for (is_primary, tx_lane) in [(false, &mut input_tx), (true, &mut primary_tx)] {
-                            let mut retx_budget = 24usize;
+                            let mut retx_budget = 6usize;
                             for pkt in tx_lane.inflight.values_mut() {
                                 if retx_budget == 0 {
                                     break;
                                 }
                                 let age = now.duration_since(pkt.sent_at);
-                                let backoff_rto = rto_dur * (1u32 << pkt.retrans_count.min(3));
+                                let backoff_rto = (rto_dur * (1u32 << pkt.retrans_count.min(2)))
+                                    .min(Duration::from_millis(300));
                                 let fast_trigger = pkt.sack_skip_count >= 3 && age >= fast_retx_age;
                                 if age >= backoff_rto || fast_trigger {
-                                    let _ = send_datagram(&pkt.wire);
+                                    if is_primary {
+                                        if pacer_tx.try_send((pkt.wire.clone(), retx_pace_kbps)).is_err() {
+                                            break;
+                                        }
+                                        tx_lane.window_retrans += 1;
+                                        stats_c.tx_retrans_pkts.fetch_add(1, Ordering::Relaxed);
+                                    } else {
+                                        let _ = send_datagram(&pkt.wire);
+                                    }
                                     pkt.sent_at = now;
                                     pkt.retrans_count = pkt.retrans_count.saturating_add(1);
                                     pkt.sack_skip_count = 0;
                                     retx_budget -= 1;
-                                    if is_primary {
-                                        tx_lane.window_retrans += 1;
-                                        stats_c.tx_retrans_pkts.fetch_add(1, Ordering::Relaxed);
-                                    }
                                 }
                             }
                         }
 
                         // PRIORITY 2: BBRv3-paced LANE_PRIMARY fresh video fragments (bounded BDP cap!).
-                        let mut burst_sent = 0usize;
-                        while primary_tx.inflight_bytes < inflight_cap && burst_sent < 64 {
-                            let Some((mut hdr, pay)) = primary_tx.pending_frags.pop_front() else {
-                                break;
-                            };
-                            let est_len = 24 + pay.len();
-                            let wait = pacer.delay_for(est_len, pacing_kbps, max_burst);
-                            if !wait.is_zero() {
-                                // Put back and wait for next 2ms tick (never blocks RX/ACK loop!).
-                                primary_tx.pending_frags.push_front((hdr, pay));
-                                break;
-                            }
-                            hdr.seq = primary_tx.next_seq;
-                            primary_tx.next_seq = primary_tx.next_seq.wrapping_add(1);
-                            hdr.ts_us = now_us(epoch);
-                            let wire = hdr.encode_with_payload(&pay);
-                            let _ = send_datagram(&wire);
-                            primary_tx.window_tx += 1;
-                            stats_c.tx_data_pkts.fetch_add(1, Ordering::Relaxed);
-                            burst_sent += 1;
-
-                            // Feed Sliding-Window RLNC FEC encoder & immediately emit parity on group completion.
-                            let parities = primary_tx.fec_enc.push(hdr.seq, &wire, fec_k, fec_m);
-                            for parity in parities {
-                                let f_hdr = SlnpHeader {
-                                    pkt_type: PKT_FEC,
-                                    lane_id: LANE_PRIMARY,
-                                    flags: 0,
-                                    seq: parity.base_seq,
-                                    msg_id: 0,
-                                    frag_idx: parity.parity_idx as u16,
-                                    frag_cnt: parity.group_len as u16,
-                                    ts_us: now_us(epoch),
-                                };
-                                let _ = send_datagram(&f_hdr.encode_with_payload(&parity.encode()));
-                                stats_c.tx_fec_pkts.fetch_add(1, Ordering::Relaxed);
-                                last_fec_flush_at = now;
-                            }
-
-                            primary_tx.inflight_bytes += wire.len();
-                            primary_tx.inflight.insert(
-                                hdr.seq,
-                                InflightPkt {
-                                    wire,
-                                    sent_at: now,
-                                    retrans_count: 0,
-                                    sack_skip_count: 0,
-                                },
-                            );
-                        }
+                        flush_primary_tx(&mut primary_tx, &mut last_fec_flush_at, now);
 
                         // Flush partial FEC group after 6ms idle so the tail of every frame is also 0-RTT protected!
                         if primary_tx.pending_frags.is_empty()

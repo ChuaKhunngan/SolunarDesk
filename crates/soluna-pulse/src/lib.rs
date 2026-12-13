@@ -138,8 +138,19 @@ extern "C" fn abi_parse_punch_tid(
     })
 }
 
+#[cfg(windows)]
+#[link(name = "winmm")]
+extern "system" {
+    fn timeBeginPeriod(uPeriod: u32) -> u32;
+}
+
 extern "C" fn abi_runtime_create() -> *mut c_void {
     ffi_catch(std::ptr::null_mut(), || {
+        #[cfg(windows)]
+        unsafe {
+            // Enable 1ms OS timer resolution on Windows (default is 15.625ms = 64Hz!).
+            let _ = timeBeginPeriod(1);
+        }
         match Builder::new_multi_thread()
             .worker_threads(2)
             .enable_all()
