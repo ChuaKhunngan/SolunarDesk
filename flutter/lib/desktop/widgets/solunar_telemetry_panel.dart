@@ -1,3 +1,5 @@
+import 'dart:async';
+import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/models/model.dart';
@@ -24,6 +26,9 @@ class _SolunarTelemetryPanelState extends State<SolunarTelemetryPanel> {
   int _fpsCap = 60;
   int _bitrateCapMbps = 0;
   bool _hudEnabled = false;
+  String _congestionLevel = 'normal';
+  int _congestionTargetKbps = 0;
+  Timer? _kernelPollTimer;
 
   SessionID get _sessionId => widget.ffi.sessionId;
 
@@ -31,6 +36,35 @@ class _SolunarTelemetryPanelState extends State<SolunarTelemetryPanel> {
   void initState() {
     super.initState();
     _loadOptions();
+    _pollNetKernelTelemetry();
+    _kernelPollTimer = Timer.periodic(
+      const Duration(milliseconds: 1500),
+      (_) => _pollNetKernelTelemetry(),
+    );
+  }
+
+  @override
+  void dispose() {
+    _kernelPollTimer?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _pollNetKernelTelemetry() async {
+    try {
+      final raw = await bind.mainGetOption(key: 'solunar-net-kernel-info');
+      if (raw == null || raw.trim().isEmpty) return;
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map<String, dynamic>) return;
+      final level = (decoded['congestion_level'] as String? ?? 'normal').toLowerCase();
+      final target = (decoded['congestion_target_kbps'] as num?)?.toInt() ?? 0;
+      if (!mounted) return;
+      if (level != _congestionLevel || target != _congestionTargetKbps) {
+        setState(() {
+          _congestionLevel = level;
+          _congestionTargetKbps = target;
+        });
+      }
+    } catch (_) {}
   }
 
   Future<void> _loadOptions() async {
@@ -279,6 +313,12 @@ class _SolunarTelemetryPanelState extends State<SolunarTelemetryPanel> {
                   valueColor: primaryText,
                   mutedText: mutedText,
                 ),
+                _infoRow(
+                  label: st('链路拥塞状态'),
+                  value: _congestionSummary(),
+                  valueColor: _congestionColor(green),
+                  mutedText: mutedText,
+                ),
 
                 const SizedBox(height: 8),
                 Divider(height: 1, color: Colors.white.withOpacity(0.08)),
@@ -317,6 +357,23 @@ class _SolunarTelemetryPanelState extends State<SolunarTelemetryPanel> {
         },
       ),
     );
+  }
+
+  String _congestionSummary() {
+    final label = _congestionLevel == 'congested'
+        ? st('拥塞')
+        : (_congestionLevel == 'elevated' ? st('轻度拥塞') : st('正常'));
+    if (_congestionTargetKbps > 0) {
+      final mbps = (_congestionTargetKbps / 1000.0).toStringAsFixed(1);
+      return '$label · $mbps Mbps';
+    }
+    return label;
+  }
+
+  Color _congestionColor(Color green) {
+    if (_congestionLevel == 'congested') return const Color(0xFFF87171);
+    if (_congestionLevel == 'elevated') return const Color(0xFFFBBF24);
+    return green;
   }
 
   Widget _metricTile({

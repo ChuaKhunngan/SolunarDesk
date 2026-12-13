@@ -947,6 +947,16 @@ class SolunarI18n {
       '「자동」으로 혼잡 제어에 맡기거나 수동으로 Mbps 상한 고정',
       'Automático para control adaptativo o fija un límite manual en Mbps',
     ],
+    '链路拥塞状态': [
+      '鏈路擁塞狀態',
+      'Link Congestion',
+      '回線輻輳状態',
+      '링크 혼잡 상태',
+      'Congestión del enlace',
+    ],
+    '正常': ['正常', 'Normal', '正常', '정상', 'Normal'],
+    '轻度拥塞': ['輕度擁塞', 'Elevated', '軽度輻輳', '경미한 혼잡', 'Elevada'],
+    '拥塞': ['擁塞', 'Congested', '輻輳', '혼잡', 'Congestionado'],
   };
 }
 

@@ -17,3 +17,4 @@ kcp-sys = { git = "https://github.com/rustdesk-org/kcp-sys", branch = "rustdesk-
 default-net = { git = "https://github.com/rustdesk-org/netdev", branch = "rustdesk-0.22" }
 # 0.15 keeps rand 0.8, matching the root workspace toolchain and Cargo.lock.
 igd-next = "=0.15.0"
+sha2 = "0.10"

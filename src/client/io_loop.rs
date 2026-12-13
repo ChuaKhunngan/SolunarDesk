@@ -1709,17 +1709,22 @@ impl<T: InvokeUiSession> Remote<T> {
             if ctl.inactive_counter > inactive_threshold {
                 return None;
             }
-            if len > 1 && last_auto_fps > limited_fps || len > std::cmp::max(1, decode_fps / 2) {
+            // Allow brief Wi-Fi micro-bursts (up to 4 frames at >=60fps, or 1 frame below 60fps)
+            // without sending a premature custom_fps downgrade back to the host.
+            let burst_tolerance = if custom_fps >= 60 { 4 } else { 1 };
+            if len > burst_tolerance && last_auto_fps > limited_fps
+                || len > std::cmp::max(burst_tolerance, decode_fps / 2)
+            {
                 ctl.idle_counter = 0;
                 return Some(false);
             }
-            if len <= 1 {
+            if len <= burst_tolerance {
                 ctl.idle_counter += 1;
                 if ctl.idle_counter > 3 && last_auto_fps + 3 <= limited_fps {
                     return Some(true);
                 }
             }
-            if len > 1 {
+            if len > burst_tolerance {
                 ctl.idle_counter = 0;
             }
             None

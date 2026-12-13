@@ -7991,6 +7991,7 @@ dependencies = [
  "hbb_common",
  "igd-next",
  "kcp-sys",
+ "sha2",
  "soluna-protocol",
 ]
 

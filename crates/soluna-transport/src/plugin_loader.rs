@@ -6,12 +6,15 @@
 
 use std::{
     ffi::{c_void, CStr, CString},
+    fs::File,
+    io::Read,
     path::{Path, PathBuf},
     sync::Arc,
 };
 
 use dlopen::raw::Library;
 use hbb_common::{anyhow::anyhow, bail, ResultType};
+use sha2::{Digest, Sha256};
 use soluna_protocol::{
     plugin_abi::{
         CongestionFeedbackV1, CongestionSampleV1, KcpTuningV1, PluginEntryFn, RendezvousPortProbe,
@@ -24,6 +27,55 @@ use soluna_protocol::{
 };
 
 pub const PLUGIN_ENV_VAR: &str = "SOLUNA_NET_PLUGIN";
+/// Optional expected lowercase/uppercase hex SHA-256 digest (optional `sha256:` prefix)
+/// enforced before `dlopen` loads any external transport plugin.
+pub const PLUGIN_SHA256_ENV_VAR: &str = "SOLUNA_NET_PLUGIN_SHA256";
+
+/// Compute the lowercase hex SHA-256 digest of a file on disk.
+pub fn compute_file_sha256(path: &Path) -> ResultType<String> {
+    let mut file = File::open(path)
+        .map_err(|e| anyhow!("Failed to open transport plugin {} for SHA-256: {e}", path.display()))?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = file.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    let digest = hasher.finalize();
+    let mut hex = String::with_capacity(digest.len() * 2);
+    for b in digest {
+        use std::fmt::Write as _;
+        let _ = write!(&mut hex, "{:02x}", b);
+    }
+    Ok(hex)
+}
+
+fn verify_optional_sha256(actual_hex: &str, expected_raw: Option<&str>) -> ResultType<()> {
+    let Some(raw) = expected_raw else {
+        return Ok(());
+    };
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(());
+    }
+    let normalized = trimmed
+        .strip_prefix("sha256:")
+        .or_else(|| trimmed.strip_prefix("SHA256:"))
+        .unwrap_or(trimmed)
+        .trim()
+        .to_ascii_lowercase();
+    if normalized != actual_hex {
+        bail!(
+            "Transport plugin SHA-256 mismatch: expected {}, got {}",
+            normalized,
+            actual_hex
+        );
+    }
+    Ok(())
+}
 
 pub fn default_plugin_filename() -> &'static str {
     #[cfg(target_os = "macos")]
@@ -47,6 +99,7 @@ pub struct LoadedNetPlugin {
     path: PathBuf,
     name: String,
     version: String,
+    sha256: String,
 }
 
 unsafe impl Send for LoadedNetPlugin {}
@@ -69,7 +122,14 @@ impl LoadedNetPlugin {
 
     /// Dynamically open `path`, resolve `soluna_net_plugin_v1`, and verify both
     /// ABI version and paired transport protocol version.
+    ///
+    /// Computes the plugin's SHA-256 digest before `dlopen`; if `SOLUNA_NET_PLUGIN_SHA256`
+    /// is set in the environment, refuses to load any binary whose digest does not match.
     pub fn load(path: &Path) -> ResultType<Self> {
+        let sha256 = compute_file_sha256(path)?;
+        let expected_sha256 = std::env::var(PLUGIN_SHA256_ENV_VAR).ok();
+        verify_optional_sha256(&sha256, expected_sha256.as_deref())?;
+
         let lib = Library::open(path)
             .map_err(|e| anyhow!("Failed to load transport plugin {}: {e}", path.display()))?;
         let entry: PluginEntryFn = unsafe { lib.symbol(PLUGIN_ENTRY_SYMBOL) }.map_err(|e| {
@@ -112,11 +172,16 @@ impl LoadedNetPlugin {
             path: path.to_path_buf(),
             name,
             version,
+            sha256,
         })
     }
 
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    pub fn sha256(&self) -> &str {
+        &self.sha256
     }
 
     pub fn name(&self) -> &str {
@@ -421,5 +486,45 @@ unsafe impl Sync for PluginLane {}
 impl Drop for PluginLane {
     fn drop(&mut self) {
         (self.vtable.lane_destroy)(self.ptr);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn verify_optional_sha256_accepts_none_empty_and_matching_digests() {
+        let digest = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+        assert!(verify_optional_sha256(digest, None).is_ok());
+        assert!(verify_optional_sha256(digest, Some("")).is_ok());
+        assert!(verify_optional_sha256(digest, Some("   ")).is_ok());
+        assert!(verify_optional_sha256(digest, Some(digest)).is_ok());
+        assert!(verify_optional_sha256(digest, Some(&digest.to_ascii_uppercase())).is_ok());
+        assert!(
+            verify_optional_sha256(digest, Some(&format!("sha256:{digest}"))).is_ok()
+        );
+    }
+
+    #[test]
+    fn verify_optional_sha256_rejects_mismatched_digest() {
+        let digest = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+        let err = verify_optional_sha256(digest, Some("0000000000000000")).unwrap_err();
+        assert!(err.to_string().contains("SHA-256 mismatch"));
+    }
+
+    #[test]
+    fn compute_file_sha256_matches_known_empty_hash() {
+        let path = std::env::temp_dir().join(format!(
+            "soluna_sha256_test_{}.bin",
+            std::process::id()
+        ));
+        std::fs::write(&path, b"").unwrap();
+        let actual = compute_file_sha256(&path).unwrap();
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(
+            actual,
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
     }
 }

@@ -85,7 +85,7 @@ pub fn get_net_profile_option() -> String {
 }
 
 pub const BUILTIN_KERNEL_NAME: &str = "soluna-transport";
-pub const BUILTIN_KERNEL_VERSION: &str = "0.2.0";
+pub const BUILTIN_KERNEL_VERSION: &str = "0.3.0";
 
 /// JSON payload returned by [`get_net_kernel_info_json`] and `solunar-net-kernel-info`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -99,7 +99,18 @@ pub struct NetKernelInfo {
     pub abi_version: u32,
     pub protocol_version: u32,
     pub path: String,
+    pub sha256: String,
+    pub congestion_level: String,
+    pub congestion_target_kbps: u32,
     pub error: String,
+}
+
+fn congestion_level_label(level: u8) -> &'static str {
+    match level {
+        0 => "normal",
+        1 => "elevated",
+        _ => "congested",
+    }
 }
 
 impl NetKernelInfo {
@@ -120,6 +131,9 @@ impl NetKernelInfo {
             abi_version: NET_PLUGIN_ABI_VERSION,
             protocol_version: TRANSPORT_PROTOCOL_VERSION,
             path: path.into(),
+            sha256: String::new(),
+            congestion_level: congestion_level_label(congestion_level()).to_owned(),
+            congestion_target_kbps: LATEST_TARGET_BITRATE_KBPS.load(Ordering::Relaxed),
             error: error.into(),
         }
     }
@@ -133,6 +147,9 @@ impl NetKernelInfo {
             abi_version: plugin.abi_version(),
             protocol_version: plugin.protocol_version(),
             path: plugin.path().display().to_string(),
+            sha256: plugin.sha256().to_owned(),
+            congestion_level: congestion_level_label(congestion_level()).to_owned(),
+            congestion_target_kbps: LATEST_TARGET_BITRATE_KBPS.load(Ordering::Relaxed),
             error: String::new(),
         }
     }
@@ -204,11 +221,12 @@ fn load_or_fallback(path: &Path) -> KernelState {
         Ok(plugin) => {
             let info = NetKernelInfo::from_plugin(&plugin);
             log::info!(
-                "Loaded external net-kernel plugin `{}` v{} (abi={}, proto={}) from {}",
+                "Loaded external net-kernel plugin `{}` v{} (abi={}, proto={}, sha256={}) from {}",
                 info.name,
                 info.version,
                 info.abi_version,
                 info.protocol_version,
+                info.sha256,
                 info.path
             );
             KernelState {
@@ -468,6 +486,8 @@ pub fn get_net_kernel_info() -> NetKernelInfo {
         })
         .unwrap_or_else(|_| NetKernelInfo::builtin("", "net-kernel state lock poisoned"));
     info.profile = profile.as_str().to_owned();
+    info.congestion_level = congestion_level_label(congestion_level()).to_owned();
+    info.congestion_target_kbps = LATEST_TARGET_BITRATE_KBPS.load(Ordering::Relaxed);
     info
 }
 
