@@ -6,13 +6,13 @@
 
 ## 1. Tested Transport Architectures
 
-All three C-ABI v4 hot-swappable kernels were compiled with `--release` and benchmarked through the **exact same** `soluna-net-cli bench-compare` harness over an identical transparent bidirectional UDP packet-impairment proxy (`crates/soluna-transport/src/bin/soluna-net-cli.rs`).
+All three C-ABI v4 hot-swappable kernels were compiled with `--release` and benchmarked through the **exact same** `solunar-net-cli bench-compare` harness over an identical transparent bidirectional UDP packet-impairment proxy (`crates/solunar-transport/src/bin/solunar-net-cli.rs`).
 
 | Transport Kernel | Binary | Architecture | Congestion Control | Loss Recovery | Input Control Lane |
 | --- | --- | --- | --- | --- | --- |
-| **RustDesk Native (Single-Lane KCP)** | `libsoluna_net_rustdesk` | Upstream RustDesk UDP/KCP (`nc=1`, single stream) | None (aggressive unpaced ARQ) | Pure KCP ARQ | Multiplexed with video (**HoL-blocked**) |
-| **Hybrid KCP + Dual-Lane** | `libsoluna_net` | SolunarDesk KCP-era dual-lane adaptive kernel | KCP + host QoS feedback | KCP ARQ | Separate KCP sibling lane |
-| **Solunar Pulse (`v1.4.1`)** | `libsoluna_pulse` | **Pure-Rust SLNP** (zero KCP, zero TCP, zero C deps) | **BBRv3 ProbeBW** + `3×BDP` + **Safe Cruise** (30th-pct encoder floor) | **Loss-Adaptive GF(256) RLNC 0-RTT FEC** + `4ms` Surgical NACK (`1×SRTT` cooldown) | **Priority-0 `AES-256-GCM`** (zero pacing + 2× weak-net duplication) |
+| **RustDesk Native (Single-Lane KCP)** | `libsolunar_net_rustdesk` | Upstream RustDesk UDP/KCP (`nc=1`, single stream) | None (aggressive unpaced ARQ) | Pure KCP ARQ | Multiplexed with video (**HoL-blocked**) |
+| **Hybrid KCP + Dual-Lane** | `libsolunar_net` | SolunarDesk KCP-era dual-lane adaptive kernel | KCP + host QoS feedback | KCP ARQ | Separate KCP sibling lane |
+| **Solunar Pulse (`v1.4.1`)** | `libsolunar_pulse` | **Pure-Rust SLNP** (zero KCP, zero TCP, zero C deps) | **BBRv3 ProbeBW** + `3×BDP` + **Safe Cruise** (30th-pct encoder floor) | **Loss-Adaptive GF(256) RLNC 0-RTT FEC** + `4ms` Surgical NACK (`1×SRTT` cooldown) | **Priority-0 `AES-256-GCM`** (zero pacing + 2× weak-net duplication) |
 
 ---
 
@@ -110,12 +110,12 @@ Tested on actual physical hardware across a challenging home 5GHz Wi-Fi link (**
 
 ```bash
 # Build all three release transport kernels + unified benchmark CLI
-cargo build --release -p soluna-pulse -p soluna-transport --bin soluna-net-cli
+cargo build --release -p solunar-pulse -p solunar-transport --bin solunar-net-cli
 
 # Run identical 2560x1600 @ 120Hz 5-scenario comparison across architectures
-./target/release/soluna-net-cli bench-compare ./target/release/libsoluna_net_rustdesk.dylib "RustDesk Native" --single-lane
-./target/release/soluna-net-cli bench-compare ./target/release/libsoluna_net.dylib "Hybrid KCP"
-./target/release/soluna-net-cli bench-compare ./target/release/libsoluna_pulse.dylib "Solunar Pulse"
+./target/release/solunar-net-cli bench-compare ./target/release/libsolunar_net_rustdesk.dylib "RustDesk Native" --single-lane
+./target/release/solunar-net-cli bench-compare ./target/release/libsolunar_net.dylib "Hybrid KCP"
+./target/release/solunar-net-cli bench-compare ./target/release/libsolunar_pulse.dylib "Solunar Pulse"
 
 # Live two-machine real-Wi-Fi benchmark (Host -> Viewer)
 # On Host:
@@ -132,4 +132,4 @@ With the **`Solunar Pulse`** transport layer proven on both multi-scenario impai
 
 1. **Ultra-High Refresh Rate Unlock**: Expand FPS selector and pacing caps to **`30 / 60 / 90 / 120 / 144 / 240 / 360 Hz`** (both VFR and CFR).
 2. **Hardware True-Color YUV 4:4:4 & 10-bit Pipeline**: Zero-copy DXGI/NVENC + macOS VideoToolbox hardware `YUV 4:4:4` and `HEVC/AV1 10-bit` end-to-end pipeline with automatic hardware-capability fallback.
-3. **Open Kernel Plugin Ecosystem**: Publish C-ABI v4 SDK + `soluna-net-cli bench-compare` so community developers can author, hot-swap, and benchmark custom transport kernels directly inside SolunarDesk.
+3. **Open Kernel Plugin Ecosystem**: Publish C-ABI v4 SDK + `solunar-net-cli bench-compare` so community developers can author, hot-swap, and benchmark custom transport kernels directly inside SolunarDesk.

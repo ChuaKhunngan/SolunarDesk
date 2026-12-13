@@ -1,11 +1,11 @@
 use hbb_common::{sodiumoxide::crypto::secretbox::Key, tokio, ResultType, Stream};
-pub(crate) use soluna_transport::input_lane::PendingLane;
+pub(crate) use solunar_transport::input_lane::PendingLane;
 
 use crate::kcp_stream::KcpSibling;
 
 pub(crate) async fn open(sibling: KcpSibling, key: Key, dial: bool) -> ResultType<Stream> {
     match sibling {
-        KcpSibling::Builtin(inner) => soluna_transport::input_lane::open(inner, key, dial).await,
+        KcpSibling::Builtin(inner) => solunar_transport::input_lane::open(inner, key, dial).await,
         KcpSibling::Plugin {
             session,
             runtime,

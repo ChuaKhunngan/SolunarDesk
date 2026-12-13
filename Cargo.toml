@@ -55,8 +55,8 @@ screencapturekit = ["cpal/screencapturekit"]
 async-trait = "0.1"
 scrap = { path = "libs/scrap", features = ["wayland"] }
 hbb_common = { path = "libs/hbb_common", features = ["webrtc"] }
-soluna-transport = { path = "crates/soluna-transport" }
-soluna-pulse = { path = "crates/soluna-pulse" }
+solunar-transport = { path = "crates/solunar-transport" }
+solunar-pulse = { path = "crates/solunar-pulse" }
 base = { path = "libs/base" }
 serde_derive = "1.0"
 serde = "1.0"
@@ -224,7 +224,7 @@ jni = "0.21"
 android-wakelock = { git = "https://github.com/rustdesk-org/android-wakelock" }
 
 [workspace]
-members = ["crates/soluna-protocol", "crates/soluna-transport", "crates/soluna-net-plugin", "crates/soluna-net-rustdesk", "crates/soluna-pulse", "libs/scrap", "libs/hbb_common", "libs/base", "libs/enigo", "libs/clipboard", "libs/virtual_display", "libs/virtual_display/dylib", "libs/portable", "libs/remote_printer"]
+members = ["crates/solunar-protocol", "crates/solunar-transport", "crates/solunar-net-plugin", "crates/solunar-net-rustdesk", "crates/solunar-pulse", "libs/scrap", "libs/hbb_common", "libs/base", "libs/enigo", "libs/clipboard", "libs/virtual_display", "libs/virtual_display/dylib", "libs/portable", "libs/remote_printer"]
 exclude = ["vdi/host"]
 
 # Patch libxdo-sys to use a stub implementation that doesn't require libxdo
@@ -284,7 +284,7 @@ os-version = "0.2"
 hound = "3.5"
 docopt = "1.1"
 tokio = { version = "1.44", features = ["test-util"] }
-soluna-transport = { path = "crates/soluna-transport", features = ["test-utils"] }
+solunar-transport = { path = "crates/solunar-transport", features = ["test-utils"] }
 
 [package.metadata.bundle]
 name = "RustDesk"

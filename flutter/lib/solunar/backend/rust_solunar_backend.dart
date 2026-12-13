@@ -12,7 +12,7 @@ import 'backend_models.dart';
 import 'solunar_backend.dart';
 
 /// Production Rust FFI backend bridging the new SolunarDesk Flutter shell
-/// to the existing `librustdesk` + `soluna-transport` core.
+/// to the existing `librustdesk` + `solunar-transport` core.
 class RustSolunarBackend extends SolunarBackend {
   DateTime _lastOnlineQuery = DateTime.fromMillisecondsSinceEpoch(0);
   Set<String> _lastQueriedPeerIds = {};
@@ -266,7 +266,7 @@ class RustSolunarBackend extends SolunarBackend {
     } catch (_) {}
     return const {
       'mode': 'builtin',
-      'name': 'soluna-transport',
+      'name': 'solunar-transport',
       'version': '0.4.0',
       'abi_version': 4,
       'protocol_version': 1,
@@ -275,7 +275,7 @@ class RustSolunarBackend extends SolunarBackend {
     };
   }
 
-  /// Hot-reload external `libsoluna_net` plugin (empty path resets to builtin).
+  /// Hot-reload external `libsolunar_net` plugin (empty path resets to builtin).
   @override
   Future<BackendResult<Map<String, dynamic>>> reloadNetPlugin(
     String pluginPath,
@@ -406,7 +406,7 @@ class RustSolunarBackend extends SolunarBackend {
       final profile = (kernelInfo['profile'] ??
               await bind.mainGetOption(key: 'solunar-net-profile'))
           .toString();
-      final name = (kernelInfo['name'] ?? 'soluna-transport').toString();
+      final name = (kernelInfo['name'] ?? 'solunar-transport').toString();
       final ver = (kernelInfo['version'] ?? '0.4.0').toString();
       final sha = (kernelInfo['sha256'] ?? '').toString();
       final shortSha = sha.length >= 12 ? ' · sha256:${sha.substring(0, 12)}' : '';

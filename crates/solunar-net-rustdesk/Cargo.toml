@@ -1,0 +1,15 @@
+[package]
+name = "solunar-net-rustdesk"
+version = "0.5.1"
+edition = "2021"
+description = "Hot-swappable Mihomo-style C-ABI v4 network kernel implementing vanilla RustDesk-compatible transport & strategy"
+license = "AGPL-3.0"
+
+[lib]
+name = "solunar_net_rustdesk"
+crate-type = ["cdylib"]
+
+[dependencies]
+solunar-protocol = { path = "../solunar-protocol" }
+solunar-transport = { path = "../solunar-transport" }
+hbb_common = { path = "../../libs/hbb_common" }

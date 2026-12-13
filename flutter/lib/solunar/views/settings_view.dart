@@ -981,7 +981,7 @@ class _NetworkPaneState extends State<_NetworkPane> {
                     c,
                     id: 'plugin',
                     name: '自定义插件',
-                    desc: '挂载外部 libsoluna_net 动态库实现自定义传输策略',
+                    desc: '挂载外部 libsolunar_net 动态库实现自定义传输策略',
                     tag: state.activeNetModule == 'plugin' ? '使用中' : '扩展',
                   ),
                 ],

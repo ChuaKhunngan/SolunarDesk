@@ -6,16 +6,16 @@ use hbb_common::{
     tokio::{self, net::UdpSocket, sync::watch},
     ResultType, Stream,
 };
-use soluna_transport::{
+use solunar_transport::{
     plugin_loader::{PluginKcpSession, PluginRuntime},
     KcpOptions,
 };
 
-/// Sibling lane opener supporting both built-in `soluna-transport` and external
-/// Mihomo-style C-ABI v4 `libsoluna_net` plugins.
+/// Sibling lane opener supporting both built-in `solunar-transport` and external
+/// Mihomo-style C-ABI v4 `libsolunar_net` plugins.
 #[derive(Clone)]
 pub(crate) enum KcpSibling {
-    Builtin(soluna_transport::KcpSibling),
+    Builtin(solunar_transport::KcpSibling),
     Plugin {
         session: Arc<PluginKcpSession>,
         runtime: Arc<PluginRuntime>,
@@ -23,10 +23,10 @@ pub(crate) enum KcpSibling {
     },
 }
 
-/// Host transport session adapter supporting both built-in `soluna-transport` and
-/// full data-plane execution inside an external C-ABI v4 `libsoluna_net` plugin.
+/// Host transport session adapter supporting both built-in `solunar-transport` and
+/// full data-plane execution inside an external C-ABI v4 `libsolunar_net` plugin.
 pub enum KcpStream {
-    Builtin(soluna_transport::KcpStream),
+    Builtin(solunar_transport::KcpStream),
     Plugin {
         session: Arc<PluginKcpSession>,
         runtime: Arc<PluginRuntime>,
@@ -169,7 +169,7 @@ impl KcpStream {
                 .await;
         }
         let (inner, stream) =
-            soluna_transport::KcpStream::accept_with_options(udp_socket, timeout, init_packet, opts)
+            solunar_transport::KcpStream::accept_with_options(udp_socket, timeout, init_packet, opts)
                 .await?;
         Ok((Self::Builtin(inner), stream))
     }
@@ -183,7 +183,7 @@ impl KcpStream {
             return Self::establish_via_plugin(rt, udp_socket, false, timeout, None, opts).await;
         }
         let (inner, stream) =
-            soluna_transport::KcpStream::connect_with_options(udp_socket, timeout, opts).await?;
+            solunar_transport::KcpStream::connect_with_options(udp_socket, timeout, opts).await?;
         Ok((Self::Builtin(inner), stream))
     }
 }
@@ -194,7 +194,7 @@ pub(crate) mod tests {
 
     pub(crate) async fn establish() -> ((KcpStream, Stream), (KcpStream, Stream)) {
         let ((a, sa), (b, sb)) =
-            soluna_transport::kcp_stream::test_support::establish_with_options(KcpStream::options())
+            solunar_transport::kcp_stream::test_support::establish_with_options(KcpStream::options())
                 .await;
         ((KcpStream::Builtin(a), sa), (KcpStream::Builtin(b), sb))
     }

@@ -1,0 +1,20 @@
+[package]
+name = "solunar-pulse"
+version = "1.4.1"
+edition = "2021"
+description = "Solunar Pulse — pure-Rust low-latency remote desktop transport kernel (BBRv3 pacing, Sliding-Window RLNC FEC, AoI congestion control, dual-lane priority)"
+license = "AGPL-3.0"
+
+[lib]
+name = "solunar_pulse"
+crate-type = ["cdylib", "rlib"]
+
+[[bin]]
+name = "pulse-bench"
+path = "src/bin/pulse_bench.rs"
+
+[dependencies]
+solunar-protocol = { path = "../solunar-protocol" }
+aes-gcm = "0.10"
+bytes = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "net", "sync", "time", "macros"] }

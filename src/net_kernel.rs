@@ -1,7 +1,7 @@
 //! Runtime net-kernel manager and Auto Mode preset controller for SolunarDesk.
 //!
-//! Wraps [`soluna_transport::LoadedNetPlugin`] with safe fallback to the built-in
-//! `soluna-transport` core, strict ABI & protocol version verification, and
+//! Wraps [`solunar_transport::LoadedNetPlugin`] with safe fallback to the built-in
+//! `solunar-transport` core, strict ABI & protocol version verification, and
 //! one-click Auto Mode preset wiring.
 
 use std::{
@@ -18,11 +18,11 @@ use hbb_common::{
     log,
 };
 use serde_derive::Serialize;
-use soluna_transport::{
+use solunar_transport::{
     kcp_stream,
     plugin_loader::{default_plugin_filename, PluginRuntime, PLUGIN_ENV_VAR},
     rendezvous_ports, CongestionFeedbackV1, CongestionSampleV1, KcpTuningV1, LoadedNetPlugin,
-    PluginCongestionController, RendezvousPortProbe, SolunaCongestionController,
+    PluginCongestionController, RendezvousPortProbe, SolunarCongestionController,
     CONGESTION_LEVEL_NORMAL, NET_PLUGIN_ABI_VERSION, PUNCH_FLAGS_RUSTDESK_NATIVE,
     PUNCH_FLAGS_SOLUNAR_DEFAULT, PUNCH_FLAG_DIRECT_INPUT_LANE, PUNCH_FLAG_GATEWAY_MAPPING,
     PUNCH_FLAG_SPRAY_CANDIDATES, PUNCH_FLAG_PREFER_UDP, TRANSPORT_PROTOCOL_VERSION,
@@ -89,12 +89,12 @@ pub fn get_net_profile_option() -> String {
 }
 
 pub const BUILTIN_KERNEL_NAME: &str = "solunar-pulse";
-pub const BUILTIN_KERNEL_VERSION: &str = "1.4.1";
+pub const BUILTIN_KERNEL_VERSION: &str = solunar_pulse::MODULE_VERSION;
 
 lazy_static::lazy_static! {
     /// Statically embedded default Solunar Pulse v1.4.1 kernel (zero `dlopen`, exact C-ABI v4 vtable).
     static ref BUILTIN_PULSE: Option<(Arc<LoadedNetPlugin>, Arc<PluginRuntime>)> = {
-        match LoadedNetPlugin::from_builtin(soluna_pulse::soluna_net_plugin_v1()) {
+        match LoadedNetPlugin::from_builtin(solunar_pulse::solunar_net_plugin_v1()) {
             Ok(plugin) => match plugin.create_runtime() {
                 Ok(rt) => Some((Arc::new(plugin), Arc::new(rt))),
                 Err(e) => {
@@ -153,7 +153,7 @@ pub fn kernels_dir_path() -> PathBuf {
 }
 
 /// Scans `<config_dir>/kernels/` and the executable directory for hot-swappable
-/// `libsoluna_net*.{dylib,so,dll}` kernels (Mihomo-style kernel directory).
+/// `libsolunar_net*.{dylib,so,dll}` kernels (Mihomo-style kernel directory).
 pub fn list_discovered_kernels_json() -> String {
     let active_path = KERNEL_STATE
         .read()
@@ -175,7 +175,14 @@ pub fn list_discovered_kernels_json() -> String {
                 continue;
             };
             let lower = fname.to_ascii_lowercase();
-            let is_lib = (lower.contains("soluna_net") || lower.contains("soluna-net"))
+            let is_lib = (lower.contains("solunar_net")
+                || lower.contains("solunar-net")
+                || lower.contains("solunar_pulse")
+                || lower.contains("solunar-pulse")
+                || lower.contains("soluna_net")
+                || lower.contains("soluna-net")
+                || lower.contains("soluna_pulse")
+                || lower.contains("soluna-pulse"))
                 && (lower.ends_with(".dylib") || lower.ends_with(".dll") || lower.ends_with(".so"));
             if !is_lib {
                 continue;
@@ -184,7 +191,7 @@ pub fn list_discovered_kernels_json() -> String {
             if !seen.insert(path_str.clone()) {
                 continue;
             }
-            let sha256 = soluna_transport::plugin_loader::compute_file_sha256(&path)
+            let sha256 = solunar_transport::plugin_loader::compute_file_sha256(&path)
                 .unwrap_or_default();
             let active = active_path.as_ref().map(|p| p == &path).unwrap_or(false);
             list.push(DiscoveredKernel {
@@ -277,9 +284,9 @@ lazy_static::lazy_static! {
 
 /// Resolution order:
 /// 1. Persisted config key `solunar-net-plugin-path`
-/// 2. Environment variable `SOLUNA_NET_PLUGIN`
-/// 3. Sibling `libsoluna_net.{dylib,so,dll}` (or `soluna_net.dll` on Windows) next to executable
-/// 4. Safe fallback to built-in `soluna-transport`
+/// 2. Environment variable `SOLUNAR_NET_PLUGIN`
+/// 3. Sibling `libsolunar_net.{dylib,so,dll}` (or `solunar_net.dll` on Windows) next to executable
+/// 4. Safe fallback to built-in `solunar-transport`
 fn init_kernel_state() -> KernelState {
     let state = init_kernel_state_inner();
     sync_transport_hooks(state.plugin.as_ref());
@@ -325,7 +332,7 @@ fn find_sibling_plugin_path() -> Option<PathBuf> {
     }
     #[cfg(target_os = "windows")]
     {
-        let alt = dir.join("libsoluna_net.dll");
+        let alt = dir.join("libsolunar_net.dll");
         if alt.is_file() {
             return Some(alt);
         }
@@ -337,7 +344,7 @@ fn load_or_fallback(path: &Path) -> KernelState {
     // Enforce optional persisted SHA-256 pin before dlopen if configured.
     let pinned_sha = Config::get_option(OPTION_NET_PLUGIN_SHA256);
     if !pinned_sha.trim().is_empty() {
-        if let Ok(actual) = soluna_transport::plugin_loader::compute_file_sha256(path) {
+        if let Ok(actual) = solunar_transport::plugin_loader::compute_file_sha256(path) {
             let expected = pinned_sha
                 .trim()
                 .strip_prefix("sha256:")
@@ -429,7 +436,7 @@ pub fn active_plugin_runtime() -> Option<Arc<PluginRuntime>> {
 }
 
 enum CongestionBackend {
-    Builtin(SolunaCongestionController),
+    Builtin(SolunarCongestionController),
     Plugin(PluginCongestionController),
 }
 
@@ -455,7 +462,7 @@ pub fn record_video_drop() {
 
 lazy_static::lazy_static! {
     static ref CONGESTION_CTRL: Mutex<CongestionBackend> =
-        Mutex::new(CongestionBackend::Builtin(SolunaCongestionController::new(6_000)));
+        Mutex::new(CongestionBackend::Builtin(SolunarCongestionController::new(6_000)));
 }
 
 fn reset_congestion_controller(plugin: Option<&Arc<LoadedNetPlugin>>) {
@@ -469,7 +476,7 @@ fn reset_congestion_controller(plugin: Option<&Arc<LoadedNetPlugin>>) {
     let next = active
         .and_then(|p| p.create_congestion_controller(18_000).ok())
         .map(CongestionBackend::Plugin)
-        .unwrap_or_else(|| CongestionBackend::Builtin(SolunaCongestionController::new(6_000)));
+        .unwrap_or_else(|| CongestionBackend::Builtin(SolunarCongestionController::new(6_000)));
     if let Ok(mut guard) = CONGESTION_CTRL.lock() {
         *guard = next;
     }
@@ -492,7 +499,7 @@ pub fn reset_congestion_session() {
 }
 
 /// Feeds a live network delay/loss sample into the active congestion controller
-/// (external `libsoluna_net` plugin when loaded, otherwise built-in `soluna-transport`).
+/// (external `libsolunar_net` plugin when loaded, otherwise built-in `solunar-transport`).
 /// Returns `None` in `"rustdesk-native"` compatibility mode.
 pub fn record_congestion_sample(sample: CongestionSampleV1) -> Option<CongestionFeedbackV1> {
     if current_profile() == NetProfile::RustDeskNative {
@@ -568,7 +575,7 @@ fn sync_transport_hooks(plugin: Option<&Arc<LoadedNetPlugin>>) {
 }
 
 /// Runtime P2P punch strategy bitflags (`PUNCH_FLAG_*`) dispatched through the
-/// active profile or external `libsoluna_net` plugin.
+/// active profile or external `libsolunar_net` plugin.
 pub fn punch_strategy_flags() -> u32 {
     match current_profile() {
         NetProfile::RustDeskNative => PUNCH_FLAGS_RUSTDESK_NATIVE,
@@ -579,7 +586,7 @@ pub fn punch_strategy_flags() -> u32 {
 }
 
 /// Runtime KCP & dedicated input lane tuning dispatched through the active
-/// profile or external `libsoluna_net` plugin.
+/// profile or external `libsolunar_net` plugin.
 pub fn kcp_tuning(congestion_control_hint: bool) -> KcpTuningV1 {
     match current_profile() {
         NetProfile::RustDeskNative => KcpTuningV1 {
@@ -722,7 +729,7 @@ pub fn get_configured_plugin_path() -> String {
 
 /// Hot-reload the net-kernel plugin from `path`, persisting `solunar-net-plugin-path`.
 ///
-/// - Passing an empty/whitespace path resets to the built-in `soluna-transport`
+/// - Passing an empty/whitespace path resets to the built-in `solunar-transport`
 ///   kernel, clears persisted path and error, and returns `Ok(info_json)`.
 /// - Passing a non-empty path attempts `LoadedNetPlugin::load` with strict ABI &
 ///   protocol version checks. On success it activates the plugin and returns

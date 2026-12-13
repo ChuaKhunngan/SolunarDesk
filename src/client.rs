@@ -3832,7 +3832,7 @@ impl LoginConfigHandler {
             };
             msg.special_fields
                 .mut_unknown_fields()
-                .add_varint(soluna_transport::OPTION_FPS_MODE_FIELD, mode_val);
+                .add_varint(solunar_transport::OPTION_FPS_MODE_FIELD, mode_val);
         }
         let max_bitrate_opt = self
             .options
@@ -3847,7 +3847,7 @@ impl LoginConfigHandler {
             if let Ok(kbps) = max_bitrate.parse::<u64>() {
                 msg.special_fields
                     .mut_unknown_fields()
-                    .add_varint(soluna_transport::OPTION_MAX_BITRATE_KBPS_FIELD, kbps);
+                    .add_varint(solunar_transport::OPTION_MAX_BITRATE_KBPS_FIELD, kbps);
             }
         }
         let view_only = self.get_toggle_option("view-only");

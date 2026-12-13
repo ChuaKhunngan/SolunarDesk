@@ -2,7 +2,7 @@ name: Build Desktop Client (SolunarDesk)
 
 # Selectively build Windows x86_64, macOS aarch64, and/or Linux x86_64 desktop
 # clients with optional thin-LTO fast build mode. Net kernel plugins are built
-# independently via `Build Net Kernel (soluna-net-plugin)`.
+# independently via `Build Net Kernel (solunar-net-plugin)`.
 
 on:
   workflow_dispatch:

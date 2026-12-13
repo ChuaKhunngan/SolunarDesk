@@ -5274,15 +5274,15 @@ impl Connection<'_> {
             let mut mute_speakers_opt = None;
             for (field_num, value) in o.special_fields.unknown_fields().iter() {
                 if let UnknownValueRef::Varint(v) = value {
-                    if field_num == soluna_transport::OPTION_FPS_MODE_FIELD {
+                    if field_num == solunar_transport::OPTION_FPS_MODE_FIELD {
                         fps_mode_opt = Some(if v == 2 {
                             video_qos::FpsMode::Cfr
                         } else {
                             video_qos::FpsMode::Vfr
                         });
-                    } else if field_num == soluna_transport::OPTION_MAX_BITRATE_KBPS_FIELD {
+                    } else if field_num == solunar_transport::OPTION_MAX_BITRATE_KBPS_FIELD {
                         max_bitrate_opt = Some(if v == 0 { None } else { Some(v as u32) });
-                    } else if field_num == soluna_transport::OPTION_MUTE_REMOTE_SPEAKERS_FIELD {
+                    } else if field_num == solunar_transport::OPTION_MUTE_REMOTE_SPEAKERS_FIELD {
                         mute_speakers_opt = Some(v == 2);
                     }
                 }

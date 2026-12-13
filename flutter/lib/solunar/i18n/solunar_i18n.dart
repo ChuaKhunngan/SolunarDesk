@@ -162,12 +162,12 @@ class SolunarI18n {
       '기본 RustDesk 호환 모드 (표준 21116 및 기본 홀펀칭)',
       'Modo compatible con RustDesk estándar (puerto 21116 y NAT nativo)',
     ],
-    '挂载外部 libsoluna_net 动态库实现自定义传输策略': [
-      '掛載外部 libsoluna_net 動態庫實現自訂傳輸策略',
-      'Load external libsoluna_net dynamic library for custom transport & CC',
-      '外部 libsoluna_net 動的ライブラリを読み込みカスタム転送制御を使用',
-      '외부 libsoluna_net 동적 라이브러리로 사용자 지정 전송/혼잡 제어 적용',
-      'Carga una biblioteca externa libsoluna_net para transporte personalizado',
+    '挂载外部 libsolunar_net 动态库实现自定义传输策略': [
+      '掛載外部 libsolunar_net 動態庫實現自訂傳輸策略',
+      'Load external libsolunar_net dynamic library for custom transport & CC',
+      '外部 libsolunar_net 動的ライブラリを読み込みカスタム転送制御を使用',
+      '외부 libsolunar_net 동적 라이브러리로 사용자 지정 전송/혼잡 제어 적용',
+      'Carga una biblioteca externa libsolunar_net para transporte personalizado',
     ],
     // Installer page
     '安装 SolunarDesk': ['安裝 SolunarDesk', 'Install SolunarDesk', 'SolunarDesk をインストール', 'SolunarDesk 설치', 'Instalar SolunarDesk'],

@@ -1,22 +1,22 @@
-name: Build Net Kernel (soluna-net-plugin)
+name: Build Net Kernel (solunar-net-plugin)
 
 # Standalone, fast-turnaround workflow for SolunarDesk's modular transport core:
-# runs paired protocol/transport tests and builds hot-swappable libsoluna_net
+# runs paired protocol/transport tests and builds hot-swappable libsolunar_net
 # dynamic libraries without touching Flutter or vcpkg.
 
 on:
   workflow_dispatch:
     inputs:
       build_macos:
-        description: "Build macOS arm64 (libsoluna_net.dylib)"
+        description: "Build macOS arm64 (libsolunar_net.dylib)"
         type: boolean
         default: true
       build_windows:
-        description: "Build Windows x86_64 (soluna_net.dll)"
+        description: "Build Windows x86_64 (solunar_net.dll)"
         type: boolean
         default: true
       build_linux:
-        description: "Build Linux x86_64 (libsoluna_net.so)"
+        description: "Build Linux x86_64 (libsolunar_net.so)"
         type: boolean
         default: true
 
@@ -34,7 +34,7 @@ env:
 
 jobs:
   test-transport:
-    name: Test soluna-protocol & soluna-transport
+    name: Test solunar-protocol & solunar-transport
     runs-on: ubuntu-22.04
     timeout-minutes: 20
     steps:
@@ -55,10 +55,10 @@ jobs:
           cache-on-failure: true
 
       - name: Run protocol, transport & C-ABI v4 plugin unit tests
-        run: cargo test -p soluna-protocol -p soluna-transport -p soluna-net-plugin -p soluna-net-rustdesk -p soluna-pulse
+        run: cargo test -p solunar-protocol -p solunar-transport -p solunar-net-plugin -p solunar-net-rustdesk -p solunar-pulse
 
   build-macos:
-    name: Build libsoluna_net (macos-aarch64)
+    name: Build libsolunar_net (macos-aarch64)
     if: ${{ inputs.build_macos }}
     runs-on: macos-latest
     timeout-minutes: 30
@@ -73,33 +73,33 @@ jobs:
         with:
           key: net-kernel-macos-aarch64
           cache-on-failure: true
-      - name: Build soluna-net-plugin, soluna-net-rustdesk & soluna-pulse
-        run: cargo build -p soluna-net-plugin -p soluna-net-rustdesk -p soluna-pulse --release
+      - name: Build solunar-net-plugin, solunar-net-rustdesk & solunar-pulse
+        run: cargo build -p solunar-net-plugin -p solunar-net-rustdesk -p solunar-pulse --release
       - name: Stage plugins and checksums
         run: |
           set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/soluna-net-plugin"
-          cp target/release/libsoluna_net.dylib "$RUNNER_TEMP/soluna-net-plugin/libsoluna_net.dylib"
-          cp target/release/libsoluna_net_rustdesk.dylib "$RUNNER_TEMP/soluna-net-plugin/libsoluna_net_rustdesk.dylib"
-          cp target/release/libsoluna_pulse.dylib "$RUNNER_TEMP/soluna-net-plugin/libsoluna_pulse.dylib"
-          cd "$RUNNER_TEMP/soluna-net-plugin"
-          shasum -a 256 libsoluna_net.dylib | tee libsoluna_net.dylib.sha256.txt
-          shasum -a 256 libsoluna_net_rustdesk.dylib | tee libsoluna_net_rustdesk.dylib.sha256.txt
-          shasum -a 256 libsoluna_pulse.dylib | tee libsoluna_pulse.dylib.sha256.txt
+          mkdir -p "$RUNNER_TEMP/solunar-net-plugin"
+          cp target/release/libsolunar_net.dylib "$RUNNER_TEMP/solunar-net-plugin/libsolunar_net.dylib"
+          cp target/release/libsolunar_net_rustdesk.dylib "$RUNNER_TEMP/solunar-net-plugin/libsolunar_net_rustdesk.dylib"
+          cp target/release/libsolunar_pulse.dylib "$RUNNER_TEMP/solunar-net-plugin/libsolunar_pulse.dylib"
+          cd "$RUNNER_TEMP/solunar-net-plugin"
+          shasum -a 256 libsolunar_net.dylib | tee libsolunar_net.dylib.sha256.txt
+          shasum -a 256 libsolunar_net_rustdesk.dylib | tee libsolunar_net_rustdesk.dylib.sha256.txt
+          shasum -a 256 libsolunar_pulse.dylib | tee libsolunar_pulse.dylib.sha256.txt
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: soluna-net-plugin-macos-aarch64
+          name: solunar-net-plugin-macos-aarch64
           if-no-files-found: error
           path: |
-            ${{ runner.temp }}/soluna-net-plugin/libsoluna_net.dylib
-            ${{ runner.temp }}/soluna-net-plugin/libsoluna_net.dylib.sha256.txt
-            ${{ runner.temp }}/soluna-net-plugin/libsoluna_net_rustdesk.dylib
-            ${{ runner.temp }}/soluna-net-plugin/libsoluna_net_rustdesk.dylib.sha256.txt
-            ${{ runner.temp }}/soluna-net-plugin/libsoluna_pulse.dylib
-            ${{ runner.temp }}/soluna-net-plugin/libsoluna_pulse.dylib.sha256.txt
+            ${{ runner.temp }}/solunar-net-plugin/libsolunar_net.dylib
+            ${{ runner.temp }}/solunar-net-plugin/libsolunar_net.dylib.sha256.txt
+            ${{ runner.temp }}/solunar-net-plugin/libsolunar_net_rustdesk.dylib
+            ${{ runner.temp }}/solunar-net-plugin/libsolunar_net_rustdesk.dylib.sha256.txt
+            ${{ runner.temp }}/solunar-net-plugin/libsolunar_pulse.dylib
+            ${{ runner.temp }}/solunar-net-plugin/libsolunar_pulse.dylib.sha256.txt
 
   build-windows:
-    name: Build libsoluna_net (windows-x86_64)
+    name: Build libsolunar_net (windows-x86_64)
     if: ${{ inputs.build_windows }}
     runs-on: windows-2022
     timeout-minutes: 30
@@ -114,34 +114,34 @@ jobs:
         with:
           key: net-kernel-windows-x86_64
           cache-on-failure: true
-      - name: Build soluna-net-plugin, soluna-net-rustdesk & soluna-pulse
-        run: cargo build -p soluna-net-plugin -p soluna-net-rustdesk -p soluna-pulse --release
+      - name: Build solunar-net-plugin, solunar-net-rustdesk & solunar-pulse
+        run: cargo build -p solunar-net-plugin -p solunar-net-rustdesk -p solunar-pulse --release
       - name: Stage plugins and checksums
         shell: bash
         run: |
           set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/soluna-net-plugin"
-          cp target/release/soluna_net.dll "$RUNNER_TEMP/soluna-net-plugin/soluna_net.dll"
-          cp target/release/soluna_net_rustdesk.dll "$RUNNER_TEMP/soluna-net-plugin/soluna_net_rustdesk.dll"
-          cp target/release/soluna_pulse.dll "$RUNNER_TEMP/soluna-net-plugin/soluna_pulse.dll"
-          cd "$RUNNER_TEMP/soluna-net-plugin"
-          sha256sum soluna_net.dll | tee soluna_net.dll.sha256.txt
-          sha256sum soluna_net_rustdesk.dll | tee soluna_net_rustdesk.dll.sha256.txt
-          sha256sum soluna_pulse.dll | tee soluna_pulse.dll.sha256.txt
+          mkdir -p "$RUNNER_TEMP/solunar-net-plugin"
+          cp target/release/solunar_net.dll "$RUNNER_TEMP/solunar-net-plugin/solunar_net.dll"
+          cp target/release/solunar_net_rustdesk.dll "$RUNNER_TEMP/solunar-net-plugin/solunar_net_rustdesk.dll"
+          cp target/release/solunar_pulse.dll "$RUNNER_TEMP/solunar-net-plugin/solunar_pulse.dll"
+          cd "$RUNNER_TEMP/solunar-net-plugin"
+          sha256sum solunar_net.dll | tee solunar_net.dll.sha256.txt
+          sha256sum solunar_net_rustdesk.dll | tee solunar_net_rustdesk.dll.sha256.txt
+          sha256sum solunar_pulse.dll | tee solunar_pulse.dll.sha256.txt
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: soluna-net-plugin-windows-x86_64
+          name: solunar-net-plugin-windows-x86_64
           if-no-files-found: error
           path: |
-            ${{ runner.temp }}/soluna-net-plugin/soluna_net.dll
-            ${{ runner.temp }}/soluna-net-plugin/soluna_net.dll.sha256.txt
-            ${{ runner.temp }}/soluna-net-plugin/soluna_net_rustdesk.dll
-            ${{ runner.temp }}/soluna-net-plugin/soluna_net_rustdesk.dll.sha256.txt
-            ${{ runner.temp }}/soluna-net-plugin/soluna_pulse.dll
-            ${{ runner.temp }}/soluna-net-plugin/soluna_pulse.dll.sha256.txt
+            ${{ runner.temp }}/solunar-net-plugin/solunar_net.dll
+            ${{ runner.temp }}/solunar-net-plugin/solunar_net.dll.sha256.txt
+            ${{ runner.temp }}/solunar-net-plugin/solunar_net_rustdesk.dll
+            ${{ runner.temp }}/solunar-net-plugin/solunar_net_rustdesk.dll.sha256.txt
+            ${{ runner.temp }}/solunar-net-plugin/solunar_pulse.dll
+            ${{ runner.temp }}/solunar-net-plugin/solunar_pulse.dll.sha256.txt
 
   build-linux:
-    name: Build libsoluna_net (linux-x86_64)
+    name: Build libsolunar_net (linux-x86_64)
     if: ${{ inputs.build_linux }}
     runs-on: ubuntu-22.04
     timeout-minutes: 30
@@ -156,27 +156,27 @@ jobs:
         with:
           key: net-kernel-linux-x86_64
           cache-on-failure: true
-      - name: Build soluna-net-plugin, soluna-net-rustdesk & soluna-pulse
-        run: cargo build -p soluna-net-plugin -p soluna-net-rustdesk -p soluna-pulse --release
+      - name: Build solunar-net-plugin, solunar-net-rustdesk & solunar-pulse
+        run: cargo build -p solunar-net-plugin -p solunar-net-rustdesk -p solunar-pulse --release
       - name: Stage plugins and checksums
         run: |
           set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/soluna-net-plugin"
-          cp target/release/libsoluna_net.so "$RUNNER_TEMP/soluna-net-plugin/libsoluna_net.so"
-          cp target/release/libsoluna_net_rustdesk.so "$RUNNER_TEMP/soluna-net-plugin/libsoluna_net_rustdesk.so"
-          cp target/release/libsoluna_pulse.so "$RUNNER_TEMP/soluna-net-plugin/libsoluna_pulse.so"
-          cd "$RUNNER_TEMP/soluna-net-plugin"
-          sha256sum libsoluna_net.so | tee libsoluna_net.so.sha256.txt
-          sha256sum libsoluna_net_rustdesk.so | tee libsoluna_net_rustdesk.so.sha256.txt
-          sha256sum libsoluna_pulse.so | tee libsoluna_pulse.so.sha256.txt
+          mkdir -p "$RUNNER_TEMP/solunar-net-plugin"
+          cp target/release/libsolunar_net.so "$RUNNER_TEMP/solunar-net-plugin/libsolunar_net.so"
+          cp target/release/libsolunar_net_rustdesk.so "$RUNNER_TEMP/solunar-net-plugin/libsolunar_net_rustdesk.so"
+          cp target/release/libsolunar_pulse.so "$RUNNER_TEMP/solunar-net-plugin/libsolunar_pulse.so"
+          cd "$RUNNER_TEMP/solunar-net-plugin"
+          sha256sum libsolunar_net.so | tee libsolunar_net.so.sha256.txt
+          sha256sum libsolunar_net_rustdesk.so | tee libsolunar_net_rustdesk.so.sha256.txt
+          sha256sum libsolunar_pulse.so | tee libsolunar_pulse.so.sha256.txt
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: soluna-net-plugin-linux-x86_64
+          name: solunar-net-plugin-linux-x86_64
           if-no-files-found: error
           path: |
-            ${{ runner.temp }}/soluna-net-plugin/libsoluna_net.so
-            ${{ runner.temp }}/soluna-net-plugin/libsoluna_net.so.sha256.txt
-            ${{ runner.temp }}/soluna-net-plugin/libsoluna_net_rustdesk.so
-            ${{ runner.temp }}/soluna-net-plugin/libsoluna_net_rustdesk.so.sha256.txt
-            ${{ runner.temp }}/soluna-net-plugin/libsoluna_pulse.so
-            ${{ runner.temp }}/soluna-net-plugin/libsoluna_pulse.so.sha256.txt
+            ${{ runner.temp }}/solunar-net-plugin/libsolunar_net.so
+            ${{ runner.temp }}/solunar-net-plugin/libsolunar_net.so.sha256.txt
+            ${{ runner.temp }}/solunar-net-plugin/libsolunar_net_rustdesk.so
+            ${{ runner.temp }}/solunar-net-plugin/libsolunar_net_rustdesk.so.sha256.txt
+            ${{ runner.temp }}/solunar-net-plugin/libsolunar_pulse.so
+            ${{ runner.temp }}/solunar-net-plugin/libsolunar_pulse.so.sha256.txt

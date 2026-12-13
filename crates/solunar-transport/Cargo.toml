@@ -1,0 +1,20 @@
+[package]
+name = "solunar-transport"
+version = "0.5.0"
+edition = "2021"
+description = "Standalone paired P2P punching, rendezvous probing, and multi-lane KCP transport core for SolunarDesk"
+license = "AGPL-3.0"
+
+[features]
+default = []
+test-utils = []
+
+[dependencies]
+solunar-protocol = { path = "../solunar-protocol" }
+hbb_common = { path = "../../libs/hbb_common" }
+dlopen = "0.1"
+kcp-sys = { git = "https://github.com/rustdesk-org/kcp-sys", branch = "rustdesk-patches" }
+default-net = { git = "https://github.com/rustdesk-org/netdev", branch = "rustdesk-0.22" }
+# 0.15 keeps rand 0.8, matching the root workspace toolchain and Cargo.lock.
+igd-next = "=0.15.0"
+sha2 = "0.10"

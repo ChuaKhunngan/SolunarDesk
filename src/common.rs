@@ -2956,7 +2956,7 @@ pub async fn test_ipv6() -> Option<tokio::task::JoinHandle<()>> {
 // probe. The punch it replaces sent a zero-length datagram and called the hole open on whatever
 // arrived next - which the rendezvous NAT test's own leftover replies satisfied instantly, so the
 // retry loop below never actually ran and its success meant nothing.
-pub(crate) use soluna_transport::punch_packet::{
+pub(crate) use solunar_transport::punch_packet::{
     punch_packet, punch_tid, PUNCH_ACK, PUNCH_PACKET_LEN, PUNCH_PROBE,
 };
 

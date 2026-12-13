@@ -582,10 +582,10 @@ impl VideoQoS {
                 0
             };
             let current_bitrate_kbps = self.bitrate_store;
-            let link_delta = soluna_transport::kcp_stream::take_link_stats_delta();
+            let link_delta = solunar_transport::kcp_stream::take_link_stats_delta();
             crate::net_kernel::record_link_telemetry(link_delta.loss_permille, link_delta.tx_kbps);
             if let Some(fb) = crate::net_kernel::record_congestion_sample(
-                soluna_transport::CongestionSampleV1 {
+                solunar_transport::CongestionSampleV1 {
                     rtt_ms: delay,
                     min_rtt_ms,
                     owd_gradient_ms,
@@ -596,7 +596,7 @@ impl VideoQoS {
                     current_bitrate_kbps,
                 },
             ) {
-                if fb.congestion_level >= soluna_transport::CONGESTION_LEVEL_CONGESTED {
+                if fb.congestion_level >= solunar_transport::CONGESTION_LEVEL_CONGESTED {
                     reduce_bitrate = true;
                 }
             }
@@ -935,13 +935,13 @@ impl VideoQoS {
             }
         }
 
-        // Apply active net-kernel (built-in or hot-loaded `libsoluna_net` plugin)
+        // Apply active net-kernel (built-in or hot-loaded `libsolunar_net` plugin)
         // target bitrate ceiling when congestion is detected so the encoder drains
         // router queues smoothly without waiting for the 3-second legacy staircase.
         if current_bitrate > 0 {
             if let Some(plugin_target_kbps) = crate::net_kernel::congestion_target_bitrate_kbps() {
                 if crate::net_kernel::congestion_level()
-                    >= soluna_transport::CONGESTION_LEVEL_ELEVATED
+                    >= solunar_transport::CONGESTION_LEVEL_ELEVATED
                     && plugin_target_kbps < current_bitrate
                 {
                     let plugin_ratio =
