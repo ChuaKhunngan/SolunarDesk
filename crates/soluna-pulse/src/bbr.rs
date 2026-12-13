@@ -26,6 +26,8 @@ pub struct PulseBbrState {
     overuse_streak: u8,
     clean_streak: u8,
     samples_seen: u64,
+    probe_epoch: Instant,
+    nack_boost_until: Option<Instant>,
 }
 
 impl PulseBbrState {
@@ -37,13 +39,20 @@ impl PulseBbrState {
             rtprop_us: 4_000,
             srtt_us: 6_000,
             rttvar_us: 2_000,
-            btlbw_kbps: init.clamp(15_000, 55_000),
+            btlbw_kbps: init.clamp(15_000, 45_000),
             loss_permille: 0,
             target_bitrate_kbps: init as f64,
             overuse_streak: 0,
             clean_streak: 0,
             samples_seen: 0,
+            probe_epoch: Instant::now(),
+            nack_boost_until: None,
         }
+    }
+
+    /// Record a surgical NACK event so RLNC 0-RTT FEC activates immediately on real packet loss.
+    pub fn on_nack_event(&mut self, now: Instant) {
+        self.nack_boost_until = Some(now + Duration::from_secs(3));
     }
 
     /// Update microsecond RTT estimator from a SACK/PONG echo.
@@ -94,8 +103,8 @@ impl PulseBbrState {
         }
         let mut vals: Vec<u32> = self.bw_window.iter().map(|(_, v)| *v).collect();
         vals.sort_unstable();
-        // 75th percentile rejects single AWDL burst-dump outliers (e.g. 71 Mbps spike on 40 Mbps Wi-Fi).
-        let idx = ((vals.len().saturating_sub(1)) * 3) / 4;
+        // 85th percentile rejects single AWDL burst-dump outliers while resisting periodic AWDL dips.
+        let idx = ((vals.len().saturating_sub(1)) * 85) / 100;
         let est = vals.get(idx).copied().unwrap_or(rx_kbps);
         self.btlbw_kbps = est.clamp(MIN_BITRATE_KBPS, MAX_BITRATE_KBPS);
     }
@@ -116,30 +125,30 @@ impl PulseBbrState {
     }
 
     /// Adaptive RTO in microseconds: >= 130ms floor absorbs macOS AWDL 100ms Wi-Fi pauses
-    /// without triggering spurious retransmit storms, while real packet loss is recovered
-    /// at 0-RTT by RLNC FEC or in ~20ms by SACK fast-retransmit!
+    /// without triggering spurious retransmit storms, and >= 2× SRTT prevents false RTOs on WAN.
     pub fn rto_us(&self) -> u32 {
-        let base = self.srtt_us.saturating_add(self.rttvar_us.saturating_mul(4));
-        base.clamp(130_000, 450_000)
+        let base = self
+            .srtt_us
+            .saturating_add(self.rttvar_us.saturating_mul(4))
+            .max(self.srtt_us.saturating_mul(2));
+        base.clamp(130_000, 600_000)
     }
 
-    /// Adaptive RLNC FEC coding parameters `(group_k, parity_m)`:
-    /// - Low-RTT LAN (`rtprop <= 15ms`): light 8% overhead (`K=12, M=1`) unless severe loss (>= 8%)
-    /// - Moderate WAN (`1%..4%` loss): `K=8, M=1` (12.5% overhead)
-    /// - Heavy WAN loss (`>= 4%`): `K=5, M=2` (recovers 2 simultaneous drops at 0-RTT)
+    /// Loss-adaptive RLNC FEC coding parameters `(group_k, parity_m)`:
+    /// - Clean 0%-loss LAN/Wi-Fi (`loss < 0.5%` and no recent NACK): `M=0` (ZERO wasted airtime!)
+    /// - Mild loss (`0.5%..3.5%`) or active NACK: `K=10, M=1` (10% overhead, 0-RTT single-drop fix)
+    /// - Heavy WAN loss (`>= 3.5%`): `K=5, M=2` (recovers 2 simultaneous drops at 0-RTT)
     pub fn fec_params(&self) -> (u8, u8) {
-        if self.rtprop_us <= 25_000 {
-            if self.loss_permille >= 100 {
-                (6, 1)
-            } else {
-                (12, 1)
-            }
-        } else if self.loss_permille >= 40 {
+        let nack_active = self
+            .nack_boost_until
+            .map(|until| Instant::now() < until)
+            .unwrap_or(false);
+        if self.loss_permille >= 35 {
             (5, 2)
-        } else if self.loss_permille >= 10 || self.rtprop_us >= 35_000 {
-            (8, 1)
+        } else if self.loss_permille >= 5 || nack_active {
+            (10, 1)
         } else {
-            (12, 1)
+            (12, 0)
         }
     }
 
@@ -148,41 +157,36 @@ impl PulseBbrState {
         self.loss_permille >= 10 || self.rttvar_us >= 12_000 || self.rtprop_us >= 25_000
     }
 
-    /// Maximum bounded inflight bytes (`2.0 × BDP` on LAN, `3.0 × BDP` on WAN).
-    /// Tight LAN cap (`96 KB .. 384 KB`) prevents post-AWDL 200ms+ drain spikes!
+    /// True BBRv3 bounded inflight cap (`3 × BDP` with 64 KB floor, 300 KB cap):
+    /// prevents 13× BDP bufferbloat on 16 Mbps MCS-1 Wi-Fi while keeping 40-60 Mbps LAN/AWDL at 120 fps!
     pub fn inflight_cap_bytes(&self) -> usize {
-        let is_lan = self.rtprop_us <= 25_000;
-        let bw_bytes_per_sec = (self.btlbw_kbps.max(20_000) as u64) * 125;
-        let rtt_us = self.srtt_us.max(self.rtprop_us).max(8_000) as u64;
+        let bw_bytes_per_sec = (self.btlbw_kbps.max(12_000) as u64) * 125;
+        let rtt_us = self.rtprop_us.max(10_000) as u64;
         let bdp = (bw_bytes_per_sec * rtt_us) / 1_000_000;
-        if is_lan {
-            (bdp * 2).clamp(96 * 1024, 384 * 1024) as usize
-        } else {
-            (bdp * 3).clamp(192 * 1024, 1_500 * 1024) as usize
-        }
+        (bdp * 3).clamp(64 * 1024, 300 * 1024) as usize
     }
 
-    /// Current pacing rate (kbps) & burst ceiling (bytes) for fresh video fragments.
-    /// BBRv3 ProbeBW: 1.25x probe when clean (<1% loss) to ramp rapidly back to full Wi-Fi capacity,
-    /// 1.05x cruise at 1-3% loss, 0.85x drain above 3% loss.
+    /// True BBRv3 `ProbeBW` pacing rate (kbps) & burst ceiling (bytes):
+    /// - Never forces a hardcoded 52 Mbps floor onto a 16 Mbps Wi-Fi link!
+    /// - Probes up 1.35× for 200ms every 1.2s so improving Wi-Fi/LAN capacity is discovered fast.
+    /// - Drains at 0.88× whenever queueing delay > 35ms or loss >= 3.5%.
     pub fn pacing_params(&self) -> (u32, u32) {
-        let is_lan = self.rtprop_us <= 25_000;
-        let floor = if is_lan && self.loss_permille < 50 {
-            20_000.0
+        if self.bw_window.is_empty() {
+            return (65_000, 16 * 1024);
+        }
+        let measured = (self.btlbw_kbps as f64).max(6_000.0);
+        let queue_us = self.srtt_us.saturating_sub(self.rtprop_us);
+        let cycle_ms = self.probe_epoch.elapsed().as_millis() % 1_200;
+        let gain = if self.loss_permille >= 35 || queue_us >= 35_000 {
+            0.88
+        } else if cycle_ms < 200 && self.loss_permille < 10 {
+            1.35
         } else {
-            10_000.0
-        };
-        let measured = (self.btlbw_kbps as f64).max(floor);
-        let gain = if self.loss_permille >= 30 {
-            0.85
-        } else if self.loss_permille >= 10 {
-            1.05
-        } else {
-            1.25
+            1.20
         };
         let paced = (measured * gain).round() as u32;
-        let burst = if is_lan { 16 * 1024 } else { 12 * 1024 };
-        (paced.clamp(10_000, MAX_BITRATE_KBPS), burst)
+        let floor = if self.rtprop_us <= 25_000 { 6_000 } else { 3_000 };
+        (paced.clamp(floor, MAX_BITRATE_KBPS), 16 * 1024)
     }
 
     /// Host C-ABI v4 congestion sample tick → emits AoI feedback for the encoder.
@@ -204,13 +208,13 @@ impl PulseBbrState {
         };
 
         // Real physical ceiling: once BtlBw is measured from SACKs, keep the encoder
-        // strictly inside `0.85 × BtlBw` so maxing UI slider to 200 Mbps on a 40 Mbps Wi-Fi
+        // strictly inside `0.88 × BtlBw` so maxing UI slider to 200 Mbps on a 16-40 Mbps Wi-Fi
         // link never floods the AP or builds 1000ms startup queues!
         let btl_cap_kbps = if !self.bw_window.is_empty() {
-            ((self.btlbw_kbps as f64) * 0.85).clamp(floor_kbps, MAX_BITRATE_KBPS as f64)
+            ((self.btlbw_kbps as f64) * 0.88).clamp(floor_kbps, MAX_BITRATE_KBPS as f64)
         } else {
-            // Before first SACK delivery sample, start conservatively at 35 Mbps instead of 200 Mbps!
-            35_000.0
+            // Before first SACK delivery sample, start conservatively at 25 Mbps instead of 200 Mbps!
+            25_000.0
         };
 
         let queue_delay_ms = sample

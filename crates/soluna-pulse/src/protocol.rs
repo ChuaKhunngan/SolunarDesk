@@ -16,6 +16,7 @@ pub const PKT_HELLO_ACK: u8 = 0x02;
 pub const PKT_DATA: u8 = 0x10;
 pub const PKT_FEC: u8 = 0x11;
 pub const PKT_ACK: u8 = 0x20;
+pub const PKT_NACK: u8 = 0x21;
 pub const PKT_PING: u8 = 0x30;
 pub const PKT_PONG: u8 = 0x31;
 pub const PKT_LANE_OPEN: u8 = 0x40;

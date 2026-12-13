@@ -279,7 +279,7 @@ fn run_scenario(
     let _ = client.cmd_tx.send(EngineCmd::Shutdown);
 }
 
-fn run_net_server(bind_addr: &str, fps: u64, mbps: u64, secs: u64) {
+fn run_net_server(bind_addr: &str, fps: u64, mbps: u64, secs: u64, adaptive: bool) {
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(4)
         .enable_all()
@@ -292,8 +292,12 @@ fn run_net_server(bind_addr: &str, fps: u64, mbps: u64, secs: u64) {
         s.connect(peer).await.unwrap();
         (Arc::new(s), Bytes::copy_from_slice(&buf[..n]), peer)
     });
-    println!("net-server accepted {peer} ({fps} fps, {mbps} Mbps, {secs}s)", peer = sock.2);
+    println!(
+        "net-server accepted {peer} ({fps} fps, {mbps} Mbps, {secs}s, adaptive={adaptive})",
+        peer = sock.2
+    );
     let bbr = Arc::new(Mutex::new(PulseBbrState::new((mbps * 1000) as u32)));
+    let bbr_ctrl = bbr.clone();
     let (udp_tx_in, mut udp_tx_rx) = mpsc::unbounded_channel::<Vec<u8>>();
     let s_tx = sock.0.clone();
     let send_err = Arc::new(std::sync::atomic::AtomicU64::new(0));
@@ -323,27 +327,37 @@ fn run_net_server(bind_addr: &str, fps: u64, mbps: u64, secs: u64) {
     let lane = rt.block_on(async { tokio::time::timeout(Duration::from_secs(5), rx).await.unwrap().unwrap().unwrap() });
 
     let total_frames = fps * secs;
-    let avg_bytes = ((mbps * 1_000_000 / 8) / fps.max(1)).max(1024) as usize;
-    let idr_bytes = (avg_bytes * 3).min(200 * 1024);
     let interval = Duration::from_nanos(1_000_000_000 / fps.max(1));
     let start = Instant::now();
     let stats_mon = session.stats.clone();
     let mon = std::thread::spawn(move || {
-        for sec in 1..=4 {
+        for sec in 1..=5 {
             std::thread::sleep(Duration::from_secs(1));
             let st = stats_mon.snapshot();
             eprintln!(
-                "[win-server {sec}s] tx_data={} fec={} retx={} send_err={} rtprop={:.2}ms btlbw={:.1}Mbps",
+                "[win-server {sec}s] tx={} fec={} retx={}(nack:{} fast:{} rto:{}) sacks={} infl={} span={} pace={:.0}M rtprop={:.1}ms btlbw={:.1}M",
                 st.tx_data_pkts,
                 st.tx_fec_pkts,
                 st.tx_retrans_pkts,
-                send_err.load(std::sync::atomic::Ordering::Relaxed),
+                st.retx_nack,
+                st.retx_fast,
+                st.retx_rto,
+                st.rx_sacks,
+                st.inflight_pkts,
+                st.sack_span,
+                st.pacing_kbps as f64 / 1000.0,
                 st.rtprop_us as f64 / 1000.0,
                 st.btlbw_kbps as f64 / 1000.0
             );
         }
     });
+    let deadline = start + Duration::from_secs(secs);
+    let mut cur_kbps = (mbps * 1000) as u32;
+    let mut last_qos_at = start;
     for i in 0..total_frames {
+        if Instant::now() >= deadline {
+            break;
+        }
         let target = start + interval * (i as u32);
         let now = Instant::now();
         if target > now {
@@ -355,11 +369,42 @@ fn run_net_server(bind_addr: &str, fps: u64, mbps: u64, secs: u64) {
                 std::hint::spin_loop();
             }
         }
-        let sz = if i % (fps * 2) == 0 { idr_bytes } else { avg_bytes };
+        if adaptive && last_qos_at.elapsed() >= Duration::from_millis(200) {
+            let st = session.stats.snapshot();
+            let fb = {
+                let mut b = bbr_ctrl.lock().unwrap();
+                let rtt_ms = (b.srtt_us / 1000).max(1);
+                let min_rtt_ms = (b.rtprop_us / 1000).max(1);
+                let loss_permille = b.loss_permille;
+                b.on_host_sample(soluna_protocol::plugin_abi::CongestionSampleV1 {
+                    rtt_ms,
+                    min_rtt_ms,
+                    owd_gradient_ms: 0,
+                    loss_permille,
+                    inflight_bytes: st.inflight_pkts.saturating_mul(1344),
+                    acked_bytes: 0,
+                    elapsed_ms: 200,
+                    current_bitrate_kbps: cur_kbps,
+                })
+            };
+            cur_kbps = fb.target_bitrate_kbps.min((mbps * 1000) as u32);
+            last_qos_at = Instant::now();
+        }
+        let eff_avg = ((cur_kbps as u64 * 1_000 / 8) / fps.max(1)).max(1024) as usize;
+        let eff_idr = (eff_avg * 3).min(200 * 1024);
+        let sz = if i % (fps * 2) == 0 { eff_idr } else { eff_avg };
         let mut payload = vec![0x5Au8; sz];
         let ts_us = start.elapsed().as_micros() as u64;
         payload[0..8].copy_from_slice(&ts_us.to_le_bytes());
-        if !lane.send(Bytes::from(payload)) {
+        // Use timed send so server exits cleanly when client finishes!
+        let sent_ok = rt.block_on(async {
+            if let Some(ref ptx) = lane.primary_tx {
+                tokio::time::timeout(Duration::from_millis(500), ptx.send(Bytes::from(payload))).await.is_ok()
+            } else {
+                false
+            }
+        });
+        if !sent_ok {
             break;
         }
     }
@@ -421,6 +466,7 @@ fn run_net_client(peer_addr: &str, secs: u64) {
     println!("net-client connected to {peer_addr}");
 
     let start = Instant::now();
+    let mut first_rx: Option<Instant> = None;
     let mut last_rx = Instant::now();
     let mut gaps = Vec::new();
     let mut stalls = 0u64;
@@ -430,9 +476,12 @@ fn run_net_client(peer_addr: &str, secs: u64) {
     rt.block_on(async {
         let mut r = lane.rx.lock().unwrap();
         while Instant::now() < deadline {
-            match tokio::time::timeout(Duration::from_millis(2000), r.recv()).await {
+            match tokio::time::timeout(Duration::from_millis(800), r.recv()).await {
                 Ok(Some(Some(data))) => {
                     let now = Instant::now();
+                    if first_rx.is_none() {
+                        first_rx = Some(now);
+                    }
                     if frames > 0 {
                         let gap = now.duration_since(last_rx).as_secs_f64() * 1000.0;
                         if gap > 33.3 {
@@ -450,7 +499,10 @@ fn run_net_client(peer_addr: &str, secs: u64) {
     });
     gaps.sort_by(|a, b| a.partial_cmp(b).unwrap_or(Ordering::Equal));
     let pct = |p: f64| if gaps.is_empty() { 0.0 } else { gaps[((gaps.len() - 1) as f64 * p).round() as usize] };
-    let elapsed = start.elapsed().as_secs_f64().max(0.001);
+    let elapsed = first_rx
+        .map(|f| last_rx.duration_since(f).as_secs_f64())
+        .unwrap_or_else(|| start.elapsed().as_secs_f64())
+        .max(0.001);
     let st = session.stats.snapshot();
     println!(
         "net-client summary: frames={frames} ({:.1} fps) rx={:.1}Mbps | raw_rx_pkts={} | gap p50={:.2}ms p95={:.2}ms p99={:.2}ms max={:.2}ms | stalls(>33ms)={stalls} | fec_0rtt_recovered={}",
@@ -473,7 +525,8 @@ fn main() {
         let fps: u64 = args.get(3).and_then(|s| s.parse().ok()).unwrap_or(120);
         let mbps: u64 = args.get(4).and_then(|s| s.parse().ok()).unwrap_or(60);
         let secs: u64 = args.get(5).and_then(|s| s.parse().ok()).unwrap_or(5);
-        run_net_server(bind, fps, mbps, secs);
+        let adaptive = args.get(6).map(|s| s.as_str()) == Some("adaptive");
+        run_net_server(bind, fps, mbps, secs, adaptive);
         return;
     }
     if args.get(1).map(|s| s.as_str()) == Some("--net-client") {
@@ -482,7 +535,7 @@ fn main() {
         run_net_client(peer, secs);
         return;
     }
-    println!("=== Solunar Pulse v1.1.0 Multi-Scenario Benchmark ===");
+    println!("=== Solunar Pulse v1.3.0 Multi-Scenario Benchmark ===");
     run_scenario("1_LAN_120Hz_60M", 2.0, 0.5, 0.0, false, 120, 60, 4);
     run_scenario("2_WiFi_AWDL_120Hz_40M", 4.0, 2.0, 0.5, true, 120, 40, 4);
     run_scenario("3_Metro_40ms_1pct_25M", 40.0, 8.0, 1.0, false, 60, 25, 4);
