@@ -73,7 +73,7 @@ impl EncoderApi for VRamEncoder {
                     config.height,
                     config.quality,
                 )
-                .clamp(400, 150_000);
+                .clamp(400, 200_000);
                 let framerate = config.framerate.clamp(15, 240);
                 let gop = config.keyframe_interval.unwrap_or(MAX_GOP as _) as i32;
                 let ctx = EncodeContext {
@@ -193,7 +193,7 @@ impl EncoderApi for VRamEncoder {
             self.ctx.d.height as _,
             ratio,
         )
-        .clamp(400, 150_000);
+        .clamp(400, 200_000);
         if bitrate > 0 {
             if self.encoder.set_bitrate(bitrate as _).is_ok() {
                 if self.bitrate.abs_diff(bitrate) >= 500 {

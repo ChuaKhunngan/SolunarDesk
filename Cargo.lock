@@ -7971,7 +7971,7 @@ dependencies = [
 
 [[package]]
 name = "soluna-net-plugin"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "hbb_common",
  "soluna-protocol",
@@ -7984,7 +7984,7 @@ version = "0.2.0"
 
 [[package]]
 name = "soluna-transport"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "default-net",
  "dlopen",

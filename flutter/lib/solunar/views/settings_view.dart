@@ -1215,12 +1215,19 @@ class _DisplayPane extends StatelessWidget {
                     Expanded(
                       child: Slider(
                         min: 0,
-                        max: 100,
-                        divisions: 20,
-                        value: state.defaultMaxBitrateMbps.toDouble(),
+                        max: (SolunarAppState.bitrateStopsMbps.length - 1)
+                            .toDouble(),
+                        divisions: SolunarAppState.bitrateStopsMbps.length - 1,
+                        value: SolunarAppState.bitrateStopIndex(
+                                state.defaultMaxBitrateMbps)
+                            .toDouble(),
                         activeColor: c.accentPrimary,
-                        onChanged: (v) =>
-                            state.setDefaultMaxBitrateMbps(v.round()),
+                        onChanged: (v) {
+                          final idx = v.round().clamp(
+                              0, SolunarAppState.bitrateStopsMbps.length - 1);
+                          state.setDefaultMaxBitrateMbps(
+                              SolunarAppState.bitrateStopsMbps[idx]);
+                        },
                       ),
                     ),
                     SizedBox(

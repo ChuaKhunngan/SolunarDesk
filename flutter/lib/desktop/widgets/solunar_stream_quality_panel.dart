@@ -25,6 +25,29 @@ class SolunarStreamQualityPanel extends StatefulWidget {
 class _SolunarStreamQualityPanelState extends State<SolunarStreamQualityPanel> {
   static const _kOptFpsMode = 'solunar-fps-mode';
   static const _kOptMaxBitrateKbps = 'solunar-max-bitrate-kbps';
+  static const List<int> _kBitrateStopsMbps = [
+    0, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 60, 70, 80, 90, 100, 125, 150,
+    175, 200,
+  ];
+
+  static int _snapBitrateMbps(int mbps) {
+    int best = _kBitrateStopsMbps.first;
+    int bestDist = (mbps - best).abs();
+    for (final stop in _kBitrateStopsMbps) {
+      final d = (mbps - stop).abs();
+      if (d < bestDist) {
+        bestDist = d;
+        best = stop;
+      }
+    }
+    return best;
+  }
+
+  static int _bitrateToIndex(int mbps) {
+    final snapped = _snapBitrateMbps(mbps);
+    final idx = _kBitrateStopsMbps.indexOf(snapped);
+    return idx < 0 ? 0 : idx;
+  }
 
   bool _loaded = false;
   String _fpsMode = 'vfr'; // 'vfr' | 'cfr'
@@ -87,9 +110,7 @@ class _SolunarStreamQualityPanelState extends State<SolunarStreamQualityPanel> {
       int bitrateMbps = 0;
       if (bitrateRaw != null && bitrateRaw.isNotEmpty) {
         final kbps = int.tryParse(bitrateRaw) ?? 0;
-        bitrateMbps = ((kbps / 1000).round()).clamp(0, 100);
-        // snap to multiple of 5
-        bitrateMbps = ((bitrateMbps + 2) ~/ 5) * 5;
+        bitrateMbps = _snapBitrateMbps((kbps / 1000).round().clamp(0, 200));
       }
 
       final support = <String, bool>{
@@ -411,14 +432,18 @@ class _SolunarStreamQualityPanelState extends State<SolunarStreamQualityPanel> {
                         const RoundSliderOverlayShape(overlayRadius: 14),
                   ),
                   child: Slider(
-                    value: _bitrateMbps.toDouble(),
+                    value: _bitrateToIndex(_bitrateMbps).toDouble(),
                     min: 0,
-                    max: 100,
-                    divisions: 20,
+                    max: (_kBitrateStopsMbps.length - 1).toDouble(),
+                    divisions: _kBitrateStopsMbps.length - 1,
                     onChanged: (v) {
-                      setState(() => _bitrateMbps = v.round());
+                      final idx = v.round().clamp(0, _kBitrateStopsMbps.length - 1);
+                      setState(() => _bitrateMbps = _kBitrateStopsMbps[idx]);
                     },
-                    onChangeEnd: (v) => _commitBitrateMbps(v.round()),
+                    onChangeEnd: (v) {
+                      final idx = v.round().clamp(0, _kBitrateStopsMbps.length - 1);
+                      _commitBitrateMbps(_kBitrateStopsMbps[idx]);
+                    },
                   ),
                 ),
                 const SizedBox(height: 4),

@@ -603,6 +603,7 @@ impl Connection<'_> {
         let (tx_video, mut rx_video) = mpsc::unbounded_channel::<(Instant, Arc<Message>)>();
         #[cfg(feature = "direct-video-deadlines")]
         let mut video_deadline = super::video_deadline::VideoDeadline::default();
+        let mut skip_until_keyframe: HashMap<usize, bool> = HashMap::new();
         let (tx_input, _rx_input) = std_mpsc::channel();
         let (tx_from_authed, mut rx_from_authed) = mpsc::unbounded_channel::<ipc::Data>();
         let mut hbbs_rx = crate::hbbs_http::sync::signal_receiver();
@@ -1186,6 +1187,37 @@ impl Connection<'_> {
                     }
                 }
                 Some((instant, value)) = rx_video.recv() => {
+                    let video_meta = match &value.union {
+                        Some(message::Union::VideoFrame(vf)) => {
+                            let display = vf.display as usize;
+                            let is_key = match &vf.union {
+                                Some(
+                                    video_frame::Union::H264s(b)
+                                    | video_frame::Union::H265s(b)
+                                    | video_frame::Union::Av1s(b)
+                                    | video_frame::Union::Vp9s(b)
+                                    | video_frame::Union::Vp8s(b),
+                                ) => b.frames.first().is_some_and(|f| f.key),
+                                _ => true,
+                            };
+                            Some((display, is_key))
+                        }
+                        _ => None,
+                    };
+                    if let Some((display, is_key)) = video_meta {
+                        if skip_until_keyframe.get(&display).copied().unwrap_or(false) {
+                            if is_key {
+                                skip_until_keyframe.insert(display, false);
+                            } else {
+                                video_service::notify_video_frame_fetched(
+                                    display,
+                                    id,
+                                    Some(instant.into()),
+                                );
+                                continue;
+                            }
+                        }
+                    }
                     #[cfg(feature = "direct-video-deadlines")]
                     if is_kcp && conn.is_remote() && conn.authorized && conn.stream.is_secured() {
                         use super::video_deadline::Decision;
@@ -1200,6 +1232,7 @@ impl Connection<'_> {
                                             // The dropped frame will never get a reader ACK.
                                             video_service::notify_video_frame_fetched(display, id, Some(instant.into()));
                                             if decision == Decision::Refresh {
+                                                skip_until_keyframe.insert(display, true);
                                                 conn.refresh_video_display(Some(display));
                                             }
                                             continue;
@@ -1215,11 +1248,15 @@ impl Connection<'_> {
                             video_service::notify_video_frame_fetched(vf.display as usize, id, Some(instant.into()));
                         }
                     }
-                    // A full send buffer used to stall this loop inside the video write, so
-                    // mouse and key bytes already on the socket waited behind the frame.
-                    // Drop the frame instead and go back to reading input.
+                    // Adaptive send timeout driven by congestion controller (80..=220ms)
+                    // instead of hardcoded 25ms, and GOP-safe recovery: if a frame times out,
+                    // skip subsequent P-frames until a fresh IDR keyframe arrives so the client
+                    // decoder never suffers broken reference chains (POC errors).
+                    let send_timeout_ms = crate::net_kernel::congestion_drop_video_after_ms()
+                        .unwrap_or(120)
+                        .clamp(80, 220) as u64;
                     match hbb_common::tokio::time::timeout(
-                        std::time::Duration::from_millis(25),
+                        std::time::Duration::from_millis(send_timeout_ms),
                         conn.stream.send(&value as &Message),
                     )
                     .await
@@ -1230,10 +1267,12 @@ impl Connection<'_> {
                             break;
                         }
                         Err(_) => {
-                            if conn.video_ack_required {
-                                if let Some(message::Union::VideoFrame(vf)) = &value.union {
+                            if let Some((display, _)) = video_meta {
+                                skip_until_keyframe.insert(display, true);
+                                conn.refresh_video_display(Some(display));
+                                if conn.video_ack_required {
                                     video_service::notify_video_frame_fetched(
-                                        vf.display as usize,
+                                        display,
                                         id,
                                         Some(instant.into()),
                                     );

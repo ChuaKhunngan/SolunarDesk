@@ -15,7 +15,7 @@ use soluna_protocol::plugin_abi::{
 };
 
 const MIN_BITRATE_KBPS: u32 = 400;
-const MAX_BITRATE_KBPS: u32 = 50_000;
+const MAX_BITRATE_KBPS: u32 = 200_000;
 const DEFAULT_INITIAL_BITRATE_KBPS: u32 = 6_000;
 
 /// Delay-gradient + loss bandwidth estimator inspired by WebRTC GCC / Moonlight streaming.
@@ -87,23 +87,28 @@ impl SolunaCongestionController {
         let queue_delay_ms = (rtt - self.min_rtt_ms).max(0.0);
         let loss = sample.loss_permille;
 
-        // Classify link state:
-        // - Congested: heavy loss (>= 5%) OR severe queueing delay (>= 80ms)
-        //   OR sustained positive delay gradient (>= 18ms) with visible queue (>= 30ms).
-        // - Elevated: moderate loss (2%..5%) OR moderate queue buildup (>= 35ms)
-        //   OR rising gradient (>= 10ms) with queue (>= 18ms).
-        // - Normal: low queue (< 25ms) and minimal loss (< 1.5%).
-        let level = if loss >= 50
-            || queue_delay_ms >= 80.0
-            || (self.ewma_gradient_ms >= 18.0 && queue_delay_ms >= 30.0)
-        {
+        // Classify link state with hysteresis to filter single-sample Wi-Fi / macOS AWDL spikes:
+        // - Immediate Congested: heavy packet loss (>= 5%) OR extreme queueing (>= 220ms).
+        // - Confirmed Congested: 2+ consecutive high-queue samples (>= 80ms or rising gradient).
+        // - Single high-queue sample without loss is downgraded to Elevated (no bitrate cliff).
+        let severe_delay = queue_delay_ms >= 80.0
+            || (self.ewma_gradient_ms >= 18.0 && queue_delay_ms >= 30.0);
+        let moderate_delay = queue_delay_ms >= 35.0
+            || (self.ewma_gradient_ms >= 10.0 && queue_delay_ms >= 18.0);
+
+        let level = if loss >= 50 || queue_delay_ms >= 220.0 {
             self.overuse_streak = self.overuse_streak.saturating_add(1);
             self.clean_streak = 0;
             CONGESTION_LEVEL_CONGESTED
-        } else if loss >= 20
-            || queue_delay_ms >= 35.0
-            || (self.ewma_gradient_ms >= 10.0 && queue_delay_ms >= 18.0)
-        {
+        } else if severe_delay {
+            self.overuse_streak = self.overuse_streak.saturating_add(1);
+            self.clean_streak = 0;
+            if self.overuse_streak >= 2 {
+                CONGESTION_LEVEL_CONGESTED
+            } else {
+                CONGESTION_LEVEL_ELEVATED
+            }
+        } else if loss >= 20 || moderate_delay {
             self.overuse_streak = self.overuse_streak.saturating_add(1);
             self.clean_streak = 0;
             CONGESTION_LEVEL_ELEVATED
@@ -116,7 +121,7 @@ impl SolunaCongestionController {
         match level {
             CONGESTION_LEVEL_CONGESTED => {
                 // Fast multiplicative decrease to drain router/host queue immediately.
-                let factor = if loss >= 80 || queue_delay_ms >= 150.0 {
+                let factor = if loss >= 80 || queue_delay_ms >= 220.0 {
                     0.70
                 } else {
                     0.82
@@ -132,10 +137,16 @@ impl SolunaCongestionController {
                 }
             }
             _ => {
-                // Clean link: ramp up smoothly (faster after 3 consecutive clean samples).
+                // Clean link: faster recovery on low-RTT LAN links, steady ramp on WAN.
                 if loss < 10 {
-                    let mult = if self.clean_streak >= 3 { 1.08 } else { 1.04 };
-                    let additive = if self.clean_streak >= 3 { 200.0 } else { 100.0 };
+                    let is_lan = self.min_rtt_ms > 0.0 && self.min_rtt_ms <= 15.0;
+                    let (mult, additive) = if is_lan && self.clean_streak >= 2 {
+                        (1.15, 500.0)
+                    } else if self.clean_streak >= 3 {
+                        (1.08, 200.0)
+                    } else {
+                        (1.04, 100.0)
+                    };
                     self.target_bitrate_kbps =
                         (self.target_bitrate_kbps * mult + additive)
                             .clamp(MIN_BITRATE_KBPS as f64, MAX_BITRATE_KBPS as f64);
@@ -158,9 +169,9 @@ impl SolunaCongestionController {
         };
         let pacing_rate_kbps = ((target as f64) * pacing_mult).round() as u32;
         let (max_burst_bytes, drop_video_after_ms) = match level {
-            CONGESTION_LEVEL_CONGESTED => (4 * 1024, 65),
-            CONGESTION_LEVEL_ELEVATED => (8 * 1024, 110),
-            _ => (16 * 1024, 180),
+            CONGESTION_LEVEL_CONGESTED => (8 * 1024, 90),
+            CONGESTION_LEVEL_ELEVATED => (16 * 1024, 130),
+            _ => (32 * 1024, 180),
         };
         CongestionFeedbackV1 {
             target_bitrate_kbps: target,
@@ -270,9 +281,34 @@ mod tests {
             });
         }
         assert_eq!(fb.congestion_level, CONGESTION_LEVEL_CONGESTED);
-        assert!(fb.target_bitrate_kbps < 7_000);
-        assert_eq!(fb.drop_video_after_ms, 65);
-        assert_eq!(fb.max_burst_bytes, 4 * 1024);
+        assert!(fb.target_bitrate_kbps < 9_000);
+        assert_eq!(fb.drop_video_after_ms, 90);
+        assert_eq!(fb.max_burst_bytes, 8 * 1024);
+    }
+
+    #[test]
+    fn ignores_single_wifi_awdl_spike_without_bitrate_cliff() {
+        let mut cc = SolunaCongestionController::new(25_000);
+        cc.on_sample(CongestionSampleV1 {
+            rtt_ms: 8,
+            min_rtt_ms: 8,
+            loss_permille: 0,
+            ..Default::default()
+        });
+        let before = cc.last_feedback().target_bitrate_kbps;
+        // Single transient 100ms Wi-Fi/AWDL jitter spike with 0% loss
+        let fb_spike = cc.on_sample(CongestionSampleV1 {
+            rtt_ms: 108,
+            min_rtt_ms: 8,
+            owd_gradient_ms: 100,
+            loss_permille: 0,
+            ..Default::default()
+        });
+        assert_eq!(fb_spike.congestion_level, CONGESTION_LEVEL_ELEVATED);
+        assert_eq!(
+            fb_spike.target_bitrate_kbps, before,
+            "single Wi-Fi spike must not cause an immediate bitrate cliff"
+        );
     }
 
     #[test]

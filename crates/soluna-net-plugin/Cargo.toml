@@ -1,6 +1,6 @@
 [package]
 name = "soluna-net-plugin"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 description = "Hot-swappable dynamic library (libsoluna_net) exporting SolunarDesk's transport & congestion core over C-ABI v3"
 license = "AGPL-3.0"

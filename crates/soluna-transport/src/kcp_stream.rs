@@ -213,57 +213,89 @@ impl KcpStream {
         udp_socket: Arc<UdpSocket>,
         input: mpsc::Sender<KcpPacket>,
         mut output: mpsc::Receiver<KcpPacket>,
-        mut stop_receiver: oneshot::Receiver<()>,
+        stop_receiver: oneshot::Receiver<()>,
     ) {
-        let udp = udp_socket.clone();
+        // Fan out the single stop signal to independent TX (paced) and RX tasks
+        // so TokenBucketPacer sleeps NEVER stall incoming ACK/data reception.
+        let (stop_tx, stop_rx_tx) = tokio::sync::watch::channel(false);
+        let mut stop_rx_rx = stop_rx_tx.clone();
+        let mut stop_rx_send = stop_rx_tx;
+
+        tokio::spawn(async move {
+            let _ = stop_receiver.await;
+            let _ = stop_tx.send(true);
+        });
+
+        // Dedicated TX task (with TokenBucketPacer)
+        let udp_tx = udp_socket.clone();
+        tokio::spawn(async move {
+            let mut pacer = TokenBucketPacer::new();
+            loop {
+                let data = tokio::select! {
+                    biased;
+                    _ = stop_rx_send.changed() => {
+                        log::debug!("KCP TX loop received stop signal");
+                        break;
+                    }
+                    pkt = output.recv() => match pkt {
+                        Some(d) => d,
+                        None => {
+                            log::debug!("KCP TX channel closed");
+                            break;
+                        }
+                    }
+                };
+                let pkt = data.inner();
+                let (pacing_kbps, max_burst) = current_pacing_params();
+                let wait = pacer.delay_for(pkt.len(), pacing_kbps, max_burst);
+                if !wait.is_zero() {
+                    tokio::select! {
+                        biased;
+                        _ = stop_rx_send.changed() => break,
+                        _ = tokio::time::sleep(wait) => {}
+                    }
+                }
+                if let Err(e) = udp_tx.send(&pkt).await {
+                    if let Some(n) = KCP_SEND_ERR_LOG.due() {
+                        log::debug!("KCP send error x{n} (treated as loss), last: {e}");
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                }
+            }
+        });
+
+        // Dedicated RX task (never blocked by TX pacing sleeps)
+        let udp_rx = udp_socket;
         tokio::spawn(async move {
             let mut buf = vec![0; 1500];
-            let mut pacer = TokenBucketPacer::new();
-            // Socket errors are ICMP unreachable on a connected UDP socket — advisory, and
-            // routine while a hole forms — so treat them as loss and let KCP's pong timeout reap
-            // a link that is really dead. One throttle PER DIRECTION: the error is reported once
-            // and cleared, so send-ok/recv-err alternates and a shared counter never fires.
             loop {
-                tokio::select! {
-                    _ = &mut stop_receiver => {
-                        log::debug!("KCP io loop received stop signal");
+                let result = tokio::select! {
+                    biased;
+                    _ = stop_rx_rx.changed() => {
+                        log::debug!("KCP RX loop received stop signal");
                         break;
                     }
-                    Some(data) = output.recv() => {
-                        let pkt = data.inner();
-                        let (pacing_kbps, max_burst) = current_pacing_params();
-                        let wait = pacer.delay_for(pkt.len(), pacing_kbps, max_burst);
-                        if !wait.is_zero() {
-                            tokio::time::sleep(wait).await;
+                    res = udp_rx.recv_from(&mut buf) => res,
+                };
+                match result {
+                    Ok((size, _)) => {
+                        if size < std::mem::size_of::<KcpPacketHeader>() {
+                            continue;
                         }
-                        if let Err(e) = udp.send(&pkt).await {
-                            if let Some(n) = KCP_SEND_ERR_LOG.due() {
-                                log::debug!("KCP send error x{n} (treated as loss), last: {e}");
-                            }
-                            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-                        }
-                    }
-                    result = udp.recv_from(&mut buf) => {
-                        match result {
-                            Ok((size, _)) => {
-                                if size < std::mem::size_of::<KcpPacketHeader>() {
-                                    continue;
-                                }
-                                input
-                                    .send(BytesMut::from(&buf[..size]).into())
-                                    .await.ok();
-                            }
-                            Err(e) => {
-                                if let Some(n) = KCP_RECV_ERR_LOG.due() {
-                                    log::debug!("KCP recv error x{n} (treated as loss), last: {e}");
-                                }
-                                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-                            }
+                        if input
+                            .send(BytesMut::from(&buf[..size]).into())
+                            .await
+                            .is_err()
+                        {
+                            log::debug!("KCP RX input channel closed");
+                            break;
                         }
                     }
-                    else => {
-                        log::debug!("KCP endpoint input closed");
-                        break;
+                    Err(e) => {
+                        if let Some(n) = KCP_RECV_ERR_LOG.due() {
+                            log::debug!("KCP recv error x{n} (treated as loss), last: {e}");
+                        }
+                        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
                     }
                 }
             }

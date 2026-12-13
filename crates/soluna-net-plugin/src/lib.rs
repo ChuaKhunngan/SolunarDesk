@@ -474,7 +474,7 @@ mod tests {
         );
         assert_eq!(fb.congestion_level, soluna_protocol::plugin_abi::CONGESTION_LEVEL_CONGESTED);
         assert!(fb.target_bitrate_kbps < 8_000);
-        assert!(fb.drop_video_after_ms <= 80);
+        assert!(fb.drop_video_after_ms <= 100);
         (vt.cc_destroy)(cc);
     }
 }
