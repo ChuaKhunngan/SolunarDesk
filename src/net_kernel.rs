@@ -30,8 +30,12 @@ use soluna_transport::{
 
 /// Read-only JSON status option key exposed through `main_get_option`.
 pub const OPTION_NET_KERNEL_INFO: &str = "solunar-net-kernel-info";
+/// Read-only JSON array of discovered Mihomo-style external kernels in `kernels/`.
+pub const OPTION_NET_KERNELS_LIST: &str = "solunar-net-kernels";
 /// Read/write option key for persisted external plugin path (`""` = built-in).
 pub const OPTION_NET_PLUGIN_PATH: &str = "solunar-net-plugin-path";
+/// Read/write optional SHA-256 hash pin enforced when loading external plugins.
+pub const OPTION_NET_PLUGIN_SHA256: &str = "solunar-net-plugin-sha256";
 /// Read/write option key for 3-way network profile (`"solunar"` | `"rustdesk-native"` | `"plugin"`).
 pub const OPTION_NET_PROFILE: &str = "solunar-net-profile";
 /// Read/write option key for one-click Auto Mode preset (`"Y"` default, `""` disabled).
@@ -85,7 +89,7 @@ pub fn get_net_profile_option() -> String {
 }
 
 pub const BUILTIN_KERNEL_NAME: &str = "soluna-transport";
-pub const BUILTIN_KERNEL_VERSION: &str = "0.3.0";
+pub const BUILTIN_KERNEL_VERSION: &str = "0.4.0";
 
 /// JSON payload returned by [`get_net_kernel_info_json`] and `solunar-net-kernel-info`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -100,9 +104,86 @@ pub struct NetKernelInfo {
     pub protocol_version: u32,
     pub path: String,
     pub sha256: String,
+    pub kernels_dir: String,
     pub congestion_level: String,
     pub congestion_target_kbps: u32,
+    pub loss_permille: u32,
+    pub tx_kbps: u32,
+    pub video_drop_count: u32,
     pub error: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct DiscoveredKernel {
+    pub filename: String,
+    pub path: String,
+    pub sha256: String,
+    pub active: bool,
+}
+
+pub fn kernels_dir_path() -> PathBuf {
+    let base = Config::path("").parent().map(Path::to_path_buf).unwrap_or_else(|| {
+        std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(Path::to_path_buf))
+            .unwrap_or_else(|| PathBuf::from("."))
+    });
+    base.join("kernels")
+}
+
+/// Scans `<config_dir>/kernels/` and the executable directory for hot-swappable
+/// `libsoluna_net*.{dylib,so,dll}` kernels (Mihomo-style kernel directory).
+pub fn list_discovered_kernels_json() -> String {
+    let active_path = KERNEL_STATE
+        .read()
+        .ok()
+        .and_then(|s| s.plugin.as_ref().map(|p| p.path().to_path_buf()));
+    let mut seen = std::collections::HashSet::new();
+    let mut list = Vec::new();
+
+    let mut scan_dir = |dir: &Path| {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !path.is_file() {
+                continue;
+            }
+            let Some(fname) = path.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            let lower = fname.to_ascii_lowercase();
+            let is_lib = (lower.contains("soluna_net") || lower.contains("soluna-net"))
+                && (lower.ends_with(".dylib") || lower.ends_with(".dll") || lower.ends_with(".so"));
+            if !is_lib {
+                continue;
+            }
+            let path_str = path.display().to_string();
+            if !seen.insert(path_str.clone()) {
+                continue;
+            }
+            let sha256 = soluna_transport::plugin_loader::compute_file_sha256(&path)
+                .unwrap_or_default();
+            let active = active_path.as_ref().map(|p| p == &path).unwrap_or(false);
+            list.push(DiscoveredKernel {
+                filename: fname.to_owned(),
+                path: path_str,
+                sha256,
+                active,
+            });
+        }
+    };
+
+    let kdir = kernels_dir_path();
+    let _ = std::fs::create_dir_all(&kdir);
+    scan_dir(&kdir);
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            scan_dir(dir);
+        }
+    }
+    serde_json::to_string(&list).unwrap_or_else(|_| "[]".to_owned())
 }
 
 fn congestion_level_label(level: u8) -> &'static str {
@@ -132,8 +213,12 @@ impl NetKernelInfo {
             protocol_version: TRANSPORT_PROTOCOL_VERSION,
             path: path.into(),
             sha256: String::new(),
+            kernels_dir: kernels_dir_path().display().to_string(),
             congestion_level: congestion_level_label(congestion_level()).to_owned(),
             congestion_target_kbps: LATEST_TARGET_BITRATE_KBPS.load(Ordering::Relaxed),
+            loss_permille: LATEST_LOSS_PERMILLE.load(Ordering::Relaxed),
+            tx_kbps: LATEST_TX_KBPS.load(Ordering::Relaxed),
+            video_drop_count: SESSION_VIDEO_DROP_COUNT.load(Ordering::Relaxed),
             error: error.into(),
         }
     }
@@ -148,8 +233,12 @@ impl NetKernelInfo {
             protocol_version: plugin.protocol_version(),
             path: plugin.path().display().to_string(),
             sha256: plugin.sha256().to_owned(),
+            kernels_dir: kernels_dir_path().display().to_string(),
             congestion_level: congestion_level_label(congestion_level()).to_owned(),
             congestion_target_kbps: LATEST_TARGET_BITRATE_KBPS.load(Ordering::Relaxed),
+            loss_permille: LATEST_LOSS_PERMILLE.load(Ordering::Relaxed),
+            tx_kbps: LATEST_TX_KBPS.load(Ordering::Relaxed),
+            video_drop_count: SESSION_VIDEO_DROP_COUNT.load(Ordering::Relaxed),
             error: String::new(),
         }
     }
@@ -200,6 +289,11 @@ fn init_kernel_state_inner() -> KernelState {
 }
 
 fn find_sibling_plugin_path() -> Option<PathBuf> {
+    let kdir = kernels_dir_path();
+    let in_kdir = kdir.join(default_plugin_filename());
+    if in_kdir.is_file() {
+        return Some(in_kdir);
+    }
     let exe = std::env::current_exe().ok()?;
     let dir = exe.parent()?;
     let primary = dir.join(default_plugin_filename());
@@ -217,6 +311,29 @@ fn find_sibling_plugin_path() -> Option<PathBuf> {
 }
 
 fn load_or_fallback(path: &Path) -> KernelState {
+    // Enforce optional persisted SHA-256 pin before dlopen if configured.
+    let pinned_sha = Config::get_option(OPTION_NET_PLUGIN_SHA256);
+    if !pinned_sha.trim().is_empty() {
+        if let Ok(actual) = soluna_transport::plugin_loader::compute_file_sha256(path) {
+            let expected = pinned_sha
+                .trim()
+                .strip_prefix("sha256:")
+                .or_else(|| pinned_sha.trim().strip_prefix("SHA256:"))
+                .unwrap_or(pinned_sha.trim())
+                .to_ascii_lowercase();
+            if actual != expected {
+                let err_msg = format!(
+                    "Plugin SHA-256 pin mismatch: expected {}, got {}",
+                    expected, actual
+                );
+                log::warn!("Refused external plugin `{}`: {}", path.display(), err_msg);
+                return KernelState {
+                    plugin: None,
+                    info: NetKernelInfo::builtin(path.display().to_string(), err_msg),
+                };
+            }
+        }
+    }
     match LoadedNetPlugin::load(path) {
         Ok(plugin) => {
             let info = NetKernelInfo::from_plugin(&plugin);
@@ -272,6 +389,20 @@ static LATEST_PACING_RATE_KBPS: AtomicU32 = AtomicU32::new(0);
 static LATEST_MAX_BURST_BYTES: AtomicU32 = AtomicU32::new(16 * 1024);
 static LATEST_DROP_VIDEO_AFTER_MS: AtomicU32 = AtomicU32::new(180);
 static LATEST_CONGESTION_LEVEL: AtomicU8 = AtomicU8::new(CONGESTION_LEVEL_NORMAL);
+static LATEST_LOSS_PERMILLE: AtomicU32 = AtomicU32::new(0);
+static LATEST_TX_KBPS: AtomicU32 = AtomicU32::new(0);
+static SESSION_VIDEO_DROP_COUNT: AtomicU32 = AtomicU32::new(0);
+
+/// Record live link loss (permille) and TX throughput (kbps) from KCP telemetry.
+pub fn record_link_telemetry(loss_permille: u32, tx_kbps: u32) {
+    LATEST_LOSS_PERMILLE.store(loss_permille, Ordering::Relaxed);
+    LATEST_TX_KBPS.store(tx_kbps, Ordering::Relaxed);
+}
+
+/// Increment the per-session congestion video drop counter.
+pub fn record_video_drop() {
+    SESSION_VIDEO_DROP_COUNT.fetch_add(1, Ordering::Relaxed);
+}
 
 lazy_static::lazy_static! {
     static ref CONGESTION_CTRL: Mutex<CongestionBackend> =
@@ -295,6 +426,10 @@ fn reset_congestion_controller(plugin: Option<&Arc<LoadedNetPlugin>>) {
     LATEST_MAX_BURST_BYTES.store(16 * 1024, Ordering::Relaxed);
     LATEST_DROP_VIDEO_AFTER_MS.store(180, Ordering::Relaxed);
     LATEST_CONGESTION_LEVEL.store(CONGESTION_LEVEL_NORMAL, Ordering::Relaxed);
+    LATEST_LOSS_PERMILLE.store(0, Ordering::Relaxed);
+    LATEST_TX_KBPS.store(0, Ordering::Relaxed);
+    SESSION_VIDEO_DROP_COUNT.store(0, Ordering::Relaxed);
+    kcp_stream::reset_link_stats();
 }
 
 /// Resets congestion controller state for a newly opened streaming session
@@ -488,6 +623,9 @@ pub fn get_net_kernel_info() -> NetKernelInfo {
     info.profile = profile.as_str().to_owned();
     info.congestion_level = congestion_level_label(congestion_level()).to_owned();
     info.congestion_target_kbps = LATEST_TARGET_BITRATE_KBPS.load(Ordering::Relaxed);
+    info.loss_permille = LATEST_LOSS_PERMILLE.load(Ordering::Relaxed);
+    info.tx_kbps = LATEST_TX_KBPS.load(Ordering::Relaxed);
+    info.video_drop_count = SESSION_VIDEO_DROP_COUNT.load(Ordering::Relaxed);
     info
 }
 

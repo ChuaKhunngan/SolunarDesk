@@ -1145,7 +1145,11 @@ impl Connection<'_> {
                     let msg = packet.and_then(Result::ok)
                         .and_then(|bytes| Message::parse_from_bytes(&bytes).ok());
                     match msg {
-                        Some(msg) if conn.authorized && crate::kcp_input_lane::is_input(&msg) => {
+                        Some(msg)
+                            if conn.authorized
+                                && (crate::kcp_input_lane::is_input(&msg)
+                                    || matches!(msg.union, Some(message::Union::TestDelay(_)))) =>
+                        {
                             last_recv_time = Instant::now();
                             if let Some(t) = &conn.session_last_recv_time {
                                 *t.lock().unwrap() = last_recv_time;
@@ -1267,6 +1271,7 @@ impl Connection<'_> {
                             break;
                         }
                         Err(_) => {
+                            crate::net_kernel::record_video_drop();
                             if let Some((display, _)) = video_meta {
                                 skip_until_keyframe.insert(display, true);
                                 conn.refresh_video_display(Some(display));
@@ -1408,7 +1413,17 @@ impl Connection<'_> {
                             target_bitrate: video_service::VIDEO_QOS.lock().unwrap().bitrate(),
                             ..Default::default()
                         });
-                        conn.send(msg_out.into()).await;
+                        // Decouple TestDelay RTT probes from the video stream onto the
+                        // dedicated sibling input_lane whenever active (P0-3) so video
+                        // burst queueing never pollutes RTT / congestion measurements.
+                        if let Some(lane) = conn.input_lane.as_mut() {
+                            if let Err(err) = lane.send(&msg_out).await {
+                                log::debug!("TestDelay on input_lane failed ({err}), falling back to primary stream");
+                                conn.send(msg_out.into()).await;
+                            }
+                        } else {
+                            conn.send(msg_out.into()).await;
+                        }
                     }
                     if conn.is_authed_remote_conn() || conn.view_camera {
                         if let Some(last_test_delay) = conn.last_test_delay {

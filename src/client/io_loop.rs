@@ -413,14 +413,30 @@ impl<T: InvokeUiSession> Remote<T> {
                                 }
                             }
                         }
-                        _ = async {
+                        lane_pkt = async {
                             match input_lane.as_mut() {
                                 Some(lane) => lane.next().await,
                                 None => std::future::pending().await,
                             }
                         } => {
-                            self.handler.on_establish_connection_error("Direct input stream closed".to_owned());
-                            break;
+                            let parsed = lane_pkt
+                                .and_then(Result::ok)
+                                .and_then(|bytes| Message::parse_from_bytes(&bytes).ok());
+                            match parsed {
+                                Some(Message {
+                                    union: Some(message::Union::TestDelay(t)),
+                                    ..
+                                }) => {
+                                    last_recv_time = Instant::now();
+                                    if let Some(lane) = input_lane.as_mut() {
+                                        self.handler.handle_test_delay(t, lane).await;
+                                    }
+                                }
+                                _ => {
+                                    self.handler.on_establish_connection_error("Direct input stream closed".to_owned());
+                                    break;
+                                }
+                            }
                         }
                         _msg = rx_clip_client.recv() => {
                             #[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]

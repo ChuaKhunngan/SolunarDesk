@@ -1078,12 +1078,16 @@ class SolunarAppState extends ChangeNotifier {
     required String relayServer,
     required String apiServer,
     required String publicKey,
+    String? proxy,
     String? toastMessage,
   }) {
     idServerAddr = idServer.trim();
     relayServerAddr = relayServer.trim();
     apiServerAddr = apiServer.trim();
     serverPublicKey = publicKey.trim();
+    if (proxy != null) {
+      proxyAddr = proxy.trim();
+    }
     _pushNetworkConfig();
     showToast(toastMessage ?? '服务器配置已保存并热重连');
   }

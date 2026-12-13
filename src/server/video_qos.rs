@@ -582,15 +582,17 @@ impl VideoQoS {
                 0
             };
             let current_bitrate_kbps = self.bitrate_store;
+            let link_delta = soluna_transport::kcp_stream::take_link_stats_delta();
+            crate::net_kernel::record_link_telemetry(link_delta.loss_permille, link_delta.tx_kbps);
             if let Some(fb) = crate::net_kernel::record_congestion_sample(
                 soluna_transport::CongestionSampleV1 {
                     rtt_ms: delay,
                     min_rtt_ms,
                     owd_gradient_ms,
-                    loss_permille: 0,
+                    loss_permille: link_delta.loss_permille,
                     inflight_bytes: 0,
-                    acked_bytes: 0,
-                    elapsed_ms: 0,
+                    acked_bytes: link_delta.tx_bytes.min(u32::MAX as u64) as u32,
+                    elapsed_ms: link_delta.elapsed_ms,
                     current_bitrate_kbps,
                 },
             ) {

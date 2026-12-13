@@ -175,6 +175,9 @@ pub fn get_option<T: AsRef<str>>(key: T) -> String {
     if k == crate::net_kernel::OPTION_NET_KERNEL_INFO {
         return crate::net_kernel::get_net_kernel_info_json();
     }
+    if k == crate::net_kernel::OPTION_NET_KERNELS_LIST {
+        return crate::net_kernel::list_discovered_kernels_json();
+    }
     if k == crate::net_kernel::OPTION_NET_PLUGIN_PATH {
         return crate::net_kernel::get_configured_plugin_path();
     }

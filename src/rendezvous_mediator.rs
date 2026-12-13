@@ -429,11 +429,12 @@ impl RendezvousMediator {
         let mut reg_timeout = MIN_REG_TIMEOUT;
         const MAX_FAILS1: i64 = 2;
         const MAX_FAILS2: i64 = 4;
-        const DNS_INTERVAL: i64 = 60_000;
+        const DNS_INTERVAL: i64 = 15_000;
         let mut fails = 0;
         let mut last_register_resp: Option<Instant> = None;
         let mut last_register_sent: Option<Instant> = None;
         let mut last_dns_check = Instant::now();
+        let mut last_tick_wall = std::time::SystemTime::now();
         let mut old_latency = 0;
         let mut ema_latency = 0;
         loop {
@@ -492,6 +493,26 @@ impl RendezvousMediator {
                     if deploy_register_throttled().await {
                         continue;
                     }
+                    let now_wall = std::time::SystemTime::now();
+                    let woke_from_sleep = now_wall
+                        .duration_since(last_tick_wall)
+                        .map(|d| d.as_secs() >= 10)
+                        .unwrap_or(false);
+                    last_tick_wall = now_wall;
+                    if woke_from_sleep {
+                        log::info!("Detected system sleep/wake jump; rebinding UDP socket for {}", rz.host);
+                        crate::rendezvous_ports::invalidate();
+                        if let Ok(Some((s, new_addr))) = socket_client::rebind_udp_for(&rz.host).await {
+                            socket = s;
+                            rz.addr = new_addr.clone();
+                            addr = new_addr;
+                        }
+                        fails = 0;
+                        reg_timeout = MIN_REG_TIMEOUT;
+                        last_register_sent = None;
+                        last_register_resp = None;
+                        last_dns_check = Instant::now();
+                    }
                     let now = Some(Instant::now());
                     let expired = last_register_resp.map(|x| x.elapsed().as_millis() as i64 >= REG_INTERVAL).unwrap_or(true);
                     let timeout = last_register_sent.map(|x| x.elapsed().as_millis() as i64 >= reg_timeout).unwrap_or(false);
@@ -505,19 +526,19 @@ impl RendezvousMediator {
                     if timeout || (last_register_sent.is_none() && expired) {
                         if timeout {
                             fails += 1;
+                            if fails >= MAX_FAILS1 && last_dns_check.elapsed().as_millis() as i64 > DNS_INTERVAL {
+                                // Fast UDP socket rebind after Wi-Fi switch or NAT rebind
+                                crate::rendezvous_ports::invalidate();
+                                if let Some((s, new_addr)) = socket_client::rebind_udp_for(&rz.host).await? {
+                                    socket = s;
+                                    rz.addr = new_addr.clone();
+                                    addr = new_addr;
+                                }
+                                last_dns_check = Instant::now();
+                            }
                             if fails >= MAX_FAILS2 {
                                 Config::update_latency(&host, -1);
                                 old_latency = 0;
-                                if last_dns_check.elapsed().as_millis() as i64 > DNS_INTERVAL {
-                                    // in some case of network reconnect (dial IP network),
-                                    // old UDP socket not work any more after network recover
-                                    if let Some((s, new_addr)) = socket_client::rebind_udp_for(&rz.host).await? {
-                                        socket = s;
-                                        rz.addr = new_addr.clone();
-                                        addr = new_addr;
-                                    }
-                                    last_dns_check = Instant::now();
-                                }
                             } else if fails >= MAX_FAILS1 {
                                 Config::update_latency(&host, 0);
                                 old_latency = 0;

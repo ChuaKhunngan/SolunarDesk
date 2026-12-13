@@ -789,6 +789,7 @@ class _NetworkPaneState extends State<_NetworkPane> {
       relayServer: _lastSyncedRelay,
       apiServer: _lastSyncedApi,
       publicKey: _lastSyncedKey,
+      proxy: _proxyCtrl.text.trim(),
       toastMessage: toastMessage,
     );
   }
@@ -932,7 +933,7 @@ class _NetworkPaneState extends State<_NetworkPane> {
                 }
                 if (state.activeNetModule == 'plugin' &&
                     state.netPluginPath.isNotEmpty) {
-                  return '$base · ${state.netPluginPath}';
+                  return '$base · ${state.netPluginPath} · ${st('仅加载可信来源的动态库（支持 SHA-256 校验）')}';
                 }
                 return base;
               }(),
@@ -1055,10 +1056,20 @@ class _NetworkPaneState extends State<_NetworkPane> {
             Divider(color: c.borderSubtle, height: 1),
             _SettingRow(
               title: 'SOCKS5 / HTTP(S) 代理',
-              hint: 'Socks5/Http(s) proxy',
-              unimplemented: true,
-              trailing: _monoField(c, _proxyCtrl,
-                  hint: '例如 socks5://127.0.0.1:7890'),
+              hint: 'Socks5/Http(s) proxy · 留空表示直连不走代理',
+              trailing: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  _monoField(c, _proxyCtrl,
+                      hint: '例如 socks5://127.0.0.1:7890'),
+                  const SizedBox(width: 8),
+                  SolunarButton(
+                    label: '应用',
+                    small: true,
+                    onPressed: _applyServerFields,
+                  ),
+                ],
+              ),
             ),
             _SettingRow(
               title: '使用 WebSocket',

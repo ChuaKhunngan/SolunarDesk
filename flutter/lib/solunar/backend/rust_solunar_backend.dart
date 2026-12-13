@@ -201,6 +201,12 @@ class RustSolunarBackend extends SolunarBackend {
 
       await bind.mainSetOptions(json: jsonEncode(opts));
 
+      await bind.mainSetSocks(
+        proxy: config.proxyAddr.trim(),
+        username: '',
+        password: '',
+      );
+
       await bind.mainSetLocalOption(
         key: kOptionEnableUdpPunch,
         value: config.disableUdp ? 'N' : 'Y',
@@ -229,7 +235,7 @@ class RustSolunarBackend extends SolunarBackend {
     return const {
       'mode': 'builtin',
       'name': 'soluna-transport',
-      'version': '0.3.0',
+      'version': '0.4.0',
       'abi_version': 3,
       'protocol_version': 1,
       'path': '',
@@ -353,9 +359,11 @@ class RustSolunarBackend extends SolunarBackend {
               await bind.mainGetOption(key: 'solunar-net-profile'))
           .toString();
       final name = (kernelInfo['name'] ?? 'soluna-transport').toString();
-      final ver = (kernelInfo['version'] ?? '0.3.0').toString();
+      final ver = (kernelInfo['version'] ?? '0.4.0').toString();
+      final sha = (kernelInfo['sha256'] ?? '').toString();
+      final shortSha = sha.length >= 12 ? ' · sha256:${sha.substring(0, 12)}' : '';
       final kernelLabel = mode == 'plugin'
-          ? st('外部插件 {name} v{ver}', {'name': name, 'ver': ver})
+          ? '${st('外部插件 {name} v{ver}', {'name': name, 'ver': ver})}$shortSha'
           : (profile == 'rustdesk-native'
               ? st('原版 RustDesk 内核')
               : st('内置内核 {name} v{ver}', {'name': name, 'ver': ver}));

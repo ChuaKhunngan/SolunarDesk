@@ -13,11 +13,168 @@ use kcp_sys::{
     stream,
 };
 use std::{
+    collections::HashMap,
     net::SocketAddr,
-    sync::{Arc, RwLock},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc, Mutex, RwLock,
+    },
+    time::Instant,
 };
 
 use crate::congestion::TokenBucketPacer;
+
+/// Delta transport statistics sampled from the active KCP/UDP data plane.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LinkStatsDelta {
+    pub tx_packets: u64,
+    pub tx_data_packets: u64,
+    pub retransmit_packets: u64,
+    pub send_errors: u64,
+    pub tx_bytes: u64,
+    pub rx_packets: u64,
+    pub rx_bytes: u64,
+    pub elapsed_ms: u32,
+    pub loss_permille: u32,
+    pub tx_kbps: u32,
+}
+
+static STAT_TX_PACKETS: AtomicU64 = AtomicU64::new(0);
+static STAT_TX_DATA_PACKETS: AtomicU64 = AtomicU64::new(0);
+static STAT_RETRANSMIT_PACKETS: AtomicU64 = AtomicU64::new(0);
+static STAT_SEND_ERRORS: AtomicU64 = AtomicU64::new(0);
+static STAT_TX_BYTES: AtomicU64 = AtomicU64::new(0);
+static STAT_RX_PACKETS: AtomicU64 = AtomicU64::new(0);
+static STAT_RX_BYTES: AtomicU64 = AtomicU64::new(0);
+static STAT_LAST_SNAPSHOT: Mutex<Option<Instant>> = Mutex::new(None);
+
+/// Reset live KCP link telemetry counters (called when a new streaming session opens).
+pub fn reset_link_stats() {
+    STAT_TX_PACKETS.store(0, Ordering::Relaxed);
+    STAT_TX_DATA_PACKETS.store(0, Ordering::Relaxed);
+    STAT_RETRANSMIT_PACKETS.store(0, Ordering::Relaxed);
+    STAT_SEND_ERRORS.store(0, Ordering::Relaxed);
+    STAT_TX_BYTES.store(0, Ordering::Relaxed);
+    STAT_RX_PACKETS.store(0, Ordering::Relaxed);
+    STAT_RX_BYTES.store(0, Ordering::Relaxed);
+    if let Ok(mut guard) = STAT_LAST_SNAPSHOT.lock() {
+        *guard = Some(Instant::now());
+    }
+}
+
+/// Atomically drain KCP link telemetry since the previous sample and compute
+/// real-time retransmit/loss permille and TX throughput (kbps).
+pub fn take_link_stats_delta() -> LinkStatsDelta {
+    let now = Instant::now();
+    let elapsed_ms = STAT_LAST_SNAPSHOT
+        .lock()
+        .ok()
+        .map(|mut guard| {
+            let prev = guard.replace(now);
+            prev.map(|t| t.elapsed().as_millis().min(u32::MAX as u128) as u32)
+                .unwrap_or(1000)
+        })
+        .unwrap_or(1000)
+        .max(1);
+
+    let tx_packets = STAT_TX_PACKETS.swap(0, Ordering::Relaxed);
+    let tx_data_packets = STAT_TX_DATA_PACKETS.swap(0, Ordering::Relaxed);
+    let retransmit_packets = STAT_RETRANSMIT_PACKETS.swap(0, Ordering::Relaxed);
+    let send_errors = STAT_SEND_ERRORS.swap(0, Ordering::Relaxed);
+    let tx_bytes = STAT_TX_BYTES.swap(0, Ordering::Relaxed);
+    let rx_packets = STAT_RX_PACKETS.swap(0, Ordering::Relaxed);
+    let rx_bytes = STAT_RX_BYTES.swap(0, Ordering::Relaxed);
+
+    let loss_events = retransmit_packets.saturating_add(send_errors);
+    let denom = tx_data_packets.max(tx_packets);
+    let loss_permille = if denom > 0 {
+        ((loss_events.saturating_mul(1000)) / denom).min(1000) as u32
+    } else {
+        0
+    };
+    let tx_kbps = ((tx_bytes.saturating_mul(8)) / (elapsed_ms as u64)).min(u32::MAX as u64) as u32;
+
+    LinkStatsDelta {
+        tx_packets,
+        tx_data_packets,
+        retransmit_packets,
+        send_errors,
+        tx_bytes,
+        rx_packets,
+        rx_bytes,
+        elapsed_ms,
+        loss_permille,
+        tx_kbps,
+    }
+}
+
+/// Parse KCP `DATA` packet segments (`IKCP_CMD_PUSH = 81`) to count transmitted
+/// data segments and real retransmissions (`sn <= max_sn` per `(conv, src_session_id)`).
+fn inspect_kcp_tx_packet(pkt: &[u8], max_sn_by_stream: &mut HashMap<(u32, u32), u32>) -> (u64, u64) {
+    const HDR_LEN: usize = 14; // KcpPacketHeader packed size
+    const FLAG_DATA: u8 = 0b0000_1000;
+    const KCP_SEG_HDR_LEN: usize = 24;
+    const IKCP_CMD_PUSH: u8 = 81;
+
+    if pkt.len() < HDR_LEN + KCP_SEG_HDR_LEN || (pkt[12] & FLAG_DATA) == 0 {
+        return (0, 0);
+    }
+    let src_session_id = u32::from_le_bytes([pkt[4], pkt[5], pkt[6], pkt[7]]);
+    let mut offset = HDR_LEN;
+    let mut data_segs = 0u64;
+    let mut retrans_segs = 0u64;
+
+    while offset + KCP_SEG_HDR_LEN <= pkt.len() {
+        let seg_conv = u32::from_le_bytes([
+            pkt[offset],
+            pkt[offset + 1],
+            pkt[offset + 2],
+            pkt[offset + 3],
+        ]);
+        let cmd = pkt[offset + 4];
+        let sn = u32::from_le_bytes([
+            pkt[offset + 12],
+            pkt[offset + 13],
+            pkt[offset + 14],
+            pkt[offset + 15],
+        ]);
+        let seg_len = u32::from_le_bytes([
+            pkt[offset + 20],
+            pkt[offset + 21],
+            pkt[offset + 22],
+            pkt[offset + 23],
+        ]) as usize;
+
+        if cmd == IKCP_CMD_PUSH {
+            data_segs += 1;
+            let key = (seg_conv, src_session_id);
+            match max_sn_by_stream.get_mut(&key) {
+                Some(max_sn) => {
+                    if (sn.wrapping_sub(*max_sn) as i32) <= 0 {
+                        retrans_segs += 1;
+                    } else {
+                        *max_sn = sn;
+                    }
+                }
+                None => {
+                    if max_sn_by_stream.len() < 64 {
+                        max_sn_by_stream.insert(key, sn);
+                    }
+                }
+            }
+        }
+
+        let next = offset
+            .saturating_add(KCP_SEG_HDR_LEN)
+            .saturating_add(seg_len);
+        if next <= offset || next > pkt.len() {
+            break;
+        }
+        offset = next;
+    }
+
+    (data_segs, retrans_segs)
+}
 
 pub type PacingHook = Arc<dyn Fn() -> (u32, u32) + Send + Sync>;
 
@@ -226,10 +383,11 @@ impl KcpStream {
             let _ = stop_tx.send(true);
         });
 
-        // Dedicated TX task (with TokenBucketPacer)
+        // Dedicated TX task (with TokenBucketPacer & live KCP retransmit telemetry)
         let udp_tx = udp_socket.clone();
         tokio::spawn(async move {
             let mut pacer = TokenBucketPacer::new();
+            let mut max_sn_by_stream: HashMap<(u32, u32), u32> = HashMap::new();
             loop {
                 let data = tokio::select! {
                     biased;
@@ -246,6 +404,15 @@ impl KcpStream {
                     }
                 };
                 let pkt = data.inner();
+                let (data_segs, retrans_segs) = inspect_kcp_tx_packet(&pkt, &mut max_sn_by_stream);
+                STAT_TX_PACKETS.fetch_add(1, Ordering::Relaxed);
+                STAT_TX_BYTES.fetch_add(pkt.len() as u64, Ordering::Relaxed);
+                if data_segs > 0 {
+                    STAT_TX_DATA_PACKETS.fetch_add(data_segs, Ordering::Relaxed);
+                }
+                if retrans_segs > 0 {
+                    STAT_RETRANSMIT_PACKETS.fetch_add(retrans_segs, Ordering::Relaxed);
+                }
                 let (pacing_kbps, max_burst) = current_pacing_params();
                 let wait = pacer.delay_for(pkt.len(), pacing_kbps, max_burst);
                 if !wait.is_zero() {
@@ -256,6 +423,7 @@ impl KcpStream {
                     }
                 }
                 if let Err(e) = udp_tx.send(&pkt).await {
+                    STAT_SEND_ERRORS.fetch_add(1, Ordering::Relaxed);
                     if let Some(n) = KCP_SEND_ERR_LOG.due() {
                         log::debug!("KCP send error x{n} (treated as loss), last: {e}");
                     }
@@ -282,6 +450,8 @@ impl KcpStream {
                         if size < std::mem::size_of::<KcpPacketHeader>() {
                             continue;
                         }
+                        STAT_RX_PACKETS.fetch_add(1, Ordering::Relaxed);
+                        STAT_RX_BYTES.fetch_add(size as u64, Ordering::Relaxed);
                         if input
                             .send(BytesMut::from(&buf[..size]).into())
                             .await
@@ -396,5 +566,29 @@ mod tests {
             }
         }
         assert_eq!(got, N, "graceful close lost frames");
+    }
+
+    #[test]
+    fn inspect_kcp_tx_packet_detects_retransmissions() {
+        fn build_pkt(conv: u32, src_sid: u32, sn: u32, payload_len: usize) -> Vec<u8> {
+            let mut pkt = vec![0u8; 14 + 24 + payload_len];
+            pkt[0..4].copy_from_slice(&conv.to_le_bytes());
+            pkt[4..8].copy_from_slice(&src_sid.to_le_bytes());
+            pkt[12] = 0b0000_1000; // DATA
+            let seg = &mut pkt[14..38];
+            seg[0..4].copy_from_slice(&conv.to_le_bytes());
+            seg[4] = 81; // IKCP_CMD_PUSH
+            seg[12..16].copy_from_slice(&sn.to_le_bytes());
+            seg[20..24].copy_from_slice(&(payload_len as u32).to_le_bytes());
+            pkt
+        }
+        let mut tracker = HashMap::new();
+        assert_eq!(inspect_kcp_tx_packet(&build_pkt(1, 7, 10, 16), &mut tracker), (1, 0));
+        assert_eq!(inspect_kcp_tx_packet(&build_pkt(1, 7, 11, 16), &mut tracker), (1, 0));
+        // Retransmit sn=10 and sn=11
+        assert_eq!(inspect_kcp_tx_packet(&build_pkt(1, 7, 10, 16), &mut tracker), (1, 1));
+        assert_eq!(inspect_kcp_tx_packet(&build_pkt(1, 7, 11, 16), &mut tracker), (1, 1));
+        // Next fresh segment sn=12
+        assert_eq!(inspect_kcp_tx_packet(&build_pkt(1, 7, 12, 16), &mut tracker), (1, 0));
     }
 }

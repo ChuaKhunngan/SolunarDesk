@@ -28,6 +28,8 @@ class _SolunarTelemetryPanelState extends State<SolunarTelemetryPanel> {
   bool _hudEnabled = false;
   String _congestionLevel = 'normal';
   int _congestionTargetKbps = 0;
+  int _lossPermille = 0;
+  int _videoDropCount = 0;
   Timer? _kernelPollTimer;
 
   SessionID get _sessionId => widget.ffi.sessionId;
@@ -57,11 +59,18 @@ class _SolunarTelemetryPanelState extends State<SolunarTelemetryPanel> {
       if (decoded is! Map<String, dynamic>) return;
       final level = (decoded['congestion_level'] as String? ?? 'normal').toLowerCase();
       final target = (decoded['congestion_target_kbps'] as num?)?.toInt() ?? 0;
+      final loss = (decoded['loss_permille'] as num?)?.toInt() ?? 0;
+      final drops = (decoded['video_drop_count'] as num?)?.toInt() ?? 0;
       if (!mounted) return;
-      if (level != _congestionLevel || target != _congestionTargetKbps) {
+      if (level != _congestionLevel ||
+          target != _congestionTargetKbps ||
+          loss != _lossPermille ||
+          drops != _videoDropCount) {
         setState(() {
           _congestionLevel = level;
           _congestionTargetKbps = target;
+          _lossPermille = loss;
+          _videoDropCount = drops;
         });
       }
     } catch (_) {}
@@ -319,6 +328,12 @@ class _SolunarTelemetryPanelState extends State<SolunarTelemetryPanel> {
                   valueColor: _congestionColor(green),
                   mutedText: mutedText,
                 ),
+                _infoRow(
+                  label: st('丢包率 / 拥塞丢帧'),
+                  value: _lossSummary(),
+                  valueColor: _lossColor(green),
+                  mutedText: mutedText,
+                ),
 
                 const SizedBox(height: 8),
                 Divider(height: 1, color: Colors.white.withOpacity(0.08)),
@@ -373,6 +388,17 @@ class _SolunarTelemetryPanelState extends State<SolunarTelemetryPanel> {
   Color _congestionColor(Color green) {
     if (_congestionLevel == 'congested') return const Color(0xFFF87171);
     if (_congestionLevel == 'elevated') return const Color(0xFFFBBF24);
+    return green;
+  }
+
+  String _lossSummary() {
+    final pct = (_lossPermille / 10.0).toStringAsFixed(1);
+    return '$pct% · $_videoDropCount';
+  }
+
+  Color _lossColor(Color green) {
+    if (_lossPermille >= 30 || _videoDropCount > 0) return const Color(0xFFF87171);
+    if (_lossPermille >= 10) return const Color(0xFFFBBF24);
     return green;
   }
 

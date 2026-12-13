@@ -1000,6 +1000,27 @@ class SolunarI18n {
       '내장 커널 {name} v{ver}',
       'Núcleo integrado {name} v{ver}',
     ],
+    '丢包率 / 拥塞丢帧': [
+      '丟包率 / 擁塞丟幀',
+      'Packet Loss / Drops',
+      'パケットロス / ドロップ',
+      '패킷 손실 / 프레임 드롭',
+      'Pérdida / Fotogramas perdidos',
+    ],
+    '仅加载可信来源的动态库（支持 SHA-256 校验）': [
+      '僅載入可信來源的動態庫（支援 SHA-256 校驗）',
+      'Load trusted binaries only (SHA-256 verification supported)',
+      '信頼できるバイナリのみ読み込んでください（SHA-256 検証対応）',
+      '신뢰할 수 있는 바이너리만 로드하세요 (SHA-256 검증 지원)',
+      'Carga solo binarios confiables (verificación SHA-256 disponible)',
+    ],
+    'Socks5/Http(s) proxy · 留空表示直连不走代理': [
+      'Socks5/Http(s) proxy · 留空表示直連不走代理',
+      'SOCKS5 / HTTP(S) proxy · Leave blank for direct connection',
+      'SOCKS5 / HTTP(S) プロキシ · 空欄で直接接続',
+      'SOCKS5 / HTTP(S) 프록시 · 비워두면 직접 연결',
+      'Proxy SOCKS5 / HTTP(S) · Déjalo vacío para conexión directa',
+    ],
   };
 }
 
