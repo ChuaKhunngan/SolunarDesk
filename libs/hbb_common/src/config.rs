@@ -1395,10 +1395,16 @@ impl Config {
     pub fn set_options(mut v: HashMap<String, String>) {
         Self::purify_options(&mut v);
         let mut config = CONFIG2.write().unwrap();
-        if config.options == v {
+        let custom_server_changed =
+            config.options.get("custom-rendezvous-server") != v.get("custom-rendezvous-server");
+        if config.options == v && !custom_server_changed {
             return;
         }
         config.options = v;
+        if custom_server_changed {
+            config.rendezvous_server.clear();
+            ONLINE.lock().unwrap().clear();
+        }
         config.store();
     }
 
@@ -1410,8 +1416,14 @@ impl Config {
         Self::purify_options(&mut options);
         let mut current = CONFIG2.write().unwrap();
         current.preserve_keys(&mut options, preserved_keys);
-        if current.options != options {
+        let custom_server_changed = current.options.get("custom-rendezvous-server")
+            != options.get("custom-rendezvous-server");
+        if current.options != options || (custom_server_changed && !current.rendezvous_server.is_empty()) {
             current.options = options;
+            if custom_server_changed {
+                current.rendezvous_server.clear();
+                ONLINE.lock().unwrap().clear();
+            }
             current.store();
         }
     }
@@ -1433,18 +1445,32 @@ impl Config {
     pub fn set_option(k: String, v: String) {
         if !is_option_can_save(&OVERWRITE_SETTINGS, &k, &DEFAULT_SETTINGS, &v) {
             let mut config = CONFIG2.write().unwrap();
-            if config.options.remove(&k).is_some() {
+            let removed = config.options.remove(&k).is_some();
+            let cleared_cached = if k == "custom-rendezvous-server" && !config.rendezvous_server.is_empty() {
+                config.rendezvous_server.clear();
+                ONLINE.lock().unwrap().clear();
+                true
+            } else {
+                false
+            };
+            if removed || cleared_cached {
                 config.store();
             }
             return;
         }
         let mut config = CONFIG2.write().unwrap();
         let v2 = if v.is_empty() { None } else { Some(&v) };
-        if v2 != config.options.get(&k) {
+        let is_custom_server = k == "custom-rendezvous-server";
+        let changed = v2 != config.options.get(&k);
+        if changed || (is_custom_server && v2.is_none() && !config.rendezvous_server.is_empty()) {
             if v2.is_none() {
                 config.options.remove(&k);
             } else {
                 config.options.insert(k, v);
+            }
+            if is_custom_server {
+                config.rendezvous_server.clear();
+                ONLINE.lock().unwrap().clear();
             }
             config.store();
         }

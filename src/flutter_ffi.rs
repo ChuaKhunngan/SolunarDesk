@@ -1070,14 +1070,20 @@ pub fn main_set_option(key: String, value: String) -> hbb_common::anyhow::Result
     // No need to check if https proxy is used, because this option does not change frequently
     // and restarting mediator is safe even https proxy is not used.
     let is_allow_tls_fallback = key.eq(keys::OPTION_ALLOW_INSECURE_TLS_FALLBACK);
+    let is_server_or_key = key.eq("custom-rendezvous-server")
+        || key.eq("relay-server")
+        || key.eq("key");
     if is_allow_tls_fallback
-        || key.eq("custom-rendezvous-server")
+        || is_server_or_key
         || key.eq(keys::OPTION_ALLOW_WEBSOCKET)
         || key.eq(keys::OPTION_DISABLE_UDP)
         || key.eq("api-server")
     {
         if is_allow_tls_fallback {
             hbb_common::tls::reset_tls_cache();
+        }
+        if is_server_or_key {
+            crate::rendezvous_ports::invalidate();
         }
         set_option(key, value.clone());
         #[cfg(target_os = "android")]

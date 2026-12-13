@@ -471,25 +471,30 @@ class SolunarAppState extends ChangeNotifier {
         kernelLabel = live.kernelLabel;
         changed = true;
       }
-      if (live.idServer != idServerAddr) {
-        idServerAddr = live.idServer;
-        changed = true;
-      }
-      if (live.relayServer != relayServerAddr) {
-        relayServerAddr = live.relayServer;
-        changed = true;
-      }
-      if (live.apiServer != apiServerAddr) {
-        apiServerAddr = live.apiServer;
-        changed = true;
-      }
-      if (live.publicKey != serverPublicKey) {
-        serverPublicKey = live.publicKey;
-        changed = true;
-      }
-      if (live.autoMode != autoNetworkMode) {
-        autoNetworkMode = live.autoMode;
-        changed = true;
+      final recentlyPushedNet = _lastNetworkPushAt != null &&
+          DateTime.now().difference(_lastNetworkPushAt!) <
+              const Duration(seconds: 3);
+      if (!recentlyPushedNet) {
+        if (live.idServer != idServerAddr) {
+          idServerAddr = live.idServer;
+          changed = true;
+        }
+        if (live.relayServer != relayServerAddr) {
+          relayServerAddr = live.relayServer;
+          changed = true;
+        }
+        if (live.apiServer != apiServerAddr) {
+          apiServerAddr = live.apiServer;
+          changed = true;
+        }
+        if (live.publicKey != serverPublicKey) {
+          serverPublicKey = live.publicKey;
+          changed = true;
+        }
+        if (live.autoMode != autoNetworkMode) {
+          autoNetworkMode = live.autoMode;
+          changed = true;
+        }
       }
       if (live.systemNotice?.kind != _rawSystemNotice?.kind) {
         _rawSystemNotice = live.systemNotice;
@@ -1066,22 +1071,26 @@ class SolunarAppState extends ChangeNotifier {
     _pushNetworkConfig();
   }
 
+  DateTime? _lastNetworkPushAt;
+
   void applyServerConfig({
     required String idServer,
     required String relayServer,
     required String apiServer,
     required String publicKey,
+    String? toastMessage,
   }) {
     idServerAddr = idServer.trim();
     relayServerAddr = relayServer.trim();
     apiServerAddr = apiServer.trim();
     serverPublicKey = publicKey.trim();
     _pushNetworkConfig();
-    showToast('服务器配置已保存并热重连');
+    showToast(toastMessage ?? '服务器配置已保存并热重连');
   }
 
   void _pushNetworkConfig() {
     if (!backend.isSupported(BackendFeature.networkHotSwap)) return;
+    _lastNetworkPushAt = DateTime.now();
     backend.applyNetworkConfig(
       NetworkConfigPayload(
         autoMode: autoNetworkMode,

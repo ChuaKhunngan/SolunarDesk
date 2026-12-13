@@ -1,5 +1,8 @@
+import 'dart:convert';
+
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import '../i18n/solunar_i18n.dart';
 import '../state/app_state.dart';
 import '../theme/solunar_theme.dart';
@@ -711,31 +714,49 @@ class _NetworkPaneState extends State<_NetworkPane> {
   late final TextEditingController _apiCtrl;
   late final TextEditingController _keyCtrl;
   late final TextEditingController _proxyCtrl;
+  bool _hasUnsavedServerEdits = false;
+  late String _lastSyncedId;
+  late String _lastSyncedRelay;
+  late String _lastSyncedApi;
+  late String _lastSyncedKey;
 
   @override
   void initState() {
     super.initState();
-    _idCtrl = TextEditingController(text: widget.state.idServerAddr);
-    _relayCtrl = TextEditingController(text: widget.state.relayServerAddr);
-    _apiCtrl = TextEditingController(text: widget.state.apiServerAddr);
-    _keyCtrl = TextEditingController(text: widget.state.serverPublicKey);
+    _lastSyncedId = widget.state.idServerAddr;
+    _lastSyncedRelay = widget.state.relayServerAddr;
+    _lastSyncedApi = widget.state.apiServerAddr;
+    _lastSyncedKey = widget.state.serverPublicKey;
+    _idCtrl = TextEditingController(text: _lastSyncedId);
+    _relayCtrl = TextEditingController(text: _lastSyncedRelay);
+    _apiCtrl = TextEditingController(text: _lastSyncedApi);
+    _keyCtrl = TextEditingController(text: _lastSyncedKey);
     _proxyCtrl = TextEditingController(text: widget.state.proxyAddr);
   }
 
   @override
   void didUpdateWidget(covariant _NetworkPane oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (_idCtrl.text.isEmpty && widget.state.idServerAddr.isNotEmpty) {
-      _idCtrl.text = widget.state.idServerAddr;
-    }
-    if (_relayCtrl.text.isEmpty && widget.state.relayServerAddr.isNotEmpty) {
-      _relayCtrl.text = widget.state.relayServerAddr;
-    }
-    if (_apiCtrl.text.isEmpty && widget.state.apiServerAddr.isNotEmpty) {
-      _apiCtrl.text = widget.state.apiServerAddr;
-    }
-    if (_keyCtrl.text.isEmpty && widget.state.serverPublicKey.isNotEmpty) {
-      _keyCtrl.text = widget.state.serverPublicKey;
+    // Only sync from backend state when the user has no unsaved local edits
+    // AND the underlying backend value actually changed. Never snap back fields
+    // the user intentionally cleared.
+    if (!_hasUnsavedServerEdits) {
+      if (widget.state.idServerAddr != _lastSyncedId) {
+        _lastSyncedId = widget.state.idServerAddr;
+        _idCtrl.text = _lastSyncedId;
+      }
+      if (widget.state.relayServerAddr != _lastSyncedRelay) {
+        _lastSyncedRelay = widget.state.relayServerAddr;
+        _relayCtrl.text = _lastSyncedRelay;
+      }
+      if (widget.state.apiServerAddr != _lastSyncedApi) {
+        _lastSyncedApi = widget.state.apiServerAddr;
+        _apiCtrl.text = _lastSyncedApi;
+      }
+      if (widget.state.serverPublicKey != _lastSyncedKey) {
+        _lastSyncedKey = widget.state.serverPublicKey;
+        _keyCtrl.text = _lastSyncedKey;
+      }
     }
   }
 
@@ -750,9 +771,74 @@ class _NetworkPaneState extends State<_NetworkPane> {
   }
 
   void _onManualInputEdit() {
+    _hasUnsavedServerEdits = true;
     if (widget.state.autoNetworkMode) {
       widget.state.setAutoNetworkMode(false, notify: false);
       widget.state.showToast(st('已修改自定义网络地址（自动模式已关闭）'));
+    }
+  }
+
+  void _applyServerFields({String? toastMessage}) {
+    _lastSyncedId = _idCtrl.text.trim();
+    _lastSyncedRelay = _relayCtrl.text.trim();
+    _lastSyncedApi = _apiCtrl.text.trim();
+    _lastSyncedKey = _keyCtrl.text.trim();
+    _hasUnsavedServerEdits = false;
+    widget.state.applyServerConfig(
+      idServer: _lastSyncedId,
+      relayServer: _lastSyncedRelay,
+      apiServer: _lastSyncedApi,
+      publicKey: _lastSyncedKey,
+      toastMessage: toastMessage,
+    );
+  }
+
+  void _clearServerFields() {
+    _idCtrl.clear();
+    _relayCtrl.clear();
+    _apiCtrl.clear();
+    _keyCtrl.clear();
+    _applyServerFields(toastMessage: st('服务器配置已清空并重置'));
+  }
+
+  Future<void> _exportServerConfig() async {
+    final payload = {
+      'id_server': _idCtrl.text.trim(),
+      'relay_server': _relayCtrl.text.trim(),
+      'api_server': _apiCtrl.text.trim(),
+      'key': _keyCtrl.text.trim(),
+    };
+    await Clipboard.setData(ClipboardData(text: jsonEncode(payload)));
+    widget.state.showToast(st('已导出服务器配置到剪贴板'));
+  }
+
+  Future<void> _importServerConfig() async {
+    try {
+      final clip = await Clipboard.getData(Clipboard.kTextPlain);
+      final raw = clip?.text?.trim() ?? '';
+      if (raw.isEmpty) {
+        widget.state.showToast(st('剪贴板不是有效的服务器配置 JSON'));
+        return;
+      }
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map) {
+        widget.state.showToast(st('剪贴板不是有效的服务器配置 JSON'));
+        return;
+      }
+      String pick(List<String> keys) {
+        for (final k in keys) {
+          final v = decoded[k];
+          if (v is String && v.trim().isNotEmpty) return v.trim();
+        }
+        return '';
+      }
+      _idCtrl.text = pick(['id_server', 'custom-rendezvous-server', 'host']);
+      _relayCtrl.text = pick(['relay_server', 'relay-server', 'relay']);
+      _apiCtrl.text = pick(['api_server', 'api-server', 'api']);
+      _keyCtrl.text = pick(['key', 'public_key', 'publicKey']);
+      _applyServerFields(toastMessage: st('已从剪贴板导入并应用服务器配置'));
+    } catch (_) {
+      widget.state.showToast(st('剪贴板不是有效的服务器配置 JSON'));
     }
   }
 
@@ -917,29 +1003,26 @@ class _NetworkPaneState extends State<_NetworkPane> {
                   SolunarButton(
                     label: '导入',
                     small: true,
-                    unimplemented: true,
-                    onPressed: () => state.showToast(st('「从剪贴板导入服务器配置」暂未生效')),
+                    onPressed: _importServerConfig,
                   ),
                   const SizedBox(width: 6),
                   SolunarButton(
                     label: '导出',
                     small: true,
-                    unimplemented: true,
-                    onPressed: () => state.showToast(st('「导出服务器配置」暂未生效')),
+                    onPressed: _exportServerConfig,
+                  ),
+                  const SizedBox(width: 6),
+                  SolunarButton(
+                    label: '清空',
+                    small: true,
+                    onPressed: _clearServerFields,
                   ),
                   const SizedBox(width: 6),
                   SolunarButton(
                     label: '应用',
                     small: true,
                     variant: SolunarButtonVariant.primary,
-                    onPressed: () {
-                      state.applyServerConfig(
-                        idServer: _idCtrl.text,
-                        relayServer: _relayCtrl.text,
-                        apiServer: _apiCtrl.text,
-                        publicKey: _keyCtrl.text,
-                      );
-                    },
+                    onPressed: _applyServerFields,
                   ),
                 ],
               ),

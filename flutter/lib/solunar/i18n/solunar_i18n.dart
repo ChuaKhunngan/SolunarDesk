@@ -957,6 +957,49 @@ class SolunarI18n {
     '正常': ['正常', 'Normal', '正常', '정상', 'Normal'],
     '轻度拥塞': ['輕度擁塞', 'Elevated', '軽度輻輳', '경미한 혼잡', 'Elevada'],
     '拥塞': ['擁塞', 'Congested', '輻輳', '혼잡', 'Congestionado'],
+    '清空': ['清空', 'Clear', 'クリア', '지우기', 'Limpiar'],
+    '已导出服务器配置到剪贴板': [
+      '已匯出伺服器設定到剪貼簿',
+      'Server config exported to clipboard',
+      'サーバー設定をクリップボードにエクスポートしました',
+      '서버 설정을 클립보드에 내보냈습니다',
+      'Configuración exportada al portapapeles',
+    ],
+    '已从剪贴板导入并应用服务器配置': [
+      '已從剪貼簿匯入並套用伺服器設定',
+      'Server config imported from clipboard and applied',
+      'クリップボードからサーバー設定をインポートして適用しました',
+      '클립보드에서 서버 설정을 가져와 적용했습니다',
+      'Configuración importada y aplicada desde el portapapeles',
+    ],
+    '剪贴板不是有效的服务器配置 JSON': [
+      '剪貼簿不是有效的伺服器設定 JSON',
+      'Clipboard does not contain valid server config JSON',
+      'クリップボードに有効なサーバー設定 JSON がありません',
+      '클립보드에 유효한 서버 설정 JSON이 없습니다',
+      'El portapapeles no contiene un JSON de servidor válido',
+    ],
+    '服务器配置已清空并重置': [
+      '伺服器設定已清空並重設',
+      'Server config cleared and reset',
+      'サーバー設定をクリアしてリセットしました',
+      '서버 설정이 초기화되었습니다',
+      'Configuración de servidor borrada y restablecida',
+    ],
+    '外部插件 {name} v{ver}': [
+      '外部外掛 {name} v{ver}',
+      'Plugin {name} v{ver}',
+      'プラグイン {name} v{ver}',
+      '플러그인 {name} v{ver}',
+      'Plugin {name} v{ver}',
+    ],
+    '内置内核 {name} v{ver}': [
+      '內建核心 {name} v{ver}',
+      'Built-in {name} v{ver}',
+      '内蔵カーネル {name} v{ver}',
+      '내장 커널 {name} v{ver}',
+      'Núcleo integrado {name} v{ver}',
+    ],
   };
 }
 

@@ -815,6 +815,8 @@ pub async fn new_listener(postfix: &str) -> ResultType<Incoming> {
 pub struct CheckIfRestart {
     stop_service: String,
     rendezvous_servers: Vec<String>,
+    relay_server: String,
+    key: String,
     audio_input: String,
     voice_call_input: String,
     ws: String,
@@ -828,6 +830,8 @@ impl CheckIfRestart {
         CheckIfRestart {
             stop_service: Config::get_option("stop-service"),
             rendezvous_servers: Config::get_rendezvous_servers(),
+            relay_server: Config::get_option("relay-server"),
+            key: Config::get_option("key"),
             audio_input: Config::get_option("audio-input"),
             voice_call_input: Config::get_option("voice-call-input"),
             ws: Config::get_option(OPTION_ALLOW_WEBSOCKET),
@@ -846,15 +850,22 @@ impl Drop for CheckIfRestart {
         // and restarting mediator is safe even https proxy is not used.
         let allow_insecure_tls_fallback_changed = self.allow_insecure_tls_fallback
             != Config::get_option(keys::OPTION_ALLOW_INSECURE_TLS_FALLBACK);
+        let server_or_key_changed = self.rendezvous_servers != Config::get_rendezvous_servers()
+            || self.relay_server != Config::get_option("relay-server")
+            || self.key != Config::get_option("key");
         if allow_insecure_tls_fallback_changed
             || self.stop_service != Config::get_option("stop-service")
-            || self.rendezvous_servers != Config::get_rendezvous_servers()
+            || server_or_key_changed
             || self.ws != Config::get_option(OPTION_ALLOW_WEBSOCKET)
             || self.disable_udp != Config::get_option(keys::OPTION_DISABLE_UDP)
             || self.api_server != Config::get_option("api-server")
         {
             if allow_insecure_tls_fallback_changed {
                 hbb_common::tls::reset_tls_cache();
+            }
+            if server_or_key_changed {
+                crate::rendezvous_ports::invalidate();
+                Config::reset_online();
             }
             RendezvousMediator::restart();
         }

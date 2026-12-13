@@ -7,6 +7,7 @@ import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:flutter_hbb/utils/multi_window_manager.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../i18n/solunar_i18n.dart';
 import 'backend_models.dart';
 import 'solunar_backend.dart';
 
@@ -157,36 +158,49 @@ class RustSolunarBackend extends SolunarBackend {
       );
       await bind.mainSetOption(
         key: 'solunar-auto-mode',
-        value: config.autoMode ? 'Y' : '',
+        value: config.autoMode ? 'Y' : 'N',
       );
-      await bind.mainSetOption(
-        key: 'custom-rendezvous-server',
-        value: config.idServer.trim(),
+
+      // Atomically update all server, key, and transport options in one IPC
+      // round-trip so RendezvousMediator restarts ONCE with the new server AND
+      // new public key together (never racing old key against new server).
+      final rawOpts = await bind.mainGetOptions();
+      final Map<String, String> opts = {};
+      if (rawOpts.trim().isNotEmpty) {
+        final decoded = jsonDecode(rawOpts);
+        if (decoded is Map) {
+          for (final entry in decoded.entries) {
+            if (entry.key is String && entry.value != null) {
+              opts[entry.key as String] = entry.value.toString();
+            }
+          }
+        }
+      }
+
+      void setOrRemove(String k, String v) {
+        final trimmed = v.trim();
+        if (trimmed.isEmpty) {
+          opts.remove(k);
+        } else {
+          opts[k] = trimmed;
+        }
+      }
+
+      opts['solunar-net-profile'] = _normalizeProfile(config.activeModuleId);
+      opts['solunar-auto-mode'] = config.autoMode ? 'Y' : 'N';
+      setOrRemove('custom-rendezvous-server', config.idServer);
+      setOrRemove('relay-server', config.relayServer);
+      setOrRemove('api-server', config.apiServer);
+      setOrRemove('key', config.publicKey);
+      setOrRemove(kOptionAllowWebSocket, config.useWebSocket ? 'Y' : '');
+      setOrRemove(
+        kOptionAllowInsecureTLSFallback,
+        config.insecureTls ? 'Y' : '',
       );
-      await bind.mainSetOption(
-        key: 'relay-server',
-        value: config.relayServer.trim(),
-      );
-      await bind.mainSetOption(
-        key: 'api-server',
-        value: config.apiServer.trim(),
-      );
-      await bind.mainSetOption(
-        key: 'key',
-        value: config.publicKey.trim(),
-      );
-      await bind.mainSetOption(
-        key: kOptionAllowWebSocket,
-        value: config.useWebSocket ? 'Y' : '',
-      );
-      await bind.mainSetOption(
-        key: kOptionAllowInsecureTLSFallback,
-        value: config.insecureTls ? 'Y' : '',
-      );
-      await bind.mainSetOption(
-        key: kOptionDisableUdp,
-        value: config.disableUdp ? 'Y' : '',
-      );
+      setOrRemove(kOptionDisableUdp, config.disableUdp ? 'Y' : '');
+
+      await bind.mainSetOptions(json: jsonEncode(opts));
+
       await bind.mainSetLocalOption(
         key: kOptionEnableUdpPunch,
         value: config.disableUdp ? 'N' : 'Y',
@@ -215,7 +229,7 @@ class RustSolunarBackend extends SolunarBackend {
     return const {
       'mode': 'builtin',
       'name': 'soluna-transport',
-      'version': '0.2.0',
+      'version': '0.3.0',
       'abi_version': 3,
       'protocol_version': 1,
       'path': '',
@@ -339,12 +353,12 @@ class RustSolunarBackend extends SolunarBackend {
               await bind.mainGetOption(key: 'solunar-net-profile'))
           .toString();
       final name = (kernelInfo['name'] ?? 'soluna-transport').toString();
-      final ver = (kernelInfo['version'] ?? '0.1.0').toString();
+      final ver = (kernelInfo['version'] ?? '0.3.0').toString();
       final kernelLabel = mode == 'plugin'
-          ? '外部插件 $name v$ver'
+          ? st('外部插件 {name} v{ver}', {'name': name, 'ver': ver})
           : (profile == 'rustdesk-native'
-              ? '原版 RustDesk 内核'
-              : '内置内核 $name v$ver');
+              ? st('原版 RustDesk 内核')
+              : st('内置内核 {name} v{ver}', {'name': name, 'ver': ver}));
 
       await bind.mainLoadRecentPeers();
       await bind.mainLoadFavPeers();
