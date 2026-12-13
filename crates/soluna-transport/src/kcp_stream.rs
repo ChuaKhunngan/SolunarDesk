@@ -245,13 +245,22 @@ static KCP_RECV_ERR_LOG: hbb_common::log_throttle::LogThrottle =
 
 impl KcpStream {
     fn apply_kcp_config(endpoint: &mut KcpEndpoint, options: KcpOptions) {
-        if options.congestion_control {
-            endpoint.set_kcp_config_factory(Box::new(|conv| {
-                let mut config = kcp_sys::ffi_safe::KcpConfig::new_turbo(conv);
-                config.nc = Some(0);
-                config
-            }));
-        }
+        let cc = options.congestion_control;
+        endpoint.set_kcp_config_factory(Box::new(move |conv| {
+            let mut config = kcp_sys::ffi_safe::KcpConfig::new_turbo(conv);
+            // High-refresh (120/144Hz) low-jitter KCP profile:
+            // - 2ms internal flush interval (vs 10ms default, which exceeds one 120Hz frame!)
+            // - 1360B MTU (fits IPv4/IPv6 + UDP + KcpPacketHeader cleanly under 1500B Wi-Fi MTU)
+            // - 2048/2048 window to absorb 2560x1600/4K IDR bursts without window stalls
+            config.mtu = Some(1360);
+            config.sndwnd = Some(2048);
+            config.rcvwnd = Some(2048);
+            config.interval = Some(2);
+            config.nodelay = Some(1);
+            config.resend = Some(2);
+            config.nc = Some(if cc { 0 } else { 1 });
+            config
+        }));
     }
 
     /// How long since a valid packet was last received from the peer, or `None` once the

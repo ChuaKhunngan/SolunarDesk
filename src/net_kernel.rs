@@ -89,7 +89,7 @@ pub fn get_net_profile_option() -> String {
 }
 
 pub const BUILTIN_KERNEL_NAME: &str = "soluna-transport";
-pub const BUILTIN_KERNEL_VERSION: &str = "0.4.0";
+pub const BUILTIN_KERNEL_VERSION: &str = "0.5.0";
 
 /// JSON payload returned by [`get_net_kernel_info_json`] and `solunar-net-kernel-info`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -122,13 +122,15 @@ pub struct DiscoveredKernel {
 }
 
 pub fn kernels_dir_path() -> PathBuf {
-    let base = Config::path("").parent().map(Path::to_path_buf).unwrap_or_else(|| {
-        std::env::current_exe()
-            .ok()
-            .and_then(|p| p.parent().map(Path::to_path_buf))
-            .unwrap_or_else(|| PathBuf::from("."))
-    });
-    base.join("kernels")
+    let base = Config::path("kernels");
+    if !base.as_os_str().is_empty() {
+        return base;
+    }
+    std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(Path::to_path_buf))
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("kernels")
 }
 
 /// Scans `<config_dir>/kernels/` and the executable directory for hot-swappable

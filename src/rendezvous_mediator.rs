@@ -528,7 +528,8 @@ impl RendezvousMediator {
                             fails += 1;
                             if fails >= MAX_FAILS1 && last_dns_check.elapsed().as_millis() as i64 > DNS_INTERVAL {
                                 // Fast UDP socket rebind after Wi-Fi switch or NAT rebind
-                                crate::rendezvous_ports::invalidate();
+                                // (do not invalidate cached port until MAX_FAILS2 so TCP-only
+                                // signal servers don't flap port discovery every 6 seconds).
                                 if let Some((s, new_addr)) = socket_client::rebind_udp_for(&rz.host).await? {
                                     socket = s;
                                     rz.addr = new_addr.clone();
@@ -537,6 +538,7 @@ impl RendezvousMediator {
                                 last_dns_check = Instant::now();
                             }
                             if fails >= MAX_FAILS2 {
+                                crate::rendezvous_ports::invalidate();
                                 Config::update_latency(&host, -1);
                                 old_latency = 0;
                             } else if fails >= MAX_FAILS1 {

@@ -23,7 +23,7 @@ use soluna_protocol::plugin_abi::RendezvousPortProbe;
 pub const CANDIDATES: &[u16] = soluna_protocol::ports::RENDEZVOUS_CANDIDATES;
 /// hbbr listens on 21117. 31117 is the redirect that the office can open.
 pub const RELAY_CANDIDATES: &[u16] = soluna_protocol::ports::RELAY_CANDIDATES;
-const PROBE_TIMEOUT: Duration = Duration::from_millis(2000);
+const PROBE_TIMEOUT: Duration = Duration::from_millis(2500);
 
 struct Cache {
     key: String,

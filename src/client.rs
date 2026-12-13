@@ -1689,8 +1689,16 @@ impl Client {
         // Each attempt carries whether its path is direct (4th field). TCP/UDP/IPv6 punch are
         // always direct; WebRTC is direct only when ICE nominated a non-TURN pair.
         let mut direct_futures = Vec::new();
+        // In Solunar mode (when UDP/KCP is available), give UDP/KCP a short head start
+        // over TCP punch so Wi-Fi LAN connections use our KCP/pacing/input-lane/plugin
+        // data plane instead of falling into single-stream TCP head-of-line blocking.
+        let tcp_head_start_delay_ms: u64 =
+            if udp_socket_nat.is_some() && crate::net_kernel::use_direct_input_lane() {
+                350
+            } else {
+                0
+            };
         if allow_tcp_punch {
-            let fut = connect_tcp_local(peer, Some(local_addr), connect_timeout);
             let tcp_label = if peer_upnp_port > 0 && peer.port() == peer_upnp_port {
                 "UPnP"
             } else {
@@ -1698,7 +1706,13 @@ impl Client {
             };
             direct_futures.push(
                 async move {
-                    let conn = fut.await?;
+                    if tcp_head_start_delay_ms > 0 {
+                        hbb_common::tokio::time::sleep(std::time::Duration::from_millis(
+                            tcp_head_start_delay_ms,
+                        ))
+                        .await;
+                    }
+                    let conn = connect_tcp_local(peer, Some(local_addr), connect_timeout).await?;
                     log::info!("p2p: won {tcp_label} to {peer}");
                     Ok((conn, None, tcp_label, true))
                 }
@@ -1707,10 +1721,15 @@ impl Client {
             if peer_upnp_port > 0 && peer_upnp_port != peer.port() {
                 let mut upnp_addr = peer;
                 upnp_addr.set_port(peer_upnp_port);
-                let fut = connect_tcp_local(upnp_addr, None, connect_timeout);
                 direct_futures.push(
                     async move {
-                        let conn = fut.await?;
+                        if tcp_head_start_delay_ms > 0 {
+                            hbb_common::tokio::time::sleep(std::time::Duration::from_millis(
+                                tcp_head_start_delay_ms,
+                            ))
+                            .await;
+                        }
+                        let conn = connect_tcp_local(upnp_addr, None, connect_timeout).await?;
                         log::info!("p2p: won UPnP TCP {upnp_addr}");
                         Ok((conn, None, "UPnP", true))
                     }
