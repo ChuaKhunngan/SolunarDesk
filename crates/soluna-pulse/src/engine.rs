@@ -143,6 +143,10 @@ impl LaneRxState {
 
     fn record_seq(&mut self, seq: u32, bytes_len: usize, ts_us: u32, now: Instant) -> bool {
         self.last_echo_ts_us = ts_us;
+        if self.rx_bytes_window == 0 && self.last_rx_kbps == 0 {
+            // Anchor first delivery-rate window to the first actual data packet (not pre-handshake!).
+            self.rx_window_start = now;
+        }
         self.rx_bytes_window += bytes_len as u64;
         let elapsed_ms = now.duration_since(self.rx_window_start).as_millis() as u64;
         if elapsed_ms >= 200 {
@@ -181,8 +185,8 @@ impl LaneRxState {
     }
 
     /// Collect missing seqs that have waited >= 4ms (giving RLNC 0-RTT FEC first crack)
-    /// and haven't been NACKed in the last 15ms.
-    fn collect_due_nacks(&mut self, now: Instant) -> Vec<u32> {
+    /// and haven't been NACKed in the last `max(15ms, 1×SRTT)` (prevents duplicate WAN NACKs!).
+    fn collect_due_nacks(&mut self, now: Instant, renack_cooldown: Duration) -> Vec<u32> {
         let next = self.next_expected_seq;
         self.missing_nacks
             .retain(|&s, _| (s.wrapping_sub(next) as i32) >= 0 && !self.ooo_seqs.contains_key(&s));
@@ -196,7 +200,7 @@ impl LaneRxState {
             }
             let ok = match last_nack {
                 None => true,
-                Some(t) => now.duration_since(*t) >= Duration::from_millis(15),
+                Some(t) => now.duration_since(*t) >= renack_cooldown,
             };
             if ok {
                 *last_nack = Some(now);
@@ -606,9 +610,9 @@ impl PulseSession {
                     if fec_m > 0 {
                         let is_eof_frag = hdr.frag_idx + 1 == hdr.frag_cnt;
                         let mut parities = primary_tx.fec_enc.push(hdr.seq, &wire, fec_k, fec_m);
-                        // End-of-frame 0ms RLNC parity flush: tail of every video frame gets instant 0-RTT FEC!
-                        if is_eof_frag && parities.is_empty() {
-                            parities = primary_tx.fec_enc.flush(fec_m);
+                        // End-of-frame 0ms RLNC parity flush (capped to 1 parity to avoid +50% overhead on small 120Hz frames).
+                        if is_eof_frag && parities.is_empty() && hdr.frag_cnt >= 4 {
+                            parities = primary_tx.fec_enc.flush(1);
                         }
                         for parity in parities {
                             let f_hdr = SlnpHeader {
@@ -834,10 +838,16 @@ impl PulseSession {
                                 } else {
                                     &mut primary_tx
                                 };
+                                let nack_cooldown = Duration::from_micros(
+                                    bbr_shared
+                                        .lock()
+                                        .map(|b| b.srtt_us.max(12_000))
+                                        .unwrap_or(15_000) as u64,
+                                );
                                 for chunk in payload.chunks_exact(4) {
                                     let seq = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
                                     if let Some(pkt) = tx_lane.inflight.get_mut(&seq) {
-                                        if now.duration_since(pkt.sent_at) >= Duration::from_millis(12) {
+                                        if now.duration_since(pkt.sent_at) >= nack_cooldown {
                                             let _ = send_datagram(&pkt.wire);
                                             if hdr.lane_id == LANE_PRIMARY {
                                                 tx_lane.window_retrans += 1;
@@ -1030,9 +1040,15 @@ impl PulseSession {
                             }
                         }
 
-                        // Surgical 4ms NACK emitter: recovers any packet RLNC FEC couldn't fix in 1 RTT (~10ms)
-                        // instead of waiting 130ms for RTO!
-                        let due_nacks = primary_rx.collect_due_nacks(now);
+                        // Surgical 4ms NACK emitter: recovers any packet RLNC FEC couldn't fix in 1 RTT
+                        // while respecting 1×SRTT re-NACK cooldown so WAN never sends duplicate NACK storms!
+                        let renack_cooldown = Duration::from_micros(
+                            bbr_shared
+                                .lock()
+                                .map(|b| b.srtt_us.max(15_000))
+                                .unwrap_or(20_000) as u64,
+                        );
+                        let due_nacks = primary_rx.collect_due_nacks(now, renack_cooldown);
                         if !due_nacks.is_empty() {
                             let mut nack_pay = Vec::with_capacity(due_nacks.len() * 4);
                             for s in due_nacks {

@@ -119,13 +119,15 @@ impl PulseBbrState {
         self.safe_bw_kbps = est_safe.clamp(MIN_BITRATE_KBPS, MAX_BITRATE_KBPS);
     }
 
-    /// BBRv3 loss-bounded `bw_hi` backoff: when retransmits exceed 2%, immediately clamp
-    /// `btlbw_kbps` and clear stale high-water spikes so pacing never floods the Wi-Fi AP.
+    /// BBRv3 congestion-loss vs random-loss discriminator:
+    /// Only back off `btlbw_kbps` when loss is accompanied by real queue growth (`srtt > rtprop + 25ms`)
+    /// or extreme collapse (`>= 15%`), so random 1–10% WAN/wireless loss never starves throughput!
     pub fn on_loss_update(&mut self, loss_permille: u32) {
         self.loss_permille = (self.loss_permille + loss_permille) / 2;
-        if loss_permille >= 25 {
-            let cut = ((self.btlbw_kbps as f64) * 0.80).round() as u32;
-            self.btlbw_kbps = cut.clamp(12_000, MAX_BITRATE_KBPS);
+        let queue_us = self.srtt_us.saturating_sub(self.rtprop_us);
+        if (loss_permille >= 25 && queue_us >= 25_000) || loss_permille >= 150 {
+            let cut = ((self.btlbw_kbps as f64) * 0.85).round() as u32;
+            self.btlbw_kbps = cut.clamp(10_000, MAX_BITRATE_KBPS);
             for (_, v) in self.bw_window.iter_mut() {
                 if *v > self.btlbw_kbps {
                     *v = self.btlbw_kbps;
@@ -145,8 +147,8 @@ impl PulseBbrState {
     }
 
     /// Loss-adaptive RLNC FEC coding parameters `(group_k, parity_m)`:
-    /// - Clean 0%-loss LAN/Wi-Fi (`loss < 0.5%` and no recent NACK): `M=0` (ZERO wasted airtime!)
-    /// - Mild loss (`0.5%..3.5%`) or active NACK: `K=10, M=1` (10% overhead, 0-RTT single-drop fix)
+    /// - Clean 0%-loss LAN/Wi-Fi (`rtprop < 30ms`, `loss < 0.5%`, no NACK): `M=0` (ZERO wasted airtime!)
+    /// - WAN (`rtprop >= 30ms`) or mild loss (`0.5%..3.5%`) or active NACK: proactive `K=10, M=1` (0-RTT single-drop fix)
     /// - Heavy WAN loss (`>= 3.5%`): `K=5, M=2` (recovers 2 simultaneous drops at 0-RTT)
     pub fn fec_params(&self) -> (u8, u8) {
         let nack_active = self
@@ -155,7 +157,7 @@ impl PulseBbrState {
             .unwrap_or(false);
         if self.loss_permille >= 35 {
             (5, 2)
-        } else if self.loss_permille >= 5 || nack_active {
+        } else if self.rtprop_us >= 30_000 || self.loss_permille >= 5 || nack_active {
             (10, 1)
         } else {
             (12, 0)
@@ -178,24 +180,25 @@ impl PulseBbrState {
 
     /// True BBRv3 `ProbeBW` pacing rate (kbps) & burst ceiling (bytes):
     /// - Never forces a hardcoded 52 Mbps floor onto a 16 Mbps Wi-Fi link!
-    /// - Probes up 1.35× for 200ms every 1.2s so improving Wi-Fi/LAN capacity is discovered fast.
-    /// - Drains at 0.88× whenever queueing delay > 35ms or loss >= 3.5%.
+    /// - Probes up 1.40× for 250ms every 1.0s whenever queueing is low (`queue_us < 25ms`),
+    ///   even on 1–10% random-loss WAN so BtlBw never gets trapped below link capacity.
+    /// - Drains at 0.88× whenever real queueing delay >= 35ms (or extreme >= 15% collapse).
     pub fn pacing_params(&self) -> (u32, u32) {
         if self.bw_window.is_empty() {
             return (65_000, 16 * 1024);
         }
-        let measured = (self.btlbw_kbps as f64).max(6_000.0);
+        let measured = (self.btlbw_kbps as f64).max(8_000.0);
         let queue_us = self.srtt_us.saturating_sub(self.rtprop_us);
-        let cycle_ms = self.probe_epoch.elapsed().as_millis() % 1_200;
-        let gain = if self.loss_permille >= 35 || queue_us >= 35_000 {
+        let cycle_ms = self.probe_epoch.elapsed().as_millis() % 1_000;
+        let gain = if queue_us >= 35_000 || self.loss_permille >= 150 {
             0.88
-        } else if cycle_ms < 200 && self.loss_permille < 10 {
-            1.35
+        } else if cycle_ms < 250 && queue_us < 25_000 {
+            1.40
         } else {
-            1.20
+            1.22
         };
         let paced = (measured * gain).round() as u32;
-        let floor = if self.rtprop_us <= 25_000 { 6_000 } else { 3_000 };
+        let floor = if self.rtprop_us <= 25_000 { 6_000 } else { 8_000 };
         (paced.clamp(floor, MAX_BITRATE_KBPS), 16 * 1024)
     }
 
