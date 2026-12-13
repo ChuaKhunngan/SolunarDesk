@@ -632,6 +632,12 @@ extern "C" fn abi_choose_rendezvous_port(probes: *const RendezvousPortProbe, len
             return 0;
         }
         let slice = unsafe { slice::from_raw_parts(probes, len) };
+        if let Some(p) = slice
+            .iter()
+            .find(|p| p.port == 443 && p.udp_ok != 0 && p.tcp_ok != 0)
+        {
+            return p.port;
+        }
         if let Some(p) = slice.iter().find(|p| p.udp_ok != 0 && p.tcp_ok != 0) {
             return p.port;
         }

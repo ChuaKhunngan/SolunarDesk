@@ -2205,6 +2205,25 @@ pub async fn get_key(sync: bool) -> String {
     key
 }
 
+/// Returns the independent Relay public key (`relay-key`) when configured,
+/// falling back to the Signal public key (`key`) so single-server setups work seamlessly.
+pub async fn get_relay_key(sync: bool) -> String {
+    #[cfg(target_os = "ios")]
+    let relay_key = Config::get_option("relay-key");
+    #[cfg(not(target_os = "ios"))]
+    let relay_key = if sync {
+        Config::get_option("relay-key")
+    } else {
+        let mut options = crate::ipc::get_options_async().await;
+        options.remove("relay-key").unwrap_or_default()
+    };
+    let trimmed = relay_key.trim();
+    if !trimmed.is_empty() {
+        return trimmed.to_owned();
+    }
+    get_key(sync).await
+}
+
 pub fn pk_to_fingerprint(pk: Vec<u8>) -> String {
     let s: String = pk.iter().map(|u| format!("{:02x}", u)).collect();
     s.chars()

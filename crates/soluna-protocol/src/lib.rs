@@ -26,6 +26,10 @@ pub mod fields {
     pub const REACH_FIELD: u32 = 23;
     /// Peer id on a NAT test / punch request so `hbbs` files the source address under that id.
     pub const SENDER_FIELD: u32 = 24;
+    /// Comma-separated Signal ports advertised by `solunar-signal` (dynamic port negotiation).
+    pub const ADVERTISED_PORTS_FIELD: u32 = 25;
+    /// Comma-separated Relay ports advertised by `solunar-signal` (dynamic port negotiation).
+    pub const ADVERTISED_RELAY_PORTS_FIELD: u32 = 26;
     /// Viewer-requested frame pacing mode on `OptionMessage` (varint: 1 = VFR, 2 = CFR).
     pub const OPTION_FPS_MODE_FIELD: u32 = 40;
     /// Viewer-requested explicit bitrate ceiling on `OptionMessage` in kbps (varint, 0 = auto).
@@ -33,11 +37,10 @@ pub mod fields {
 }
 
 /// Default rendezvous and relay port groups probed when no explicit port is configured.
+/// Ordered 443-first for strict corporate/ISP firewalls, followed by STUN/HTTPS/dedicated ports.
 pub mod ports {
-    /// Office UDP often allows 3478, 8443, and 443 while blocking 2111x; home answers 21116.
-    pub const RENDEZVOUS_CANDIDATES: &[u16] = &[21116, 31116, 3478, 8443, 443];
-    /// `hbbr` listens on 21117; 31117 is the alternate redirect for restricted networks.
-    pub const RELAY_CANDIDATES: &[u16] = &[31117, 21117];
+    pub const RENDEZVOUS_CANDIDATES: &[u16] = &[443, 8443, 3478, 5349, 21116, 31116, 41116, 8080];
+    pub const RELAY_CANDIDATES: &[u16] = &[443, 8443, 3479, 5350, 21117, 31117, 41117, 8081];
 }
 
 /// Paired UDP hole-punching probe/ack wire format.

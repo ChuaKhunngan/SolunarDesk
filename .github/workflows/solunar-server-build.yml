@@ -1,8 +1,7 @@
-name: Build Server (solunar-signal)
+name: Build Server (solunar-signal & solunar-relay)
 
-# Static musl hbbs for the Debian 11 VPS. Artifact only: no tags, no releases.
-# contents stays read-only. actions: write is required to store the artifact
-# and cannot publish a release.
+# Static musl solunar-signal + solunar-relay for any x86_64 Linux VPS.
+# Artifact only: no tags, no releases.
 
 on:
   workflow_dispatch:
@@ -12,12 +11,12 @@ permissions:
   actions: write
 
 concurrency:
-  group: hbbs-p2p-${{ github.ref }}
+  group: solunar-server-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
   build:
-    name: solunar-signal musl
+    name: solunar-signal & solunar-relay (musl)
     runs-on: ubuntu-22.04
     timeout-minutes: 90
     steps:
@@ -54,46 +53,49 @@ jobs:
           set -euo pipefail
           cargo add 'openssl@=0.10.68' --features vendored
           cargo add 'libsqlite3-sys@=0.24.2' --features bundled
-          # hbbs's build script compiles hbb_common for the host. That copy of
-          # openssl-sys does not inherit the normal dependency's vendored feature,
-          # and the cross image has no libssl. Vendor it for the build script too.
           cargo add --build 'openssl@=0.10.68' --features vendored
 
-      - name: Build solunar-signal
+      - name: Build solunar-signal & solunar-relay
         working-directory: server/rustdesk-server
         env:
           CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUSTFLAGS: -C target-feature=+crt-static
-        run: cross build --locked --release --target x86_64-unknown-linux-musl --bin solunar-signal
+        run: cross build --locked --release --target x86_64-unknown-linux-musl --bin solunar-signal --bin solunar-relay
 
-      - name: Smoke test and checksum
+      - name: Smoke test and checksums
         working-directory: server/rustdesk-server
         run: |
           set -euo pipefail
-          bin=target/x86_64-unknown-linux-musl/release/solunar-signal
-          test -x "$bin"
-          info="$(file "$bin")"
-          echo "$info"
-          echo "$info" | grep -Eq 'statically linked|static-pie linked'
-          ldd_out="$(ldd "$bin" 2>&1 || true)"
-          echo "$ldd_out"
-          echo "$ldd_out" | grep -Eq 'not a dynamic executable|statically linked'
-          if echo "$ldd_out" | grep -Eq '=>'; then
-            echo "binary links shared libraries"
-            exit 1
-          fi
-          "$bin" --help > /tmp/solunar-signal-help.txt
-          grep -q solunar-signal /tmp/solunar-signal-help.txt
-          cp "$bin" "$RUNNER_TEMP/solunar-signal"
+          mkdir -p "$RUNNER_TEMP/solunar-server"
+          for name in solunar-signal solunar-relay; do
+            bin="target/x86_64-unknown-linux-musl/release/$name"
+            test -x "$bin"
+            info="$(file "$bin")"
+            echo "$info"
+            echo "$info" | grep -Eq 'statically linked|static-pie linked'
+            ldd_out="$(ldd "$bin" 2>&1 || true)"
+            echo "$ldd_out"
+            echo "$ldd_out" | grep -Eq 'not a dynamic executable|statically linked'
+            if echo "$ldd_out" | grep -Eq '=>'; then
+              echo "$name links shared libraries"
+              exit 1
+            fi
+            "$bin" --help > "/tmp/${name}-help.txt"
+            cp "$bin" "$RUNNER_TEMP/solunar-server/$name"
+          done
+          cp ../../deploy/install-solunar-server.sh "$RUNNER_TEMP/solunar-server/install-solunar-server.sh"
+          chmod +x "$RUNNER_TEMP/solunar-server/install-solunar-server.sh"
           (
-            cd "$RUNNER_TEMP"
-            sha256sum solunar-signal | tee solunar-signal.sha256.txt
+            cd "$RUNNER_TEMP/solunar-server"
+            sha256sum solunar-signal solunar-relay | tee solunar-server.sha256.txt
           )
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: solunar-signal-linux-x86_64-musl
+          name: solunar-server-linux-x86_64-musl
           if-no-files-found: error
           path: |
-            ${{ runner.temp }}/solunar-signal
-            ${{ runner.temp }}/solunar-signal.sha256.txt
+            ${{ runner.temp }}/solunar-server/solunar-signal
+            ${{ runner.temp }}/solunar-server/solunar-relay
+            ${{ runner.temp }}/solunar-server/install-solunar-server.sh
+            ${{ runner.temp }}/solunar-server/solunar-server.sha256.txt

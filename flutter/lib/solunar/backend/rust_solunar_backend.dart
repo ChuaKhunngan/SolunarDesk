@@ -223,6 +223,7 @@ class RustSolunarBackend extends SolunarBackend {
       setOrRemove('relay-server', config.relayServer);
       setOrRemove('api-server', config.apiServer);
       setOrRemove('key', config.publicKey);
+      setOrRemove('relay-key', config.relayKey);
       setOrRemove(kOptionAllowWebSocket, config.useWebSocket ? 'Y' : '');
       setOrRemove(
         kOptionAllowInsecureTLSFallback,
@@ -383,6 +384,7 @@ class RustSolunarBackend extends SolunarBackend {
       final relayServer = await bind.mainGetOption(key: 'relay-server');
       final apiServer = await bind.mainGetOption(key: 'api-server');
       final publicKey = await bind.mainGetOption(key: 'key');
+      final relayKey = await bind.mainGetOption(key: 'relay-key');
       final autoRaw = await bind.mainGetOption(key: 'solunar-auto-mode');
       final kernelInfo = await getNetKernelInfo();
       final mode = (kernelInfo['mode'] ?? 'builtin').toString();
@@ -472,6 +474,7 @@ class RustSolunarBackend extends SolunarBackend {
         relayServer: relayServer,
         apiServer: apiServer,
         publicKey: publicKey,
+        relayKey: relayKey,
         autoMode: autoRaw == 'Y',
         kernelLabel: kernelLabel,
         peers: merged.values.toList(),

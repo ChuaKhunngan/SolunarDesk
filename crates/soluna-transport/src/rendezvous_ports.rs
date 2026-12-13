@@ -152,8 +152,8 @@ pub fn write_reach(msg: &mut impl hbb_common::protobuf::Message) {
 fn preferred_relay_port() -> Option<u16> {
     let cache = CACHE.lock().unwrap();
     let relays = cache.as_ref()?.relays.as_slice();
-    if relays.contains(&31117) {
-        Some(31117)
+    if relays.contains(&443) {
+        Some(443)
     } else {
         relays.first().copied()
     }
@@ -193,21 +193,65 @@ fn network_key() -> String {
         .unwrap_or_else(|| "global".to_owned())
 }
 
+/// Parse dynamic port specifications (single ports like `443,31116` and ranges
+/// like `35000-35005`), deduplicating while preserving priority order and capping
+/// total probe fan-out to keep discovery fast and polite.
+pub fn parse_dynamic_port_specs(spec: &str, max_ports: usize) -> Vec<u16> {
+    let mut out = Vec::new();
+    for raw in spec.split([',', ' ', ';']) {
+        let token = raw.trim();
+        if token.is_empty() {
+            continue;
+        }
+        if let Some((a, b)) = token.split_once('-') {
+            if let (Ok(start), Ok(end)) = (a.trim().parse::<u16>(), b.trim().parse::<u16>()) {
+                let (lo, hi) = if start <= end { (start, end) } else { (end, start) };
+                for p in lo..=hi {
+                    if p > 0 && !out.contains(&p) {
+                        out.push(p);
+                        if out.len() >= max_ports {
+                            return out;
+                        }
+                    }
+                }
+            }
+        } else if let Ok(p) = token.parse::<u16>() {
+            if p > 0 && !out.contains(&p) {
+                out.push(p);
+                if out.len() >= max_ports {
+                    return out;
+                }
+            }
+        }
+    }
+    out
+}
+
 fn port_candidates() -> Vec<u16> {
-    let custom = Config::get_option("rendezvous-port-candidates");
-    if custom.is_empty() {
-        return CANDIDATES.to_vec();
+    const MAX_CANDIDATES: usize = 32;
+    let custom = {
+        let s = Config::get_option("solunar-probe-ports");
+        if !s.trim().is_empty() {
+            s
+        } else {
+            let legacy = Config::get_option("rendezvous-port-candidates");
+            if !legacy.trim().is_empty() {
+                legacy
+            } else {
+                std::env::var("SOLUNAR_PROBE_PORTS").unwrap_or_default()
+            }
+        }
+    };
+    let mut list = parse_dynamic_port_specs(&custom, MAX_CANDIDATES);
+    for &p in CANDIDATES {
+        if list.len() >= MAX_CANDIDATES {
+            break;
+        }
+        if !list.contains(&p) {
+            list.push(p);
+        }
     }
-    let parsed: Vec<u16> = custom
-        .split([',', ' '])
-        .filter_map(|item| item.trim().parse().ok())
-        .filter(|port| *port > 0)
-        .collect();
-    if parsed.is_empty() {
-        CANDIDATES.to_vec()
-    } else {
-        parsed
-    }
+    list
 }
 
 fn choose_port(results: &[(u16, bool, bool)]) -> Option<u16> {

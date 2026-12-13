@@ -1072,7 +1072,9 @@ pub fn main_set_option(key: String, value: String) -> hbb_common::anyhow::Result
     let is_allow_tls_fallback = key.eq(keys::OPTION_ALLOW_INSECURE_TLS_FALLBACK);
     let is_server_or_key = key.eq("custom-rendezvous-server")
         || key.eq("relay-server")
-        || key.eq("key");
+        || key.eq("key")
+        || key.eq("relay-key")
+        || key.eq("solunar-probe-ports");
     if is_allow_tls_fallback
         || is_server_or_key
         || key.eq(keys::OPTION_ALLOW_WEBSOCKET)

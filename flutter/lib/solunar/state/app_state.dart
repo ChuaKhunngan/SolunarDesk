@@ -491,6 +491,10 @@ class SolunarAppState extends ChangeNotifier {
           serverPublicKey = live.publicKey;
           changed = true;
         }
+        if (live.relayKey != relayPublicKey) {
+          relayPublicKey = live.relayKey;
+          changed = true;
+        }
         if (live.autoMode != autoNetworkMode) {
           autoNetworkMode = live.autoMode;
           changed = true;
@@ -643,7 +647,8 @@ class SolunarAppState extends ChangeNotifier {
   String idServerAddr = 'id.solunar.internal:21116';
   String relayServerAddr = 'relay.solunar.internal:21117';
   String apiServerAddr = '';
-  String serverPublicKey = 'solunar_ed25519_key';
+  String serverPublicKey = '';
+  String relayPublicKey = '';
   String proxyAddr = '';
   bool netUseWebSocket = false;
   bool netInsecureTls = false;
@@ -1087,8 +1092,9 @@ class SolunarAppState extends ChangeNotifier {
   void applyServerConfig({
     required String idServer,
     required String relayServer,
-    required String apiServer,
+    String apiServer = '',
     required String publicKey,
+    String relayKey = '',
     String? proxy,
     String? toastMessage,
   }) {
@@ -1096,6 +1102,7 @@ class SolunarAppState extends ChangeNotifier {
     relayServerAddr = relayServer.trim();
     apiServerAddr = apiServer.trim();
     serverPublicKey = publicKey.trim();
+    relayPublicKey = relayKey.trim();
     if (proxy != null) {
       proxyAddr = proxy.trim();
     }
@@ -1114,6 +1121,7 @@ class SolunarAppState extends ChangeNotifier {
         relayServer: relayServerAddr,
         apiServer: apiServerAddr,
         publicKey: serverPublicKey,
+        relayKey: relayPublicKey,
         proxyAddr: proxyAddr,
         useWebSocket: netUseWebSocket,
         insecureTls: netInsecureTls,

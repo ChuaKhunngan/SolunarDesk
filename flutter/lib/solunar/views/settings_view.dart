@@ -710,26 +710,26 @@ class _NetworkPane extends StatefulWidget {
 class _NetworkPaneState extends State<_NetworkPane> {
   late final TextEditingController _idCtrl;
   late final TextEditingController _relayCtrl;
-  late final TextEditingController _apiCtrl;
   late final TextEditingController _keyCtrl;
+  late final TextEditingController _relayKeyCtrl;
   late final TextEditingController _proxyCtrl;
   bool _hasUnsavedServerEdits = false;
   late String _lastSyncedId;
   late String _lastSyncedRelay;
-  late String _lastSyncedApi;
   late String _lastSyncedKey;
+  late String _lastSyncedRelayKey;
 
   @override
   void initState() {
     super.initState();
     _lastSyncedId = widget.state.idServerAddr;
     _lastSyncedRelay = widget.state.relayServerAddr;
-    _lastSyncedApi = widget.state.apiServerAddr;
     _lastSyncedKey = widget.state.serverPublicKey;
+    _lastSyncedRelayKey = widget.state.relayPublicKey;
     _idCtrl = TextEditingController(text: _lastSyncedId);
     _relayCtrl = TextEditingController(text: _lastSyncedRelay);
-    _apiCtrl = TextEditingController(text: _lastSyncedApi);
     _keyCtrl = TextEditingController(text: _lastSyncedKey);
+    _relayKeyCtrl = TextEditingController(text: _lastSyncedRelayKey);
     _proxyCtrl = TextEditingController(text: widget.state.proxyAddr);
   }
 
@@ -748,13 +748,13 @@ class _NetworkPaneState extends State<_NetworkPane> {
         _lastSyncedRelay = widget.state.relayServerAddr;
         _relayCtrl.text = _lastSyncedRelay;
       }
-      if (widget.state.apiServerAddr != _lastSyncedApi) {
-        _lastSyncedApi = widget.state.apiServerAddr;
-        _apiCtrl.text = _lastSyncedApi;
-      }
       if (widget.state.serverPublicKey != _lastSyncedKey) {
         _lastSyncedKey = widget.state.serverPublicKey;
         _keyCtrl.text = _lastSyncedKey;
+      }
+      if (widget.state.relayPublicKey != _lastSyncedRelayKey) {
+        _lastSyncedRelayKey = widget.state.relayPublicKey;
+        _relayKeyCtrl.text = _lastSyncedRelayKey;
       }
     }
   }
@@ -763,8 +763,8 @@ class _NetworkPaneState extends State<_NetworkPane> {
   void dispose() {
     _idCtrl.dispose();
     _relayCtrl.dispose();
-    _apiCtrl.dispose();
     _keyCtrl.dispose();
+    _relayKeyCtrl.dispose();
     _proxyCtrl.dispose();
     super.dispose();
   }
@@ -780,14 +780,14 @@ class _NetworkPaneState extends State<_NetworkPane> {
   void _applyServerFields({String? toastMessage}) {
     _lastSyncedId = _idCtrl.text.trim();
     _lastSyncedRelay = _relayCtrl.text.trim();
-    _lastSyncedApi = _apiCtrl.text.trim();
     _lastSyncedKey = _keyCtrl.text.trim();
+    _lastSyncedRelayKey = _relayKeyCtrl.text.trim();
     _hasUnsavedServerEdits = false;
     widget.state.applyServerConfig(
       idServer: _lastSyncedId,
       relayServer: _lastSyncedRelay,
-      apiServer: _lastSyncedApi,
       publicKey: _lastSyncedKey,
+      relayKey: _lastSyncedRelayKey,
       proxy: _proxyCtrl.text.trim(),
       toastMessage: toastMessage,
     );
@@ -796,17 +796,17 @@ class _NetworkPaneState extends State<_NetworkPane> {
   void _clearServerFields() {
     _idCtrl.clear();
     _relayCtrl.clear();
-    _apiCtrl.clear();
     _keyCtrl.clear();
+    _relayKeyCtrl.clear();
     _applyServerFields(toastMessage: st('服务器配置已清空并重置'));
   }
 
   Future<void> _exportServerConfig() async {
     final payload = {
-      'id_server': _idCtrl.text.trim(),
+      'signal_server': _idCtrl.text.trim(),
+      'signal_key': _keyCtrl.text.trim(),
       'relay_server': _relayCtrl.text.trim(),
-      'api_server': _apiCtrl.text.trim(),
-      'key': _keyCtrl.text.trim(),
+      'relay_key': _relayKeyCtrl.text.trim(),
     };
     await Clipboard.setData(ClipboardData(text: jsonEncode(payload)));
     widget.state.showToast(st('已导出服务器配置到剪贴板'));
@@ -832,10 +832,10 @@ class _NetworkPaneState extends State<_NetworkPane> {
         }
         return '';
       }
-      _idCtrl.text = pick(['id_server', 'custom-rendezvous-server', 'host']);
+      _idCtrl.text = pick(['signal_server', 'id_server', 'custom-rendezvous-server', 'host']);
+      _keyCtrl.text = pick(['signal_key', 'key', 'public_key', 'publicKey']);
       _relayCtrl.text = pick(['relay_server', 'relay-server', 'relay']);
-      _apiCtrl.text = pick(['api_server', 'api-server', 'api']);
-      _keyCtrl.text = pick(['key', 'public_key', 'publicKey']);
+      _relayKeyCtrl.text = pick(['relay_key', 'relay-key']);
       _applyServerFields(toastMessage: st('已从剪贴板导入并应用服务器配置'));
     } catch (_) {
       widget.state.showToast(st('剪贴板不是有效的服务器配置 JSON'));
@@ -994,8 +994,8 @@ class _NetworkPaneState extends State<_NetworkPane> {
         _SettingCard(
           children: [
             _SettingRow(
-              title: 'ID / 中继服务器 (ID/Relay server)',
-              hint: '配置当前模块的信令、中继与个人 API 地址',
+              title: 'Signal / Relay 服务器',
+              hint: '信令与中继完全分离 · 仅填域名或 IP 即可自动协商端口',
               showDivider: false,
               trailing: Row(
                 mainAxisSize: MainAxisSize.min,
@@ -1038,17 +1038,17 @@ class _NetworkPaneState extends State<_NetworkPane> {
               ),
               child: Column(
                 children: [
-                  _netFieldRow(c, 'ID 服务器 (hbbs)', _idCtrl,
-                      hint: 'id.solunar.internal:21116'),
+                  _netFieldRow(c, 'Signal 服务器', _idCtrl,
+                      hint: 'signal.example.com (可不填端口)'),
                   const SizedBox(height: 10),
-                  _netFieldRow(c, '中继服务器 (hbbr)', _relayCtrl,
-                      hint: 'relay.solunar.internal:21117'),
-                  const SizedBox(height: 10),
-                  _netFieldRow(c, 'API 服务器', _apiCtrl,
-                      hint: 'https://api.solunar.internal'),
-                  const SizedBox(height: 10),
-                  _netFieldRow(c, '公钥 (Key)', _keyCtrl,
+                  _netFieldRow(c, 'Signal 公钥 (Key)', _keyCtrl,
                       hint: 'ed25519 public key', obscure: true),
+                  const SizedBox(height: 10),
+                  _netFieldRow(c, 'Relay 中继服务器', _relayCtrl,
+                      hint: '可选 · 独立中继地址 (可不填端口)'),
+                  const SizedBox(height: 10),
+                  _netFieldRow(c, 'Relay 公钥 (Key)', _relayKeyCtrl,
+                      hint: '可选 · 留空默认沿用 Signal 公钥', obscure: true),
                 ],
               ),
             ),

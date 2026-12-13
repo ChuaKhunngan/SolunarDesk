@@ -817,6 +817,7 @@ pub struct CheckIfRestart {
     rendezvous_servers: Vec<String>,
     relay_server: String,
     key: String,
+    relay_key: String,
     audio_input: String,
     voice_call_input: String,
     ws: String,
@@ -832,6 +833,7 @@ impl CheckIfRestart {
             rendezvous_servers: Config::get_rendezvous_servers(),
             relay_server: Config::get_option("relay-server"),
             key: Config::get_option("key"),
+            relay_key: Config::get_option("relay-key"),
             audio_input: Config::get_option("audio-input"),
             voice_call_input: Config::get_option("voice-call-input"),
             ws: Config::get_option(OPTION_ALLOW_WEBSOCKET),
@@ -852,7 +854,8 @@ impl Drop for CheckIfRestart {
             != Config::get_option(keys::OPTION_ALLOW_INSECURE_TLS_FALLBACK);
         let server_or_key_changed = self.rendezvous_servers != Config::get_rendezvous_servers()
             || self.relay_server != Config::get_option("relay-server")
-            || self.key != Config::get_option("key");
+            || self.key != Config::get_option("key")
+            || self.relay_key != Config::get_option("relay-key");
         if allow_insecure_tls_fallback_changed
             || self.stop_service != Config::get_option("stop-service")
             || server_or_key_changed

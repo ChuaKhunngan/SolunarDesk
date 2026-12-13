@@ -2221,9 +2221,15 @@ impl Client {
         )
         .await
         .with_context(|| "Failed to connect to relay server")?;
+        let relay_key = crate::get_relay_key(true).await;
+        let effective_key = if relay_key.is_empty() {
+            key.to_owned()
+        } else {
+            relay_key
+        };
         let mut msg_out = RendezvousMessage::new();
         msg_out.set_request_relay(RequestRelay {
-            licence_key: key.to_owned(),
+            licence_key: effective_key,
             id: peer.to_owned(),
             uuid,
             conn_type: conn_type.into(),

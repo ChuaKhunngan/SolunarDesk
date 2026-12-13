@@ -151,8 +151,9 @@ class NetworkConfigPayload {
     required this.activeModuleId,
     required this.idServer,
     required this.relayServer,
-    required this.apiServer,
+    this.apiServer = '',
     required this.publicKey,
+    this.relayKey = '',
     required this.proxyAddr,
     required this.useWebSocket,
     required this.insecureTls,
@@ -167,6 +168,7 @@ class NetworkConfigPayload {
   final String relayServer;
   final String apiServer;
   final String publicKey;
+  final String relayKey;
   final String proxyAddr;
   final bool useWebSocket;
   final bool insecureTls;
@@ -263,8 +265,9 @@ class LiveRuntimeSnapshot {
     required this.connectStatus,
     required this.idServer,
     required this.relayServer,
-    required this.apiServer,
+    this.apiServer = '',
     required this.publicKey,
+    this.relayKey = '',
     required this.autoMode,
     required this.kernelLabel,
     required this.peers,
@@ -277,6 +280,7 @@ class LiveRuntimeSnapshot {
   final String relayServer;
   final String apiServer;
   final String publicKey;
+  final String relayKey;
   final bool autoMode;
   final String kernelLabel;
   final List<LivePeerRecord> peers;
