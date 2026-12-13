@@ -34,10 +34,20 @@ class RustSolunarBackend extends SolunarBackend {
 
   static String _formatId(String raw) {
     final clean = raw.replaceAll(RegExp(r'\s+'), '');
-    if (clean.length == 9 && RegExp(r'^\d+$').hasMatch(clean)) {
-      return '${clean.substring(0, 3)} ${clean.substring(3, 6)} ${clean.substring(6, 9)}';
+    if (clean.isEmpty) return '--- --- ---';
+    if (clean.length >= 6 && RegExp(r'^\d+$').hasMatch(clean)) {
+      final buf = StringBuffer();
+      final rem = clean.length % 3;
+      if (rem > 0) {
+        buf.write(clean.substring(0, rem));
+      }
+      for (int i = rem; i < clean.length; i += 3) {
+        if (buf.isNotEmpty) buf.write(' ');
+        buf.write(clean.substring(i, i + 3));
+      }
+      return buf.toString();
     }
-    return clean.isEmpty ? '--- --- ---' : clean;
+    return clean;
   }
 
   @override

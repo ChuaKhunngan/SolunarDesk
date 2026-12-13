@@ -190,16 +190,24 @@ class _LocalHostCard extends StatelessWidget {
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Text(
-                state.localId,
-                style: TextStyle(
-                  fontFamily: SolunarTheme.monoFont,
-                  fontSize: 18,
-                  fontWeight: FontWeight.w700,
-                  letterSpacing: 0.8,
-                  color: c.textPrimary,
+              Expanded(
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  alignment: Alignment.centerLeft,
+                  child: Text(
+                    state.localId,
+                    maxLines: 1,
+                    style: TextStyle(
+                      fontFamily: SolunarTheme.monoFont,
+                      fontSize: 18,
+                      fontWeight: FontWeight.w700,
+                      letterSpacing: 0.8,
+                      color: c.textPrimary,
+                    ),
+                  ),
                 ),
               ),
+              const SizedBox(width: 6),
               SolunarIconButton(
                 icon: Icons.copy_rounded,
                 size: 26,
