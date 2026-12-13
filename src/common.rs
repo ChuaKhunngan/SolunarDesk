@@ -816,9 +816,17 @@ pub async fn get_rendezvous_server(ms_timeout: u64) -> (String, Vec<String>, boo
         }
     }
     let raw = Config::get_option("custom-rendezvous-server");
-    let resolved_custom = !raw.is_empty() && !crate::rendezvous_ports::has_explicit_port(&raw);
+    let raw_for_resolve = if !raw.trim().is_empty() {
+        raw
+    } else if !Config::is_rustdesk_native_profile() {
+        Config::builtin_signal_server().unwrap_or_default().to_owned()
+    } else {
+        String::new()
+    };
+    let resolved_custom =
+        !raw_for_resolve.is_empty() && !crate::rendezvous_ports::has_explicit_port(&raw_for_resolve);
     if resolved_custom {
-        a = crate::rendezvous_ports::resolve_one(raw).await;
+        a = crate::rendezvous_ports::resolve_one(raw_for_resolve).await;
     }
     let mut b: Vec<String> = b
         .drain(..)
@@ -2199,14 +2207,17 @@ pub async fn get_key(sync: bool) -> String {
         let mut options = crate::ipc::get_options_async().await;
         options.remove("key").unwrap_or_default()
     };
-    if key.is_empty() {
-        key = config::RS_PUB_KEY.to_owned();
+    if key.trim().is_empty() {
+        key = Config::builtin_signal_key().to_owned();
     }
     key
 }
 
-/// Returns the independent Relay public key (`relay-key`) when configured,
-/// falling back to the Signal public key (`key`) so single-server setups work seamlessly.
+/// Returns the independent Relay public key (`relay-key`) when configured.
+/// - For Solunar decoupled setups: if the user uses our built-in Signal server (`custom-rendezvous-server`
+///   empty) together with their own custom `relay-server` and leaves `relay-key` blank, return `""`
+///   instead of leaking Solunar's Signal key to an unrelated custom relay.
+/// - Otherwise falls back to the Signal public key (`key`) so single-server setups work seamlessly.
 pub async fn get_relay_key(sync: bool) -> String {
     #[cfg(target_os = "ios")]
     let relay_key = Config::get_option("relay-key");
@@ -2220,6 +2231,12 @@ pub async fn get_relay_key(sync: bool) -> String {
     let trimmed = relay_key.trim();
     if !trimmed.is_empty() {
         return trimmed.to_owned();
+    }
+    if !Config::is_rustdesk_native_profile()
+        && Config::get_option("custom-rendezvous-server").trim().is_empty()
+        && !Config::get_option("relay-server").trim().is_empty()
+    {
+        return String::new();
     }
     get_key(sync).await
 }

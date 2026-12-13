@@ -113,8 +113,14 @@ const CHARS: &[char] = &[
     'm', 'n', 'p', 'q', 'r', 's', 't', 'u', 'v', 'w', 'x', 'y', 'z',
 ];
 
-// SolunarDesk ships with no hardcoded upstream RustDesk public servers or keys.
-// Users configure their own `solunar-signal` / `solunar-relay` server.
+// Built-in default Signal servers & public keys per net-kernel profile.
+// Intentionally hidden from the Network UI fields so user-entered values cleanly
+// override them and clearing the fields restores the built-in defaults automatically.
+pub const SOLUNAR_BUILTIN_SIGNAL_SERVER: &str = "solunar.chuakhunngan.uk";
+pub const SOLUNAR_BUILTIN_SIGNAL_KEY: &str = "jdeTgPo1Kc5kT9vcsGNOlRwhOdVXD3yNntLQelAkiKk=";
+pub const RUSTDESK_BUILTIN_SIGNAL_SERVER: &str = "rs-ny.rustdesk.com";
+pub const RUSTDESK_BUILTIN_SIGNAL_KEY: &str = "OeVuKk5nlHiXp+APNn0Y3pC1Iwpwn44JGqrQCsWqmBw=";
+
 pub const RENDEZVOUS_SERVERS: &[&str] = &[];
 pub const RS_PUB_KEY: &str = "";
 
@@ -1070,6 +1076,67 @@ impl Config {
         }
     }
 
+    /// Returns true when the active net-kernel profile is upstream RustDesk Native.
+    pub fn is_rustdesk_native_profile() -> bool {
+        let raw = Self::get_option("solunar-net-profile");
+        matches!(
+            raw.trim().to_ascii_lowercase().as_str(),
+            "rustdesk" | "rustdesk-native" | "native"
+        )
+    }
+
+    /// Returns true if the user filled ANY of the 4 Network fields
+    /// (`custom-rendezvous-server`, `relay-server`, `key`, `relay-key`).
+    pub fn has_any_custom_network_config() -> bool {
+        !Self::get_option("custom-rendezvous-server").trim().is_empty()
+            || !Self::get_option("relay-server").trim().is_empty()
+            || !Self::get_option("key").trim().is_empty()
+            || !Self::get_option("relay-key").trim().is_empty()
+    }
+
+    /// Built-in default Signal server for the active net-kernel profile:
+    /// - RustDesk Native (coupled hbbs+hbbr): active ONLY when all 4 network fields are empty.
+    /// - Solunar / Plugin (decoupled signal+relay): active whenever `custom-rendezvous-server`
+    ///   is empty (users may still specify an independent custom `relay-server`).
+    pub fn builtin_signal_server() -> Option<&'static str> {
+        if Self::is_rustdesk_native_profile() {
+            if Self::has_any_custom_network_config() {
+                None
+            } else {
+                Some(RUSTDESK_BUILTIN_SIGNAL_SERVER)
+            }
+        } else if Self::get_option("custom-rendezvous-server").trim().is_empty() {
+            Some(SOLUNAR_BUILTIN_SIGNAL_SERVER)
+        } else {
+            None
+        }
+    }
+
+    /// Built-in default Signal public key matching [`Self::builtin_signal_server`].
+    pub fn builtin_signal_key() -> &'static str {
+        if Self::is_rustdesk_native_profile() {
+            if Self::has_any_custom_network_config() {
+                ""
+            } else {
+                RUSTDESK_BUILTIN_SIGNAL_KEY
+            }
+        } else if Self::get_option("custom-rendezvous-server").trim().is_empty() {
+            SOLUNAR_BUILTIN_SIGNAL_KEY
+        } else {
+            ""
+        }
+    }
+
+    /// Clear cached `CONFIG2.rendezvous_server` (e.g. when switching net-kernel profiles)
+    /// so the newly active kernel's built-in default Signal server takes effect immediately.
+    pub fn clear_cached_rendezvous_server() {
+        let mut config = CONFIG2.write().unwrap();
+        if !config.rendezvous_server.is_empty() {
+            config.rendezvous_server.clear();
+            config.store();
+        }
+    }
+
     pub fn get_rendezvous_server() -> String {
         let mut rendezvous_server = EXE_RENDEZVOUS_SERVER.read().unwrap().clone();
         if rendezvous_server.is_empty() {
@@ -1078,7 +1145,7 @@ impl Config {
         if rendezvous_server.is_empty() {
             rendezvous_server = PROD_RENDEZVOUS_SERVER.read().unwrap().clone();
         }
-        if rendezvous_server.is_empty() {
+        if rendezvous_server.is_empty() && !(Self::is_rustdesk_native_profile() && Self::has_any_custom_network_config()) {
             rendezvous_server = CONFIG2.read().unwrap().rendezvous_server.clone();
         }
         if rendezvous_server.is_empty() {
@@ -1087,7 +1154,7 @@ impl Config {
                 .next()
                 .unwrap_or_default();
         }
-        if !rendezvous_server.contains(':') {
+        if !rendezvous_server.is_empty() && !rendezvous_server.contains(':') {
             rendezvous_server = format!("{rendezvous_server}:{RENDEZVOUS_PORT}");
         }
         rendezvous_server
@@ -1106,6 +1173,9 @@ impl Config {
         if !s.is_empty() {
             return vec![s];
         }
+        if Self::is_rustdesk_native_profile() && Self::has_any_custom_network_config() {
+            return Vec::new();
+        }
         let serial_obsolute = CONFIG2.read().unwrap().serial > SERIAL;
         if serial_obsolute {
             let ss: Vec<String> = Self::get_option("rendezvous-servers")
@@ -1116,6 +1186,9 @@ impl Config {
             if !ss.is_empty() {
                 return ss;
             }
+        }
+        if let Some(builtin) = Self::builtin_signal_server() {
+            return vec![builtin.to_string()];
         }
         return RENDEZVOUS_SERVERS.iter().map(|x| x.to_string()).collect();
     }

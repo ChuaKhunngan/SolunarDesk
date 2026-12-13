@@ -635,6 +635,11 @@ pub fn tcp_punch_fallback_delay_ms() -> u64 {
 pub fn set_net_profile(raw: &str) -> String {
     let profile = normalize_net_profile(raw);
     Config::set_option(OPTION_NET_PROFILE.to_owned(), profile.as_str().to_owned());
+    // Clear cached rendezvous_server from the previous kernel profile so switching
+    // between Solunar and RustDesk Native immediately picks up the new built-in Signal server.
+    if Config::get_option("custom-rendezvous-server").trim().is_empty() {
+        Config::clear_cached_rendezvous_server();
+    }
     rendezvous_ports::invalidate();
 
     match profile {
