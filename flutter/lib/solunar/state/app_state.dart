@@ -1131,26 +1131,52 @@ class SolunarAppState extends ChangeNotifier {
   }
 
   Future<void> removeRecentDevice(String peerId, String peerName) async {
+    final norm = peerId.replaceAll(RegExp(r'\s+'), '');
     if (isLiveBackend) {
       final res = await backend.removeRecentPeer(peerId);
       if (res.isError) {
         showToast(res.message ?? '移除最近记录失败');
         return;
       }
-      final norm = peerId.replaceAll(RegExp(r'\s+'), '');
-      devices.removeWhere(
-        (d) => d.id.replaceAll(RegExp(r'\s+'), '') == norm && !d.isFavorite,
-      );
-      for (final d in devices) {
-        if (d.id.replaceAll(RegExp(r'\s+'), '') == norm) {
-          d.isRecent = false;
-        }
-      }
+      devices = devices
+          .where((d) =>
+              d.id.replaceAll(RegExp(r'\s+'), '') != norm || d.isFavorite)
+          .map((d) {
+        if (d.id.replaceAll(RegExp(r'\s+'), '') != norm) return d;
+        return PeerDevice(
+          id: d.id,
+          name: d.name,
+          os: d.os,
+          online: d.online,
+          latency: d.latency,
+          lastSeen: d.lastSeen,
+          gradient: d.gradient,
+          isRecent: false,
+          isFavorite: d.isFavorite,
+          hasSavedPassword: d.hasSavedPassword,
+        );
+      }).toList();
       notifyListeners();
       showToast(st('已从最近记录移除 {name}', {'name': peerName}));
-      await refreshLiveBackendState();
+      await _syncFromBackend();
     } else {
-      devices.removeWhere((d) => d.id == peerId);
+      devices = devices
+          .where((d) => d.id != peerId || d.isFavorite)
+          .map((d) {
+        if (d.id != peerId) return d;
+        return PeerDevice(
+          id: d.id,
+          name: d.name,
+          os: d.os,
+          online: d.online,
+          latency: d.latency,
+          lastSeen: d.lastSeen,
+          gradient: d.gradient,
+          isRecent: false,
+          isFavorite: d.isFavorite,
+          hasSavedPassword: d.hasSavedPassword,
+        );
+      }).toList();
       notifyListeners();
       showToast(st('已从最近记录移除 {name}', {'name': peerName}));
     }
