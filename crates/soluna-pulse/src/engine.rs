@@ -1,0 +1,961 @@
+//! Full-duplex `PulseEngine` — pure-Rust transport core replacing KCP/TCP.
+//!
+//! Combines:
+//! - Dual-lane zero-HoL multiplexing (`LANE_PRIMARY` video + `LANE_INPUT` AES-256-GCM control)
+//! - Sliding-Window RLNC FEC over GF(256) (0-RTT recovery of 1-2 lost packets per window)
+//! - BBRv3 explicit `RTprop` + `BtlBw` + Anti-Burst microsecond pacer + bounded BDP inflight cap
+//! - 2× redundant input duplication on jittery/lossy links
+
+use std::collections::{BTreeMap, VecDeque};
+use std::sync::{
+    atomic::{AtomicI64, AtomicU32, AtomicU64, Ordering},
+    Arc, Mutex as StdMutex,
+};
+use std::time::{Duration, Instant};
+
+use aes_gcm::{
+    aead::{Aead, KeyInit},
+    Aes256Gcm, Nonce,
+};
+use bytes::Bytes;
+use tokio::runtime::Runtime;
+use tokio::sync::{mpsc, oneshot};
+
+use crate::bbr::{MicroPacer, PulseBbrState};
+use crate::gf256::{FecParityPacket, RlncDecoder, RlncEncoder};
+use crate::protocol::{
+    SackPayload, SlnpHeader, LANE_INPUT, LANE_PRIMARY, PKT_ACK, PKT_DATA, PKT_FEC, PKT_HELLO,
+    PKT_HELLO_ACK, PKT_LANE_OPEN, PKT_LANE_OPEN_ACK, PKT_PING, PKT_PONG, SLNP_MAX_PAYLOAD,
+};
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct PulseStatsSnapshot {
+    pub tx_data_pkts: u64,
+    pub tx_fec_pkts: u64,
+    pub tx_retrans_pkts: u64,
+    pub rx_fec_recovered: u64,
+    pub rtprop_us: u32,
+    pub btlbw_kbps: u32,
+}
+
+#[derive(Default)]
+pub struct PulseAtomicStats {
+    pub tx_data_pkts: AtomicU64,
+    pub tx_fec_pkts: AtomicU64,
+    pub tx_retrans_pkts: AtomicU64,
+    pub rx_fec_recovered: AtomicU64,
+    pub rtprop_us: AtomicU32,
+    pub btlbw_kbps: AtomicU32,
+    pub last_rx_ms: AtomicI64,
+}
+
+impl PulseAtomicStats {
+    pub fn snapshot(&self) -> PulseStatsSnapshot {
+        PulseStatsSnapshot {
+            tx_data_pkts: self.tx_data_pkts.load(Ordering::Relaxed),
+            tx_fec_pkts: self.tx_fec_pkts.load(Ordering::Relaxed),
+            tx_retrans_pkts: self.tx_retrans_pkts.load(Ordering::Relaxed),
+            rx_fec_recovered: self.rx_fec_recovered.load(Ordering::Relaxed),
+            rtprop_us: self.rtprop_us.load(Ordering::Relaxed),
+            btlbw_kbps: self.btlbw_kbps.load(Ordering::Relaxed),
+        }
+    }
+}
+
+struct InflightPkt {
+    wire: Vec<u8>,
+    sent_at: Instant,
+    retrans_count: u8,
+    sack_skip_count: u8,
+}
+
+struct PendingMsg {
+    frag_cnt: usize,
+    frags: Vec<Option<Vec<u8>>>,
+    received: usize,
+}
+
+struct LaneRxState {
+    /// Cumulative highest contiguous `seq` received (`next_expected_seq - 1`).
+    next_expected_seq: u32,
+    /// Out-of-order received `seq`s above `next_expected_seq`.
+    ooo_seqs: BTreeMap<u32, ()>,
+    /// Reassembly map: `msg_id -> PendingMsg`.
+    assembling: BTreeMap<u32, PendingMsg>,
+    /// Strictly ordered message delivery cursor (preserves host NaCl nonce ordering).
+    next_deliver_msg_id: u32,
+    /// Completed messages waiting for an earlier `msg_id`.
+    ready_msgs: BTreeMap<u32, Vec<u8>>,
+    /// Sliding-window RLNC FEC decoder (primary lane).
+    fec_dec: RlncDecoder,
+    /// Tracking ACK cadence.
+    unacked_pkts: u32,
+    last_ack_at: Instant,
+    last_echo_ts_us: u32,
+    /// Live receiver delivery throughput estimator.
+    rx_bytes_window: u64,
+    rx_window_start: Instant,
+    last_rx_kbps: u32,
+}
+
+impl LaneRxState {
+    fn new(now: Instant) -> Self {
+        Self {
+            next_expected_seq: 0,
+            ooo_seqs: BTreeMap::new(),
+            assembling: BTreeMap::new(),
+            next_deliver_msg_id: 0,
+            ready_msgs: BTreeMap::new(),
+            fec_dec: RlncDecoder::new(),
+            unacked_pkts: 0,
+            last_ack_at: now,
+            last_echo_ts_us: 0,
+            rx_bytes_window: 0,
+            rx_window_start: now,
+            last_rx_kbps: 0,
+        }
+    }
+
+    fn record_seq(&mut self, seq: u32, bytes_len: usize, ts_us: u32, now: Instant) -> bool {
+        self.last_echo_ts_us = ts_us;
+        self.rx_bytes_window += bytes_len as u64;
+        let elapsed_ms = now.duration_since(self.rx_window_start).as_millis() as u64;
+        if elapsed_ms >= 200 {
+            self.last_rx_kbps = ((self.rx_bytes_window * 8) / elapsed_ms.max(1)) as u32;
+            self.rx_bytes_window = 0;
+            self.rx_window_start = now;
+        }
+        let diff = seq.wrapping_sub(self.next_expected_seq) as i32;
+        if diff < 0 {
+            return false; // duplicate
+        }
+        if diff == 0 {
+            self.next_expected_seq = self.next_expected_seq.wrapping_add(1);
+            while self.ooo_seqs.remove(&self.next_expected_seq).is_some() {
+                self.next_expected_seq = self.next_expected_seq.wrapping_add(1);
+            }
+        } else {
+            if self.ooo_seqs.contains_key(&seq) {
+                return false; // duplicate
+            }
+            self.ooo_seqs.insert(seq, ());
+        }
+        self.unacked_pkts += 1;
+        true
+    }
+
+    fn build_sack(&self) -> SackPayload {
+        let ack_seq = self.next_expected_seq;
+        let mut mask = [0u64; 4];
+        for &s in self.ooo_seqs.keys() {
+            let off = s.wrapping_sub(ack_seq);
+            if off >= 1 && off <= 256 {
+                let bit_idx = (off - 1) as usize;
+                mask[bit_idx / 64] |= 1u64 << (bit_idx % 64);
+            }
+        }
+        SackPayload {
+            ack_seq,
+            sack_mask: mask,
+            echo_ts_us: self.last_echo_ts_us,
+            rx_kbps: self.last_rx_kbps,
+        }
+    }
+
+    fn ingest_fragment(&mut self, hdr: SlnpHeader, payload: &[u8]) -> Vec<Bytes> {
+        let msg_diff = hdr.msg_id.wrapping_sub(self.next_deliver_msg_id) as i32;
+        if msg_diff < 0 || hdr.frag_cnt == 0 || hdr.frag_idx >= hdr.frag_cnt {
+            return Vec::new();
+        }
+        if hdr.frag_cnt == 1 {
+            self.ready_msgs.insert(hdr.msg_id, payload.to_vec());
+        } else {
+            let entry = self.assembling.entry(hdr.msg_id).or_insert_with(|| PendingMsg {
+                frag_cnt: hdr.frag_cnt as usize,
+                frags: vec![None; hdr.frag_cnt as usize],
+                received: 0,
+            });
+            let idx = hdr.frag_idx as usize;
+            if idx < entry.frags.len() && entry.frags[idx].is_none() {
+                entry.frags[idx] = Some(payload.to_vec());
+                entry.received += 1;
+            }
+            if entry.received == entry.frag_cnt {
+                if let Some(done) = self.assembling.remove(&hdr.msg_id) {
+                    let total: usize = done.frags.iter().flatten().map(|v| v.len()).sum();
+                    let mut full = Vec::with_capacity(total);
+                    for f in done.frags.into_iter().flatten() {
+                        full.extend_from_slice(&f);
+                    }
+                    self.ready_msgs.insert(hdr.msg_id, full);
+                }
+            }
+        }
+        let mut out = Vec::new();
+        while let Some(msg) = self.ready_msgs.remove(&self.next_deliver_msg_id) {
+            self.next_deliver_msg_id = self.next_deliver_msg_id.wrapping_add(1);
+            out.push(Bytes::from(msg));
+        }
+        out
+    }
+}
+
+struct LaneTxState {
+    next_seq: u32,
+    next_msg_id: u32,
+    inflight: BTreeMap<u32, InflightPkt>,
+    inflight_bytes: usize,
+    pending_frags: VecDeque<(SlnpHeader, Vec<u8>)>,
+    fec_enc: RlncEncoder,
+    /// Recent packets/retransmits for live loss_permille calculation.
+    window_tx: u64,
+    window_retrans: u64,
+}
+
+impl LaneTxState {
+    fn new() -> Self {
+        Self {
+            next_seq: 0,
+            next_msg_id: 0,
+            inflight: BTreeMap::new(),
+            inflight_bytes: 0,
+            pending_frags: VecDeque::new(),
+            fec_enc: RlncEncoder::new(),
+            window_tx: 0,
+            window_retrans: 0,
+        }
+    }
+
+    fn enqueue_message(&mut self, lane_id: u8, payload: &[u8]) {
+        let msg_id = self.next_msg_id;
+        self.next_msg_id = self.next_msg_id.wrapping_add(1);
+        if payload.is_empty() {
+            let hdr = SlnpHeader {
+                pkt_type: PKT_DATA,
+                lane_id,
+                flags: 0,
+                seq: 0,
+                msg_id,
+                frag_idx: 0,
+                frag_cnt: 1,
+                ts_us: 0,
+            };
+            self.pending_frags.push_back((hdr, Vec::new()));
+            return;
+        }
+        let chunks: Vec<&[u8]> = payload.chunks(SLNP_MAX_PAYLOAD).collect();
+        let frag_cnt = chunks.len() as u16;
+        for (idx, chunk) in chunks.into_iter().enumerate() {
+            let hdr = SlnpHeader {
+                pkt_type: PKT_DATA,
+                lane_id,
+                flags: 0,
+                seq: 0,
+                msg_id,
+                frag_idx: idx as u16,
+                frag_cnt,
+                ts_us: 0,
+            };
+            self.pending_frags.push_back((hdr, chunk.to_vec()));
+        }
+    }
+
+    fn on_sack(&mut self, sack: SackPayload) -> u64 {
+        let mut acked_bytes = 0u64;
+        // Remove all packets strictly before cumulative ack_seq.
+        let cum: Vec<u32> = self
+            .inflight
+            .keys()
+            .copied()
+            .take_while(|&s| (s.wrapping_sub(sack.ack_seq) as i32) < 0)
+            .collect();
+        for s in cum {
+            if let Some(p) = self.inflight.remove(&s) {
+                self.inflight_bytes = self.inflight_bytes.saturating_sub(p.wire.len());
+                acked_bytes += p.wire.len() as u64;
+            }
+        }
+        // Apply 256-bit SACK bitmap and increment skip counts for holes.
+        if sack.sack_mask.iter().any(|&w| w != 0) {
+            let mut max_sacked_off = 0u32;
+            for (word_idx, &word) in sack.sack_mask.iter().enumerate() {
+                if word == 0 {
+                    continue;
+                }
+                for bit in 0..64u32 {
+                    if (word & (1u64 << bit)) != 0 {
+                        let off = (word_idx as u32) * 64 + bit + 1;
+                        let s = sack.ack_seq.wrapping_add(off);
+                        if let Some(p) = self.inflight.remove(&s) {
+                            self.inflight_bytes = self.inflight_bytes.saturating_sub(p.wire.len());
+                            acked_bytes += p.wire.len() as u64;
+                        }
+                        if off > max_sacked_off {
+                            max_sacked_off = off;
+                        }
+                    }
+                }
+            }
+            for (&s, pkt) in self.inflight.iter_mut() {
+                let off = s.wrapping_sub(sack.ack_seq);
+                if off < max_sacked_off {
+                    pkt.sack_skip_count = pkt.sack_skip_count.saturating_add(1);
+                }
+            }
+        }
+        acked_bytes
+    }
+}
+
+/// Pure-Rust AES-256-GCM cipher for `LANE_INPUT` (zero C / sodiumoxide dependency).
+struct InputCipher {
+    cipher: Aes256Gcm,
+    tx_dir: u8,
+    rx_dir: u8,
+    tx_nonce: u64,
+    rx_nonce: u64,
+}
+
+impl InputCipher {
+    fn new(key_32: [u8; 32], dial: bool) -> Self {
+        Self {
+            cipher: Aes256Gcm::new_from_slice(&key_32).expect("32-byte AES-256 key"),
+            tx_dir: if dial { 1 } else { 2 },
+            rx_dir: if dial { 2 } else { 1 },
+            tx_nonce: 0,
+            rx_nonce: 0,
+        }
+    }
+
+    fn encrypt(&mut self, plaintext: &[u8]) -> Option<Vec<u8>> {
+        let mut nonce_bytes = [0u8; 12];
+        nonce_bytes[0] = self.tx_dir;
+        nonce_bytes[4..12].copy_from_slice(&self.tx_nonce.to_le_bytes());
+        self.tx_nonce = self.tx_nonce.wrapping_add(1);
+        self.cipher.encrypt(Nonce::from_slice(&nonce_bytes), plaintext).ok()
+    }
+
+    fn decrypt(&mut self, ciphertext: &[u8]) -> Option<Vec<u8>> {
+        let mut nonce_bytes = [0u8; 12];
+        nonce_bytes[0] = self.rx_dir;
+        nonce_bytes[4..12].copy_from_slice(&self.rx_nonce.to_le_bytes());
+        self.rx_nonce = self.rx_nonce.wrapping_add(1);
+        self.cipher.decrypt(Nonce::from_slice(&nonce_bytes), ciphertext).ok()
+    }
+}
+
+pub enum EngineCmd {
+    Handshake {
+        is_server: bool,
+        reply: oneshot::Sender<Result<PulseLaneHandle, ()>>,
+    },
+    OpenInputLane {
+        key_32: [u8; 32],
+        dial: bool,
+        reply: oneshot::Sender<Result<PulseLaneHandle, ()>>,
+    },
+    SendPrimary(Bytes),
+    SendInput(Bytes),
+    Shutdown,
+}
+
+/// Thread-safe handle to either `LANE_PRIMARY` or `LANE_INPUT`.
+pub struct PulseLaneHandle {
+    pub lane_id: u8,
+    pub cmd_tx: mpsc::UnboundedSender<EngineCmd>,
+    pub rx: StdMutex<mpsc::Receiver<Option<Bytes>>>,
+}
+
+impl PulseLaneHandle {
+    pub fn send(&self, data: Bytes) -> bool {
+        let cmd = if self.lane_id == LANE_INPUT {
+            EngineCmd::SendInput(data)
+        } else {
+            EngineCmd::SendPrimary(data)
+        };
+        self.cmd_tx.send(cmd).is_ok()
+    }
+}
+
+/// Handle to a running `PulseEngine` session.
+pub struct PulseSession {
+    pub datagram_in: mpsc::UnboundedSender<Bytes>,
+    pub cmd_tx: mpsc::UnboundedSender<EngineCmd>,
+    pub stats: Arc<PulseAtomicStats>,
+    pub epoch: Instant,
+}
+
+impl PulseSession {
+    pub fn peer_silent_ms(&self) -> i64 {
+        let last = self.stats.last_rx_ms.load(Ordering::Relaxed);
+        if last < 0 {
+            return -1;
+        }
+        let now = self.epoch.elapsed().as_millis() as i64;
+        (now - last).max(0)
+    }
+
+    pub fn spawn<F>(
+        runtime: &Runtime,
+        init_pkt: Option<Bytes>,
+        bbr_shared: Arc<StdMutex<PulseBbrState>>,
+        send_datagram: F,
+    ) -> Self
+    where
+        F: Fn(&[u8]) -> bool + Send + Sync + 'static,
+    {
+        let (datagram_in, mut dg_rx) = mpsc::unbounded_channel::<Bytes>();
+        let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel::<EngineCmd>();
+        let stats = Arc::new(PulseAtomicStats::default());
+        stats.last_rx_ms.store(-1, Ordering::Relaxed);
+        let epoch = Instant::now();
+
+        if let Some(pkt) = init_pkt {
+            let _ = datagram_in.send(pkt);
+        }
+
+        let stats_c = stats.clone();
+        let cmd_tx_c = cmd_tx.clone();
+        runtime.spawn(async move {
+            let mut primary_tx = LaneTxState::new();
+            let mut primary_rx = LaneRxState::new(epoch);
+            let mut input_tx = LaneTxState::new();
+            let mut input_rx = LaneRxState::new(epoch);
+            let mut pacer = MicroPacer::new();
+
+            let mut primary_out_tx: Option<mpsc::Sender<Option<Bytes>>> = None;
+            let mut input_out_tx: Option<mpsc::Sender<Option<Bytes>>> = None;
+            let mut input_cipher: Option<InputCipher> = None;
+
+            let mut handshake_done = false;
+            let mut is_server_role = false;
+            let mut pending_handshake: Option<oneshot::Sender<Result<PulseLaneHandle, ()>>> = None;
+            let mut peer_input_open = false;
+
+            let mut tick = tokio::time::interval(Duration::from_millis(1));
+            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            let mut last_hello_at = epoch - Duration::from_secs(1);
+            let mut last_ping_at = epoch;
+            let mut last_fec_flush_at = epoch;
+            let mut dup_input_queue: VecDeque<(Instant, Vec<u8>)> = VecDeque::new();
+
+            let now_us = |ep: Instant| -> u32 { (ep.elapsed().as_micros() & 0xFFFF_FFFF) as u32 };
+
+            loop {
+                tokio::select! {
+                    biased;
+                    cmd = cmd_rx.recv() => match cmd {
+                        Some(EngineCmd::Shutdown) | None => break,
+                        Some(EngineCmd::Handshake { is_server, reply }) => {
+                            is_server_role = is_server;
+                            if handshake_done {
+                                let (tx, rx) = mpsc::channel(256);
+                                primary_out_tx = Some(tx);
+                                let _ = reply.send(Ok(PulseLaneHandle {
+                                    lane_id: LANE_PRIMARY,
+                                    cmd_tx: cmd_tx_c.clone(),
+                                    rx: StdMutex::new(rx),
+                                }));
+                            } else {
+                                pending_handshake = Some(reply);
+                                if !is_server {
+                                    let hdr = SlnpHeader {
+                                        pkt_type: PKT_HELLO,
+                                        lane_id: LANE_PRIMARY,
+                                        flags: 0,
+                                        seq: 0,
+                                        msg_id: 0,
+                                        frag_idx: 0,
+                                        frag_cnt: 0,
+                                        ts_us: now_us(epoch),
+                                    };
+                                    let _ = send_datagram(&hdr.encode_with_payload(&[]));
+                                    last_hello_at = Instant::now();
+                                }
+                            }
+                        }
+                        Some(EngineCmd::OpenInputLane { key_32, dial, reply }) => {
+                            input_cipher = Some(InputCipher::new(key_32, dial));
+                            let hdr = SlnpHeader {
+                                pkt_type: if peer_input_open { PKT_LANE_OPEN_ACK } else { PKT_LANE_OPEN },
+                                lane_id: LANE_INPUT,
+                                flags: 0,
+                                seq: 0,
+                                msg_id: 0,
+                                frag_idx: 0,
+                                frag_cnt: 0,
+                                ts_us: now_us(epoch),
+                            };
+                            let _ = send_datagram(&hdr.encode_with_payload(&[]));
+                            let (tx, rx) = mpsc::channel(256);
+                            input_out_tx = Some(tx);
+                            let _ = reply.send(Ok(PulseLaneHandle {
+                                lane_id: LANE_INPUT,
+                                cmd_tx: cmd_tx_c.clone(),
+                                rx: StdMutex::new(rx),
+                            }));
+                        }
+                        Some(EngineCmd::SendPrimary(data)) => {
+                            primary_tx.enqueue_message(LANE_PRIMARY, &data);
+                        }
+                        Some(EngineCmd::SendInput(data)) => {
+                            let enc = match input_cipher.as_mut() {
+                                Some(c) => match c.encrypt(&data) {
+                                    Some(ct) => ct,
+                                    None => continue,
+                                },
+                                None => data.to_vec(),
+                            };
+                            input_tx.enqueue_message(LANE_INPUT, &enc);
+                        }
+                    },
+
+                    dg = dg_rx.recv() => {
+                        let Some(raw) = dg else { break; };
+                        let now = Instant::now();
+                        let Some((hdr, payload)) = SlnpHeader::decode(&raw) else {
+                            continue;
+                        };
+                        stats_c.last_rx_ms.store(epoch.elapsed().as_millis() as i64, Ordering::Relaxed);
+
+                        match hdr.pkt_type {
+                            PKT_HELLO => {
+                                let ack = SlnpHeader {
+                                    pkt_type: PKT_HELLO_ACK,
+                                    lane_id: LANE_PRIMARY,
+                                    flags: 0,
+                                    seq: 0,
+                                    msg_id: 0,
+                                    frag_idx: 0,
+                                    frag_cnt: 0,
+                                    ts_us: hdr.ts_us,
+                                };
+                                let _ = send_datagram(&ack.encode_with_payload(&[]));
+                                if !handshake_done {
+                                    handshake_done = true;
+                                    if let Some(reply) = pending_handshake.take() {
+                                        let (tx, rx) = mpsc::channel(256);
+                                        primary_out_tx = Some(tx);
+                                        let _ = reply.send(Ok(PulseLaneHandle {
+                                            lane_id: LANE_PRIMARY,
+                                            cmd_tx: cmd_tx_c.clone(),
+                                            rx: StdMutex::new(rx),
+                                        }));
+                                    }
+                                }
+                            }
+                            PKT_HELLO_ACK => {
+                                let rtt_us = now_us(epoch).wrapping_sub(hdr.ts_us);
+                                if let Ok(mut bbr) = bbr_shared.lock() {
+                                    bbr.on_rtt_sample_us(rtt_us, now);
+                                    stats_c.rtprop_us.store(bbr.rtprop_us, Ordering::Relaxed);
+                                }
+                                if !handshake_done {
+                                    handshake_done = true;
+                                    if let Some(reply) = pending_handshake.take() {
+                                        let (tx, rx) = mpsc::channel(256);
+                                        primary_out_tx = Some(tx);
+                                        let _ = reply.send(Ok(PulseLaneHandle {
+                                            lane_id: LANE_PRIMARY,
+                                            cmd_tx: cmd_tx_c.clone(),
+                                            rx: StdMutex::new(rx),
+                                        }));
+                                    }
+                                }
+                            }
+                            PKT_LANE_OPEN => {
+                                peer_input_open = true;
+                                let ack = SlnpHeader {
+                                    pkt_type: PKT_LANE_OPEN_ACK,
+                                    lane_id: LANE_INPUT,
+                                    flags: 0,
+                                    seq: 0,
+                                    msg_id: 0,
+                                    frag_idx: 0,
+                                    frag_cnt: 0,
+                                    ts_us: hdr.ts_us,
+                                };
+                                let _ = send_datagram(&ack.encode_with_payload(&[]));
+                            }
+                            PKT_LANE_OPEN_ACK => {
+                                peer_input_open = true;
+                            }
+                            PKT_PING => {
+                                let pong = SlnpHeader {
+                                    pkt_type: PKT_PONG,
+                                    lane_id: LANE_PRIMARY,
+                                    flags: 0,
+                                    seq: 0,
+                                    msg_id: 0,
+                                    frag_idx: 0,
+                                    frag_cnt: 0,
+                                    ts_us: hdr.ts_us,
+                                };
+                                let _ = send_datagram(&pong.encode_with_payload(&[]));
+                            }
+                            PKT_PONG => {
+                                let rtt_us = now_us(epoch).wrapping_sub(hdr.ts_us);
+                                if let Ok(mut bbr) = bbr_shared.lock() {
+                                    bbr.on_rtt_sample_us(rtt_us, now);
+                                    stats_c.rtprop_us.store(bbr.rtprop_us, Ordering::Relaxed);
+                                }
+                            }
+                            PKT_ACK => {
+                                if let Some(sack) = SackPayload::decode(payload) {
+                                    let rtt_us = now_us(epoch).wrapping_sub(sack.echo_ts_us);
+                                    let tx_lane = if hdr.lane_id == LANE_INPUT {
+                                        &mut input_tx
+                                    } else {
+                                        &mut primary_tx
+                                    };
+                                    tx_lane.on_sack(sack);
+                                    if hdr.lane_id == LANE_PRIMARY {
+                                        if let Ok(mut bbr) = bbr_shared.lock() {
+                                            if sack.echo_ts_us != 0 {
+                                                bbr.on_rtt_sample_us(rtt_us, now);
+                                            }
+                                            if sack.rx_kbps > 0 {
+                                                bbr.on_delivery_rate_kbps(sack.rx_kbps, now);
+                                            }
+                                            stats_c.rtprop_us.store(bbr.rtprop_us, Ordering::Relaxed);
+                                            stats_c.btlbw_kbps.store(bbr.btlbw_kbps, Ordering::Relaxed);
+                                        }
+                                    }
+                                }
+                            }
+                            PKT_DATA => {
+                                let is_input = hdr.lane_id == LANE_INPUT;
+                                let rx_lane = if is_input { &mut input_rx } else { &mut primary_rx };
+                                let fresh = rx_lane.record_seq(hdr.seq, raw.len(), hdr.ts_us, now);
+                                let mut delivered = Vec::new();
+                                if fresh {
+                                    delivered.extend(rx_lane.ingest_fragment(hdr, payload));
+                                    if !is_input {
+                                        // Feed source packet to RLNC decoder in case a parity packet arrived early!
+                                        let recovered = rx_lane.fec_dec.on_source(hdr.seq, &raw);
+                                        for (_r_seq, r_wire) in recovered {
+                                            if let Some((r_hdr, r_pay)) = SlnpHeader::decode(&r_wire) {
+                                                if rx_lane.record_seq(r_hdr.seq, r_wire.len(), r_hdr.ts_us, now) {
+                                                    stats_c.rx_fec_recovered.fetch_add(1, Ordering::Relaxed);
+                                                    delivered.extend(rx_lane.ingest_fragment(r_hdr, r_pay));
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                // Send SACK immediately on input lane, on OOO gap, or every 4 data packets.
+                                if is_input || !rx_lane.ooo_seqs.is_empty() || rx_lane.unacked_pkts >= 4 {
+                                    let sack = rx_lane.build_sack();
+                                    let ack_hdr = SlnpHeader {
+                                        pkt_type: PKT_ACK,
+                                        lane_id: hdr.lane_id,
+                                        flags: 0,
+                                        seq: 0,
+                                        msg_id: 0,
+                                        frag_idx: 0,
+                                        frag_cnt: 0,
+                                        ts_us: now_us(epoch),
+                                    };
+                                    let _ = send_datagram(&ack_hdr.encode_with_payload(&sack.encode()));
+                                    rx_lane.unacked_pkts = 0;
+                                    rx_lane.last_ack_at = now;
+                                }
+                                if is_input {
+                                    if let Some(ref tx) = input_out_tx {
+                                        for msg in delivered {
+                                            let plain = match input_cipher.as_mut() {
+                                                Some(c) => match c.decrypt(&msg) {
+                                                    Some(pt) => Bytes::from(pt),
+                                                    None => continue,
+                                                },
+                                                None => msg,
+                                            };
+                                            let _ = tx.try_send(Some(plain));
+                                        }
+                                    }
+                                } else if let Some(ref tx) = primary_out_tx {
+                                    for msg in delivered {
+                                        let _ = tx.send(Some(msg)).await;
+                                    }
+                                }
+                            }
+                            PKT_FEC => {
+                                if hdr.lane_id == LANE_PRIMARY {
+                                    if let Some(parity) = FecParityPacket::decode(payload) {
+                                        let recovered = primary_rx.fec_dec.on_parity(parity);
+                                        let mut delivered = Vec::new();
+                                        for (_r_seq, r_wire) in recovered {
+                                            if let Some((r_hdr, r_pay)) = SlnpHeader::decode(&r_wire) {
+                                                if primary_rx.record_seq(r_hdr.seq, r_wire.len(), r_hdr.ts_us, now) {
+                                                    stats_c.rx_fec_recovered.fetch_add(1, Ordering::Relaxed);
+                                                    delivered.extend(primary_rx.ingest_fragment(r_hdr, r_pay));
+                                                }
+                                            }
+                                        }
+                                        if !delivered.is_empty() {
+                                            let sack = primary_rx.build_sack();
+                                            let ack_hdr = SlnpHeader {
+                                                pkt_type: PKT_ACK,
+                                                lane_id: LANE_PRIMARY,
+                                                flags: 0,
+                                                seq: 0,
+                                                msg_id: 0,
+                                                frag_idx: 0,
+                                                frag_cnt: 0,
+                                                ts_us: now_us(epoch),
+                                            };
+                                            let _ = send_datagram(&ack_hdr.encode_with_payload(&sack.encode()));
+                                            primary_rx.unacked_pkts = 0;
+                                            primary_rx.last_ack_at = now;
+                                            if let Some(ref tx) = primary_out_tx {
+                                                for msg in delivered {
+                                                    let _ = tx.send(Some(msg)).await;
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            _ => {}
+                        }
+                    },
+
+                    _ = tick.tick() => {
+                        let now = Instant::now();
+                        // Retry HELLO until handshake completes (client side).
+                        if !handshake_done && !is_server_role && pending_handshake.is_some()
+                            && now.duration_since(last_hello_at) >= Duration::from_millis(50)
+                        {
+                            let hdr = SlnpHeader {
+                                pkt_type: PKT_HELLO,
+                                lane_id: LANE_PRIMARY,
+                                flags: 0,
+                                seq: 0,
+                                msg_id: 0,
+                                frag_idx: 0,
+                                frag_cnt: 0,
+                                ts_us: now_us(epoch),
+                            };
+                            let _ = send_datagram(&hdr.encode_with_payload(&[]));
+                            last_hello_at = now;
+                        }
+                        if !handshake_done {
+                            continue;
+                        }
+
+                        // Periodic keepalive + RTT probe (every 250ms).
+                        if now.duration_since(last_ping_at) >= Duration::from_millis(250) {
+                            let ping = SlnpHeader {
+                                pkt_type: PKT_PING,
+                                lane_id: LANE_PRIMARY,
+                                flags: 0,
+                                seq: 0,
+                                msg_id: 0,
+                                frag_idx: 0,
+                                frag_cnt: 0,
+                                ts_us: now_us(epoch),
+                            };
+                            let _ = send_datagram(&ping.encode_with_payload(&[]));
+                            last_ping_at = now;
+                            // Periodically update loss_permille into BBR state.
+                            if primary_tx.window_tx >= 20 {
+                                let lp = ((primary_tx.window_retrans * 1000) / primary_tx.window_tx.max(1))
+                                    .min(1000) as u32;
+                                if let Ok(mut bbr) = bbr_shared.lock() {
+                                    bbr.loss_permille = (bbr.loss_permille + lp) / 2;
+                                }
+                                primary_tx.window_tx = 0;
+                                primary_tx.window_retrans = 0;
+                            }
+                        }
+
+                        // Flush delayed ACKs (<= 6ms max ACK delay).
+                        for (lane_id, rx_lane) in [(LANE_PRIMARY, &mut primary_rx), (LANE_INPUT, &mut input_rx)] {
+                            if rx_lane.unacked_pkts > 0 && now.duration_since(rx_lane.last_ack_at) >= Duration::from_millis(6) {
+                                let sack = rx_lane.build_sack();
+                                let ack_hdr = SlnpHeader {
+                                    pkt_type: PKT_ACK,
+                                    lane_id,
+                                    flags: 0,
+                                    seq: 0,
+                                    msg_id: 0,
+                                    frag_idx: 0,
+                                    frag_cnt: 0,
+                                    ts_us: now_us(epoch),
+                                };
+                                let _ = send_datagram(&ack_hdr.encode_with_payload(&sack.encode()));
+                                rx_lane.unacked_pkts = 0;
+                                rx_lane.last_ack_at = now;
+                            }
+                        }
+
+                        // Flush any scheduled 2× duplicate input packets.
+                        while let Some((due, _)) = dup_input_queue.front() {
+                            if *due <= now {
+                                if let Some((_, wire)) = dup_input_queue.pop_front() {
+                                    let _ = send_datagram(&wire);
+                                }
+                            } else {
+                                break;
+                            }
+                        }
+
+                        let (rto_us, srtt_us, fec_k, fec_m, dup_input, inflight_cap, pacing_kbps, max_burst) = {
+                            let bbr = bbr_shared.lock().unwrap();
+                            let (fk, fm) = bbr.fec_params();
+                            let (pk, mb) = bbr.pacing_params();
+                            (
+                                bbr.rto_us(),
+                                bbr.srtt_us,
+                                fk,
+                                fm,
+                                bbr.should_duplicate_input(),
+                                bbr.inflight_cap_bytes(),
+                                pk,
+                                mb,
+                            )
+                        };
+
+                        // PRIORITY 0: Flush LANE_INPUT immediately (ZERO pacing, optional 2× redundancy!).
+                        while let Some((mut hdr, pay)) = input_tx.pending_frags.pop_front() {
+                            hdr.seq = input_tx.next_seq;
+                            input_tx.next_seq = input_tx.next_seq.wrapping_add(1);
+                            hdr.ts_us = now_us(epoch);
+                            let wire = hdr.encode_with_payload(&pay);
+                            let _ = send_datagram(&wire);
+                            if dup_input {
+                                dup_input_queue.push_back((now + Duration::from_millis(2), wire.clone()));
+                            }
+                            input_tx.inflight_bytes += wire.len();
+                            input_tx.inflight.insert(
+                                hdr.seq,
+                                InflightPkt {
+                                    wire,
+                                    sent_at: now,
+                                    retrans_count: 0,
+                                    sack_skip_count: 0,
+                                },
+                            );
+                        }
+
+                        // PRIORITY 1: Selective SACK / RTO retransmit (ZERO pacing!).
+                        // Wait at least `srtt + rttvar` before fast-retransmitting so RLNC FEC
+                        // gets first crack at 0-RTT recovery and jitter reordering never triggers storms!
+                        let rto_dur = Duration::from_micros(rto_us as u64);
+                        let fast_retx_age =
+                            Duration::from_micros(srtt_us.saturating_add(rto_us / 4).max(16_000) as u64);
+                        for (is_primary, tx_lane) in [(false, &mut input_tx), (true, &mut primary_tx)] {
+                            let mut retx_budget = 24usize;
+                            for pkt in tx_lane.inflight.values_mut() {
+                                if retx_budget == 0 {
+                                    break;
+                                }
+                                let age = now.duration_since(pkt.sent_at);
+                                let backoff_rto = rto_dur * (1u32 << pkt.retrans_count.min(3));
+                                let fast_trigger = pkt.sack_skip_count >= 3 && age >= fast_retx_age;
+                                if age >= backoff_rto || fast_trigger {
+                                    let _ = send_datagram(&pkt.wire);
+                                    pkt.sent_at = now;
+                                    pkt.retrans_count = pkt.retrans_count.saturating_add(1);
+                                    pkt.sack_skip_count = 0;
+                                    retx_budget -= 1;
+                                    if is_primary {
+                                        tx_lane.window_retrans += 1;
+                                        stats_c.tx_retrans_pkts.fetch_add(1, Ordering::Relaxed);
+                                    }
+                                }
+                            }
+                        }
+
+                        // PRIORITY 2: BBRv3-paced LANE_PRIMARY fresh video fragments (bounded BDP cap!).
+                        let mut burst_sent = 0usize;
+                        while primary_tx.inflight_bytes < inflight_cap && burst_sent < 64 {
+                            let Some((mut hdr, pay)) = primary_tx.pending_frags.pop_front() else {
+                                break;
+                            };
+                            let est_len = 24 + pay.len();
+                            let wait = pacer.delay_for(est_len, pacing_kbps, max_burst);
+                            if !wait.is_zero() {
+                                // Put back and wait for next 2ms tick (never blocks RX/ACK loop!).
+                                primary_tx.pending_frags.push_front((hdr, pay));
+                                break;
+                            }
+                            hdr.seq = primary_tx.next_seq;
+                            primary_tx.next_seq = primary_tx.next_seq.wrapping_add(1);
+                            hdr.ts_us = now_us(epoch);
+                            let wire = hdr.encode_with_payload(&pay);
+                            let _ = send_datagram(&wire);
+                            primary_tx.window_tx += 1;
+                            stats_c.tx_data_pkts.fetch_add(1, Ordering::Relaxed);
+                            burst_sent += 1;
+
+                            // Feed Sliding-Window RLNC FEC encoder & immediately emit parity on group completion.
+                            let parities = primary_tx.fec_enc.push(hdr.seq, &wire, fec_k, fec_m);
+                            for parity in parities {
+                                let f_hdr = SlnpHeader {
+                                    pkt_type: PKT_FEC,
+                                    lane_id: LANE_PRIMARY,
+                                    flags: 0,
+                                    seq: parity.base_seq,
+                                    msg_id: 0,
+                                    frag_idx: parity.parity_idx as u16,
+                                    frag_cnt: parity.group_len as u16,
+                                    ts_us: now_us(epoch),
+                                };
+                                let _ = send_datagram(&f_hdr.encode_with_payload(&parity.encode()));
+                                stats_c.tx_fec_pkts.fetch_add(1, Ordering::Relaxed);
+                                last_fec_flush_at = now;
+                            }
+
+                            primary_tx.inflight_bytes += wire.len();
+                            primary_tx.inflight.insert(
+                                hdr.seq,
+                                InflightPkt {
+                                    wire,
+                                    sent_at: now,
+                                    retrans_count: 0,
+                                    sack_skip_count: 0,
+                                },
+                            );
+                        }
+
+                        // Flush partial FEC group after 6ms idle so the tail of every frame is also 0-RTT protected!
+                        if primary_tx.pending_frags.is_empty()
+                            && now.duration_since(last_fec_flush_at) >= Duration::from_millis(6)
+                        {
+                            let parities = primary_tx.fec_enc.flush(fec_m);
+                            for parity in parities {
+                                let f_hdr = SlnpHeader {
+                                    pkt_type: PKT_FEC,
+                                    lane_id: LANE_PRIMARY,
+                                    flags: 0,
+                                    seq: parity.base_seq,
+                                    msg_id: 0,
+                                    frag_idx: parity.parity_idx as u16,
+                                    frag_cnt: parity.group_len as u16,
+                                    ts_us: now_us(epoch),
+                                };
+                                let _ = send_datagram(&f_hdr.encode_with_payload(&parity.encode()));
+                                stats_c.tx_fec_pkts.fetch_add(1, Ordering::Relaxed);
+                            }
+                            last_fec_flush_at = now;
+                        }
+                    }
+                }
+            }
+            if let Some(ref tx) = primary_out_tx {
+                let _ = tx.try_send(None);
+            }
+            if let Some(ref tx) = input_out_tx {
+                let _ = tx.try_send(None);
+            }
+        });
+
+        Self {
+            datagram_in,
+            cmd_tx,
+            stats,
+            epoch,
+        }
+    }
+}
