@@ -1,6 +1,6 @@
 [package]
 name = "soluna-net-rustdesk"
-version = "0.5.0"
+version = "0.5.1"
 edition = "2021"
 description = "Hot-swappable Mihomo-style C-ABI v4 network kernel implementing vanilla RustDesk-compatible transport & strategy"
 license = "AGPL-3.0"

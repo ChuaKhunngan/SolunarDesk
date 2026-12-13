@@ -224,7 +224,7 @@ struct PluginLaneHandle {
 }
 
 impl PluginLaneHandle {
-    fn spawn(runtime: &Runtime, mut stream: Stream) -> Self {
+    fn spawn(runtime: &Runtime, mut stream: Stream, encrypt_bytes: bool) -> Self {
         let (tx, mut tx_rx) = mpsc::channel::<LaneTxCmd>(256);
         let (rx_tx, rx) = mpsc::channel::<Option<Bytes>>(256);
         runtime.spawn(async move {
@@ -232,7 +232,12 @@ impl PluginLaneHandle {
                 hbb_common::tokio::select! {
                     cmd = tx_rx.recv() => match cmd {
                         Some(LaneTxCmd::Bytes(b)) => {
-                            if stream.send_bytes(b).await.is_err() {
+                            let res = if encrypt_bytes {
+                                stream.send_raw(b.to_vec()).await
+                            } else {
+                                stream.send_bytes(b).await
+                            };
+                            if res.is_err() {
                                 let _ = rx_tx.send(None).await;
                                 break;
                             }
@@ -370,7 +375,7 @@ extern "C" fn abi_kcp_connect(
                     datagram_in: None,
                     datagram_out: None,
                 };
-                let lane = PluginLaneHandle::spawn(runtime, stream);
+                let lane = PluginLaneHandle::spawn(runtime, stream, false);
                 unsafe {
                     *out_session = Box::into_raw(Box::new(session)) as *mut c_void;
                     *out_primary_lane = Box::into_raw(Box::new(lane)) as *mut c_void;
@@ -421,7 +426,7 @@ extern "C" fn abi_kcp_accept(
                     datagram_in: None,
                     datagram_out: None,
                 };
-                let lane = PluginLaneHandle::spawn(runtime, stream);
+                let lane = PluginLaneHandle::spawn(runtime, stream, false);
                 unsafe {
                     *out_session = Box::into_raw(Box::new(session)) as *mut c_void;
                     *out_primary_lane = Box::into_raw(Box::new(lane)) as *mut c_void;
@@ -538,7 +543,7 @@ extern "C" fn abi_session_handshake(
                 if let Ok(mut guard) = handle.state.lock() {
                     *guard = SessionState::Active(kcp);
                 }
-                let lane = PluginLaneHandle::spawn(runtime, stream);
+                let lane = PluginLaneHandle::spawn(runtime, stream, false);
                 unsafe {
                     *out_primary_lane = Box::into_raw(Box::new(lane)) as *mut c_void;
                 }
@@ -603,7 +608,7 @@ extern "C" fn abi_kcp_open_input_lane(
         };
         match runtime.block_on(input_lane::open(sibling, key, dial != 0)) {
             Ok(stream) => {
-                let lane = PluginLaneHandle::spawn(runtime, stream);
+                let lane = PluginLaneHandle::spawn(runtime, stream, true);
                 unsafe {
                     *out_lane = Box::into_raw(Box::new(lane)) as *mut c_void;
                 }
