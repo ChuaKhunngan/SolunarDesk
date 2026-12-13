@@ -25,13 +25,17 @@ pub const PUNCH_FLAG_GATEWAY_MAPPING: u32 = 1 << 1;
 pub const PUNCH_FLAG_SPRAY_CANDIDATES: u32 = 1 << 2;
 pub const PUNCH_FLAG_DIRECT_INPUT_LANE: u32 = 1 << 3;
 pub const PUNCH_FLAG_TURBO_KCP: u32 = 1 << 4;
+/// Give UDP/KCP a short head start over TCP punch (e.g. on Wi-Fi LAN) so sessions
+/// use KCP pacing + independent input lane instead of single-stream TCP HoL blocking.
+pub const PUNCH_FLAG_PREFER_UDP: u32 = 1 << 5;
 
 /// Default aggressive Solunar P2P strategy flags.
 pub const PUNCH_FLAGS_SOLUNAR_DEFAULT: u32 = PUNCH_FLAG_MULTI_PORT_PROBE
     | PUNCH_FLAG_GATEWAY_MAPPING
     | PUNCH_FLAG_SPRAY_CANDIDATES
     | PUNCH_FLAG_DIRECT_INPUT_LANE
-    | PUNCH_FLAG_TURBO_KCP;
+    | PUNCH_FLAG_TURBO_KCP
+    | PUNCH_FLAG_PREFER_UDP;
 
 /// Vanilla RustDesk compatibility strategy flags (no multi-port probe / spray / gateway mapping).
 pub const PUNCH_FLAGS_RUSTDESK_NATIVE: u32 = 0;

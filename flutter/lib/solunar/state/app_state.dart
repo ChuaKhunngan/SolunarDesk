@@ -1130,6 +1130,32 @@ class SolunarAppState extends ChangeNotifier {
     );
   }
 
+  Future<void> removeRecentDevice(String peerId, String peerName) async {
+    if (isLiveBackend) {
+      final res = await backend.removeRecentPeer(peerId);
+      if (res.isError) {
+        showToast(res.message ?? '移除最近记录失败');
+        return;
+      }
+      final norm = peerId.replaceAll(RegExp(r'\s+'), '');
+      devices.removeWhere(
+        (d) => d.id.replaceAll(RegExp(r'\s+'), '') == norm && !d.isFavorite,
+      );
+      for (final d in devices) {
+        if (d.id.replaceAll(RegExp(r'\s+'), '') == norm) {
+          d.isRecent = false;
+        }
+      }
+      notifyListeners();
+      showToast(st('已从最近记录移除 {name}', {'name': peerName}));
+      await refreshLiveBackendState();
+    } else {
+      devices.removeWhere((d) => d.id == peerId);
+      notifyListeners();
+      showToast(st('已从最近记录移除 {name}', {'name': peerName}));
+    }
+  }
+
   Future<void> toggleFavorite(String peerId, String peerName) async {
     if (isLiveBackend) {
       final res = await backend.toggleFavoritePeer(peerId);

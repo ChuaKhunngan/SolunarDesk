@@ -27,6 +27,7 @@ class _SolunarTelemetryPanelState extends State<SolunarTelemetryPanel> {
   int _bitrateCapMbps = 0;
   bool _hudEnabled = false;
   String _congestionLevel = 'normal';
+  String _activeProfile = 'solunar';
   int _congestionTargetKbps = 0;
   int _lossPermille = 0;
   int _videoDropCount = 0;
@@ -58,16 +59,19 @@ class _SolunarTelemetryPanelState extends State<SolunarTelemetryPanel> {
       final decoded = jsonDecode(raw);
       if (decoded is! Map<String, dynamic>) return;
       final level = (decoded['congestion_level'] as String? ?? 'normal').toLowerCase();
+      final profile = (decoded['profile'] as String? ?? 'solunar').toLowerCase();
       final target = (decoded['congestion_target_kbps'] as num?)?.toInt() ?? 0;
       final loss = (decoded['loss_permille'] as num?)?.toInt() ?? 0;
       final drops = (decoded['video_drop_count'] as num?)?.toInt() ?? 0;
       if (!mounted) return;
       if (level != _congestionLevel ||
+          profile != _activeProfile ||
           target != _congestionTargetKbps ||
           loss != _lossPermille ||
           drops != _videoDropCount) {
         setState(() {
           _congestionLevel = level;
+          _activeProfile = profile;
           _congestionTargetKbps = target;
           _lossPermille = loss;
           _videoDropCount = drops;
@@ -164,7 +168,10 @@ class _SolunarTelemetryPanelState extends State<SolunarTelemetryPanel> {
     final fm = widget.ffi.ffiModel;
     final direct = fm.direct;
     final streamType = fm.cachedPeerData.streamType.trim();
-    final proto = streamType.isNotEmpty ? streamType : 'UDP';
+    final upper = streamType.toUpperCase();
+    final proto = (upper.isEmpty || upper == 'UDP' || upper == 'KCP')
+        ? (_activeProfile == 'rustdesk-native' ? 'UDP' : 'KCP')
+        : streamType;
     if (direct == true) {
       return 'Direct $proto';
     } else if (direct == false) {

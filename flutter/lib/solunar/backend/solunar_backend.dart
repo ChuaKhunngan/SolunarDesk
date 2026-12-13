@@ -165,6 +165,9 @@ abstract class SolunarBackend {
   Future<BackendResult<void>> forgetPeerPassword(String peerId) async =>
       const BackendResult.unimplemented('清除已保存密码');
 
+  Future<BackendResult<void>> removeRecentPeer(String peerId) async =>
+      const BackendResult.unimplemented('移除最近记录');
+
   Future<BackendResult<bool>> toggleFavoritePeer(String peerId) async =>
       const BackendResult.unimplemented('收藏设备');
 

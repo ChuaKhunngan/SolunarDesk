@@ -378,7 +378,9 @@ echo "================================================================"
 msg "  Working Dir : ${INSTALL_DIR}" "  工作目录    : ${INSTALL_DIR}"
 msg "  Public Key  : ${PUB_KEY}"     "  服务器公钥  : ${PUB_KEY}"
 if [ "${DEPLOY_SIGNAL}" -eq 1 ]; then
-  msg "  Signal Port : ${SIGNAL_PORT} (open TCP & UDP in firewall / cloud SG)" "  Signal 端口 : ${SIGNAL_PORT}（请在防火墙/云安全组放行 TCP 与 UDP）"
+  SIGNAL_ONLINE_PORT=$((SIGNAL_PORT - 1))
+  msg "  Signal Port : ${SIGNAL_PORT} (TCP & UDP) + ${SIGNAL_ONLINE_PORT} (TCP, online status & NAT test)" \
+      "  Signal 端口 : ${SIGNAL_PORT}（放行 TCP 与 UDP）+ ${SIGNAL_ONLINE_PORT}（放行 TCP，用于设备在线状态与 NAT 检测）"
 fi
 if [ "${DEPLOY_RELAY}" -eq 1 ]; then
   msg "  Relay Port  : ${RELAY_PORT} (open TCP in firewall / cloud SG)"        "  Relay 端口  : ${RELAY_PORT}（请在防火墙/云安全组放行 TCP）"

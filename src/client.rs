@@ -1693,7 +1693,7 @@ impl Client {
         // over TCP punch so Wi-Fi LAN connections use our KCP/pacing/input-lane/plugin
         // data plane instead of falling into single-stream TCP head-of-line blocking.
         let tcp_head_start_delay_ms: u64 =
-            if udp_socket_nat.is_some() && crate::net_kernel::use_direct_input_lane() {
+            if udp_socket_nat.is_some() && crate::net_kernel::prefer_udp_over_tcp() {
                 350
             } else {
                 0

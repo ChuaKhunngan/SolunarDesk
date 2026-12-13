@@ -25,7 +25,7 @@ use soluna_transport::{
     PluginCongestionController, RendezvousPortProbe, SolunaCongestionController,
     CONGESTION_LEVEL_NORMAL, NET_PLUGIN_ABI_VERSION, PUNCH_FLAGS_RUSTDESK_NATIVE,
     PUNCH_FLAGS_SOLUNAR_DEFAULT, PUNCH_FLAG_DIRECT_INPUT_LANE, PUNCH_FLAG_GATEWAY_MAPPING,
-    PUNCH_FLAG_SPRAY_CANDIDATES, TRANSPORT_PROTOCOL_VERSION,
+    PUNCH_FLAG_SPRAY_CANDIDATES, PUNCH_FLAG_PREFER_UDP, TRANSPORT_PROTOCOL_VERSION,
 };
 
 /// Read-only JSON status option key exposed through `main_get_option`.
@@ -587,6 +587,10 @@ pub fn use_spray_candidates() -> bool {
 
 pub fn use_direct_input_lane() -> bool {
     (punch_strategy_flags() & PUNCH_FLAG_DIRECT_INPUT_LANE) != 0
+}
+
+pub fn prefer_udp_over_tcp() -> bool {
+    (punch_strategy_flags() & PUNCH_FLAG_PREFER_UDP) != 0
 }
 
 /// Switch the 3-way network profile (`"solunar"` | `"rustdesk-native"` | `"plugin"`),

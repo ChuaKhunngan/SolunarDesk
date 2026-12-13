@@ -1091,6 +1091,20 @@ class SolunarI18n {
       '선택 · 비워두면 Signal 키 사용',
       'Opcional · Usa la clave Signal si está vacío',
     ],
+    '从最近移除': [
+      '從最近移除',
+      'Remove from Recent',
+      '履歴から削除',
+      '최근 목록에서 제거',
+      'Quitar de recientes',
+    ],
+    '已从最近记录移除 {name}': [
+      '已從最近記錄移除 {name}',
+      'Removed {name} from Recent',
+      '{name} を履歴から削除しました',
+      '최근 목록에서 {name} 제거됨',
+      '{name} eliminado de recientes',
+    ],
   };
 }
 

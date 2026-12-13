@@ -350,6 +350,21 @@ class RustSolunarBackend extends SolunarBackend {
   }
 
   @override
+  Future<BackendResult<void>> removeRecentPeer(String peerId) async {
+    final cleanId = peerId.replaceAll(RegExp(r'\s+'), '');
+    if (cleanId.isEmpty) {
+      return const BackendResult.error('无效的设备 ID');
+    }
+    try {
+      await bind.mainRemovePeer(id: cleanId);
+      await bind.mainLoadRecentPeers();
+      return const BackendResult.ok();
+    } catch (e) {
+      return BackendResult.error('移除最近记录失败: $e');
+    }
+  }
+
+  @override
   Future<BackendResult<void>> syncSetting(String key, Object value) async {
     try {
       final strVal = value is bool ? (value ? 'Y' : '') : value.toString();

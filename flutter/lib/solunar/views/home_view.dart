@@ -697,6 +697,10 @@ class _DeviceMenuButton extends StatelessWidget {
           state.toggleFavorite(device.id, device.name);
           return;
         }
+        if (v == 'remove_recent') {
+          state.removeRecentDevice(device.id, device.name);
+          return;
+        }
         if (state.isLiveBackend) {
           state.showToast(st('该快捷菜单项暂未生效，请先点击「连接桌面」'));
           return;
@@ -735,6 +739,14 @@ class _DeviceMenuButton extends StatelessWidget {
           PopupMenuItem(
               value: 'fav',
               child: label(device.isFavorite ? '取消收藏' : '加入收藏')),
+          if (device.isRecent)
+            PopupMenuItem(
+              value: 'remove_recent',
+              child: Text(
+                st('从最近移除'),
+                style: TextStyle(color: c.statusOffline),
+              ),
+            ),
           const PopupMenuDivider(),
           PopupMenuItem(
               value: 'file', child: label('文件传输', unimplemented: live)),
