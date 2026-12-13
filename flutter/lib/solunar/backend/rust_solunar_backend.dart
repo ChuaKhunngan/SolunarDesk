@@ -75,6 +75,27 @@ class RustSolunarBackend extends SolunarBackend {
   }
 
   @override
+  Future<BackendResult<String>> regenerateDeviceId() async {
+    try {
+      final oldId = (await bind.mainGetMyId()).trim();
+      await bind.mainChangeId(newId: '__SOLUNAR_REGENERATE_ID__');
+      String nextId = oldId;
+      for (int i = 0; i < 8; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 200));
+        final cur = (await bind.mainGetMyId()).trim();
+        if (cur.isNotEmpty && cur != oldId) {
+          nextId = cur;
+          break;
+        }
+      }
+      await bind.mainCheckConnectStatus();
+      return BackendResult.ok(_formatId(nextId));
+    } catch (e) {
+      return BackendResult.error('重新生成本机 ID 失败: $e');
+    }
+  }
+
+  @override
   Future<BackendResult<void>> setAllowControl(bool enabled) async {
     try {
       await bind.mainSetOption(

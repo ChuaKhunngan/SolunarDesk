@@ -1021,6 +1021,13 @@ class SolunarI18n {
       'SOCKS5 / HTTP(S) 프록시 · 비워두면 직접 연결',
       'Proxy SOCKS5 / HTTP(S) · Déjalo vacío para conexión directa',
     ],
+    '已重新生成本机 ID：{id}': [
+      '已重新產生本機 ID：{id}',
+      'Regenerated Device ID: {id}',
+      'デバイス ID を再生成しました：{id}',
+      '기기 ID가 재생성되었습니다: {id}',
+      'ID de dispositivo regenerado: {id}',
+    ],
   };
 }
 

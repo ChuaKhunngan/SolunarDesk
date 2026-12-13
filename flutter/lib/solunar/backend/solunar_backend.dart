@@ -33,6 +33,9 @@ abstract class SolunarBackend {
   Future<BackendResult<void>> setAllowControl(bool enabled) async =>
       const BackendResult.unimplemented('允许被控开关');
 
+  Future<BackendResult<String>> regenerateDeviceId() async =>
+      const BackendResult.unimplemented('修改本机设备 ID');
+
   Future<BackendResult<String>> refreshOneTimePassword({
     required int length,
     required bool numericOnly,

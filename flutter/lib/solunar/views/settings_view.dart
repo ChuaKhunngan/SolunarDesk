@@ -588,8 +588,7 @@ class _SecurityPane extends StatelessWidget {
               trailing: SolunarButton(
                 label: '修改 ID',
                 small: true,
-                unimplemented: true,
-                onPressed: () => state.showToast(st('「修改本机设备 ID」暂未生效')),
+                onPressed: () => state.regenerateDeviceId(),
               ),
             ),
           ],

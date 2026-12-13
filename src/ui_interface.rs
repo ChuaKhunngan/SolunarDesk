@@ -986,10 +986,46 @@ pub fn reset_async_job_status() {
 #[inline]
 pub fn change_id(id: String) {
     reset_async_job_status();
+    if id == "__SOLUNAR_REGENERATE_ID__" {
+        std::thread::spawn(move || {
+            regenerate_id_shared();
+        });
+        return;
+    }
     let old_id = get_id();
     std::thread::spawn(move || {
         change_id_shared(id, old_id);
     });
+}
+
+#[cfg(any(target_os = "android", target_os = "ios", feature = "flutter"))]
+#[tokio::main(flavor = "current_thread")]
+async fn regenerate_id_shared() {
+    let new_id = {
+        use hbb_common::rand::Rng;
+        hbb_common::rand::thread_rng()
+            .gen_range(100_000_000u32..1_000_000_000u32)
+            .to_string()
+    };
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        if crate::ipc::set_config_async("id", new_id.clone()).await.is_err() {
+            Config::set_key_confirmed(false);
+            Config::set_id(&new_id);
+            crate::rendezvous_mediator::RendezvousMediator::restart();
+        }
+    }
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        Config::set_key_confirmed(false);
+        Config::set_id(&new_id);
+        crate::rendezvous_mediator::RendezvousMediator::restart();
+    }
+    *ASYNC_JOB_STATUS.lock().unwrap() = String::new();
+    log::info!(
+        "Regenerated local device ID to {} and restarted signal registration",
+        new_id
+    );
 }
 
 #[inline]

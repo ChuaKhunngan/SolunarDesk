@@ -1071,6 +1071,17 @@ class SolunarAppState extends ChangeNotifier {
     _pushNetworkConfig();
   }
 
+  Future<void> regenerateDeviceId() async {
+    final res = await backend.regenerateDeviceId();
+    if (res.isOk && res.data != null && res.data!.isNotEmpty) {
+      localId = res.data!;
+      notifyListeners();
+      showToast(st('已重新生成本机 ID：{id}', {'id': localId}));
+    } else if (res.message != null) {
+      showToast(res.message!);
+    }
+  }
+
   DateTime? _lastNetworkPushAt;
 
   void applyServerConfig({
