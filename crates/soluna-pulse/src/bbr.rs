@@ -20,7 +20,10 @@ pub struct PulseBbrState {
     pub rtprop_us: u32,
     pub srtt_us: u32,
     pub rttvar_us: u32,
+    /// 85th-percentile peak delivery rate (used for transport pacing & IDR burst drain).
     pub btlbw_kbps: u32,
+    /// 30th-percentile sustained delivery floor (used for jitter-free video encoder ceiling!).
+    pub safe_bw_kbps: u32,
     pub loss_permille: u32,
     pub target_bitrate_kbps: f64,
     overuse_streak: u8,
@@ -28,6 +31,7 @@ pub struct PulseBbrState {
     samples_seen: u64,
     probe_epoch: Instant,
     nack_boost_until: Option<Instant>,
+    hold_until: Option<Instant>,
 }
 
 impl PulseBbrState {
@@ -40,13 +44,15 @@ impl PulseBbrState {
             srtt_us: 6_000,
             rttvar_us: 2_000,
             btlbw_kbps: init.clamp(15_000, 45_000),
+            safe_bw_kbps: init.clamp(12_000, 20_000),
             loss_permille: 0,
-            target_bitrate_kbps: init as f64,
+            target_bitrate_kbps: init.clamp(MIN_BITRATE_KBPS, 18_000) as f64,
             overuse_streak: 0,
             clean_streak: 0,
             samples_seen: 0,
             probe_epoch: Instant::now(),
             nack_boost_until: None,
+            hold_until: None,
         }
     }
 
@@ -92,7 +98,7 @@ impl PulseBbrState {
             return;
         }
         self.bw_window.push_back((now, rx_kbps));
-        let cutoff = now - Duration::from_secs(3);
+        let cutoff = now - Duration::from_secs(5);
         while self
             .bw_window
             .front()
@@ -103,10 +109,14 @@ impl PulseBbrState {
         }
         let mut vals: Vec<u32> = self.bw_window.iter().map(|(_, v)| *v).collect();
         vals.sort_unstable();
-        // 85th percentile rejects single AWDL burst-dump outliers while resisting periodic AWDL dips.
-        let idx = ((vals.len().saturating_sub(1)) * 85) / 100;
-        let est = vals.get(idx).copied().unwrap_or(rx_kbps);
-        self.btlbw_kbps = est.clamp(MIN_BITRATE_KBPS, MAX_BITRATE_KBPS);
+        // 85th percentile: peak transport pacing rate (rejects single burst-dump outliers).
+        let idx_hi = ((vals.len().saturating_sub(1)) * 85) / 100;
+        let est_hi = vals.get(idx_hi).copied().unwrap_or(rx_kbps);
+        self.btlbw_kbps = est_hi.clamp(MIN_BITRATE_KBPS, MAX_BITRATE_KBPS);
+        // 30th percentile: sustained safe floor for video encoder (never chases Wi-Fi peaks!).
+        let idx_safe = ((vals.len().saturating_sub(1)) * 30) / 100;
+        let est_safe = vals.get(idx_safe).copied().unwrap_or(rx_kbps);
+        self.safe_bw_kbps = est_safe.clamp(MIN_BITRATE_KBPS, MAX_BITRATE_KBPS);
     }
 
     /// BBRv3 loss-bounded `bw_hi` backoff: when retransmits exceed 2%, immediately clamp
@@ -207,73 +217,68 @@ impl PulseBbrState {
             MIN_BITRATE_KBPS as f64
         };
 
-        // Real physical ceiling: once BtlBw is measured from SACKs, keep the encoder
-        // strictly inside `0.88 × BtlBw` so maxing UI slider to 200 Mbps on a 16-40 Mbps Wi-Fi
-        // link never floods the AP or builds 1000ms startup queues!
-        let btl_cap_kbps = if !self.bw_window.is_empty() {
-            ((self.btlbw_kbps as f64) * 0.88).clamp(floor_kbps, MAX_BITRATE_KBPS as f64)
+        // "Safe Cruise" Optimal Bitrate Ceiling:
+        // The UI Max Bitrate slider (e.g. 200 Mbps) is ONLY a user ceiling — the kernel must
+        // autonomously hold the encoder at the link's sustained sweet spot (30th-percentile
+        // safe floor × 0.82) so fluctuating Wi-Fi NEVER causes sawtooth overshoot stutters!
+        let safe_cap_kbps = if self.bw_window.len() >= 3 {
+            ((self.safe_bw_kbps as f64) * 0.82).clamp(floor_kbps, MAX_BITRATE_KBPS as f64)
+        } else if !self.bw_window.is_empty() {
+            ((self.safe_bw_kbps as f64) * 0.78).clamp(floor_kbps, 22_000.0)
         } else {
-            // Before first SACK delivery sample, start conservatively at 25 Mbps instead of 200 Mbps!
-            25_000.0
+            // Gentle startup before first SACK delivery sample (never slam 200M on frame 1!).
+            18_000.0
         };
 
         let queue_delay_ms = sample
             .rtt_ms
             .saturating_sub((self.rtprop_us / 1000).max(1));
 
-        // 2-sample hysteresis filters single macOS AWDL 100ms Wi-Fi spikes!
-        // Also report ELEVATED whenever the encoder is pushing above `btl_cap_kbps * 1.08`
-        // so `video_qos.rs` immediately applies our measured `btl_cap_kbps` ceiling.
-        let encoder_over_link = sample.current_bitrate_kbps as f64 > btl_cap_kbps * 1.08;
-        let level = if sample.loss_permille >= 60 || queue_delay_ms >= 220 {
+        let in_hold = self.hold_until.map(|u| now < u).unwrap_or(false);
+
+        // Update smooth internal `target_bitrate_kbps` (fast drop on queue/loss, cautious climb).
+        if sample.loss_permille >= 40 || queue_delay_ms >= 150 {
             self.overuse_streak = self.overuse_streak.saturating_add(1);
             self.clean_streak = 0;
-            CONGESTION_LEVEL_CONGESTED
-        } else if queue_delay_ms >= 80 {
+            self.target_bitrate_kbps = (self.target_bitrate_kbps * 0.80)
+                .clamp(floor_kbps, safe_cap_kbps);
+            self.hold_until = Some(now + Duration::from_secs(3));
+        } else if sample.loss_permille >= 15 || queue_delay_ms >= 35 {
             self.overuse_streak = self.overuse_streak.saturating_add(1);
             self.clean_streak = 0;
-            if self.overuse_streak >= 2 {
-                CONGESTION_LEVEL_CONGESTED
-            } else {
-                CONGESTION_LEVEL_ELEVATED
-            }
-        } else if sample.loss_permille >= 25 || queue_delay_ms >= 40 || encoder_over_link {
-            self.overuse_streak = self.overuse_streak.saturating_add(1);
-            self.clean_streak = 0;
-            CONGESTION_LEVEL_ELEVATED
+            self.target_bitrate_kbps = (self.target_bitrate_kbps * 0.90)
+                .clamp(floor_kbps, safe_cap_kbps);
+            self.hold_until = Some(now + Duration::from_secs(2));
         } else {
             self.overuse_streak = 0;
             self.clean_streak = self.clean_streak.saturating_add(1);
-            CONGESTION_LEVEL_NORMAL
-        };
-
-        match level {
-            CONGESTION_LEVEL_CONGESTED => {
-                self.target_bitrate_kbps = (self.target_bitrate_kbps * 0.80)
-                    .clamp(floor_kbps, btl_cap_kbps);
-            }
-            CONGESTION_LEVEL_ELEVATED => {
-                if encoder_over_link {
-                    self.target_bitrate_kbps = btl_cap_kbps;
-                } else if self.overuse_streak >= 2 {
-                    self.target_bitrate_kbps = (self.target_bitrate_kbps * 0.92)
-                        .clamp(floor_kbps, btl_cap_kbps);
-                }
-            }
-            _ => {
-                if sample.current_bitrate_kbps as f64 > self.target_bitrate_kbps {
-                    self.target_bitrate_kbps = (sample.current_bitrate_kbps as f64)
-                        .clamp(floor_kbps, btl_cap_kbps);
-                }
-                let mult = if is_lan { 1.15 } else { 1.08 };
-                let add = if is_lan { 1_000.0 } else { 300.0 };
-                self.target_bitrate_kbps = (self.target_bitrate_kbps * mult + add)
-                    .clamp(floor_kbps, btl_cap_kbps);
+            if self.target_bitrate_kbps > safe_cap_kbps {
+                // Smoothly pull down to the new safe floor if Wi-Fi RSSI dipped.
+                self.target_bitrate_kbps = (self.target_bitrate_kbps * 0.85).max(safe_cap_kbps);
+            } else if !in_hold && self.clean_streak >= 3 {
+                // Cautious +4% climb per tick (max ~20%/s) toward `safe_cap_kbps` when rock-clean.
+                self.target_bitrate_kbps = (self.target_bitrate_kbps * 1.04 + 200.0)
+                    .clamp(floor_kbps, safe_cap_kbps);
             }
         }
 
         let target = (self.target_bitrate_kbps.round() as u32)
-            .clamp(floor_kbps as u32, btl_cap_kbps as u32);
+            .clamp(floor_kbps as u32, safe_cap_kbps as u32);
+
+        // CRITICAL: `video_qos.rs` enforces `target_bitrate_kbps` whenever `level >= ELEVATED`
+        // and `target < current_bitrate`. Zero deadband ensures the encoder stays locked at
+        // `target` instead of sawtooth-ramping back up toward a 200 Mbps UI slider!
+        let level = if sample.loss_permille >= 40 || queue_delay_ms >= 150 {
+            CONGESTION_LEVEL_CONGESTED
+        } else if sample.loss_permille >= 15
+            || queue_delay_ms >= 35
+            || sample.current_bitrate_kbps > target
+        {
+            CONGESTION_LEVEL_ELEVATED
+        } else {
+            CONGESTION_LEVEL_NORMAL
+        };
+
         let (pacing_rate_kbps, max_burst_bytes) = self.pacing_params();
         // Tight AoI frame deadline: drop stale frames BEFORE NaCl encryption!
         let drop_video_after_ms = match level {
