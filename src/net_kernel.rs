@@ -593,6 +593,22 @@ pub fn prefer_udp_over_tcp() -> bool {
     (punch_strategy_flags() & PUNCH_FLAG_PREFER_UDP) != 0
 }
 
+/// Milliseconds to delay the pure-TCP (`udp_port=0`) fallback punch request so the
+/// preferred UDP+KCP punch finishes NAT probing first. Controlled by the active kernel
+/// via `punch_strategy_flags()` (upper 16 bits = explicit ms, or 1200ms default when
+/// `PUNCH_FLAG_PREFER_UDP` is set; 0ms for `rustdesk-native`).
+pub fn tcp_punch_fallback_delay_ms() -> u64 {
+    let flags = punch_strategy_flags();
+    let explicit = (flags >> 16) as u64;
+    if explicit > 0 {
+        explicit
+    } else if (flags & PUNCH_FLAG_PREFER_UDP) != 0 {
+        1200
+    } else {
+        0
+    }
+}
+
 /// Switch the 3-way network profile (`"solunar"` | `"rustdesk-native"` | `"plugin"`),
 /// persist it, and invalidate cached rendezvous port probes so the new profile
 /// takes effect immediately.

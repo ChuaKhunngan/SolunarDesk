@@ -29,6 +29,34 @@ pub const PUNCH_FLAG_TURBO_KCP: u32 = 1 << 4;
 /// use KCP pacing + independent input lane instead of single-stream TCP HoL blocking.
 pub const PUNCH_FLAG_PREFER_UDP: u32 = 1 << 5;
 
+/// Upper 16 bits of `punch_strategy_flags()` optionally encode an explicit
+/// `tcp_punch_fallback_delay_ms` (`u16`, 0 = use default when `PUNCH_FLAG_PREFER_UDP` is set).
+/// This keeps ABI v4 binary compatibility while letting any external kernel tune
+/// the exact head start given to UDP+KCP punching before firing the pure-TCP fallback.
+pub const PUNCH_TCP_FALLBACK_DELAY_SHIFT: u32 = 16;
+pub const DEFAULT_SOLUNAR_TCP_FALLBACK_DELAY_MS: u64 = 1200;
+
+/// Pack a custom pure-TCP punch fallback delay (in ms) into `punch_strategy_flags()`.
+pub const fn with_tcp_fallback_delay_ms(flags: u32, delay_ms: u16) -> u32 {
+    (flags & 0x0000_FFFF) | ((delay_ms as u32) << PUNCH_TCP_FALLBACK_DELAY_SHIFT)
+}
+
+/// Decode the kernel's pure-TCP punch fallback delay in milliseconds.
+///
+/// - If bits 16..31 are non-zero, returns that exact value in ms.
+/// - Otherwise, if `PUNCH_FLAG_PREFER_UDP` is set, returns `DEFAULT_SOLUNAR_TCP_FALLBACK_DELAY_MS` (1200ms).
+/// - Otherwise (e.g. `rustdesk-native`), returns 0 (parallel TCP race immediately).
+pub const fn punch_tcp_fallback_delay_ms(flags: u32) -> u64 {
+    let explicit = (flags >> PUNCH_TCP_FALLBACK_DELAY_SHIFT) as u64;
+    if explicit > 0 {
+        explicit
+    } else if (flags & PUNCH_FLAG_PREFER_UDP) != 0 {
+        DEFAULT_SOLUNAR_TCP_FALLBACK_DELAY_MS
+    } else {
+        0
+    }
+}
+
 /// Default aggressive Solunar P2P strategy flags.
 pub const PUNCH_FLAGS_SOLUNAR_DEFAULT: u32 = PUNCH_FLAG_MULTI_PORT_PROBE
     | PUNCH_FLAG_GATEWAY_MAPPING

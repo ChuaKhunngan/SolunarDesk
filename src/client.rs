@@ -573,21 +573,38 @@ impl Client {
         // TCP punching closes the rendezvous socket before binding a new connection to the same
         // local address; a WebRTC ICE bridge would retain that socket and break the port reuse.
         // The preferred request retains its own socket for WebRTC signaling.
-        let fallback_fut = Self::_start_inner(
-            peer.to_owned(),
-            key.to_owned(),
-            token.to_owned(),
-            conn_type,
-            interface,
-            (None, None),
-            None,
-            None,
-            None,
-            rendezvous_server,
-            servers,
-            contained,
-            false,
-        )
+        //
+        // When the active net-kernel prefers UDP/KCP (Solunar kernel / external plugins),
+        // delay launching this pure-TCP (`udp_port=0`) fallback so the preferred UDP+KCP
+        // punch finishes its UDP NAT probe instead of being pre-empted by a LAN TCP shortcut.
+        let tcp_fallback_delay_ms = crate::net_kernel::tcp_punch_fallback_delay_ms();
+        let (fallback_peer, fallback_key, fallback_token) =
+            (peer.to_owned(), key.to_owned(), token.to_owned());
+        let fallback_fut = async move {
+            if tcp_fallback_delay_ms > 0 {
+                log::info!(
+                    "p2p: delaying pure-TCP punch fallback by {}ms (kernel strategy)",
+                    tcp_fallback_delay_ms
+                );
+                tokio::time::sleep(Duration::from_millis(tcp_fallback_delay_ms)).await;
+            }
+            Self::_start_inner(
+                fallback_peer,
+                fallback_key,
+                fallback_token,
+                conn_type,
+                interface,
+                (None, None),
+                None,
+                None,
+                None,
+                rendezvous_server,
+                servers,
+                contained,
+                false,
+            )
+            .await
+        }
         .boxed();
         if has_webrtc_offerer {
             return race_transports_prefer_webrtc(
