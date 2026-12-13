@@ -118,6 +118,12 @@ impl SolunaCongestionController {
             CONGESTION_LEVEL_NORMAL
         };
 
+        let floor_kbps = if self.min_rtt_ms > 0.0 && self.min_rtt_ms <= 15.0 && loss < 100 {
+            4_000.0
+        } else {
+            MIN_BITRATE_KBPS as f64
+        };
+
         match level {
             CONGESTION_LEVEL_CONGESTED => {
                 // Fast multiplicative decrease to drain router/host queue immediately.
@@ -127,21 +133,26 @@ impl SolunaCongestionController {
                     0.82
                 };
                 self.target_bitrate_kbps = (self.target_bitrate_kbps * factor)
-                    .clamp(MIN_BITRATE_KBPS as f64, MAX_BITRATE_KBPS as f64);
+                    .clamp(floor_kbps, MAX_BITRATE_KBPS as f64);
             }
             CONGESTION_LEVEL_ELEVATED => {
                 // Gentle backoff after 2 consecutive elevated ticks to avoid oscillation.
                 if self.overuse_streak >= 2 || loss >= 20 {
                     self.target_bitrate_kbps = (self.target_bitrate_kbps * 0.92)
-                        .clamp(MIN_BITRATE_KBPS as f64, MAX_BITRATE_KBPS as f64);
+                        .clamp(floor_kbps, MAX_BITRATE_KBPS as f64);
                 }
             }
             _ => {
-                // Clean link: faster recovery on low-RTT LAN links, steady ramp on WAN.
+                // Clean link: if the user raised the encoder bitrate cap on a healthy link,
+                // follow it upward immediately; otherwise ramp up smoothly.
                 if loss < 10 {
+                    if sample.current_bitrate_kbps as f64 > self.target_bitrate_kbps {
+                        self.target_bitrate_kbps = (sample.current_bitrate_kbps as f64)
+                            .clamp(floor_kbps, MAX_BITRATE_KBPS as f64);
+                    }
                     let is_lan = self.min_rtt_ms > 0.0 && self.min_rtt_ms <= 15.0;
                     let (mult, additive) = if is_lan && self.clean_streak >= 2 {
-                        (1.15, 500.0)
+                        (1.20, 1_000.0)
                     } else if self.clean_streak >= 3 {
                         (1.08, 200.0)
                     } else {
@@ -149,7 +160,7 @@ impl SolunaCongestionController {
                     };
                     self.target_bitrate_kbps =
                         (self.target_bitrate_kbps * mult + additive)
-                            .clamp(MIN_BITRATE_KBPS as f64, MAX_BITRATE_KBPS as f64);
+                            .clamp(floor_kbps, MAX_BITRATE_KBPS as f64);
                 }
             }
         }
@@ -161,17 +172,17 @@ impl SolunaCongestionController {
 
     fn build_feedback(target_kbps: f64, level: u8) -> CongestionFeedbackV1 {
         let target = (target_kbps.round() as u32).clamp(MIN_BITRATE_KBPS, MAX_BITRATE_KBPS);
-        // Pace at 1.25x target bitrate to absorb I-frame bursts without building router queues.
+        // Pace generously above target bitrate to smooth micro-bursts without ever starving KCP.
         let pacing_mult = match level {
-            CONGESTION_LEVEL_CONGESTED => 1.05,
-            CONGESTION_LEVEL_ELEVATED => 1.15,
-            _ => 1.25,
+            CONGESTION_LEVEL_CONGESTED => 1.25,
+            CONGESTION_LEVEL_ELEVATED => 1.35,
+            _ => 1.50,
         };
         let pacing_rate_kbps = ((target as f64) * pacing_mult).round() as u32;
         let (max_burst_bytes, drop_video_after_ms) = match level {
-            CONGESTION_LEVEL_CONGESTED => (8 * 1024, 90),
-            CONGESTION_LEVEL_ELEVATED => (16 * 1024, 130),
-            _ => (32 * 1024, 180),
+            CONGESTION_LEVEL_CONGESTED => (16 * 1024, 90),
+            CONGESTION_LEVEL_ELEVATED => (32 * 1024, 130),
+            _ => (64 * 1024, 180),
         };
         CongestionFeedbackV1 {
             target_bitrate_kbps: target,
@@ -283,7 +294,7 @@ mod tests {
         assert_eq!(fb.congestion_level, CONGESTION_LEVEL_CONGESTED);
         assert!(fb.target_bitrate_kbps < 9_000);
         assert_eq!(fb.drop_video_after_ms, 90);
-        assert_eq!(fb.max_burst_bytes, 8 * 1024);
+        assert_eq!(fb.max_burst_bytes, 16 * 1024);
     }
 
     #[test]

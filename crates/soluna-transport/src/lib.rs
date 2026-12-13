@@ -14,7 +14,7 @@ pub mod punch_packet;
 pub mod rendezvous_ports;
 
 pub use congestion::{SolunaCongestionController, TokenBucketPacer};
-pub use kcp_stream::{KcpOptions, KcpSibling, KcpStream};
+pub use kcp_stream::{KcpOptions, KcpProfile, KcpSibling, KcpStream};
 pub use plugin_loader::{LoadedNetPlugin, PluginCongestionController};
 pub use soluna_protocol::{
     fields::{OPTION_FPS_MODE_FIELD, OPTION_MAX_BITRATE_KBPS_FIELD},

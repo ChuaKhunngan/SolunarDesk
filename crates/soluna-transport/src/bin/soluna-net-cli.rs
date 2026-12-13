@@ -20,7 +20,7 @@ use hbb_common::{
 };
 use soluna_protocol::port_hint::{MappingClass, PortHint};
 use soluna_transport::{
-    input_lane, KcpOptions, KcpStream, LoadedNetPlugin, NET_PLUGIN_ABI_VERSION,
+    input_lane, KcpOptions, KcpProfile, KcpStream, LoadedNetPlugin, NET_PLUGIN_ABI_VERSION,
     TRANSPORT_PROTOCOL_VERSION,
 };
 
@@ -67,7 +67,8 @@ async fn main() -> ResultType<()> {
                 .nth(5)
                 .and_then(|s| s.parse().ok())
                 .unwrap_or(8);
-            run_bench_server(&bind_addr, fps, mbps, secs).await
+            let profile = parse_profile(std::env::args().nth(6).as_deref());
+            run_bench_server(&bind_addr, fps, mbps, secs, profile).await
         }
         "bench-client" => {
             let peer_addr = std::env::args()
@@ -77,7 +78,8 @@ async fn main() -> ResultType<()> {
                 .nth(3)
                 .and_then(|s| s.parse().ok())
                 .unwrap_or(8);
-            run_bench_client(&peer_addr, secs).await
+            let profile = parse_profile(std::env::args().nth(4).as_deref());
+            run_bench_client(&peer_addr, secs, profile).await
         }
         other => {
             eprintln!("Usage: soluna-net-cli [info|loopback|plugin-test [path]|bench-server <bind> <fps> <mbps> <secs>|bench-client <peer> <secs>]");
@@ -206,10 +208,38 @@ fn run_plugin_test(path: Option<&str>) -> ResultType<()> {
     Ok(())
 }
 
-/// Real-network 120Hz high-bitrate video frame sender over KCP (emulates Host -> Viewer).
-async fn run_bench_server(bind_addr: &str, fps: u64, mbps: u64, secs: u64) -> ResultType<()> {
+fn parse_profile(arg: Option<&str>) -> KcpProfile {
+    match arg.unwrap_or("lan") {
+        "wan" | "balanced" => KcpProfile::WanBalanced,
+        "weak" | "resilient" => KcpProfile::WeakNetResilient,
+        _ => KcpProfile::LanUltra,
+    }
+}
+
+/// Real-network high-bitrate video frame sender over KCP (emulates Host -> Viewer).
+async fn run_bench_server(
+    bind_addr: &str,
+    fps: u64,
+    mbps: u64,
+    secs: u64,
+    profile: KcpProfile,
+) -> ResultType<()> {
+    let pacing_kbps: u32 = match profile {
+        KcpProfile::LanUltra => (mbps * 1500) as u32,
+        KcpProfile::WanBalanced => (mbps * 1400) as u32,
+        KcpProfile::WeakNetResilient => (mbps * 1300) as u32,
+    };
+    let max_burst: u32 = match profile {
+        KcpProfile::LanUltra => 64 * 1024,
+        KcpProfile::WanBalanced => 32 * 1024,
+        KcpProfile::WeakNetResilient => 24 * 1024,
+    };
+    soluna_transport::kcp_stream::set_pacing_hook(Some(Arc::new(move || (pacing_kbps, max_burst))));
+
     let sock = UdpSocket::bind(bind_addr).await?;
-    println!("bench-server listening on {bind_addr} ({fps} fps, {mbps} Mbps, {secs}s)...");
+    println!(
+        "bench-server listening on {bind_addr} ({fps} fps, {mbps} Mbps, {secs}s, profile={profile:?})..."
+    );
     let mut init_buf = vec![0u8; 2048];
     let (n, peer) = sock.recv_from(&mut init_buf).await?;
     sock.connect(peer).await?;
@@ -218,7 +248,7 @@ async fn run_bench_server(bind_addr: &str, fps: u64, mbps: u64, secs: u64) -> Re
         Arc::new(sock),
         Duration::from_secs(5),
         Some(init_pkt),
-        KcpOptions::default(),
+        KcpOptions::with_profile(profile, false),
     )
     .await?;
     println!("bench-server accepted KCP peer {peer}");
@@ -263,13 +293,16 @@ async fn run_bench_server(bind_addr: &str, fps: u64, mbps: u64, secs: u64) -> Re
     Ok(())
 }
 
-/// Real-network 120Hz frame receiver measuring inter-frame jitter & stalls (>33ms).
-async fn run_bench_client(peer_addr: &str, secs: u64) -> ResultType<()> {
+/// Real-network frame receiver measuring inter-frame jitter & stalls (>33ms).
+async fn run_bench_client(peer_addr: &str, secs: u64, profile: KcpProfile) -> ResultType<()> {
     let sock = UdpSocket::bind("0.0.0.0:0").await?;
     sock.connect(peer_addr).await?;
-    let (_kcp, mut stream) =
-        KcpStream::connect_with_options(Arc::new(sock), Duration::from_secs(5), KcpOptions::default())
-            .await?;
+    let (_kcp, mut stream) = KcpStream::connect_with_options(
+        Arc::new(sock),
+        Duration::from_secs(5),
+        KcpOptions::with_profile(profile, false),
+    )
+    .await?;
     println!("bench-client connected to {peer_addr}");
     let start = Instant::now();
     let mut last_rx = Instant::now();

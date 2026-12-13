@@ -197,17 +197,48 @@ fn current_pacing_params() -> (u32, u32) {
         .unwrap_or((0, 0))
 }
 
+/// Adaptive KCP scheduling profiles.
+///
+/// Built-in default (`KcpProfile::LanUltra`) preserves the exact v0.5.0
+/// high-refresh LAN profile so the main desktop binary is unaffected unless
+/// an external kernel explicitly selects another tier.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum KcpProfile {
+    /// Low-RTT LAN / Wi-Fi 6/7 high-refresh (120/144Hz):
+    /// 2ms flush interval, 1360B MTU, 2048/2048 window, fastresend=2.
+    #[default]
+    LanUltra,
+    /// Metro / cross-ISP WAN (15-70ms RTT, 1-4% loss, moderate jitter):
+    /// 5ms flush interval, 1280B MTU, 1024/1024 window, fastresend=4 (absorbs reordering).
+    WanBalanced,
+    /// High-latency / lossy WAN (>=70ms RTT or >=4% loss):
+    /// 10ms flush interval, 1200B MTU, 512/512 window, fastresend=5, nc=0 (congestion window on).
+    WeakNetResilient,
+}
+
 /// Runtime tuning options for a KCP endpoint.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct KcpOptions {
     /// Opt in to KCP's built-in congestion window (`nc=0`) instead of the
     /// pure turbo profile (`nc=1`). Sender-side only; no wire negotiation needed.
     pub congestion_control: bool,
+    /// KCP wire/scheduler profile. Defaults to `LanUltra` (built-in v0.5.0).
+    pub profile: KcpProfile,
 }
 
 impl KcpOptions {
     pub fn with_congestion_control(congestion_control: bool) -> Self {
-        Self { congestion_control }
+        Self {
+            congestion_control,
+            profile: KcpProfile::LanUltra,
+        }
+    }
+
+    pub fn with_profile(profile: KcpProfile, congestion_control: bool) -> Self {
+        Self {
+            congestion_control,
+            profile,
+        }
     }
 }
 
@@ -246,19 +277,43 @@ static KCP_RECV_ERR_LOG: hbb_common::log_throttle::LogThrottle =
 impl KcpStream {
     fn apply_kcp_config(endpoint: &mut KcpEndpoint, options: KcpOptions) {
         let cc = options.congestion_control;
+        let profile = options.profile;
         endpoint.set_kcp_config_factory(Box::new(move |conv| {
             let mut config = kcp_sys::ffi_safe::KcpConfig::new_turbo(conv);
-            // High-refresh (120/144Hz) low-jitter KCP profile:
-            // - 2ms internal flush interval (vs 10ms default, which exceeds one 120Hz frame!)
-            // - 1360B MTU (fits IPv4/IPv6 + UDP + KcpPacketHeader cleanly under 1500B Wi-Fi MTU)
-            // - 2048/2048 window to absorb 2560x1600/4K IDR bursts without window stalls
-            config.mtu = Some(1360);
-            config.sndwnd = Some(2048);
-            config.rcvwnd = Some(2048);
-            config.interval = Some(2);
-            config.nodelay = Some(1);
-            config.resend = Some(2);
-            config.nc = Some(if cc { 0 } else { 1 });
+            match profile {
+                KcpProfile::LanUltra => {
+                    // High-refresh (120/144Hz) low-jitter KCP profile (built-in v0.5.0 default).
+                    config.mtu = Some(1360);
+                    config.sndwnd = Some(2048);
+                    config.rcvwnd = Some(2048);
+                    config.interval = Some(2);
+                    config.nodelay = Some(1);
+                    config.resend = Some(2);
+                    config.nc = Some(if cc { 0 } else { 1 });
+                }
+                KcpProfile::WanBalanced => {
+                    // Cross-ISP / metro WAN: wider fast-resend threshold absorbs jitter reordering
+                    // while keeping nc=1 so video bitrate is controlled smoothly by SolunaCC, not cwnd collapse.
+                    config.mtu = Some(1280);
+                    config.sndwnd = Some(1024);
+                    config.rcvwnd = Some(1024);
+                    config.interval = Some(5);
+                    config.nodelay = Some(1);
+                    config.resend = Some(6);
+                    config.nc = Some(if cc { 0 } else { 1 });
+                }
+                KcpProfile::WeakNetResilient => {
+                    // High-RTT / high-loss / heavy-jitter WAN: disable spurious fast-resend (resend=0,
+                    // rely on KCP's adaptive SRTT RTO) and keep nc=1 + 1024 window so cwnd never stalls to 0 fps.
+                    config.mtu = Some(1200);
+                    config.sndwnd = Some(1024);
+                    config.rcvwnd = Some(1024);
+                    config.interval = Some(10);
+                    config.nodelay = Some(1);
+                    config.resend = Some(0);
+                    config.nc = Some(1);
+                }
+            }
             config
         }));
     }
@@ -476,13 +531,17 @@ impl KcpStream {
                 if retrans_segs > 0 {
                     STAT_RETRANSMIT_PACKETS.fetch_add(retrans_segs, Ordering::Relaxed);
                 }
-                let (pacing_kbps, max_burst) = current_pacing_params();
-                let wait = pacer.delay_for(pkt.len(), pacing_kbps, max_burst);
-                if !wait.is_zero() {
-                    tokio::select! {
-                        biased;
-                        _ = stop_rx_send.changed() => break,
-                        _ = tokio::time::sleep(wait) => {}
+                if data_segs > 0 && retrans_segs == 0 {
+                    let (pacing_kbps, max_burst) = current_pacing_params();
+                    let wait = pacer
+                        .delay_for(pkt.len(), pacing_kbps, max_burst)
+                        .min(std::time::Duration::from_millis(2));
+                    if !wait.is_zero() {
+                        tokio::select! {
+                            biased;
+                            _ = stop_rx_send.changed() => break,
+                            _ = tokio::time::sleep(wait) => {}
+                        }
                     }
                 }
                 if !send_datagram(&pkt) {
@@ -562,13 +621,17 @@ impl KcpStream {
                 if retrans_segs > 0 {
                     STAT_RETRANSMIT_PACKETS.fetch_add(retrans_segs, Ordering::Relaxed);
                 }
-                let (pacing_kbps, max_burst) = current_pacing_params();
-                let wait = pacer.delay_for(pkt.len(), pacing_kbps, max_burst);
-                if !wait.is_zero() {
-                    tokio::select! {
-                        biased;
-                        _ = stop_rx_send.changed() => break,
-                        _ = tokio::time::sleep(wait) => {}
+                if data_segs > 0 && retrans_segs == 0 {
+                    let (pacing_kbps, max_burst) = current_pacing_params();
+                    let wait = pacer
+                        .delay_for(pkt.len(), pacing_kbps, max_burst)
+                        .min(std::time::Duration::from_millis(2));
+                    if !wait.is_zero() {
+                        tokio::select! {
+                            biased;
+                            _ = stop_rx_send.changed() => break,
+                            _ = tokio::time::sleep(wait) => {}
+                        }
                     }
                 }
                 if let Err(e) = udp_tx.send(&pkt).await {

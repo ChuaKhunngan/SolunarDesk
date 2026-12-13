@@ -19,7 +19,10 @@ use std::{
     ffi::{c_char, c_void, CStr},
     panic::{catch_unwind, AssertUnwindSafe},
     slice,
-    sync::{Arc, Mutex as StdMutex},
+    sync::{
+        atomic::{AtomicU32, AtomicU8, Ordering},
+        Arc, Mutex as StdMutex, Once,
+    },
     time::Duration,
 };
 
@@ -43,10 +46,116 @@ use soluna_protocol::{
     punch::{punch_packet, punch_tid, PUNCH_ACK, PUNCH_PACKET_LEN, PUNCH_PROBE},
     NET_PLUGIN_ABI_VERSION, TRANSPORT_PROTOCOL_VERSION,
 };
-use soluna_transport::{input_lane, KcpOptions, KcpStream, SolunaCongestionController};
+use soluna_transport::{input_lane, KcpOptions, KcpProfile, KcpStream, SolunaCongestionController};
 
-const PLUGIN_NAME: &[u8] = b"soluna-net-default\0";
+const PLUGIN_NAME: &[u8] = b"soluna-net-adaptive\0";
 const PLUGIN_VERSION: &[u8] = concat!(env!("CARGO_PKG_VERSION"), "\0").as_bytes();
+
+// ---------------------------------------------------------------------------
+// 3-tier automatic adaptive scheduler (external plugin v0.6.0 only)
+// ---------------------------------------------------------------------------
+const TIER_LAN_ULTRA: u8 = 0;
+const TIER_WAN_BALANCED: u8 = 1;
+const TIER_WEAK_RESILIENT: u8 = 2;
+
+static LIVE_TIER: AtomicU8 = AtomicU8::new(TIER_LAN_ULTRA);
+static LIVE_PACING_KBPS: AtomicU32 = AtomicU32::new(0);
+static LIVE_MAX_BURST_BYTES: AtomicU32 = AtomicU32::new(48 * 1024);
+static PACING_HOOK_INIT: Once = Once::new();
+
+fn ensure_plugin_pacing_hook() {
+    PACING_HOOK_INIT.call_once(|| {
+        soluna_transport::kcp_stream::set_pacing_hook(Some(Arc::new(|| {
+            (
+                LIVE_PACING_KBPS.load(Ordering::Relaxed),
+                LIVE_MAX_BURST_BYTES.load(Ordering::Relaxed),
+            )
+        })));
+    });
+}
+
+fn current_adaptive_profile() -> KcpProfile {
+    match LIVE_TIER.load(Ordering::Relaxed) {
+        TIER_WAN_BALANCED => KcpProfile::WanBalanced,
+        TIER_WEAK_RESILIENT => KcpProfile::WeakNetResilient,
+        _ => KcpProfile::LanUltra,
+    }
+}
+
+struct AdaptiveTierState {
+    tier: u8,
+    ewma_rtt_ms: u32,
+    degrade_streak: u8,
+    recover_streak: u8,
+}
+
+impl AdaptiveTierState {
+    fn new() -> Self {
+        Self {
+            tier: LIVE_TIER.load(Ordering::Relaxed),
+            ewma_rtt_ms: 0,
+            degrade_streak: 0,
+            recover_streak: 0,
+        }
+    }
+
+    fn observe(&mut self, rtt_ms: u32, loss_permille: u32) -> u8 {
+        if rtt_ms > 0 {
+            self.ewma_rtt_ms = if self.ewma_rtt_ms == 0 {
+                rtt_ms
+            } else {
+                (self.ewma_rtt_ms * 3 + rtt_ms) / 4
+            };
+        }
+        let target = if self.ewma_rtt_ms >= 70 || loss_permille >= 40 {
+            TIER_WEAK_RESILIENT
+        } else if self.ewma_rtt_ms >= 15 || loss_permille >= 10 {
+            TIER_WAN_BALANCED
+        } else {
+            TIER_LAN_ULTRA
+        };
+
+        if target > self.tier {
+            self.recover_streak = 0;
+            self.degrade_streak = self.degrade_streak.saturating_add(1);
+            // 2 consecutive samples to degrade (ignores single 100ms macOS AWDL spikes).
+            if self.degrade_streak >= 2 {
+                self.tier = target;
+                self.degrade_streak = 0;
+            }
+        } else if target < self.tier {
+            self.degrade_streak = 0;
+            self.recover_streak = self.recover_streak.saturating_add(1);
+            // 5 consecutive healthy samples to upgrade back (prevents oscillation).
+            if self.recover_streak >= 5 {
+                self.tier = self.tier.saturating_sub(1);
+                self.recover_streak = 0;
+            }
+        } else {
+            self.degrade_streak = 0;
+            self.recover_streak = 0;
+        }
+        LIVE_TIER.store(self.tier, Ordering::Relaxed);
+        self.tier
+    }
+
+    fn shape_feedback(&self, feedback: &mut CongestionFeedbackV1) {
+        let base_kbps = feedback.target_bitrate_kbps.max(500);
+        let (paced_kbps, burst_bytes) = match self.tier {
+            TIER_WAN_BALANCED => (base_kbps.saturating_mul(140) / 100, 32 * 1024),
+            TIER_WEAK_RESILIENT => (base_kbps.saturating_mul(130) / 100, 24 * 1024),
+            _ => (base_kbps.saturating_mul(150) / 100, 64 * 1024),
+        };
+        feedback.pacing_rate_kbps = paced_kbps;
+        LIVE_PACING_KBPS.store(paced_kbps, Ordering::Relaxed);
+        LIVE_MAX_BURST_BYTES.store(burst_bytes, Ordering::Relaxed);
+    }
+}
+
+struct AdaptiveCcHandle {
+    cc: SolunaCongestionController,
+    tier: AdaptiveTierState,
+}
 
 /// Guard every `extern "C"` function against unwinding across the FFI boundary.
 #[inline]
@@ -246,7 +355,8 @@ extern "C" fn abi_kcp_connect(
             return ABI_ERR_INVALID_ARG;
         };
         let runtime = unsafe { &*(rt as *const Runtime) };
-        let opts = KcpOptions::with_congestion_control(cc_enabled != 0);
+        ensure_plugin_pacing_hook();
+        let opts = KcpOptions::with_profile(current_adaptive_profile(), cc_enabled != 0);
         let res = runtime.block_on(async {
             let sock = UdpSocket::bind(local).await?;
             sock.connect(peer).await?;
@@ -291,7 +401,8 @@ extern "C" fn abi_kcp_accept(
             return ABI_ERR_INVALID_ARG;
         };
         let runtime = unsafe { &*(rt as *const Runtime) };
-        let opts = KcpOptions::with_congestion_control(cc_enabled != 0);
+        ensure_plugin_pacing_hook();
+        let opts = KcpOptions::with_profile(current_adaptive_profile(), cc_enabled != 0);
         let res = runtime.block_on(async {
             let sock = UdpSocket::bind(local).await?;
             sock.connect(peer).await?;
@@ -336,7 +447,8 @@ extern "C" fn abi_transport_create(
             return ABI_ERR_INVALID_ARG;
         }
         let runtime = unsafe { &*(rt as *const Runtime) };
-        let opts = KcpOptions::with_congestion_control(cc_enabled != 0);
+        ensure_plugin_pacing_hook();
+        let opts = KcpOptions::with_profile(current_adaptive_profile(), cc_enabled != 0);
         let init_pkt = if init_len > 0 {
             Some(BytesMut::from(unsafe {
                 slice::from_raw_parts(init_packet, init_len)
@@ -669,9 +781,11 @@ extern "C" fn abi_punch_strategy_flags() -> u32 {
 
 extern "C" fn abi_cc_create(initial_bitrate_kbps: u32) -> *mut c_void {
     ffi_catch(std::ptr::null_mut(), || {
-        Box::into_raw(Box::new(StdMutex::new(SolunaCongestionController::new(
-            initial_bitrate_kbps,
-        )))) as *mut c_void
+        ensure_plugin_pacing_hook();
+        Box::into_raw(Box::new(StdMutex::new(AdaptiveCcHandle {
+            cc: SolunaCongestionController::new(initial_bitrate_kbps),
+            tier: AdaptiveTierState::new(),
+        }))) as *mut c_void
     })
 }
 
@@ -683,9 +797,14 @@ extern "C" fn abi_cc_on_sample(
         if cc.is_null() {
             return CongestionFeedbackV1::default();
         }
-        let mutex = unsafe { &*(cc as *const StdMutex<SolunaCongestionController>) };
+        let mutex = unsafe { &*(cc as *const StdMutex<AdaptiveCcHandle>) };
         match mutex.lock() {
-            Ok(mut controller) => controller.on_sample(sample),
+            Ok(mut handle) => {
+                let mut feedback = handle.cc.on_sample(sample);
+                handle.tier.observe(sample.rtt_ms, sample.loss_permille);
+                handle.tier.shape_feedback(&mut feedback);
+                feedback
+            }
             Err(_) => CongestionFeedbackV1::default(),
         }
     })
@@ -695,9 +814,7 @@ extern "C" fn abi_cc_destroy(cc: *mut c_void) {
     ffi_catch((), || {
         if !cc.is_null() {
             unsafe {
-                drop(Box::from_raw(
-                    cc as *mut StdMutex<SolunaCongestionController>,
-                ));
+                drop(Box::from_raw(cc as *mut StdMutex<AdaptiveCcHandle>));
             }
         }
     });

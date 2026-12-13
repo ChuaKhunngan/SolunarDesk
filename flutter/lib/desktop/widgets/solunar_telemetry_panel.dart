@@ -169,9 +169,10 @@ class _SolunarTelemetryPanelState extends State<SolunarTelemetryPanel> {
     final direct = fm.direct;
     final streamType = fm.cachedPeerData.streamType.trim();
     final upper = streamType.toUpperCase();
-    final proto = (upper.isEmpty || upper == 'UDP' || upper == 'KCP')
-        ? (_activeProfile == 'rustdesk-native' ? 'UDP' : 'KCP')
-        : streamType;
+    final proto =
+        (upper.isEmpty || upper == 'UDP' || upper == 'KCP' || upper == 'LAN')
+            ? (_activeProfile == 'rustdesk-native' ? 'UDP' : 'KCP')
+            : streamType;
     if (direct == true) {
       return 'Direct $proto';
     } else if (direct == false) {
