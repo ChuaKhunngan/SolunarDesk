@@ -1,0 +1,15 @@
+[package]
+name = "soluna-net-rustdesk"
+version = "0.4.0"
+edition = "2021"
+description = "Hot-swappable Mihomo-style C-ABI v4 network kernel implementing vanilla RustDesk-compatible transport & strategy"
+license = "AGPL-3.0"
+
+[lib]
+name = "soluna_net_rustdesk"
+crate-type = ["cdylib"]
+
+[dependencies]
+soluna-protocol = { path = "../soluna-protocol" }
+soluna-transport = { path = "../soluna-transport" }
+hbb_common = { path = "../../libs/hbb_common" }

@@ -54,8 +54,8 @@ jobs:
           key: net-kernel-test
           cache-on-failure: true
 
-      - name: Run protocol & transport unit tests
-        run: cargo test -p soluna-protocol -p soluna-transport
+      - name: Run protocol, transport & C-ABI v4 plugin unit tests
+        run: cargo test -p soluna-protocol -p soluna-transport -p soluna-net-plugin -p soluna-net-rustdesk
 
   build-macos:
     name: Build libsoluna_net (macos-aarch64)
@@ -73,15 +73,17 @@ jobs:
         with:
           key: net-kernel-macos-aarch64
           cache-on-failure: true
-      - name: Build soluna-net-plugin
-        run: cargo build -p soluna-net-plugin --release
-      - name: Stage plugin and checksum
+      - name: Build soluna-net-plugin & soluna-net-rustdesk
+        run: cargo build -p soluna-net-plugin -p soluna-net-rustdesk --release
+      - name: Stage plugins and checksums
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/soluna-net-plugin"
           cp target/release/libsoluna_net.dylib "$RUNNER_TEMP/soluna-net-plugin/libsoluna_net.dylib"
+          cp target/release/libsoluna_net_rustdesk.dylib "$RUNNER_TEMP/soluna-net-plugin/libsoluna_net_rustdesk.dylib"
           cd "$RUNNER_TEMP/soluna-net-plugin"
           shasum -a 256 libsoluna_net.dylib | tee libsoluna_net.dylib.sha256.txt
+          shasum -a 256 libsoluna_net_rustdesk.dylib | tee libsoluna_net_rustdesk.dylib.sha256.txt
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: soluna-net-plugin-macos-aarch64
@@ -89,6 +91,8 @@ jobs:
           path: |
             ${{ runner.temp }}/soluna-net-plugin/libsoluna_net.dylib
             ${{ runner.temp }}/soluna-net-plugin/libsoluna_net.dylib.sha256.txt
+            ${{ runner.temp }}/soluna-net-plugin/libsoluna_net_rustdesk.dylib
+            ${{ runner.temp }}/soluna-net-plugin/libsoluna_net_rustdesk.dylib.sha256.txt
 
   build-windows:
     name: Build libsoluna_net (windows-x86_64)
@@ -106,16 +110,18 @@ jobs:
         with:
           key: net-kernel-windows-x86_64
           cache-on-failure: true
-      - name: Build soluna-net-plugin
-        run: cargo build -p soluna-net-plugin --release
-      - name: Stage plugin and checksum
+      - name: Build soluna-net-plugin & soluna-net-rustdesk
+        run: cargo build -p soluna-net-plugin -p soluna-net-rustdesk --release
+      - name: Stage plugins and checksums
         shell: bash
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/soluna-net-plugin"
           cp target/release/soluna_net.dll "$RUNNER_TEMP/soluna-net-plugin/soluna_net.dll"
+          cp target/release/soluna_net_rustdesk.dll "$RUNNER_TEMP/soluna-net-plugin/soluna_net_rustdesk.dll"
           cd "$RUNNER_TEMP/soluna-net-plugin"
           sha256sum soluna_net.dll | tee soluna_net.dll.sha256.txt
+          sha256sum soluna_net_rustdesk.dll | tee soluna_net_rustdesk.dll.sha256.txt
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: soluna-net-plugin-windows-x86_64
@@ -123,6 +129,8 @@ jobs:
           path: |
             ${{ runner.temp }}/soluna-net-plugin/soluna_net.dll
             ${{ runner.temp }}/soluna-net-plugin/soluna_net.dll.sha256.txt
+            ${{ runner.temp }}/soluna-net-plugin/soluna_net_rustdesk.dll
+            ${{ runner.temp }}/soluna-net-plugin/soluna_net_rustdesk.dll.sha256.txt
 
   build-linux:
     name: Build libsoluna_net (linux-x86_64)
@@ -140,15 +148,17 @@ jobs:
         with:
           key: net-kernel-linux-x86_64
           cache-on-failure: true
-      - name: Build soluna-net-plugin
-        run: cargo build -p soluna-net-plugin --release
-      - name: Stage plugin and checksum
+      - name: Build soluna-net-plugin & soluna-net-rustdesk
+        run: cargo build -p soluna-net-plugin -p soluna-net-rustdesk --release
+      - name: Stage plugins and checksums
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/soluna-net-plugin"
           cp target/release/libsoluna_net.so "$RUNNER_TEMP/soluna-net-plugin/libsoluna_net.so"
+          cp target/release/libsoluna_net_rustdesk.so "$RUNNER_TEMP/soluna-net-plugin/libsoluna_net_rustdesk.so"
           cd "$RUNNER_TEMP/soluna-net-plugin"
           sha256sum libsoluna_net.so | tee libsoluna_net.so.sha256.txt
+          sha256sum libsoluna_net_rustdesk.so | tee libsoluna_net_rustdesk.so.sha256.txt
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: soluna-net-plugin-linux-x86_64
@@ -156,3 +166,5 @@ jobs:
           path: |
             ${{ runner.temp }}/soluna-net-plugin/libsoluna_net.so
             ${{ runner.temp }}/soluna-net-plugin/libsoluna_net.so.sha256.txt
+            ${{ runner.temp }}/soluna-net-plugin/libsoluna_net_rustdesk.so
+            ${{ runner.temp }}/soluna-net-plugin/libsoluna_net_rustdesk.so.sha256.txt

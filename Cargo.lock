@@ -7979,6 +7979,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "soluna-net-rustdesk"
+version = "0.4.0"
+dependencies = [
+ "hbb_common",
+ "soluna-protocol",
+ "soluna-transport",
+]
+
+[[package]]
 name = "soluna-protocol"
 version = "0.2.0"
 
