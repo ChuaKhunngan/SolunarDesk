@@ -3377,10 +3377,16 @@ mod tests {
     async fn manual_fps_update_allows_the_same_automatic_limit_again() {
         let (mut remote, mut peer, mut far) = remote_and_peer().await;
         let (video_sender, _video_receiver) = std::sync::mpsc::channel();
+        let video_queue = ArrayQueue::new(client::VIDEO_QUEUE_SIZE);
+        // Simulate decode backlog exceeding the high-FPS burst tolerance (>4 frames)
+        // so automatic FPS limiting engages on both automatic rounds.
+        for _ in 0..5 {
+            let _ = video_queue.push(VideoFrame::new());
+        }
         remote.video_threads.insert(
             0,
             VideoThread {
-                video_queue: Arc::new(RwLock::new(ArrayQueue::new(client::VIDEO_QUEUE_SIZE))),
+                video_queue: Arc::new(RwLock::new(video_queue)),
                 video_sender,
                 decode_fps: Arc::new(RwLock::new(Some(23))),
                 frame_count: Default::default(),
