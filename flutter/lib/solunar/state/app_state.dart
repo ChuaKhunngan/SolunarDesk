@@ -403,12 +403,10 @@ class SolunarAppState extends ChangeNotifier {
     final quality = await backend.readSetting('image_quality');
     if (quality == 'best') {
       defaultQuality = '画质优先';
-    } else if (quality == 'balanced') {
-      defaultQuality = '均衡';
     } else if (quality == 'low') {
       defaultQuality = '响应优先';
-    } else if (quality == 'custom') {
-      defaultQuality = '自定义';
+    } else if (quality == 'balanced' || quality == 'custom') {
+      defaultQuality = '均衡';
     }
     final codec = await backend.readSetting('codec-preference');
     if (codec != null && codec.isNotEmpty) {
@@ -1638,9 +1636,7 @@ class SolunarAppState extends ChangeNotifier {
         ? 'best'
         : v == '响应优先'
             ? 'low'
-            : v == '自定义'
-                ? 'custom'
-                : 'balanced';
+            : 'balanced';
     backend.syncSetting('image_quality', rustVal);
     showToast('已切换：$v');
   }

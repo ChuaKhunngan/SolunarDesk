@@ -162,6 +162,38 @@ class RustSolunarBackend extends SolunarBackend {
     'keep-awake-during-outgoing-sessions',
     'allow-ask-for-note',
     'allow-auto-record-outgoing',
+    'allow-terminal-clipboard-write',
+  };
+
+  /// Keys stored in Rust's `UserDefaultConfig` (`SolunarDesk_default.toml`),
+  /// which `PeerConfig::load` reads as defaults for newly created sessions.
+  static const Set<String> _userDefaultOptionKeys = {
+    'view_style',
+    'scroll_style',
+    'image_quality',
+    'custom_image_quality',
+    'codec-preference',
+    'trackpad-speed',
+    'keyboard_mode',
+    'view_only',
+    'show_monitors_toolbar',
+    'collapse_toolbar',
+    'show_remote_cursor',
+    'follow_remote_cursor',
+    'follow_remote_window',
+    'zoom-cursor',
+    'show_quality_monitor',
+    'disable_audio',
+    'enable-file-copy-paste',
+    'disable_clipboard',
+    'lock_after_session_end',
+    'privacy_mode',
+    'i444',
+    'reverse_mouse_wheel',
+    'swap-left-right-mouse',
+    'displays_as_individual_windows',
+    'use_all_my_displays_for_the_remote_session',
+    'terminal-persistent',
   };
 
   static String _normalizeProfile(String raw) {
@@ -530,7 +562,12 @@ class RustSolunarBackend extends SolunarBackend {
   Future<BackendResult<void>> syncSetting(String key, Object value) async {
     try {
       final strVal = value is bool ? (value ? 'Y' : '') : value.toString();
-      if (_localOptionKeys.contains(key)) {
+      if (key == 'custom-fps') {
+        await bind.mainSetUserDefaultOption(key: key, value: strVal);
+        await bind.mainSetOption(key: key, value: strVal);
+      } else if (_userDefaultOptionKeys.contains(key)) {
+        await bind.mainSetUserDefaultOption(key: key, value: strVal);
+      } else if (_localOptionKeys.contains(key)) {
         await bind.mainSetLocalOption(key: key, value: strVal);
       } else {
         await bind.mainSetOption(key: key, value: strVal);
@@ -544,6 +581,14 @@ class RustSolunarBackend extends SolunarBackend {
   @override
   Future<String?> readSetting(String key) async {
     try {
+      if (key == 'custom-fps') {
+        final v = bind.mainGetUserDefaultOption(key: key);
+        if (v.isNotEmpty) return v;
+        return await bind.mainGetOption(key: key);
+      }
+      if (_userDefaultOptionKeys.contains(key)) {
+        return bind.mainGetUserDefaultOption(key: key);
+      }
       if (_localOptionKeys.contains(key)) {
         return bind.mainGetLocalOption(key: key);
       }

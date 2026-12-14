@@ -1285,8 +1285,9 @@ class _DisplayPane extends StatelessWidget {
             ),
             _SettingRow(
               title: '默认画质 (Default image quality)',
+              hint: '控制新会话默认编码码率倍率与弱网降帧策略，可在悬浮窗场景预设中随时覆写',
               trailing: SolunarSegment(
-                options: const ['画质优先', '均衡', '响应优先', '自定义'],
+                options: const ['画质优先', '均衡', '响应优先'],
                 selected: state.defaultQuality,
                 onSelected: state.setDefaultQuality,
               ),
@@ -1453,7 +1454,7 @@ class _AboutPane extends StatelessWidget {
     return _SettingCard(
       children: [
         _SettingRow(
-          title: 'SolunarDesk v0.5.0 (Flutter Native)',
+          title: 'SolunarDesk v0.6.0 (Flutter Native)',
           hint: '面向 Win10/11 (x64) & macOS 14+ (Apple Silicon) 现代架构',
           showDivider: false,
           trailing: Row(

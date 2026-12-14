@@ -499,6 +499,13 @@ class SolunarI18n {
     '默认滚动样式 (Default scroll style)': ['預設捲動樣式', 'Default Scroll Style', 'デフォルトスクロール方式', '기본 스크롤 스타일', 'Estilo de desplazamiento'],
     '画面超出窗口时的滚动交互方式': ['畫面超出視窗時的捲動互動方式', 'Scrolling behavior when remote exceeds window', '画面がウィンドウを超えた際のスクロール方式', '화면이 창보다 클 때 스크롤 방식', 'Desplazamiento cuando excede la ventana'],
     '默认画质 (Default image quality)': ['預設畫質', 'Default Image Quality', 'デフォルト画質', '기본 화질', 'Calidad de imagen'],
+    '控制新会话默认编码码率倍率与弱网降帧策略，可在悬浮窗场景预设中随时覆写': [
+      '控制新工作階段預設編碼碼率倍率與弱網降幀策略，可在懸浮窗場景預設中隨時覆寫',
+      'Controls default bitrate multiplier and weak-network FPS floor for new sessions (overridable by toolbar scene presets)',
+      '新規セッションの既定ビットレート倍率と弱回線時のフレームレート制御を設定（ツールバーのプリセットで上書き可）',
+      '새 세션의 기본 비트레이트 배율과 약한 네트워크 FPS 정책을 제어합니다 (툴바 프리셋으로 덮어쓰기 가능)',
+      'Controla el multiplicador de bitrate y la política de FPS en red débil para nuevas sesiones (sobrescribible en la barra flotante)',
+    ],
     '画质优先': ['畫質優先', 'Best Quality', '画質優先', '화질 우선', 'Mejor calidad'],
     '均衡': ['均衡', 'Balanced', 'バランス', '균형', 'Equilibrado'],
     '响应优先': ['回應優先', 'Low Latency', '応答優先', '응답 우선', 'Baja latencia'],
