@@ -60,9 +60,14 @@ const LOOPBACK_CHANNELS: u16 = 2;
 /// 10 ms per capture packet at 48 kHz stereo = 480 frames = 960 f32 samples.
 const PACKET_SAMPLES: usize = (LOOPBACK_SAMPLE_RATE as usize / 100) * LOOPBACK_CHANNELS as usize;
 
+static PROCESS_LOOPBACK_DISABLED: AtomicBool = AtomicBool::new(false);
+
 #[implement(IActivateAudioInterfaceCompletionHandler, IAgileObject)]
 struct ActivationHandler {
     state: Arc<(Mutex<Option<windows::core::Result<IAudioClient>>>, Condvar)>,
+    /// Keeps the heap-allocated `AUDIOCLIENT_ACTIVATION_PARAMS` alive for the
+    /// entire lifetime of the async COM activation (even if our wait times out).
+    _params: Box<AUDIOCLIENT_ACTIVATION_PARAMS>,
 }
 
 impl IAgileObject_Impl for ActivationHandler_Impl {}
@@ -133,6 +138,9 @@ pub(super) fn try_start_process_loopback(
     CaptureEncoderWorker,
     CaptureErrorHandler,
 )> {
+    if PROCESS_LOOPBACK_DISABLED.load(Ordering::Relaxed) {
+        bail!("Windows Process Loopback disabled after earlier failure");
+    }
     let encoder_config = CaptureEncoderConfig {
         sample_rate: LOOPBACK_SAMPLE_RATE,
         encode_channel: Channels::Stereo,
@@ -153,7 +161,7 @@ pub(super) fn try_start_process_loopback(
         })
         .map_err(|e| anyhow!("Failed to spawn process loopback thread: {e}"))?;
 
-    match ready_rx.recv_timeout(Duration::from_secs(3)) {
+    match ready_rx.recv_timeout(Duration::from_secs(2)) {
         Ok(Ok(())) => {
             log::info!(
                 "Windows Process Loopback active ({}Hz {}ch, host speaker mute isolated)",
@@ -172,11 +180,13 @@ pub(super) fn try_start_process_loopback(
             ))
         }
         Ok(Err(err)) => {
+            PROCESS_LOOPBACK_DISABLED.store(true, Ordering::Relaxed);
             stop.store(true, Ordering::SeqCst);
             let _ = worker.join();
             Err(err)
         }
         Err(_) => {
+            PROCESS_LOOPBACK_DISABLED.store(true, Ordering::Relaxed);
             stop.store(true, Ordering::SeqCst);
             bail!("Timed out initializing Windows Process Loopback")
         }
@@ -185,7 +195,7 @@ pub(super) fn try_start_process_loopback(
 
 fn activate_process_loopback_client() -> ResultType<IAudioClient> {
     unsafe {
-        let mut params = AUDIOCLIENT_ACTIVATION_PARAMS {
+        let mut params = Box::new(AUDIOCLIENT_ACTIVATION_PARAMS {
             ActivationType: AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK,
             Anonymous: AUDIOCLIENT_ACTIVATION_PARAMS_0 {
                 ProcessLoopbackParams: AUDIOCLIENT_PROCESS_LOOPBACK_PARAMS {
@@ -193,8 +203,13 @@ fn activate_process_loopback_client() -> ResultType<IAudioClient> {
                     ProcessLoopbackMode: PROCESS_LOOPBACK_MODE_EXCLUDE_TARGET_PROCESS_TREE,
                 },
             },
-        };
-        let prop = PROPVARIANT {
+        });
+        let params_ptr = (&mut *params as *mut AUDIOCLIENT_ACTIVATION_PARAMS) as *mut u8;
+
+        // CRITICAL: Wrap PROPVARIANT in ManuallyDrop so its Drop impl does NOT
+        // call PropVariantClear -> CoTaskMemFree(pBlobData) on our Rust-owned
+        // Box pointer (which otherwise triggers 0xc0000374 STATUS_HEAP_CORRUPTION).
+        let prop = ManuallyDrop::new(PROPVARIANT {
             Anonymous: PROPVARIANT_0 {
                 Anonymous: ManuallyDrop::new(PROPVARIANT_0_0 {
                     vt: VT_BLOB,
@@ -204,24 +219,24 @@ fn activate_process_loopback_client() -> ResultType<IAudioClient> {
                     Anonymous: PROPVARIANT_0_0_0 {
                         blob: BLOB {
                             cbSize: size_of::<AUDIOCLIENT_ACTIVATION_PARAMS>() as u32,
-                            pBlobData: (&mut params as *mut AUDIOCLIENT_ACTIVATION_PARAMS)
-                                as *mut u8,
+                            pBlobData: params_ptr,
                         },
                     },
                 }),
             },
-        };
+        });
 
         let state = Arc::new((Mutex::new(None), Condvar::new()));
         let handler: IActivateAudioInterfaceCompletionHandler = ActivationHandler {
             state: state.clone(),
+            _params: params,
         }
         .into();
 
         let _op = ActivateAudioInterfaceAsync(
             VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK,
             &IAudioClient::IID,
-            Some(&prop),
+            Some(&*prop),
             &handler,
         )
         .map_err(|e| anyhow!("ActivateAudioInterfaceAsync failed: {e}"))?;
@@ -229,7 +244,7 @@ fn activate_process_loopback_client() -> ResultType<IAudioClient> {
         let (lock, cvar) = &*state;
         let guard = lock.lock().unwrap();
         let (mut guard, timeout) = cvar
-            .wait_timeout_while(guard, Duration::from_secs(2), |s| s.is_none())
+            .wait_timeout_while(guard, Duration::from_millis(1500), |s| s.is_none())
             .unwrap();
         if timeout.timed_out() {
             bail!("ActivateAudioInterfaceAsync timed out");
