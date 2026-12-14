@@ -100,6 +100,7 @@ class DesktopTabController {
   Function(int, String)? onRemoved;
   Function(String)? onSelected;
   Future<void> Function()? onCloseWindow;
+  void Function(String peerId, String mode)? onOpenModeTab;
 
   DesktopTabController(
       {required this.tabType, this.onRemoved, this.onSelected});

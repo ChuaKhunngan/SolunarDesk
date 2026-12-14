@@ -30,6 +30,25 @@ class _SolunarEmbeddedTabController extends DesktopTabController {
         appState.closeEmbeddedSession(active);
       }
     };
+    onOpenModeTab = (peerId, mode) {
+      String? password;
+      for (final s in appState.openSessions) {
+        if (s.peerId == peerId &&
+            s.password != null &&
+            s.password!.isNotEmpty) {
+          password = s.password;
+          break;
+        }
+      }
+      if (appState.isRemoteFullscreen) {
+        appState.setRemoteFullscreen(false, notifyToast: false);
+      }
+      appState.openEmbeddedSession(
+        peerId: peerId,
+        mode: mode,
+        password: password,
+      );
+    };
   }
 
   final SolunarAppState appState;
@@ -159,7 +178,7 @@ class _SolunarEmbeddedSessionHostState
     widget.state.addListener(_onAppStateChanged);
     _tabController.syncFromAppState();
     _fullscreenSub = stateGlobal.fullscreen.listen((isFs) {
-      widget.state.syncNativeFullscreenState(isFs);
+      widget.state.setRemoteFullscreen(isFs, notifyToast: false);
     });
   }
 
@@ -178,6 +197,10 @@ class _SolunarEmbeddedSessionHostState
     final openKeys = widget.state.openSessions.map((s) => s.key).toSet();
     _toolbarStates.removeWhere((k, _) => !openKeys.contains(k));
     _tabController.syncFromAppState();
+    if (stateGlobal.fullscreen.value != widget.state.isRemoteFullscreen) {
+      stateGlobal.setFullscreen(widget.state.isRemoteFullscreen,
+          procWnd: false);
+    }
   }
 
   ToolbarState _toolbarStateFor(String tabKey) {

@@ -23,6 +23,7 @@ import '../../models/model.dart';
 import '../../models/platform_model.dart';
 import '../../common/shared_state.dart';
 import './popup_menu.dart';
+import './tabbar_widget.dart';
 import './kb_layout_type_chooser.dart';
 import './solunar_stream_quality_panel.dart';
 import './solunar_telemetry_panel.dart';
@@ -938,6 +939,40 @@ class _RemoteToolbarState extends State<RemoteToolbar> {
       toolbarItems.add(_KeyboardMenu(id: widget.id, ffi: widget.ffi));
     }
     toolbarItems.add(_ChatMenu(id: widget.id, ffi: widget.ffi));
+    if (!isWeb && widget.ffi.connType == ConnType.defaultConn) {
+      toolbarItems.add(
+        _IconMenuButton(
+          iconData: Icons.folder_outlined,
+          label: st('文件'),
+          tooltip: st('文件传输'),
+          onPressed: () {
+            if (Get.isRegistered<DesktopTabController>()) {
+              Get.find<DesktopTabController>()
+                  .onOpenModeTab
+                  ?.call(widget.id, 'file');
+            }
+          },
+          color: Colors.transparent,
+          hoverColor: Colors.white.withOpacity(0.10),
+        ),
+      );
+      toolbarItems.add(
+        _IconMenuButton(
+          iconData: Icons.terminal_rounded,
+          label: st('终端'),
+          tooltip: st('远程终端'),
+          onPressed: () {
+            if (Get.isRegistered<DesktopTabController>()) {
+              Get.find<DesktopTabController>()
+                  .onOpenModeTab
+                  ?.call(widget.id, 'terminal');
+            }
+          },
+          color: Colors.transparent,
+          hoverColor: Colors.white.withOpacity(0.10),
+        ),
+      );
+    }
     if (!isWeb) {
       toolbarItems.add(_VoiceCallMenu(id: widget.id, ffi: widget.ffi));
     }
