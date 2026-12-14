@@ -113,7 +113,7 @@ class SolunarAppState extends ChangeNotifier {
   StreamSubscription<TelemetrySnapshot>? _telemetrySub;
   Timer? _livePollTimer;
 
-  static const String appVersion = '0.1.0';
+  static const String appVersion = '0.6.0';
 
   /// Real backend runtime status (-1 connecting, 0 offline, 1 ready).
   int serverConnectStatus = 0;
@@ -1164,6 +1164,7 @@ class SolunarAppState extends ChangeNotifier {
       backend.syncSetting('solunar-fps-mode', 'auto');
       backend.syncSetting('custom-fps', '120');
       backend.syncSetting('solunar-max-bitrate-kbps', '200000');
+      backend.syncSetting('solunar-adaptive-resolution', 'Y');
       backend.syncSetting('view_style', 'adaptive');
     }
     _pushNetworkConfig();

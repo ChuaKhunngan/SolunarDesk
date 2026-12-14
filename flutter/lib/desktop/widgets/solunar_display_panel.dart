@@ -65,8 +65,12 @@ class _SolunarDisplayPanelState extends State<SolunarDisplayPanel> {
           sessionId: _sessionId, arg: 'disable-audio');
       final disableClipboard = bind.sessionGetToggleOptionSync(
           sessionId: _sessionId, arg: 'disable-clipboard');
-      final adaptiveResRaw = await bind.sessionGetOption(
+      final peerAdaptiveResRaw = await bind.sessionGetOption(
           sessionId: _sessionId, arg: 'solunar-adaptive-resolution');
+      final adaptiveResRaw =
+          (peerAdaptiveResRaw != null && peerAdaptiveResRaw.isNotEmpty)
+              ? peerAdaptiveResRaw
+              : await bind.mainGetOption(key: 'solunar-adaptive-resolution');
       final adaptiveRes = adaptiveResRaw == 'Y';
 
       String viewMode = 'adaptive';
