@@ -524,7 +524,7 @@ class _DeviceCardState extends State<_DeviceCard> {
                             ),
                           ),
                           Text(
-                            d.lastSeen,
+                            st(d.lastSeen),
                             style:
                                 TextStyle(fontSize: 11.5, color: c.textTertiary),
                           ),
@@ -621,7 +621,7 @@ class _DeviceListRow extends StatelessWidget {
                         fontWeight: FontWeight.w600,
                         color: c.textPrimary)),
                 const SizedBox(height: 2),
-                Text('${device.id} · ${device.os} · ${device.lastSeen}',
+                Text('${device.id} · ${device.os} · ${st(device.lastSeen)}',
                     style: TextStyle(
                         fontFamily: SolunarTheme.monoFont,
                         fontSize: 11.5,

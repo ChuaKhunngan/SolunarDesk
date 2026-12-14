@@ -210,14 +210,14 @@ class SolunarTitlebar extends StatelessWidget {
               icon: Icons.remove_rounded,
               size: 28,
               iconSize: 15,
-              tooltip: '最小化',
+              tooltip: st('最小化'),
               onPressed: () => windowManager.minimize(),
             ),
             SolunarIconButton(
               icon: Icons.crop_square_rounded,
               size: 28,
               iconSize: 13,
-              tooltip: '最大化 / 还原',
+              tooltip: st('最大化 / 还原'),
               onPressed: () async {
                 if (await windowManager.isMaximized()) {
                   await windowManager.unmaximize();
@@ -230,7 +230,7 @@ class SolunarTitlebar extends StatelessWidget {
               icon: Icons.close_rounded,
               size: 28,
               iconSize: 15,
-              tooltip: '关闭',
+              tooltip: st('关闭'),
               onPressed: () async {
                 await windowManager.setPreventClose(false);
                 await windowManager.close();

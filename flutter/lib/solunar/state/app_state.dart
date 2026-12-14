@@ -920,7 +920,7 @@ class SolunarAppState extends ChangeNotifier {
   }
 
   void showToast(String msg) {
-    toastMessage = msg;
+    toastMessage = st(msg);
     final token = ++_toastToken;
     notifyListeners();
     Future.delayed(const Duration(milliseconds: 2200), () {

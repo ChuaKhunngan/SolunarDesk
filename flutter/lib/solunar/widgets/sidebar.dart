@@ -216,7 +216,7 @@ class _LocalHostCard extends StatelessWidget {
                 icon: Icons.copy_rounded,
                 size: 26,
                 iconSize: 14,
-                tooltip: '复制本机 ID',
+                tooltip: st('复制本机 ID'),
                 onPressed: () {
                   Clipboard.setData(ClipboardData(text: state.localId));
                   state.showToast(st('已复制本机 ID：{id}', {'id': state.localId}));
@@ -255,21 +255,21 @@ class _LocalHostCard extends StatelessWidget {
                             : Icons.visibility_outlined,
                         size: 24,
                         iconSize: 13,
-                        tooltip: '显示/隐藏一次性密码',
+                        tooltip: st('显示/隐藏一次性密码'),
                         onPressed: state.togglePwVisible,
                       ),
                       SolunarIconButton(
                         icon: Icons.refresh_rounded,
                         size: 24,
                         iconSize: 13,
-                        tooltip: '刷新一次性密码',
+                        tooltip: st('刷新一次性密码'),
                         onPressed: state.refreshOtp,
                       ),
                       SolunarIconButton(
                         icon: Icons.copy_rounded,
                         size: 24,
                         iconSize: 13,
-                        tooltip: '复制一次性密码',
+                        tooltip: st('复制一次性密码'),
                         onPressed: () {
                           Clipboard.setData(
                               ClipboardData(text: state.oneTimePw));
