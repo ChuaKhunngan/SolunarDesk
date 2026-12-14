@@ -493,27 +493,6 @@ class _SolunarDisplayPanelState extends State<SolunarDisplayPanel> {
                   accent: accent,
                 ),
                 _toggleRow(
-                  label: st('静音被控端扬声器'),
-                  value: _muteRemoteSpeakers,
-                  enabled: !viewOnly,
-                  onChanged: viewOnly ? null : _toggleMuteRemoteSpeakers,
-                  accent: accent,
-                ),
-                _toggleRow(
-                  label: st('静音本地播放'),
-                  value: _muteAudio,
-                  enabled: true,
-                  onChanged: _toggleMuteAudio,
-                  accent: accent,
-                ),
-                _toggleRow(
-                  label: st('禁用剪贴板同步'),
-                  value: _disableClipboard,
-                  enabled: !viewOnly,
-                  onChanged: viewOnly ? null : _toggleDisableClipboard,
-                  accent: accent,
-                ),
-                _toggleRow(
                   label: st('自适应远程分辨率'),
                   value: _adaptiveResolution,
                   enabled: !viewOnly && _currentDisplay != kAllDisplayValue,
@@ -522,56 +501,6 @@ class _SolunarDisplayPanelState extends State<SolunarDisplayPanel> {
                       : null,
                   accent: accent,
                 ),
-                if (widget.ffi.connType == ConnType.defaultConn &&
-                    (_pi.features.privacyMode ||
-                        privacyModeState.isNotEmpty) &&
-                    (widget.ffi.ffiModel.keyboard ||
-                        privacyModeState.isNotEmpty)) ...[
-                  const SizedBox(height: 6),
-                  Divider(height: 1, color: Colors.white.withOpacity(0.08)),
-                  const SizedBox(height: 6),
-                  _sectionLabel(st('被控端防窥屏'), mutedText),
-                  const SizedBox(height: 4),
-                  Obx(() {
-                    final privacyItems = toolbarPrivacyMode(
-                        privacyModeState, context, widget.id, widget.ffi);
-                    return Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        for (final item in privacyItems)
-                          Padding(
-                            padding: const EdgeInsets.symmetric(vertical: 3),
-                            child: Row(
-                              children: [
-                                Expanded(
-                                  child: DefaultTextStyle.merge(
-                                    style: TextStyle(
-                                      fontSize: 12.5,
-                                      color: item.onChanged == null
-                                          ? mutedText.withOpacity(0.55)
-                                          : primaryText,
-                                    ),
-                                    child: item.child,
-                                  ),
-                                ),
-                                Transform.scale(
-                                  scale: 0.78,
-                                  alignment: Alignment.centerRight,
-                                  child: Switch.adaptive(
-                                    value: item.value,
-                                    onChanged: item.onChanged == null
-                                        ? null
-                                        : (v) => item.onChanged!(v),
-                                    activeColor: accent,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                      ],
-                    );
-                  }),
-                ],
               ],
             ),
     );

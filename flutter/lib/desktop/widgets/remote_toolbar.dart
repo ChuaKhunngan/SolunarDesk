@@ -4,6 +4,7 @@ import 'dart:ui' show ImageFilter;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:dash_chat_2/dash_chat_2.dart' as dash_chat;
 import 'package:flutter_hbb/common/widgets/audio_input.dart';
 import 'package:flutter_hbb/common/widgets/dialog.dart';
 import 'package:flutter_hbb/common/widgets/keyboard_shortcuts/display.dart';
@@ -973,8 +974,44 @@ class _RemoteToolbarState extends State<RemoteToolbar> {
         ),
       );
     }
-    if (!isWeb) {
-      toolbarItems.add(_VoiceCallMenu(id: widget.id, ffi: widget.ffi));
+    if (isHorizontal) {
+      toolbarItems.add(
+        Container(
+          width: 1,
+          height: 16,
+          margin: const EdgeInsets.symmetric(horizontal: 4),
+          color: Colors.white.withOpacity(0.14),
+        ),
+      );
+    }
+    if (!isWeb &&
+        widget.ffi.connType == ConnType.defaultConn &&
+        bind.mainGetBuildinOption(key: kOptionHideToolbarViewCamera) != 'Y') {
+      toolbarItems.add(
+        _IconMenuButton(
+          iconData: Icons.videocam_outlined,
+          tooltip: st('摄像头'),
+          onPressed: () {
+            if (Get.isRegistered<DesktopTabController>()) {
+              Get.find<DesktopTabController>()
+                  .onOpenModeTab
+                  ?.call(widget.id, 'camera');
+            }
+          },
+          color: Colors.transparent,
+          hoverColor: Colors.white.withOpacity(0.10),
+        ),
+      );
+    }
+    if (!isWeb && widget.ffi.connType == ConnType.defaultConn) {
+      toolbarItems.add(_RemoteSpeakerToggleButton(ffi: widget.ffi));
+      toolbarItems.add(_LocalAudioToggleButton(ffi: widget.ffi));
+    }
+    if (!isWeb &&
+        (widget.ffi.connType == ConnType.defaultConn ||
+            widget.ffi.connType == ConnType.viewCamera) &&
+        bind.mainGetBuildinOption(key: kOptionHideToolbarScreenshot) != 'Y') {
+      toolbarItems.add(_ScreenshotQuickButton(ffi: widget.ffi));
     }
     if (!isWeb) toolbarItems.add(_RecordMenu());
     toolbarItems.add(_CloseMenu(id: widget.id, ffi: widget.ffi));
@@ -1713,7 +1750,7 @@ class _ControlMenu extends StatelessWidget {
   }
 }
 
-class _SolunarControlPanel extends StatelessWidget {
+class _SolunarControlPanel extends StatefulWidget {
   final String id;
   final FFI ffi;
 
@@ -1724,32 +1761,174 @@ class _SolunarControlPanel extends StatelessWidget {
   }) : super(key: key);
 
   @override
+  State<_SolunarControlPanel> createState() => _SolunarControlPanelState();
+}
+
+class _SolunarControlPanelState extends State<_SolunarControlPanel> {
+  late bool _disableClipboard;
+
+  @override
+  void initState() {
+    super.initState();
+    _disableClipboard = bind.sessionGetToggleOptionSync(
+      sessionId: widget.ffi.sessionId,
+      arg: 'disable-clipboard',
+    );
+  }
+
+  Future<void> _sendClipboardKeystrokes() async {
+    final data = await Clipboard.getData(Clipboard.kTextPlain);
+    final text = data?.text;
+    if (text != null && text.isNotEmpty) {
+      bind.sessionInputString(sessionId: widget.ffi.sessionId, value: text);
+    }
+  }
+
+  Future<void> _toggleClipboardSync(bool syncEnabled) async {
+    setState(() => _disableClipboard = !syncEnabled);
+    await bind.sessionToggleOption(
+      sessionId: widget.ffi.sessionId,
+      value: 'disable-clipboard',
+    );
+  }
+
+  @override
   Widget build(BuildContext context) {
     const primaryText = Color(0xFFF1F4FD);
     const mutedText = Color(0xFF8E96B0);
     const tileBg = Color(0xFF181E2E);
     const accent = Color(0xFF818CF8);
+    const warningText = Color(0xFFF59E0B);
 
-    final controls = toolbarControls(context, id, ffi);
-    final groups = <List<dynamic>>[];
-    var current = <dynamic>[];
-    for (final e in controls) {
-      if (e.divider) {
-        if (current.isNotEmpty) {
-          groups.add(current);
-          current = <dynamic>[];
-        }
-      } else {
-        current.add(e);
-      }
-    }
-    if (current.isNotEmpty) {
-      groups.add(current);
+    final ffi = widget.ffi;
+    final ffiModel = ffi.ffiModel;
+    final pi = ffiModel.pi;
+    final perms = ffiModel.permissions;
+    final sessionId = ffi.sessionId;
+    final isDefaultConn = ffi.connType == ConnType.defaultConn;
+    final viewOnly = ffiModel.viewOnly;
+    final canKeyboard = isDefaultConn && !viewOnly && ffiModel.keyboard;
+
+    final canCtrlAltDel =
+        canKeyboard && (pi.platform == kPeerPlatformLinux || pi.sasEnabled);
+    final canLock = canKeyboard;
+    final canPasteKeystrokes = isDefaultConn &&
+        pi.platform != kPeerPlatformAndroid &&
+        perms['keyboard'] != false;
+    final canSwitchSides = isDefaultConn &&
+        isDesktop &&
+        ffiModel.keyboard &&
+        pi.platform != kPeerPlatformAndroid &&
+        versionCmp(pi.version, '1.2.0') >= 0 &&
+        bind.mainGetBuildinOption(key: kOptionHideToolbarSwitchSides) != 'Y';
+    final canElevate = isDefaultConn &&
+        perms['keyboard'] != false &&
+        ffi.elevationModel.showRequestMenu;
+    final canOsPassword = isDefaultConn &&
+        perms['keyboard'] != false &&
+        bind.mainGetBuildinOption(key: kOptionHideToolbarOsPassword) != 'Y';
+    final canRefresh = pi.version.isNotEmpty;
+    final canRestart = isDefaultConn &&
+        perms['restart'] != false &&
+        (pi.platform == kPeerPlatformLinux ||
+            pi.platform == kPeerPlatformWindows ||
+            pi.platform == kPeerPlatformMacOS);
+    final canBlockInput = isDefaultConn &&
+        ffiModel.keyboard &&
+        perms['block_input'] != false &&
+        pi.platform == kPeerPlatformWindows;
+
+    Widget actionTile({
+      required String label,
+      required VoidCallback? onTap,
+      bool isWarning = false,
+    }) {
+      final enabled = onTap != null;
+      return SizedBox(
+        width: 152,
+        height: 42,
+        child: Material(
+          color: tileBg,
+          borderRadius: BorderRadius.circular(10),
+          child: InkWell(
+            borderRadius: BorderRadius.circular(10),
+            hoverColor: Colors.white.withOpacity(0.08),
+            onTap: !enabled
+                ? null
+                : () {
+                    MenuController.maybeOf(context)?.close();
+                    onTap();
+                  },
+            child: Container(
+              height: 42,
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(
+                  color: Colors.white.withOpacity(enabled ? 0.08 : 0.04),
+                ),
+              ),
+              alignment: Alignment.centerLeft,
+              child: Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w500,
+                  color: !enabled
+                      ? mutedText.withOpacity(0.45)
+                      : (isWarning ? warningText : primaryText),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
     }
 
-    final platform = ffi.ffiModel.pi.platform;
+    Widget switchRow({
+      required String label,
+      required bool value,
+      required ValueChanged<bool>? onChanged,
+    }) {
+      return Padding(
+        padding: const EdgeInsets.symmetric(vertical: 4),
+        child: Row(
+          children: [
+            Expanded(
+              child: Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 12.5,
+                  color: onChanged == null
+                      ? mutedText.withOpacity(0.5)
+                      : primaryText,
+                ),
+              ),
+            ),
+            Transform.scale(
+              scale: 0.78,
+              alignment: Alignment.centerRight,
+              child: Switch.adaptive(
+                value: value,
+                onChanged: onChanged,
+                activeColor: accent,
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
+    final privacyModeState = PrivacyModeState.find(widget.id);
+    final blockInputState = BlockInputState.find(widget.id);
+    final platform = pi.platform;
+
     return Container(
-      width: 336,
+      width: 344,
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
         color: const Color(0xFF111521),
@@ -1762,7 +1941,7 @@ class _SolunarControlPanel extends StatelessWidget {
           Row(
             children: [
               Text(
-                st('快捷操作'),
+                st('远程控制操作'),
                 style: const TextStyle(
                   fontSize: 14,
                   fontWeight: FontWeight.w600,
@@ -1791,123 +1970,104 @@ class _SolunarControlPanel extends StatelessWidget {
             ],
           ),
           const SizedBox(height: 12),
-          if (groups.isEmpty)
-            Padding(
-              padding: const EdgeInsets.symmetric(vertical: 12),
-              child: Text(
-                st('暂无可用操作'),
-                style: const TextStyle(fontSize: 12, color: mutedText),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              actionTile(
+                label: 'Ctrl + Alt + Del',
+                onTap: canCtrlAltDel
+                    ? () => bind.sessionCtrlAltDel(sessionId: sessionId)
+                    : null,
               ),
-            )
-          else
-            ConstrainedBox(
-              constraints: const BoxConstraints(maxHeight: 420),
-              child: SingleChildScrollView(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    for (int g = 0; g < groups.length; g++) ...[
-                      if (g > 0)
-                        Padding(
-                          padding: const EdgeInsets.symmetric(vertical: 10),
-                          child: Divider(
-                              height: 1, color: Colors.white.withOpacity(0.08)),
-                        ),
-                      Wrap(
-                        spacing: 8,
-                        runSpacing: 8,
-                        children: [
-                          for (final e in groups[g])
-                            SizedBox(
-                              width: 148,
-                              height: 42,
-                              child: Material(
-                                color: tileBg,
-                                borderRadius: BorderRadius.circular(10),
-                                child: InkWell(
-                                  borderRadius: BorderRadius.circular(10),
-                                  hoverColor: Colors.white.withOpacity(0.08),
-                                  onTap: e.onPressed == null
-                                      ? null
-                                      : () {
-                                          MenuController.maybeOf(context)
-                                              ?.close();
-                                          e.onPressed!();
-                                        },
-                                  child: Container(
-                                    height: 42,
-                                    padding: const EdgeInsets.symmetric(
-                                        horizontal: 10),
-                                    decoration: BoxDecoration(
-                                      borderRadius: BorderRadius.circular(10),
-                                      border: Border.all(
-                                        color: Colors.white.withOpacity(0.08),
-                                      ),
-                                    ),
-                                    alignment: Alignment.centerLeft,
-                                    child: Row(
-                                      children: [
-                                        Expanded(
-                                          child: DefaultTextStyle.merge(
-                                            maxLines: 1,
-                                            overflow: TextOverflow.ellipsis,
-                                            style: TextStyle(
-                                              fontSize: 12,
-                                              fontWeight: FontWeight.w500,
-                                              color: e.onPressed == null
-                                                  ? mutedText
-                                                  : primaryText,
-                                            ),
-                                            child: e.child,
-                                          ),
-                                        ),
-                                        if (e.actionId != null &&
-                                            ShortcutDisplay.formatFor(
-                                                    e.actionId!) !=
-                                                null) ...[
-                                          const SizedBox(width: 4),
-                                          Container(
-                                            padding: const EdgeInsets.symmetric(
-                                                horizontal: 5, vertical: 2),
-                                            decoration: BoxDecoration(
-                                              color: Colors.white
-                                                  .withOpacity(0.06),
-                                              borderRadius:
-                                                  BorderRadius.circular(4),
-                                            ),
-                                            child: Text(
-                                              ShortcutDisplay.formatFor(
-                                                  e.actionId!)!,
-                                              maxLines: 1,
-                                              overflow: TextOverflow.ellipsis,
-                                              style: const TextStyle(
-                                                fontSize: 9.5,
-                                                color: mutedText,
-                                              ),
-                                            ),
-                                          ),
-                                        ] else if (e.trailingIcon != null) ...[
-                                          const SizedBox(width: 4),
-                                          IconTheme(
-                                            data: const IconThemeData(
-                                                size: 14, color: mutedText),
-                                            child: e.trailingIcon!,
-                                          ),
-                                        ],
-                                      ],
-                                    ),
-                                  ),
-                                ),
-                              ),
-                            ),
-                        ],
-                      ),
-                    ],
-                  ],
-                ),
+              actionTile(
+                label: st('锁定屏幕'),
+                onTap: canLock
+                    ? () => bind.sessionLockScreen(sessionId: sessionId)
+                    : null,
               ),
-            ),
+              actionTile(
+                label: st('剪贴板模拟键入'),
+                onTap: canPasteKeystrokes ? _sendClipboardKeystrokes : null,
+              ),
+              actionTile(
+                label: st('交换控制方'),
+                onTap: canSwitchSides
+                    ? () => showConfirmSwitchSidesDialog(
+                        sessionId, widget.id, ffi.dialogManager)
+                    : null,
+              ),
+              actionTile(
+                label: st('请求提权 (UAC)'),
+                onTap: canElevate
+                    ? () =>
+                        showRequestElevationDialog(sessionId, ffi.dialogManager)
+                    : null,
+              ),
+              actionTile(
+                label: st('系统密码'),
+                onTap: canOsPassword
+                    ? () => handleOsPasswordAction(sessionId, ffi.dialogManager)
+                    : null,
+              ),
+              actionTile(
+                label: st('强制刷新画面'),
+                onTap: canRefresh
+                    ? () => sessionRefreshVideo(sessionId, pi)
+                    : null,
+              ),
+              actionTile(
+                label: st('重启远程设备'),
+                isWarning: true,
+                onTap: canRestart
+                    ? () => showRestartRemoteDevice(
+                        pi, widget.id, sessionId, ffi.dialogManager)
+                    : null,
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          Divider(height: 1, color: Colors.white.withOpacity(0.08)),
+          const SizedBox(height: 8),
+          Obx(() {
+            final privacySupported = isDefaultConn &&
+                (pi.features.privacyMode || privacyModeState.isNotEmpty) &&
+                (ffiModel.keyboard || privacyModeState.isNotEmpty);
+            final privacyItems = privacySupported
+                ? toolbarPrivacyMode(
+                    privacyModeState, context, widget.id, ffi)
+                : const [];
+            final firstPrivacy =
+                privacyItems.isNotEmpty ? privacyItems.first : null;
+            return switchRow(
+              label: st('隐私模式（对方黑屏）'),
+              value: firstPrivacy?.value ?? false,
+              onChanged: (firstPrivacy != null && firstPrivacy.onChanged != null)
+                  ? (v) => firstPrivacy.onChanged!(v)
+                  : null,
+            );
+          }),
+          Obx(() {
+            final blocked = blockInputState.value;
+            return switchRow(
+              label: st('阻止对方键鼠输入'),
+              value: blocked,
+              onChanged: !canBlockInput
+                  ? null
+                  : (v) {
+                      bind.sessionToggleOption(
+                        sessionId: sessionId,
+                        value: '${blocked ? 'un' : ''}block-input',
+                      );
+                      blockInputState.value = !blocked;
+                    },
+            );
+          }),
+          switchRow(
+            label: st('同步双向剪贴板'),
+            value: !_disableClipboard,
+            onChanged: viewOnly ? null : _toggleClipboardSync,
+          ),
         ],
       ),
     );
@@ -3614,143 +3774,454 @@ class _ChatMenu extends StatefulWidget {
 }
 
 class _ChatMenuState extends State<_ChatMenu> {
-  // Using in StatelessWidget got `Looking up a deactivated widget's ancestor is unsafe`.
   final chatButtonKey = GlobalKey();
 
   @override
   Widget build(BuildContext context) {
-    if (isWeb ||
-        bind.mainGetBuildinOption(key: kOptionHideToolbarVoiceCall) == 'Y') {
-      return buildTextChatButton();
-    } else {
-      return _IconSubmenuButton(
-          tooltip: st('聊天'),
-          key: chatButtonKey,
-          iconData: Icons.chat_bubble_outline_rounded,
-          label: st('聊天'),
-          ffi: widget.ffi,
-          color: Colors.transparent,
-          hoverColor: Colors.white.withOpacity(0.10),
-          menuStyle: _ToolbarTheme.defaultMenuStyle(context).copyWith(
-            padding: const MaterialStatePropertyAll(EdgeInsets.zero),
-            backgroundColor: const MaterialStatePropertyAll(Color(0xFF111521)),
-            shape: MaterialStatePropertyAll(
-              RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(14),
-                side: BorderSide(color: Colors.white.withOpacity(0.12)),
-              ),
-            ),
-          ),
-          menuChildrenGetter: (_) => [
-                Container(
-                  width: 248,
-                  padding: const EdgeInsets.all(14),
-                  decoration: BoxDecoration(
-                    color: const Color(0xFF111521),
-                    borderRadius: BorderRadius.circular(14),
-                  ),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      Text(
-                        st('语音与聊天'),
-                        style: const TextStyle(
-                          fontSize: 13.5,
-                          fontWeight: FontWeight.w600,
-                          color: Color(0xFFF1F4FD),
-                        ),
-                      ),
-                      const SizedBox(height: 10),
-                      _chatActionCard(
-                        context: context,
-                        icon: Icons.chat_bubble_outline_rounded,
-                        title: translate('Text chat'),
-                        onTap: _textChatOnPressed,
-                      ),
-                      const SizedBox(height: 8),
-                      _chatActionCard(
-                        context: context,
-                        icon: Icons.call_rounded,
-                        title: translate('Voice call'),
-                        onTap: () => bind.sessionRequestVoiceCall(
-                            sessionId: widget.ffi.sessionId),
-                      ),
-                    ],
-                  ),
-                ),
-              ]);
-    }
-  }
-
-  buildTextChatButton() {
-    return _IconMenuButton(
-      iconData: Icons.chat_bubble_outline_rounded,
-      label: st('聊天'),
+    return _IconSubmenuButton(
       tooltip: st('聊天'),
       key: chatButtonKey,
-      onPressed: _textChatOnPressed,
+      iconData: Icons.chat_bubble_outline_rounded,
+      label: st('聊天'),
+      ffi: widget.ffi,
+      color: Colors.transparent,
+      hoverColor: Colors.white.withOpacity(0.10),
+      menuStyle: _ToolbarTheme.defaultMenuStyle(context).copyWith(
+        padding: const MaterialStatePropertyAll(EdgeInsets.zero),
+        backgroundColor: const MaterialStatePropertyAll(Color(0xFF111521)),
+        shape: MaterialStatePropertyAll(
+          RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(14),
+            side: BorderSide(color: Colors.white.withOpacity(0.12)),
+          ),
+        ),
+      ),
+      menuChildrenGetter: (_) => [
+        _SolunarChatPopover(id: widget.id, ffi: widget.ffi),
+      ],
+    );
+  }
+}
+
+class _SolunarChatPopover extends StatefulWidget {
+  const _SolunarChatPopover({
+    required this.id,
+    required this.ffi,
+  });
+
+  final String id;
+  final FFI ffi;
+
+  @override
+  State<_SolunarChatPopover> createState() => _SolunarChatPopoverState();
+}
+
+class _SolunarChatPopoverState extends State<_SolunarChatPopover> {
+  final TextEditingController _inputCtrl = TextEditingController();
+
+  MessageKey get _chatKey =>
+      MessageKey(widget.ffi.id, ChatModel.clientModeID);
+
+  @override
+  void initState() {
+    super.initState();
+    widget.ffi.chatModel.changeCurrentKey(_chatKey);
+  }
+
+  @override
+  void dispose() {
+    _inputCtrl.dispose();
+    super.dispose();
+  }
+
+  void _send() {
+    final text = _inputCtrl.text.trim();
+    if (text.isEmpty) return;
+    widget.ffi.chatModel.changeCurrentKey(_chatKey);
+    widget.ffi.chatModel.send(dash_chat.ChatMessage(
+      text: text,
+      user: widget.ffi.chatModel.me,
+      createdAt: DateTime.now(),
+    ));
+    _inputCtrl.clear();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    const primaryText = Color(0xFFF1F4FD);
+    const mutedText = Color(0xFF8E96B0);
+    const accent = Color(0xFF818CF8);
+    final showVoiceBtn = !isWeb &&
+        bind.mainGetBuildinOption(key: kOptionHideToolbarVoiceCall) != 'Y';
+
+    return Container(
+      width: 348,
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: const Color(0xFF111521),
+        borderRadius: BorderRadius.circular(14),
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Text(
+                st('会话聊天'),
+                style: const TextStyle(
+                  fontSize: 14.5,
+                  fontWeight: FontWeight.w600,
+                  color: primaryText,
+                ),
+              ),
+              const Spacer(),
+              if (showVoiceBtn)
+                Obx(() {
+                  final status = widget.ffi.chatModel.voiceCallStatus.value;
+                  final isActive = status == VoiceCallStatus.connected ||
+                      status == VoiceCallStatus.waitingForResponse;
+                  final label = status == VoiceCallStatus.connected
+                      ? st('挂断通话')
+                      : status == VoiceCallStatus.waitingForResponse
+                          ? st('呼叫中...')
+                          : st('语音通话');
+                  return Material(
+                    color: isActive
+                        ? const Color(0x26F87171)
+                        : const Color(0xFF181E2E),
+                    borderRadius: BorderRadius.circular(10),
+                    child: InkWell(
+                      borderRadius: BorderRadius.circular(10),
+                      hoverColor: Colors.white.withOpacity(0.08),
+                      onTap: () {
+                        if (isActive) {
+                          bind.sessionCloseVoiceCall(
+                              sessionId: widget.ffi.sessionId);
+                        } else {
+                          bind.sessionRequestVoiceCall(
+                              sessionId: widget.ffi.sessionId);
+                        }
+                      },
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 11, vertical: 7),
+                        decoration: BoxDecoration(
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(
+                            color: isActive
+                                ? const Color(0x66F87171)
+                                : Colors.white.withOpacity(0.10),
+                          ),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              isActive
+                                  ? Icons.call_end_rounded
+                                  : Icons.call_outlined,
+                              size: 14,
+                              color: isActive
+                                  ? const Color(0xFFF87171)
+                                  : primaryText,
+                            ),
+                            const SizedBox(width: 6),
+                            Text(
+                              label,
+                              style: TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w500,
+                                color: isActive
+                                    ? const Color(0xFFF87171)
+                                    : primaryText,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  );
+                }),
+            ],
+          ),
+          const SizedBox(height: 12),
+          Container(
+            height: 176,
+            padding: const EdgeInsets.all(10),
+            decoration: BoxDecoration(
+              color: const Color(0xFF0D111A),
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: Colors.white.withOpacity(0.06)),
+            ),
+            child: AnimatedBuilder(
+              animation: widget.ffi.chatModel,
+              builder: (context, _) {
+                final body = widget.ffi.chatModel.messages[_chatKey];
+                final msgs = body?.chatMessages ?? const [];
+                if (msgs.isEmpty) {
+                  return Center(
+                    child: Text(
+                      st('暂无消息，发送一条消息开始会话'),
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: mutedText.withOpacity(0.7),
+                      ),
+                    ),
+                  );
+                }
+                return ListView.separated(
+                  reverse: true,
+                  itemCount: msgs.length,
+                  separatorBuilder: (_, __) => const SizedBox(height: 8),
+                  itemBuilder: (context, idx) {
+                    final msg = msgs[idx];
+                    final isMe = msg.user.id == widget.ffi.chatModel.me.id;
+                    return Align(
+                      alignment:
+                          isMe ? Alignment.centerRight : Alignment.centerLeft,
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 240),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 11, vertical: 7),
+                          decoration: BoxDecoration(
+                            color: isMe
+                                ? const Color(0xFF1F2442)
+                                : const Color(0xFF181E2E),
+                            borderRadius: BorderRadius.circular(10),
+                            border: Border.all(
+                              color: isMe
+                                  ? accent.withOpacity(0.28)
+                                  : Colors.white.withOpacity(0.06),
+                            ),
+                          ),
+                          child: Text(
+                            msg.text,
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              height: 1.35,
+                              color: isMe ? const Color(0xFFA5B4FC) : primaryText,
+                            ),
+                          ),
+                        ),
+                      ),
+                    );
+                  },
+                );
+              },
+            ),
+          ),
+          const SizedBox(height: 10),
+          Row(
+            children: [
+              Expanded(
+                child: TextField(
+                  controller: _inputCtrl,
+                  onSubmitted: (_) => _send(),
+                  style: const TextStyle(fontSize: 12.5, color: primaryText),
+                  decoration: InputDecoration(
+                    hintText: st('发送消息给对方...'),
+                    hintStyle:
+                        TextStyle(fontSize: 12.5, color: mutedText.withOpacity(0.7)),
+                    isDense: true,
+                    filled: true,
+                    fillColor: const Color(0xFF0D111A),
+                    contentPadding: const EdgeInsets.symmetric(
+                        horizontal: 12, vertical: 10),
+                    enabledBorder: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(10),
+                      borderSide:
+                          BorderSide(color: Colors.white.withOpacity(0.10)),
+                    ),
+                    focusedBorder: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(10),
+                      borderSide: const BorderSide(color: accent),
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Material(
+                color: const Color(0xFF6366F1),
+                borderRadius: BorderRadius.circular(10),
+                child: InkWell(
+                  borderRadius: BorderRadius.circular(10),
+                  hoverColor: accent,
+                  onTap: _send,
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 14, vertical: 9),
+                    child: Text(
+                      st('发送'),
+                      style: const TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w600,
+                        color: Colors.white,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _RemoteSpeakerToggleButton extends StatefulWidget {
+  const _RemoteSpeakerToggleButton({required this.ffi});
+  final FFI ffi;
+
+  @override
+  State<_RemoteSpeakerToggleButton> createState() =>
+      _RemoteSpeakerToggleButtonState();
+}
+
+class _RemoteSpeakerToggleButtonState
+    extends State<_RemoteSpeakerToggleButton> {
+  bool _muted = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    try {
+      final raw = await bind.sessionGetOption(
+        sessionId: widget.ffi.sessionId,
+        arg: 'solunar-mute-remote-speakers',
+      );
+      if (mounted) {
+        setState(() => _muted = raw == 'Y');
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _toggle() async {
+    final next = !_muted;
+    setState(() => _muted = next);
+    await bind.sessionPeerOption(
+      sessionId: widget.ffi.sessionId,
+      name: 'solunar-mute-remote-speakers',
+      value: next ? 'Y' : 'N',
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return _IconMenuButton(
+      iconData: _muted ? Icons.volume_off_outlined : Icons.volume_up_outlined,
+      iconColor: _muted ? const Color(0xFFF87171) : null,
+      tooltip: _muted
+          ? st('开启远程声音（取消被控端静音）')
+          : st('关闭远程声音（被控端静音）'),
+      onPressed: widget.ffi.ffiModel.viewOnly ? null : _toggle,
       color: Colors.transparent,
       hoverColor: Colors.white.withOpacity(0.10),
     );
   }
+}
 
-  Widget _chatActionCard({
-    required BuildContext context,
-    required IconData icon,
-    required String title,
-    required VoidCallback onTap,
-  }) {
-    return Material(
-      color: const Color(0xFF181E2E),
-      borderRadius: BorderRadius.circular(10),
-      child: InkWell(
-        borderRadius: BorderRadius.circular(10),
-        hoverColor: Colors.white.withOpacity(0.08),
-        onTap: () {
-          MenuController.maybeOf(context)?.close();
-          onTap();
-        },
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(10),
-            border: Border.all(color: Colors.white.withOpacity(0.08)),
-          ),
-          child: Row(
-            children: [
-              Icon(icon, size: 17, color: const Color(0xFF818CF8)),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Text(
-                  title,
-                  style: const TextStyle(
-                    fontSize: 12.5,
-                    fontWeight: FontWeight.w500,
-                    color: Color(0xFFF1F4FD),
-                  ),
-                ),
-              ),
-              const Icon(Icons.chevron_right_rounded,
-                  size: 16, color: Color(0xFF8E96B0)),
-            ],
-          ),
-        ),
-      ),
+class _LocalAudioToggleButton extends StatefulWidget {
+  const _LocalAudioToggleButton({required this.ffi});
+  final FFI ffi;
+
+  @override
+  State<_LocalAudioToggleButton> createState() =>
+      _LocalAudioToggleButtonState();
+}
+
+class _LocalAudioToggleButtonState extends State<_LocalAudioToggleButton> {
+  late bool _muted;
+
+  @override
+  void initState() {
+    super.initState();
+    _muted = bind.sessionGetToggleOptionSync(
+      sessionId: widget.ffi.sessionId,
+      arg: 'disable-audio',
     );
   }
 
-  _textChatOnPressed() {
-    RenderBox? renderBox =
-        chatButtonKey.currentContext?.findRenderObject() as RenderBox?;
-    Offset? initPos;
-    if (renderBox != null) {
-      final pos = renderBox.localToGlobal(Offset.zero);
-      initPos = Offset(pos.dx, pos.dy + _ToolbarTheme.dividerHeight);
+  Future<void> _toggle() async {
+    setState(() => _muted = !_muted);
+    await bind.sessionToggleOption(
+      sessionId: widget.ffi.sessionId,
+      value: 'disable-audio',
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return _IconMenuButton(
+      iconData:
+          _muted ? Icons.headset_off_outlined : Icons.headphones_outlined,
+      iconColor: _muted ? const Color(0xFFF87171) : null,
+      tooltip: _muted
+          ? st('开启本地声音（取消主控端静音）')
+          : st('关闭本地声音（主控端静音）'),
+      onPressed: _toggle,
+      color: Colors.transparent,
+      hoverColor: Colors.white.withOpacity(0.10),
+    );
+  }
+}
+
+class _ScreenshotQuickButton extends StatefulWidget {
+  const _ScreenshotQuickButton({required this.ffi});
+  final FFI ffi;
+
+  @override
+  State<_ScreenshotQuickButton> createState() => _ScreenshotQuickButtonState();
+}
+
+class _ScreenshotQuickButtonState extends State<_ScreenshotQuickButton> {
+  bool _coolingDown = false;
+
+  void _takeScreenshot() {
+    final ffi = widget.ffi;
+    final pi = ffi.ffiModel.pi;
+    if (ffi.ffiModel.timerScreenshot != null || _coolingDown) return;
+    if (pi.currentDisplay == kAllDisplayValue) {
+      msgBox(
+        ffi.sessionId,
+        'custom-nook-nocancel-hasclose-info',
+        'Take screenshot',
+        'screenshot-merged-screen-not-supported-tip',
+        '',
+        ffi.dialogManager,
+      );
+      return;
     }
-    widget.ffi.chatModel
-        .changeCurrentKey(MessageKey(widget.ffi.id, ChatModel.clientModeID));
-    widget.ffi.chatModel.toggleChatOverlay(chatInitPos: initPos);
+    bind.sessionTakeScreenshot(
+      sessionId: ffi.sessionId,
+      display: pi.currentDisplay,
+    );
+    setState(() => _coolingDown = true);
+    ffi.ffiModel.timerScreenshot = Timer(const Duration(seconds: 30), () {
+      ffi.ffiModel.timerScreenshot = null;
+      if (mounted) {
+        setState(() => _coolingDown = false);
+      }
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final busy = _coolingDown || widget.ffi.ffiModel.timerScreenshot != null;
+    return _IconMenuButton(
+      iconData: Icons.photo_camera_outlined,
+      iconColor: busy ? const Color(0xFF8E96B0) : null,
+      tooltip: busy ? '${translate('Taking screenshot')} ...' : st('截屏'),
+      onPressed: busy ? null : _takeScreenshot,
+      color: Colors.transparent,
+      hoverColor: Colors.white.withOpacity(0.10),
+    );
   }
 }
 
