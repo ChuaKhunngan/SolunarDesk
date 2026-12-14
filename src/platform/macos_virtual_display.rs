@@ -5,15 +5,40 @@
 //! runtime so headless Mac Mini / Mac Studio hosts can create HiDPI virtual
 //! displays matching the remote viewer's resolution without linking private headers.
 
-use core_graphics::geometry::{CGPoint, CGSize};
 use hbb_common::{anyhow::bail, log, ResultType};
 use objc::{
     msg_send,
     rc::autoreleasepool,
     runtime::{Class, Object, BOOL, YES},
-    sel, sel_impl,
+    sel, sel_impl, Encode, Encoding,
 };
 use std::sync::Mutex;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct VDispSize {
+    width: f64,
+    height: f64,
+}
+
+unsafe impl Encode for VDispSize {
+    fn encode() -> Encoding {
+        unsafe { Encoding::from_str("{CGSize=dd}") }
+    }
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct VDispPoint {
+    x: f64,
+    y: f64,
+}
+
+unsafe impl Encode for VDispPoint {
+    fn encode() -> Encoding {
+        unsafe { Encoding::from_str("{CGPoint=dd}") }
+    }
+}
 
 struct SendableObj(*mut Object);
 unsafe impl Send for SendableObj {}
@@ -66,7 +91,10 @@ pub fn create_virtual_display(
 
         let max_w: u32 = if hidpi { width.saturating_mul(2).min(7680) } else { width };
         let max_h: u32 = if hidpi { height.saturating_mul(2).min(4320) } else { height };
-        let size_mm = CGSize::new(600.0, 340.0);
+        let size_mm = VDispSize {
+            width: 600.0,
+            height: 340.0,
+        };
 
         let () = msg_send![descriptor, setName: ns_name];
         let () = msg_send![descriptor, setMaxPixelsWide: max_w];
@@ -75,10 +103,10 @@ pub fn create_virtual_display(
         let () = msg_send![descriptor, setProductID: 0x534Cu32];
         let () = msg_send![descriptor, setVendorID: 0x534Cu32];
         let () = msg_send![descriptor, setSerialNum: 0x0001u32];
-        let () = msg_send![descriptor, setWhitePoint: CGPoint::new(0.3127, 0.3290)];
-        let () = msg_send![descriptor, setRedPrimary: CGPoint::new(0.6400, 0.3300)];
-        let () = msg_send![descriptor, setGreenPrimary: CGPoint::new(0.3000, 0.6000)];
-        let () = msg_send![descriptor, setBluePrimary: CGPoint::new(0.1500, 0.0600)];
+        let () = msg_send![descriptor, setWhitePoint: VDispPoint { x: 0.3127, y: 0.3290 }];
+        let () = msg_send![descriptor, setRedPrimary: VDispPoint { x: 0.6400, y: 0.3300 }];
+        let () = msg_send![descriptor, setGreenPrimary: VDispPoint { x: 0.3000, y: 0.6000 }];
+        let () = msg_send![descriptor, setBluePrimary: VDispPoint { x: 0.1500, y: 0.0600 }];
 
         let display: *mut Object = msg_send![display_cls, alloc];
         let display: *mut Object = msg_send![display, initWithDescriptor: descriptor];
