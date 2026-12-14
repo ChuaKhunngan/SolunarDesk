@@ -204,7 +204,7 @@ class SolunarAppState extends ChangeNotifier {
     '自适应码率': (key: 'enable-abr', defaultTrue: true),
     '在新标签页中打开连接': (key: 'enable-open-new-connections-in-tabs', defaultTrue: true),
     '端口转发复用同一连接': (key: 'enable-port-forward-mux', defaultTrue: true),
-    '使用纹理渲染': (key: 'use-texture-render', defaultTrue: false),
+    '使用纹理渲染': (key: 'use-texture-render', defaultTrue: true),
     '启动时检查软件更新': (key: 'enable-check-update', defaultTrue: true),
     '启用 TCP 打洞': (key: 'enable-tcp-punch', defaultTrue: true),
     '启用 UDP 打洞': (key: 'enable-udp-punch', defaultTrue: true),
@@ -1149,12 +1149,14 @@ class SolunarAppState extends ChangeNotifier {
       // enable hardware acceleration, ABR, LAN discovery, Direct IP, 120Hz auto-pacing,
       // 200 Mbps Safe Cruise cap, and adaptive HiDPI scaling.
       hwCodecEnabled = true;
+      generalOtherOptions['使用纹理渲染'] = true;
       securityExtra['允许直接 IP 访问'] = true;
       defaultFpsModeSetting = '随场景自动';
       defaultFpsCap = '120 fps';
       defaultMaxBitrateMbps = 200;
       defaultViewStyle = '自适应比例';
       backend.syncSetting('enable-hwcodec', 'Y');
+      backend.syncSetting('use-texture-render', 'Y');
       backend.syncSetting('enable-abr', 'Y');
       backend.syncSetting('enable-udp-punch', 'Y');
       backend.syncSetting('enable-lan-discovery', 'Y');

@@ -1725,9 +1725,16 @@ impl<T: InvokeUiSession> Remote<T> {
             if ctl.inactive_counter > inactive_threshold {
                 return None;
             }
-            // Allow brief Wi-Fi micro-bursts (up to 4 frames at >=60fps, or 1 frame below 60fps)
-            // without sending a premature custom_fps downgrade back to the host.
-            let burst_tolerance = if custom_fps >= 60 { 4 } else { 1 };
+            // Allow brief Wi-Fi/high-Hz micro-bursts (up to 6 frames at >=144fps,
+            // 4 frames at >=60fps, or 1 frame below 60fps) without sending a
+            // premature custom_fps downgrade back to the host.
+            let burst_tolerance = if custom_fps >= 144 {
+                6
+            } else if custom_fps >= 60 {
+                4
+            } else {
+                1
+            };
             if len > burst_tolerance && last_auto_fps > limited_fps
                 || len > std::cmp::max(burst_tolerance, decode_fps / 2)
             {
@@ -1748,7 +1755,11 @@ impl<T: InvokeUiSession> Remote<T> {
         let trendings: Vec<_> = displays.iter().map(|k| fps_trending(*k)).collect();
         let should_decrease = trendings.iter().any(|v| *v == Some(false));
         let should_increase = !should_decrease && trendings.iter().any(|v| *v == Some(true));
-        if last_auto_fps.is_none() || should_decrease || should_increase {
+        // Only downgrade when the decode queue is genuinely backing up
+        // (`should_decrease`), or recover upward (`should_increase`). Do NOT
+        // preemptively cap a high-Hz link (e.g. 240Hz) on startup when the
+        // queue has zero backlog.
+        if should_decrease || should_increase {
             // limited_fps to ensure decoding is faster than encoding
             let mut auto_fps = limited_fps;
             if should_decrease && limited_fps < max_queue_len {

@@ -1316,6 +1316,9 @@ class _ImagePaintState extends State<ImagePaint> {
     }
     final isPeerLinux = ffiModel.isPeerLinux;
     final curDisplay = ffiModel.pi.currentDisplay;
+    final dpr = MediaQuery.devicePixelRatioOf(context);
+    double snapPx(double v) => (v * dpr).roundToDouble() / dpr;
+
     for (var i = 0; i < displays.length; i++) {
       final textureId = widget.ffi.textureModel
           .getTextureId(curDisplay == kAllDisplayValue ? i : curDisplay);
@@ -1323,10 +1326,10 @@ class _ImagePaintState extends State<ImagePaint> {
         // both "textureId.value != -1" and "true" seems ok
         final sizeScale = isPeerLinux ? s / displays[i].scale : s;
         children.add(Positioned(
-          left: (displays[i].x - rect.left) * s + offset.dx,
-          top: (displays[i].y - rect.top) * s + offset.dy,
-          width: displays[i].width * sizeScale,
-          height: displays[i].height * sizeScale,
+          left: snapPx((displays[i].x - rect.left) * s + offset.dx),
+          top: snapPx((displays[i].y - rect.top) * s + offset.dy),
+          width: snapPx(displays[i].width * sizeScale),
+          height: snapPx(displays[i].height * sizeScale),
           child: _trackCursorDisplay(
             Obx(() => Texture(
                   textureId: textureId.value,
