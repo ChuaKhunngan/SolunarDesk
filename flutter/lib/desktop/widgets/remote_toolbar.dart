@@ -4500,8 +4500,23 @@ class _SolunarProtocolBadge extends StatelessWidget {
       return const SizedBox.shrink();
     }
 
-    final normalizedProto =
-        rawStreamType == 'Relay' ? 'TCP' : rawStreamType.trim();
+    final profile = bind
+        .mainGetOptionSync(key: 'solunar-net-profile')
+        .trim()
+        .toLowerCase();
+    final isRustDeskNative = profile == 'rustdesk-native' ||
+        profile == 'rustdesk' ||
+        profile == 'native';
+    final rawUpper = rawStreamType.trim().toUpperCase();
+    final normalizedProto = rawStreamType == 'Relay'
+        ? 'TCP'
+        : (isDirect &&
+                (rawUpper.isEmpty ||
+                    rawUpper == 'UDP' ||
+                    rawUpper == 'KCP' ||
+                    rawUpper == 'LAN'))
+            ? (isRustDeskNative ? 'UDP' : 'SLNP')
+            : rawStreamType.trim();
     final pathLabel = isDirect ? st('直连') : st('中转');
     final badgeText = normalizedProto.isNotEmpty
         ? '$pathLabel · $normalizedProto'

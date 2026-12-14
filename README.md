@@ -153,7 +153,7 @@ SolunarDesk uses per-module semantic versioning so independent transport and cod
 | **SolunarDesk Client** | `Cargo.toml` / `flutter/` | `0.5.0` *(base `1.5.4`)* | — | Desktop Host &amp; Viewer (Windows x64, macOS arm64) |
 | **solunar-pulse** *(Default Built-in Kernel)* | `crates/solunar-pulse` | `1.4.1` | `ABI v4 / SLNP v1` | Pure-Rust BBRv3 + `3×BDP` Safe Cruise + GF(256) RLNC FEC + `AES-256-GCM` Input |
 | **solunar-protocol** | `crates/solunar-protocol` | `0.2.0` | `ABI v4 / Proto v1` | Shared wire constants (`OptionMessage` fields 40/41/42) &amp; C-ABI v4 vtable |
-| **solunar-transport** | `crates/solunar-transport` | `0.5.0` | `ABI v4` | P2P NAT traversal, port probing, C-ABI plugin loader, `solunar-net-cli` |
+| **solunar-transport** *(Host P2P &amp; Plugin Runtime)* | `crates/solunar-transport` | `0.5.0` | `ABI v4` | Host-side NAT traversal, port probing, C-ABI v4 plugin loader &amp; `solunar-net-cli` |
 | **solunar-hwcodec** (`hwcodec`) | `crates/solunar-hwcodec` | `0.9.1` | — | Cross-vendor GPU zero-copy encode, NVENC `YUV 4:4:4`, VideoToolbox decode |
 | **solunar-net-plugin** *(Optional KCP Kernel)* | `crates/solunar-net-plugin` | `0.6.1` | `ABI v4` | Hot-swappable Hybrid KCP + dual-lane adaptive plugin (`libsolunar_net`) |
 | **solunar-net-rustdesk** *(Optional Compat Kernel)* | `crates/solunar-net-rustdesk` | `0.5.1` | `ABI v4` | Hot-swappable upstream RustDesk-compatible KCP plugin (`libsolunar_net_rustdesk`) |

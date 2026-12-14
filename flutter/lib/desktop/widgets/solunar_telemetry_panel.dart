@@ -171,7 +171,7 @@ class _SolunarTelemetryPanelState extends State<SolunarTelemetryPanel> {
     final upper = streamType.toUpperCase();
     final proto =
         (upper.isEmpty || upper == 'UDP' || upper == 'KCP' || upper == 'LAN')
-            ? (_activeProfile == 'rustdesk-native' ? 'UDP' : 'KCP')
+            ? (_activeProfile == 'rustdesk-native' ? 'UDP' : 'SLNP')
             : streamType;
     if (direct == true) {
       return 'Direct $proto';
