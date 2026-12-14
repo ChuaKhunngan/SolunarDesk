@@ -75,6 +75,8 @@ class SolunarDeskShellHost extends StatefulWidget {
 class _SolunarDeskShellHostState extends State<SolunarDeskShellHost>
     with WindowListener {
   late final SolunarAppState _state = SolunarAppState(backend: widget.backend);
+  late final ThemeData _darkTheme = SolunarTheme.build(true);
+  late final ThemeData _lightTheme = SolunarTheme.build(false);
 
   @override
   void initState() {
@@ -123,7 +125,7 @@ class _SolunarDeskShellHostState extends State<SolunarDeskShellHost>
       builder: (context, _) {
         final isDark = _state.resolveIsDark(platformBrightness);
         return Theme(
-          data: SolunarTheme.build(isDark),
+          data: isDark ? _darkTheme : _lightTheme,
           child: KeyedSubtree(
             key: ValueKey(_state.appLanguage),
             child: _SolunarShell(state: _state),

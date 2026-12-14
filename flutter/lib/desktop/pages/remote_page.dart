@@ -860,6 +860,12 @@ class _RemotePageState extends State<RemotePage>
       }
     }
 
+    // Do not steal focus from an open floating toolbar dropdown menu when the
+    // pointer briefly crosses the gap between the toolbar pill and its popover.
+    if (RemoteToolbar.isAnyMenuOpen) {
+      return;
+    }
+
     // See [onWindowBlur].
     if (isMacOS) {
       _macOSLocalFocusLost = false;
@@ -897,6 +903,12 @@ class _RemotePageState extends State<RemotePage>
       } catch (e) {
         //
       }
+    }
+
+    // Do not steal focus from an open floating toolbar dropdown menu when the
+    // pointer briefly crosses the gap between the toolbar pill and its popover.
+    if (RemoteToolbar.isAnyMenuOpen) {
+      return;
     }
 
     // See [onWindowBlur].

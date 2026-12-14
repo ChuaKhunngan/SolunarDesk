@@ -165,6 +165,7 @@ class _SolunarEmbeddedSessionHostState
     extends State<SolunarEmbeddedSessionHost> {
   late final _SolunarEmbeddedTabController _tabController;
   final Map<String, ToolbarState> _toolbarStates = {};
+  final Map<String, Widget> _cachedTabWidgets = {};
   StreamSubscription<bool>? _fullscreenSub;
 
   @override
@@ -195,7 +196,12 @@ class _SolunarEmbeddedSessionHostState
 
   void _onAppStateChanged() {
     final openKeys = widget.state.openSessions.map((s) => s.key).toSet();
+    final prevLen = _cachedTabWidgets.length;
     _toolbarStates.removeWhere((k, _) => !openKeys.contains(k));
+    _cachedTabWidgets.removeWhere((k, _) => !openKeys.contains(k));
+    if (_cachedTabWidgets.length < prevLen) {
+      RemoteToolbar.resetOpenMenuCount();
+    }
     _tabController.syncFromAppState();
     if (stateGlobal.fullscreen.value != widget.state.isRemoteFullscreen) {
       stateGlobal.setFullscreen(widget.state.isRemoteFullscreen,
@@ -225,7 +231,10 @@ class _SolunarEmbeddedSessionHostState
         for (final tab in sessions)
           KeyedSubtree(
             key: ValueKey('solunar_embedded_${tab.key}'),
-            child: _buildSessionTab(context, tab),
+            child: _cachedTabWidgets.putIfAbsent(
+              tab.key,
+              () => _buildSessionTab(context, tab),
+            ),
           ),
       ],
     );

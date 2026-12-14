@@ -466,6 +466,14 @@ class RemoteMenuEntry {
 }
 
 class RemoteToolbar extends StatefulWidget {
+  static int _openMenuCount = 0;
+  static bool get isAnyMenuOpen => _openMenuCount > 0;
+  static void onToolbarMenuOpened() => _openMenuCount++;
+  static void onToolbarMenuClosed() {
+    if (_openMenuCount > 0) _openMenuCount--;
+  }
+  static void resetOpenMenuCount() => _openMenuCount = 0;
+
   final String id;
   final FFI ffi;
   final ToolbarState state;
@@ -1081,6 +1089,8 @@ class _RemoteToolbarState extends State<RemoteToolbar> {
                       style: _ToolbarTheme.transparentMenuBarStyle,
                       children: [
                         SubmenuButton(
+                          onOpen: RemoteToolbar.onToolbarMenuOpened,
+                          onClose: RemoteToolbar.onToolbarMenuClosed,
                           menuStyle: _ToolbarTheme.defaultMenuStyle(context)
                               .copyWith(
                             padding:
@@ -4564,6 +4574,8 @@ class _IconSubmenuButtonState extends State<_IconSubmenuButton> {
       final fg = hover ? const Color(0xFFFFFFFF) : const Color(0xFFE2E6F3);
       final bg = hover ? Colors.white.withOpacity(0.10) : Colors.transparent;
       final button = SubmenuButton(
+        onOpen: RemoteToolbar.onToolbarMenuOpened,
+        onClose: RemoteToolbar.onToolbarMenuClosed,
         menuStyle: widget.menuStyle ?? _ToolbarTheme.defaultMenuStyle(context),
         style: _ToolbarTheme.defaultMenuButtonStyle.copyWith(
           minimumSize: const MaterialStatePropertyAll(Size(0, 28)),

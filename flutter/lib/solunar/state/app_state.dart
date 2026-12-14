@@ -579,8 +579,27 @@ class SolunarAppState extends ChangeNotifier {
           hasSavedPassword: p.hasSavedPassword,
         );
       }).toList();
-      devices = nextDevices;
-      changed = true;
+      bool devicesChanged = nextDevices.length != devices.length;
+      if (!devicesChanged) {
+        for (int i = 0; i < nextDevices.length; i++) {
+          final a = nextDevices[i];
+          final b = devices[i];
+          if (a.id != b.id ||
+              a.name != b.name ||
+              a.os != b.os ||
+              a.online != b.online ||
+              a.isRecent != b.isRecent ||
+              a.isFavorite != b.isFavorite ||
+              a.hasSavedPassword != b.hasSavedPassword) {
+            devicesChanged = true;
+            break;
+          }
+        }
+      }
+      if (devicesChanged) {
+        devices = nextDevices;
+        changed = true;
+      }
     }
     if (changed) notifyListeners();
   }
