@@ -50,7 +50,7 @@ class TerminalPage extends StatefulWidget {
   void clearScreen() {
     final s = _lastState.value;
     if (s is _TerminalPageState && s.mounted) {
-      s._terminalModel.terminal.eraseDisplay();
+      s._terminalModel.terminal.write('\x1b[2J\x1b[H');
       s._terminalModel.terminal.onOutput?.call('\x0c');
     }
   }

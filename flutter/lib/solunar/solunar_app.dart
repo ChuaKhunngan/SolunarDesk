@@ -2,6 +2,7 @@ import 'dart:io' show exit;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common.dart';
+import 'package:flutter_hbb/desktop/widgets/tabbar_widget.dart';
 import 'package:flutter_hbb/utils/multi_window_manager.dart';
 import 'package:window_manager/window_manager.dart';
 import 'backend/mock_solunar_backend.dart';
@@ -75,27 +76,21 @@ class SolunarDeskShellHost extends StatefulWidget {
 class _SolunarDeskShellHostState extends State<SolunarDeskShellHost>
     with WindowListener {
   late final SolunarAppState _state = SolunarAppState(backend: widget.backend);
-  late final ThemeData _darkTheme = () {
-    final base = SolunarTheme.build(true);
-    return base.copyWith(
-      cardColor: const Color(0xFF131826),
-      extensions: <ThemeExtension<dynamic>>[
-        ...base.extensions.values,
-        ColorThemeExtension.dark,
-        TabbarTheme.dark,
-      ],
-    );
-  }();
-  late final ThemeData _lightTheme = () {
-    final base = SolunarTheme.build(false);
-    return base.copyWith(
-      extensions: <ThemeExtension<dynamic>>[
-        ...base.extensions.values,
-        ColorThemeExtension.light,
-        TabbarTheme.light,
-      ],
-    );
-  }();
+  late final ThemeData _darkTheme = SolunarTheme.build(true).copyWith(
+    cardColor: const Color(0xFF131826),
+    extensions: <ThemeExtension<dynamic>>[
+      SolunarColors.lunar,
+      ColorThemeExtension.dark,
+      TabbarTheme.dark,
+    ],
+  );
+  late final ThemeData _lightTheme = SolunarTheme.build(false).copyWith(
+    extensions: <ThemeExtension<dynamic>>[
+      SolunarColors.solar,
+      ColorThemeExtension.light,
+      TabbarTheme.light,
+    ],
+  );
 
   @override
   void initState() {
