@@ -375,8 +375,27 @@ impl Encoder {
         };
         #[cfg(feature = "hwcodec")]
         if enable_hwcodec_option() {
-            encoding.h264 |= HwRamEncoder::try_get(CodecFormat::H264).is_some();
-            encoding.h265 |= HwRamEncoder::try_get(CodecFormat::H265).is_some();
+            let h264_hw = HwRamEncoder::try_get(CodecFormat::H264);
+            let h265_hw = HwRamEncoder::try_get(CodecFormat::H265);
+            encoding.h264 |= h264_hw.is_some();
+            encoding.h265 |= h265_hw.is_some();
+            if let Some(i444) = encoding.i444.as_mut() {
+                // NVENC natively supports H.264 High 4:4:4 Predictive and HEVC RExt 4:4:4.
+                if h264_hw
+                    .as_ref()
+                    .map(|c| c.name.to_lowercase().contains("nvenc"))
+                    .unwrap_or(false)
+                {
+                    i444.h264 = true;
+                }
+                if h265_hw
+                    .as_ref()
+                    .map(|c| c.name.to_lowercase().contains("nvenc"))
+                    .unwrap_or(false)
+                {
+                    i444.h265 = true;
+                }
+            }
         }
         #[cfg(feature = "vram")]
         if enable_vram_option(true) {
@@ -489,16 +508,14 @@ impl Decoder {
         };
         #[cfg(feature = "hwcodec")]
         {
-            decoding.ability_h264 |= if HwRamDecoder::try_get(CodecFormat::H264).is_some() {
-                1
-            } else {
-                0
-            };
-            decoding.ability_h265 |= if HwRamDecoder::try_get(CodecFormat::H265).is_some() {
-                1
-            } else {
-                0
-            };
+            let has_h264_dec = HwRamDecoder::try_get(CodecFormat::H264).is_some();
+            let has_h265_dec = HwRamDecoder::try_get(CodecFormat::H265).is_some();
+            decoding.ability_h264 |= if has_h264_dec { 1 } else { 0 };
+            decoding.ability_h265 |= if has_h265_dec { 1 } else { 0 };
+            if let Some(i444) = decoding.i444.as_mut() {
+                i444.h264 |= has_h264_dec;
+                i444.h265 |= has_h265_dec;
+            }
         }
         #[cfg(feature = "vram")]
         if enable_vram_option(false) && _use_texture_render {

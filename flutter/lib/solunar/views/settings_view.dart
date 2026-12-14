@@ -1,8 +1,11 @@
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_hbb/common/widgets/dialog.dart';
+import 'package:flutter_hbb/models/platform_model.dart';
 import '../i18n/solunar_i18n.dart';
 import '../state/app_state.dart';
 import '../theme/solunar_theme.dart';
@@ -383,8 +386,7 @@ class _GeneralPane extends StatelessWidget {
               trailing: SolunarButton(
                 label: '重启服务',
                 small: true,
-                unimplemented: true,
-                onPressed: () => state.showToast(st('「重启后台服务」暂未生效')),
+                onPressed: state.restartBackendService,
               ),
             ),
             _SettingRow(
@@ -402,17 +404,10 @@ class _GeneralPane extends StatelessWidget {
         _SettingCard(
           children: [
             _SettingRow(
-              title: '音频输出设备',
-              unimplemented: true,
-              trailing: _SettingDropdown(
-                value: state.audioOutputDevice,
-                options: const ['系统默认输出', 'Mac Studio 扬声器', '外接音频接口'],
-                onChanged: (_) => state.showToast(st('「音频输出设备选择」暂未生效')),
-              ),
-            ),
-            _SettingRow(
               title: '会话自动录屏',
-              hint: '保存目录：~/Movies/SolunarDesk',
+              hint: Platform.isWindows
+                  ? r'保存目录：%USERPROFILE%\Videos\SolunarDesk'
+                  : '保存目录：~/Movies/SolunarDesk',
               showDivider: false,
               trailing: SolunarSwitch(
                 value: state.autoRecordSession,
@@ -569,10 +564,18 @@ class _SecurityPane extends StatelessWidget {
               title: '启用双因素验证',
               hint: '连接本机时需额外输入验证器 (TOTP) 动态码',
               showDivider: false,
-              unimplemented: true,
               trailing: SolunarSwitch(
                 value: state.enable2fa,
-                onChanged: (_) => state.showToast(st('「双因素验证 (2FA)」暂未生效')),
+                onChanged: (_) {
+                  if (!state.isLiveBackend) {
+                    state.setEnable2fa(!state.enable2fa);
+                    return;
+                  }
+                  change2fa(callback: () async {
+                    final raw = await bind.mainGetOption(key: '2fa');
+                    state.setEnable2fa(raw.isNotEmpty);
+                  });
+                },
               ),
             ),
           ],
@@ -601,8 +604,6 @@ class _SecurityPane extends StatelessWidget {
               _SettingRow(
                 title: state.securityExtra.keys.elementAt(i),
                 showDivider: i != state.securityExtra.length - 1,
-                unimplemented: state.securityExtra.keys.elementAt(i) == '启用 IP 白名单' ||
-                    state.securityExtra.keys.elementAt(i) == '启用 ID 白名单',
                 trailing: SolunarSwitch(
                   value: state.securityExtra.values.elementAt(i),
                   onChanged: (v) {
@@ -1442,8 +1443,8 @@ class _AboutPane extends StatelessWidget {
     return _SettingCard(
       children: [
         _SettingRow(
-          title: 'SolunarDesk v0.1.0 (Flutter Native)',
-          hint: '面向 Win10 (2024+ x64) & macOS 14+ (ARM) 全新重构',
+          title: 'SolunarDesk v0.5.0 (Flutter Native)',
+          hint: '面向 Win10/11 (x64) & macOS 14+ (Apple Silicon) 现代架构',
           showDivider: false,
           trailing: Row(
             mainAxisSize: MainAxisSize.min,
@@ -1451,8 +1452,7 @@ class _AboutPane extends StatelessWidget {
               SolunarButton(
                 label: '打开日志',
                 small: true,
-                unimplemented: true,
-                onPressed: () => state.showToast(st('「打开本地日志目录」暂未生效')),
+                onPressed: state.openLocalLogDirectory,
               ),
               const SizedBox(width: 8),
               if (state.availableUpdate != null)

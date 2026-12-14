@@ -301,6 +301,7 @@ class RustSolunarBackend extends SolunarBackend {
     required String peerId,
     required String password,
     bool rememberPassword = true,
+    String mode = 'control',
   }) async {
     final cleanId = peerId.replaceAll(RegExp(r'\s+'), '');
     if (cleanId.isEmpty) {
@@ -314,13 +315,118 @@ class RustSolunarBackend extends SolunarBackend {
           value: rememberPassword ? 'Y' : 'N',
         );
       }
-      await rustDeskWinManager.newRemoteDesktop(
-        cleanId,
-        password: password.isEmpty ? null : password,
-      );
+      final pwArg = password.isEmpty ? null : password;
+      switch (mode) {
+        case 'file':
+          await rustDeskWinManager.newFileTransfer(
+            cleanId,
+            password: pwArg,
+          );
+          break;
+        case 'terminal':
+          await rustDeskWinManager.newTerminal(
+            cleanId,
+            password: pwArg,
+          );
+          break;
+        case 'camera':
+          await rustDeskWinManager.newViewCamera(
+            cleanId,
+            password: pwArg,
+          );
+          break;
+        default:
+          await rustDeskWinManager.newRemoteDesktop(
+            cleanId,
+            password: pwArg,
+          );
+          break;
+      }
       return const BackendResult.ok(VideoFrameSurface());
     } catch (e) {
-      return BackendResult.error('发起远程桌面连接失败: $e');
+      return BackendResult.error('发起远程连接失败: $e');
+    }
+  }
+
+  @override
+  Future<BackendResult<void>> sendWakeOnLan(String peerId) async {
+    final cleanId = peerId.replaceAll(RegExp(r'\s+'), '');
+    if (cleanId.isEmpty) {
+      return const BackendResult.error('无效的设备 ID');
+    }
+    try {
+      await bind.mainWol(id: cleanId);
+      return const BackendResult.ok();
+    } catch (e) {
+      return BackendResult.error('发送局域网唤醒包失败: $e');
+    }
+  }
+
+  @override
+  Future<BackendResult<void>> restartBackendService() async {
+    try {
+      await start_service(true);
+      return const BackendResult.ok();
+    } catch (e) {
+      return BackendResult.error('重启后台服务失败: $e');
+    }
+  }
+
+  @override
+  Future<BackendResult<void>> openLocalLogDirectory() async {
+    try {
+      String? dir;
+      if (Platform.isMacOS) {
+        final home = Platform.environment['HOME'] ?? '';
+        if (home.isNotEmpty) {
+          dir = '$home/Library/Logs/SolunarDesk';
+        }
+      } else if (Platform.isWindows) {
+        final appData = Platform.environment['APPDATA'] ?? '';
+        final localAppData = Platform.environment['LOCALAPPDATA'] ?? '';
+        final candidates = [
+          if (appData.isNotEmpty) '$appData\\SolunarDesk\\log',
+          if (localAppData.isNotEmpty) '$localAppData\\SolunarDesk\\log',
+          if (appData.isNotEmpty) '$appData\\SolunarDesk',
+        ];
+        for (final c in candidates) {
+          if (Directory(c).existsSync()) {
+            dir = c;
+            break;
+          }
+        }
+        dir ??= candidates.isNotEmpty ? candidates.first : null;
+      } else if (Platform.isLinux) {
+        final home = Platform.environment['HOME'] ?? '';
+        final candidates = [
+          if (home.isNotEmpty) '$home/.local/share/logs/SolunarDesk',
+          if (home.isNotEmpty) '$home/.config/solunardesk',
+        ];
+        for (final c in candidates) {
+          if (Directory(c).existsSync()) {
+            dir = c;
+            break;
+          }
+        }
+        dir ??= candidates.isNotEmpty ? candidates.first : null;
+      }
+      if (dir == null || dir.isEmpty) {
+        return const BackendResult.error('未找到本地日志目录');
+      }
+      final directory = Directory(dir);
+      if (!directory.existsSync()) {
+        directory.createSync(recursive: true);
+      }
+      if (Platform.isMacOS) {
+        await Process.run('open', [dir]);
+      } else if (Platform.isWindows) {
+        await Process.run('explorer', [dir]);
+      } else {
+        await Process.run('xdg-open', [dir]);
+      }
+      return const BackendResult.ok();
+    } catch (e) {
+      return BackendResult.error('打开日志目录失败: $e');
     }
   }
 

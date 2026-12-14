@@ -62,6 +62,7 @@ abstract class SolunarBackend {
     required String peerId,
     required String password,
     bool rememberPassword = true,
+    String mode = 'control',
   }) async =>
       const BackendResult.unimplemented('远程桌面连接');
 
@@ -138,6 +139,12 @@ abstract class SolunarBackend {
       const BackendResult.unimplemented('设置项同步');
 
   Future<String?> readSetting(String key) async => null;
+
+  Future<BackendResult<void>> restartBackendService() async =>
+      const BackendResult.unimplemented('重启后台服务');
+
+  Future<BackendResult<void>> openLocalLogDirectory() async =>
+      const BackendResult.unimplemented('打开本地日志目录');
 
   Future<BackendResult<Map<String, dynamic>>> reloadNetPlugin(
     String pluginPath,

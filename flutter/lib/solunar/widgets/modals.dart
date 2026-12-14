@@ -15,12 +15,13 @@ Future<void> showConnectModal(BuildContext context, SolunarAppState state) {
 Future<void> showAuthModal(
   BuildContext context,
   SolunarAppState state,
-  String targetId,
-) {
+  String targetId, {
+  String mode = 'control',
+}) {
   return showDialog(
     context: context,
     barrierColor: Colors.black.withOpacity(0.58),
-    builder: (ctx) => _AuthModal(state: state, targetId: targetId),
+    builder: (ctx) => _AuthModal(state: state, targetId: targetId, mode: mode),
   );
 }
 
@@ -139,9 +140,7 @@ class _ConnectModalState extends State<_ConnectModal> {
     ('control', '控制桌面', Icons.desktop_mac_outlined),
     ('file', '文件传输', Icons.folder_outlined),
     ('terminal', '远程终端', Icons.terminal_rounded),
-    ('tunnel', 'TCP 隧道', Icons.alt_route_rounded),
     ('camera', '查看摄像头', Icons.videocam_outlined),
-    ('rdp', '仅查看 / RDP', Icons.visibility_outlined),
   ];
 
   @override
@@ -156,22 +155,22 @@ class _ConnectModalState extends State<_ConnectModal> {
       widget.state.showToast(st('请输入远程设备 ID 或局域网 IP'));
       return;
     }
-    if (widget.state.isLiveBackend && _mode != 'control') {
-      widget.state.showToast(st('当前仅支持「控制桌面」直连，其他模式暂未生效'));
+    Navigator.of(context).pop();
+    if (widget.state.isLiveBackend) {
+      showAuthModal(context, widget.state, raw, mode: _mode);
       return;
     }
-    Navigator.of(context).pop();
     if (_mode == 'file') {
       widget.state.setView(AppView.files);
       widget.state.showToast(st('已打开 {id} 文件传输', {'id': raw}));
     } else if (_mode == 'terminal') {
       widget.state.setView(AppView.terminal);
       widget.state.showToast(st('已连接 {id} 远程终端', {'id': raw}));
-    } else if (_mode == 'camera' || _mode == 'tunnel') {
+    } else if (_mode == 'camera') {
       widget.state.showToast(
           st('正在以 {mode} 模式连接 {id}...', {'mode': _mode, 'id': raw}));
     } else {
-      showAuthModal(context, widget.state, raw);
+      showAuthModal(context, widget.state, raw, mode: _mode);
     }
   }
 
@@ -236,24 +235,17 @@ class _ConnectModalState extends State<_ConnectModal> {
         const SizedBox(height: 8),
         GridView.count(
           shrinkWrap: true,
-          crossAxisCount: 3,
+          crossAxisCount: 2,
           crossAxisSpacing: 8,
           mainAxisSpacing: 8,
-          childAspectRatio: 1.85,
+          childAspectRatio: 2.6,
           children: _modes.map((m) {
             final active = _mode == m.$1;
-            final unimpl = widget.state.isLiveBackend && m.$1 != 'control';
+            const unimpl = false;
             return MouseRegion(
               cursor: SystemMouseCursors.click,
               child: GestureDetector(
-                onTap: () {
-                  if (unimpl) {
-                    widget.state.showToast(
-                        st('「{name}」快捷入口暂未生效', {'name': st(m.$2)}));
-                  } else {
-                    setState(() => _mode = m.$1);
-                  }
-                },
+                onTap: () => setState(() => _mode = m.$1),
                 child: Opacity(
                   opacity: unimpl ? 0.55 : 1.0,
                   child: AnimatedContainer(
@@ -328,9 +320,14 @@ class _ConnectModalState extends State<_ConnectModal> {
 }
 
 class _AuthModal extends StatefulWidget {
-  const _AuthModal({required this.state, required this.targetId});
+  const _AuthModal({
+    required this.state,
+    required this.targetId,
+    this.mode = 'control',
+  });
   final SolunarAppState state;
   final String targetId;
+  final String mode;
 
   @override
   State<_AuthModal> createState() => _AuthModalState();
@@ -366,6 +363,7 @@ class _AuthModalState extends State<_AuthModal> {
       widget.targetId,
       password: pw,
       rememberPassword: remember,
+      mode: widget.mode,
     );
   }
 

@@ -197,7 +197,7 @@ class SolunarAppState extends ChangeNotifier {
   static const Map<String, ({String key, bool defaultTrue, bool inverted})>
       _securityExtraKeys = {
     '禁止局域网发现': (key: 'enable-lan-discovery', defaultTrue: true, inverted: true),
-    '允许直接 IP 访问': (key: 'direct-server', defaultTrue: false, inverted: false),
+    '允许直接 IP 访问': (key: 'direct-server', defaultTrue: true, inverted: false),
     '用户无操作时自动关闭接入会话': (
       key: 'allow-auto-disconnect',
       defaultTrue: false,
@@ -275,6 +275,10 @@ class SolunarAppState extends ChangeNotifier {
     final recRaw = await backend.readSetting('allow-auto-record-outgoing');
     if (recRaw != null) {
       autoRecordSession = _decodeBoolOption(recRaw, defaultTrue: false);
+    }
+    final twoFaRaw = await backend.readSetting('2fa');
+    if (twoFaRaw != null) {
+      enable2fa = twoFaRaw.isNotEmpty;
     }
     await readMap(generalOtherOptions, _generalOptionKeys);
     await readMap(securityPerms, _securityPermKeys);
@@ -676,9 +680,7 @@ class SolunarAppState extends ChangeNotifier {
   };
   final Map<String, bool> securityExtra = {
     '禁止局域网发现': false,
-    '允许直接 IP 访问': false,
-    '启用 IP 白名单': false,
-    '启用 ID 白名单': false,
+    '允许直接 IP 访问': true,
     '用户无操作时自动关闭接入会话': false,
     '接入会话期间保持屏幕常亮': true,
   };
@@ -1235,12 +1237,14 @@ class SolunarAppState extends ChangeNotifier {
     String peerId, {
     String password = '',
     bool rememberPassword = true,
+    String mode = 'control',
   }) async {
     if (backend.isSupported(BackendFeature.remoteDesktop)) {
       final res = await backend.connectRemoteDesktop(
         peerId: peerId,
         password: password,
         rememberPassword: rememberPassword,
+        mode: mode,
       );
       if (res.isError) {
         showToast(res.message ?? '连接失败');
@@ -1249,11 +1253,50 @@ class SolunarAppState extends ChangeNotifier {
       if (res.data != null) {
         activeVideoSurface = res.data!;
       }
-      showToast('正在连接 $peerId ...');
+      final modeLabel = switch (mode) {
+        'file' => '文件传输',
+        'terminal' => '远程终端',
+        'camera' => '摄像头',
+        _ => '远程桌面',
+      };
+      showToast('正在以$modeLabel模式连接 $peerId ...');
       notifyListeners();
       return;
     }
-    setView(AppView.remote);
+    if (mode == 'file') {
+      setView(AppView.files);
+    } else if (mode == 'terminal') {
+      setView(AppView.terminal);
+    } else {
+      setView(AppView.remote);
+    }
+  }
+
+  Future<void> sendWakeOnLan(String peerId, String peerName) async {
+    final res = await backend.sendWakeOnLan(peerId);
+    if (res.isError) {
+      showToast(res.message ?? '发送局域网唤醒包失败');
+      return;
+    }
+    showToast('已向 $peerName ($peerId) 发送局域网唤醒包 (WoL)');
+  }
+
+  Future<void> restartBackendService() async {
+    final res = await backend.restartBackendService();
+    if (res.isError) {
+      showToast(res.message ?? '重启后台服务失败');
+      return;
+    }
+    showToast('已重新启动后台服务');
+  }
+
+  Future<void> openLocalLogDirectory() async {
+    final res = await backend.openLocalLogDirectory();
+    if (res.isError) {
+      showToast(res.message ?? '打开本地日志目录失败');
+      return;
+    }
+    showToast('已打开本地日志目录');
   }
 
   void togglePwVisible() {
@@ -1374,6 +1417,11 @@ class SolunarAppState extends ChangeNotifier {
             : 'use-both-passwords';
     backend.syncSetting('verification-method', rustVal);
     showToast('已切换：$title');
+  }
+
+  void setEnable2fa(bool v) {
+    enable2fa = v;
+    notifyListeners();
   }
 
   void toggleSecurityExtra(String label, bool val) {

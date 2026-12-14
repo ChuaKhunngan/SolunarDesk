@@ -450,13 +450,14 @@ class _DeviceCardState extends State<_DeviceCard> {
                               SolunarButton(
                                 label: st('文件'),
                                 small: true,
-                                unimplemented: widget.state.isLiveBackend,
                                 onPressed: () {
                                   if (widget.state.isLiveBackend) {
-                                    widget.state.showToast(st('「卡片快捷文件传输」暂未生效'));
+                                    widget.state
+                                        .connectToPeer(d.id, mode: 'file');
                                   } else {
                                     widget.state.setView(AppView.files);
-                                    widget.state.showToast(st('已打开 {name} 文件传输', {'name': d.name}));
+                                    widget.state.showToast(
+                                        st('已打开 {name} 文件传输', {'name': d.name}));
                                   }
                                 },
                               ),
@@ -701,20 +702,35 @@ class _DeviceMenuButton extends StatelessWidget {
           state.removeRecentDevice(device.id, device.name);
           return;
         }
-        if (state.isLiveBackend) {
-          state.showToast(st('该快捷菜单项暂未生效，请先点击「连接桌面」'));
+        if (v == 'file') {
+          if (state.isLiveBackend) {
+            state.connectToPeer(device.id, mode: 'file');
+          } else {
+            state.setView(AppView.files);
+          }
           return;
         }
-        switch (v) {
-          case 'file':
-            state.setView(AppView.files);
-          case 'terminal':
+        if (v == 'terminal') {
+          if (state.isLiveBackend) {
+            state.connectToPeer(device.id, mode: 'terminal');
+          } else {
             state.setView(AppView.terminal);
-          case 'wol':
-            state.showToast(st('已向 {id} 发送局域网唤醒包 (WoL)', {'id': device.id}));
-          default:
-            state.showToast(st('执行操作：{action} ({id})', {'action': v, 'id': device.id}));
+          }
+          return;
         }
+        if (v == 'camera') {
+          if (state.isLiveBackend) {
+            state.connectToPeer(device.id, mode: 'camera');
+          } else {
+            state.showToast(st('正在以 camera 模式连接 {id}...', {'id': device.id}));
+          }
+          return;
+        }
+        if (v == 'wol') {
+          state.sendWakeOnLan(device.id, device.name);
+          return;
+        }
+        state.showToast(st('执行操作：{action} ({id})', {'action': v, 'id': device.id}));
       },
       itemBuilder: (_) {
         Widget label(String text, {bool unimplemented = false}) {
@@ -730,7 +746,6 @@ class _DeviceMenuButton extends StatelessWidget {
           );
         }
 
-        final live = state.isLiveBackend;
         return [
           PopupMenuItem(value: 'connect', child: label('连接桌面')),
           PopupMenuItem(value: 'auth', child: label('输入密码连接')),
@@ -748,19 +763,11 @@ class _DeviceMenuButton extends StatelessWidget {
               ),
             ),
           const PopupMenuDivider(),
-          PopupMenuItem(
-              value: 'file', child: label('文件传输', unimplemented: live)),
-          PopupMenuItem(
-              value: 'terminal', child: label('打开远程终端', unimplemented: live)),
-          PopupMenuItem(
-              value: 'tunnel', child: label('TCP 隧道', unimplemented: live)),
-          PopupMenuItem(
-              value: 'camera', child: label('查看摄像头', unimplemented: live)),
+          PopupMenuItem(value: 'file', child: label('文件传输')),
+          PopupMenuItem(value: 'terminal', child: label('打开远程终端')),
+          PopupMenuItem(value: 'camera', child: label('查看摄像头')),
           const PopupMenuDivider(),
-          PopupMenuItem(
-              value: 'wol', child: label('网络唤醒 (WoL)', unimplemented: live)),
-          PopupMenuItem(
-              value: 'rename', child: label('编辑别名与标签', unimplemented: live)),
+          PopupMenuItem(value: 'wol', child: label('网络唤醒 (WoL)')),
         ];
       },
     );

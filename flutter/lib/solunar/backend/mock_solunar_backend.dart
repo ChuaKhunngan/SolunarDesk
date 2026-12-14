@@ -43,6 +43,7 @@ class MockSolunarBackend extends SolunarBackend {
     required String peerId,
     required String password,
     bool rememberPassword = true,
+    String mode = 'control',
   }) async =>
       const BackendResult.ok(VideoFrameSurface());
 
