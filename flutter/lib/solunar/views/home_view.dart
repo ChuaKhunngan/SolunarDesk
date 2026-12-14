@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_svg/flutter_svg.dart';
 import '../i18n/solunar_i18n.dart';
 import '../state/app_state.dart';
 import '../theme/solunar_theme.dart';
@@ -352,44 +353,27 @@ class _DeviceCardState extends State<_DeviceCard> {
                           ),
                         ),
                       ),
-                      // Mock miniature desktop window
-                      Positioned.fill(
-                        child: Padding(
-                          padding: const EdgeInsets.all(14),
-                          child: Container(
-                            padding: const EdgeInsets.all(8),
-                            decoration: BoxDecoration(
-                              color: Colors.black.withOpacity(0.42),
-                              borderRadius: BorderRadius.circular(7),
-                              border: Border.all(
-                                  color: Colors.white.withOpacity(0.12)),
+                      // OS platform emblem centered over gradient backdrop
+                      Center(
+                        child: Container(
+                          width: 56,
+                          height: 56,
+                          decoration: BoxDecoration(
+                            color: Colors.black.withOpacity(0.32),
+                            shape: BoxShape.circle,
+                            border: Border.all(
+                              color: Colors.white.withOpacity(0.14),
                             ),
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Row(
-                                  children: List.generate(
-                                    3,
-                                    (_) => Container(
-                                      width: 5,
-                                      height: 5,
-                                      margin: const EdgeInsets.only(right: 4),
-                                      decoration: BoxDecoration(
-                                        shape: BoxShape.circle,
-                                        color: Colors.white.withOpacity(0.35),
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                                const SizedBox(height: 8),
-                                _mockLine(0.65),
-                                const SizedBox(height: 5),
-                                _mockLine(0.85),
-                                const SizedBox(height: 5),
-                                _mockLine(0.45),
-                              ],
-                            ),
+                            boxShadow: [
+                              BoxShadow(
+                                color: Colors.black.withOpacity(0.24),
+                                blurRadius: 16,
+                                offset: const Offset(0, 6),
+                              ),
+                            ],
                           ),
+                          alignment: Alignment.center,
+                          child: _buildPeerOsIcon(d.os, size: 28),
                         ),
                       ),
                       // Status pill
@@ -556,19 +540,39 @@ class _DeviceCardState extends State<_DeviceCard> {
       ),
     );
   }
+}
 
-  Widget _mockLine(double factor) {
-    return FractionallySizedBox(
-      widthFactor: factor,
-      child: Container(
-        height: 4,
-        decoration: BoxDecoration(
-          color: Colors.white.withOpacity(0.18),
-          borderRadius: BorderRadius.circular(2),
-        ),
-      ),
+Widget _buildPeerOsIcon(String os, {double size = 28}) {
+  final lower = os.trim().toLowerCase();
+  String? asset;
+  if (lower.contains('win')) {
+    asset = 'assets/win.svg';
+  } else if (lower.contains('mac') ||
+      lower.contains('darwin') ||
+      lower.contains('osx')) {
+    asset = 'assets/mac.svg';
+  } else if (lower.contains('android')) {
+    asset = 'assets/android.svg';
+  } else if (lower.contains('linux') ||
+      lower.contains('ubuntu') ||
+      lower.contains('debian') ||
+      lower.contains('fedora') ||
+      lower.contains('arch')) {
+    asset = 'assets/linux.svg';
+  }
+  if (asset != null) {
+    return SvgPicture.asset(
+      asset,
+      width: size,
+      height: size,
+      colorFilter: const ColorFilter.mode(Color(0xFFF1F4FD), BlendMode.srcIn),
     );
   }
+  return Icon(
+    Icons.desktop_windows_rounded,
+    size: size,
+    color: const Color(0xFFF1F4FD),
+  );
 }
 
 class _DeviceListRow extends StatelessWidget {
@@ -603,6 +607,8 @@ class _DeviceListRow extends StatelessWidget {
               gradient: LinearGradient(colors: device.gradient),
               borderRadius: BorderRadius.circular(6),
             ),
+            alignment: Alignment.center,
+            child: _buildPeerOsIcon(device.os, size: 18),
           ),
           const SizedBox(width: 14),
           Expanded(
