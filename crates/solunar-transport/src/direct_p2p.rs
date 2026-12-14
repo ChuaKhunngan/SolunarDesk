@@ -186,6 +186,44 @@ impl PunchPlan {
         self
     }
 
+    /// Add Birthday-Paradox pseudo-random high ports (`10000..=64999`) across the peer's
+    /// public egress IPs to maximize UDP NAT collision probability against symmetric NATs.
+    pub fn with_birthday_spray(mut self, count: usize) -> Self {
+        if count == 0 {
+            return self;
+        }
+        let mut pub_ips: Vec<IpAddr> = Vec::new();
+        for addr in self.exact.iter() {
+            if !is_lan_ip(addr.ip()) && !pub_ips.contains(&addr.ip()) {
+                pub_ips.push(addr.ip());
+            }
+        }
+        if pub_ips.is_empty() {
+            return self;
+        }
+        let mut seed = (hbb_common::time_based_rand() as u64)
+            ^ ((self.advertised_port as u64) << 17)
+            ^ 0x9E37_79B9_7F4A_7C15;
+        let max_total = self.predicted.len().saturating_add(count).min(128);
+        let mut attempts = 0usize;
+        while self.predicted.len() < max_total && attempts < count * 4 {
+            attempts += 1;
+            // SplitMix64 step for uniform port dispersion across ephemeral range.
+            seed = seed.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut z = seed;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            z ^= z >> 31;
+            let port = 10000u16 + (z % 55000) as u16;
+            let ip = pub_ips[attempts % pub_ips.len()];
+            let addr = SocketAddr::new(ip, port);
+            if !self.exact.contains(&addr) && !self.predicted.contains(&addr) {
+                self.predicted.push(addr);
+            }
+        }
+        self
+    }
+
     /// LAN addresses are probed immediately. Other extra sockets (recent egress
     /// observations) join the public exact set and wait out the LAN head start.
     pub fn with_peer_targets(mut self, extra: Vec<SocketAddr>) -> Self {
@@ -411,24 +449,72 @@ fn egress_ip_from_nat(buf: &[u8]) -> Option<IpAddr> {
     (!ip.is_unspecified() && !ip.is_loopback() && !is_lan_ip(ip)).then_some(ip)
 }
 
+const MAX_EGRESS_SAMPLES: usize = 12;
+const EGRESS_SAMPLE_TTL: Duration = Duration::from_secs(600);
+
+fn current_egress_network_key() -> String {
+    let gw = gateway_v4()
+        .map(|ip| ip.to_string())
+        .unwrap_or_else(|| "none".to_owned());
+    let local = outbound_lan_ip()
+        .map(|ip| ip.to_string())
+        .unwrap_or_else(|| "none".to_owned());
+    format!("{gw}|{local}")
+}
+
+fn ensure_fresh_egress(state: &mut EgressState) {
+    let now = Instant::now();
+    let key = current_egress_network_key();
+    if state.network_key != key {
+        if !state.samples.is_empty() {
+            log::info!(
+                "p2p: network changed ({} -> {}), clearing {} stale egress IP(s)",
+                state.network_key,
+                key,
+                state.samples.len()
+            );
+            state.samples.clear();
+        }
+        state.network_key = key;
+    }
+    state
+        .samples
+        .retain(|sample| now.saturating_duration_since(sample.observed_at) < EGRESS_SAMPLE_TTL);
+}
+
+/// Explicitly drop cached egress IPs (e.g. on network switch or profile change).
+pub fn invalidate_egress() {
+    let mut state = EGRESS.lock().unwrap();
+    state.network_key.clear();
+    state.samples.clear();
+}
+
 pub fn note_egress(ip: IpAddr, port: u16) {
-    if port == 0 || ip.is_unspecified() || ip.is_loopback() {
+    if port == 0 || ip.is_unspecified() || ip.is_loopback() || is_lan_ip(ip) {
         return;
     }
-    let mut samples = EGRESS.lock().unwrap();
-    if let Some(existing) = samples.iter_mut().find(|sample| sample.ip == ip) {
+    let mut state = EGRESS.lock().unwrap();
+    ensure_fresh_egress(&mut state);
+    let now = Instant::now();
+    if let Some(existing) = state.samples.iter_mut().find(|sample| sample.ip == ip) {
         existing.port = port;
+        existing.observed_at = now;
         return;
     }
-    samples.push(EgressSample { ip, port });
-    if samples.len() > 4 {
-        samples.remove(0);
+    state.samples.push(EgressSample {
+        ip,
+        port,
+        observed_at: now,
+    });
+    if state.samples.len() > MAX_EGRESS_SAMPLES {
+        state.samples.remove(0);
     }
 }
 
 pub fn egress_varies() -> bool {
-    let samples = EGRESS.lock().unwrap();
-    let mut ips = samples.iter().map(|sample| sample.ip);
+    let mut state = EGRESS.lock().unwrap();
+    ensure_fresh_egress(&mut state);
+    let mut ips = state.samples.iter().map(|sample| sample.ip);
     let Some(first) = ips.next() else {
         return false;
     };
@@ -436,23 +522,41 @@ pub fn egress_varies() -> bool {
 }
 
 pub fn our_direct_info(udp_port: u16) -> DirectInfo {
-    let hard = egress_varies();
+    let mut state = EGRESS.lock().unwrap();
+    ensure_fresh_egress(&mut state);
+    let hard = {
+        let mut ips = state.samples.iter().map(|sample| sample.ip);
+        ips.next().map(|first| ips.any(|ip| ip != first)).unwrap_or(false)
+    };
+    let egress = if hard {
+        state
+            .samples
+            .iter()
+            .rev()
+            .take(8)
+            .map(|sample| SocketAddr::new(sample.ip, sample.port))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    drop(state);
     DirectInfo {
         lan: local_lan_sockets(udp_port),
-        egress: if hard {
-            EGRESS
-                .lock()
-                .unwrap()
-                .iter()
-                .rev()
-                .take(3)
-                .map(|sample| SocketAddr::new(sample.ip, sample.port))
-                .collect()
-        } else {
-            Vec::new()
-        },
+        egress,
         hard,
     }
+}
+
+/// Bind `count` ephemeral IPv4 UDP sockets for Birthday-Paradox symmetric NAT punching.
+pub async fn spawn_birthday_sockets(count: usize) -> Vec<std::sync::Arc<UdpSocket>> {
+    let mut out = Vec::with_capacity(count);
+    for _ in 0..count {
+        match UdpSocket::bind("0.0.0.0:0").await {
+            Ok(sock) => out.push(std::sync::Arc::new(sock)),
+            Err(_) => break,
+        }
+    }
+    out
 }
 
 fn local_lan_sockets(udp_port: u16) -> Vec<SocketAddr> {
@@ -552,9 +656,18 @@ fn routing_table_gateway(text: &str) -> Option<Ipv4Addr> {
 struct EgressSample {
     ip: IpAddr,
     port: u16,
+    observed_at: Instant,
 }
 
-static EGRESS: Mutex<Vec<EgressSample>> = Mutex::new(Vec::new());
+struct EgressState {
+    network_key: String,
+    samples: Vec<EgressSample>,
+}
+
+static EGRESS: Mutex<EgressState> = Mutex::new(EgressState {
+    network_key: String::new(),
+    samples: Vec::new(),
+});
 
 pub struct PunchWin {
     pub peer: SocketAddr,
@@ -651,8 +764,12 @@ pub async fn punch_candidates(
     } else {
         Duration::from_secs(3)
     };
-    let mut retry = Duration::from_millis(30);
-    let max_interval = Duration::from_millis(200);
+    let mut retry = if sockets.len() > 8 {
+        Duration::from_millis(60)
+    } else {
+        Duration::from_millis(30)
+    };
+    let max_interval = Duration::from_millis(250);
     let started = Instant::now();
     let mut next_probe = started;
     let mut probes_sent = 0u32;

@@ -1645,8 +1645,6 @@ class _ControlMenu extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final mutedText = const Color(0xFF8E96B0);
-    final primaryText = const Color(0xFFF1F4FD);
     return _IconSubmenuButton(
       tooltip: st('操作'),
       iconData: Icons.tune_rounded,
@@ -1655,90 +1653,214 @@ class _ControlMenu extends StatelessWidget {
       hoverColor: Colors.white.withOpacity(0.10),
       ffi: ffi,
       menuStyle: _ToolbarTheme.defaultMenuStyle(context).copyWith(
-        padding: const MaterialStatePropertyAll(
-            EdgeInsets.symmetric(horizontal: 10, vertical: 10)),
+        padding: const MaterialStatePropertyAll(EdgeInsets.zero),
+        backgroundColor: const MaterialStatePropertyAll(Color(0xFF111521)),
+        shape: MaterialStatePropertyAll(
+          RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(14),
+            side: BorderSide(color: Colors.white.withOpacity(0.12)),
+          ),
+        ),
       ),
-      menuChildrenGetter: (_) {
-        final controls = toolbarControls(context, id, ffi);
-        final items = <Widget>[
-          Padding(
-            padding: const EdgeInsets.fromLTRB(8, 2, 8, 8),
-            child: Row(
-              children: [
-                Text(
-                  st('快捷操作'),
-                  style: TextStyle(
-                    fontSize: 13,
-                    fontWeight: FontWeight.w600,
-                    color: primaryText,
+      menuChildrenGetter: (_) => [
+        _SolunarControlPanel(id: id, ffi: ffi),
+      ],
+    );
+  }
+}
+
+class _SolunarControlPanel extends StatelessWidget {
+  final String id;
+  final FFI ffi;
+
+  const _SolunarControlPanel({
+    Key? key,
+    required this.id,
+    required this.ffi,
+  }) : super(key: key);
+
+  @override
+  Widget build(BuildContext context) {
+    const primaryText = Color(0xFFF1F4FD);
+    const mutedText = Color(0xFF8E96B0);
+    const tileBg = Color(0xFF181E2E);
+    const accent = Color(0xFF818CF8);
+
+    final controls = toolbarControls(context, id, ffi);
+    final groups = <List<dynamic>>[];
+    var current = <dynamic>[];
+    for (final e in controls) {
+      if (e.divider) {
+        if (current.isNotEmpty) {
+          groups.add(current);
+          current = <dynamic>[];
+        }
+      } else {
+        current.add(e);
+      }
+    }
+    if (current.isNotEmpty) {
+      groups.add(current);
+    }
+
+    final platform = ffi.ffiModel.pi.platform;
+    return Container(
+      width: 336,
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: const Color(0xFF111521),
+        borderRadius: BorderRadius.circular(14),
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Text(
+                st('快捷操作'),
+                style: const TextStyle(
+                  fontSize: 14,
+                  fontWeight: FontWeight.w600,
+                  color: primaryText,
+                ),
+              ),
+              const Spacer(),
+              if (platform.isNotEmpty)
+                Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                  decoration: BoxDecoration(
+                    color: accent.withOpacity(0.14),
+                    borderRadius: BorderRadius.circular(999),
+                    border: Border.all(color: accent.withOpacity(0.32)),
+                  ),
+                  child: Text(
+                    platform,
+                    style: const TextStyle(
+                      fontSize: 10.5,
+                      fontWeight: FontWeight.w600,
+                      color: accent,
+                    ),
                   ),
                 ),
-              ],
-            ),
+            ],
           ),
-          Divider(height: 1, color: Colors.white.withOpacity(0.08)),
-          const SizedBox(height: 4),
-        ];
-        if (controls.isEmpty) {
-          items.add(Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 10),
-            child: Text(
-              st('暂无可用操作'),
-              style: TextStyle(fontSize: 12, color: mutedText),
-            ),
-          ));
-          return items;
-        }
-        for (final e in controls) {
-          if (e.divider) {
-            items.add(Padding(
-              padding: const EdgeInsets.symmetric(vertical: 4),
-              child: Divider(height: 1, color: Colors.white.withOpacity(0.08)),
-            ));
-          } else {
-            final hint = e.actionId == null
-                ? null
-                : ShortcutDisplay.formatFor(e.actionId!);
-            final child = DefaultTextStyle.merge(
-              style: TextStyle(fontSize: 12.5, color: primaryText),
-              child: hint == null
-                  ? e.child
-                  : Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Flexible(child: e.child),
-                        const SizedBox(width: 12),
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                              horizontal: 6, vertical: 2),
-                          decoration: BoxDecoration(
-                            color: Colors.white.withOpacity(0.07),
-                            borderRadius: BorderRadius.circular(5),
-                          ),
-                          child: Text(
-                            hint,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontSize: 10.5,
-                              color: mutedText,
-                              fontWeight: FontWeight.w500,
-                            ),
-                          ),
+          const SizedBox(height: 12),
+          if (groups.isEmpty)
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 12),
+              child: Text(
+                st('暂无可用操作'),
+                style: const TextStyle(fontSize: 12, color: mutedText),
+              ),
+            )
+          else
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxHeight: 420),
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    for (int g = 0; g < groups.length; g++) ...[
+                      if (g > 0)
+                        Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 10),
+                          child: Divider(
+                              height: 1, color: Colors.white.withOpacity(0.08)),
                         ),
-                      ],
-                    ),
-            );
-            items.add(MenuButton(
-              child: child,
-              onPressed: e.onPressed,
-              ffi: ffi,
-              trailingIcon: e.trailingIcon,
-            ));
-          }
-        }
-        return items;
-      },
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
+                        children: [
+                          for (final e in groups[g])
+                            SizedBox(
+                              width: 148,
+                              child: Material(
+                                color: tileBg,
+                                borderRadius: BorderRadius.circular(10),
+                                child: InkWell(
+                                  borderRadius: BorderRadius.circular(10),
+                                  hoverColor: Colors.white.withOpacity(0.08),
+                                  onTap: e.onPressed == null
+                                      ? null
+                                      : () {
+                                          MenuController.maybeOf(context)
+                                              ?.close();
+                                          e.onPressed!();
+                                        },
+                                  child: Container(
+                                    padding: const EdgeInsets.symmetric(
+                                        horizontal: 10, vertical: 9),
+                                    decoration: BoxDecoration(
+                                      borderRadius: BorderRadius.circular(10),
+                                      border: Border.all(
+                                        color: Colors.white.withOpacity(0.08),
+                                      ),
+                                    ),
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Row(
+                                          children: [
+                                            Expanded(
+                                              child: DefaultTextStyle.merge(
+                                                maxLines: 1,
+                                                overflow: TextOverflow.ellipsis,
+                                                style: TextStyle(
+                                                  fontSize: 12,
+                                                  fontWeight: FontWeight.w500,
+                                                  color: e.onPressed == null
+                                                      ? mutedText
+                                                      : primaryText,
+                                                ),
+                                                child: e.child,
+                                              ),
+                                            ),
+                                            if (e.trailingIcon != null) ...[
+                                              const SizedBox(width: 4),
+                                              IconTheme(
+                                                data: const IconThemeData(
+                                                    size: 14, color: mutedText),
+                                                child: e.trailingIcon!,
+                                              ),
+                                            ],
+                                          ],
+                                        ),
+                                        if (e.actionId != null &&
+                                            ShortcutDisplay.formatFor(
+                                                    e.actionId!) !=
+                                                null) ...[
+                                          const SizedBox(height: 4),
+                                          Text(
+                                            ShortcutDisplay.formatFor(
+                                                e.actionId!)!,
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: const TextStyle(
+                                              fontSize: 10,
+                                              color: mutedText,
+                                            ),
+                                          ),
+                                        ],
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                        ],
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ),
+        ],
+      ),
     );
   }
 }
@@ -2989,291 +3111,443 @@ class _KeyboardMenu extends StatelessWidget {
     required this.ffi,
   }) : super(key: key);
 
-  PeerInfo get pi => ffi.ffiModel.pi;
-
   @override
   Widget build(BuildContext context) {
     var ffiModel = Provider.of<FfiModel>(context);
     if (!ffiModel.keyboard) return Offstage();
-    toolbarToggles() {
-      final toggles = toolbarKeyboardToggles(ffi)
-          .map((e) => CkbMenuButton(
-              value: e.value,
-              onChanged: e.onChanged,
-              child: e.child,
-              ffi: ffi) as Widget)
-          .toList();
-      if (toggles.isNotEmpty) {
-        toggles.add(Divider());
-      }
-      return toggles;
-    }
-
     return _IconSubmenuButton(
-        tooltip: st('键鼠'),
-        iconData: Icons.keyboard_outlined,
-        label: st('键鼠'),
-        ffi: ffi,
-        color: Colors.transparent,
-        hoverColor: Colors.white.withOpacity(0.10),
-        menuStyle: _ToolbarTheme.defaultMenuStyle(context).copyWith(
-          padding: const MaterialStatePropertyAll(
-              EdgeInsets.symmetric(horizontal: 10, vertical: 10)),
+      tooltip: st('键鼠'),
+      iconData: Icons.keyboard_outlined,
+      label: st('键鼠'),
+      ffi: ffi,
+      color: Colors.transparent,
+      hoverColor: Colors.white.withOpacity(0.10),
+      menuStyle: _ToolbarTheme.defaultMenuStyle(context).copyWith(
+        padding: const MaterialStatePropertyAll(EdgeInsets.zero),
+        backgroundColor: const MaterialStatePropertyAll(Color(0xFF111521)),
+        shape: MaterialStatePropertyAll(
+          RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(14),
+            side: BorderSide(color: Colors.white.withOpacity(0.12)),
+          ),
         ),
-        menuChildrenGetter: (_) => [
-              Padding(
-                padding: const EdgeInsets.fromLTRB(8, 2, 8, 8),
-                child: Text(
-                  st('键鼠与输入'),
-                  style: const TextStyle(
-                    fontSize: 13,
-                    fontWeight: FontWeight.w600,
-                    color: Color(0xFFF1F4FD),
-                  ),
-                ),
-              ),
-              Divider(height: 1, color: Colors.white.withOpacity(0.08)),
-              const SizedBox(height: 4),
-              keyboardMode(),
-              localKeyboardType(),
-              inputSource(),
-              Padding(
-                padding: const EdgeInsets.symmetric(vertical: 4),
-                child: Divider(height: 1, color: Colors.white.withOpacity(0.08)),
-              ),
-              viewMode(),
-              if ([kPeerPlatformWindows, kPeerPlatformMacOS, kPeerPlatformLinux]
-                  .contains(pi.platform))
-                showMyCursor(),
-              Padding(
-                padding: const EdgeInsets.symmetric(vertical: 4),
-                child: Divider(height: 1, color: Colors.white.withOpacity(0.08)),
-              ),
-              ...toolbarToggles(),
-              ...mouseSpeed(),
-              ...mobileActions(),
-            ]);
-  }
-
-  mouseSpeed() {
-    final speedWidgets = [];
-    final sessionId = ffi.sessionId;
-    if (isDesktop) {
-      if (ffi.ffiModel.keyboard) {
-        final enabled = !ffi.ffiModel.viewOnly;
-        final trackpad = MenuButton(
-          child: Text(translate('Trackpad speed')).paddingOnly(left: 26.0),
-          onPressed: enabled ? () => trackpadSpeedDialog(sessionId, ffi) : null,
-          ffi: ffi,
-        );
-        speedWidgets.add(trackpad);
-      }
-    }
-    return speedWidgets;
-  }
-
-  keyboardMode() {
-    return futureBuilder(future: () async {
-      return await bind.sessionGetKeyboardMode(sessionId: ffi.sessionId) ??
-          kKeyLegacyMode;
-    }(), hasData: (data) {
-      final groupValue = data as String;
-      List<InputModeMenu> modes = [
-        InputModeMenu(key: kKeyLegacyMode, menu: 'Legacy mode'),
-        InputModeMenu(key: kKeyMapMode, menu: 'Map mode'),
-        InputModeMenu(key: kKeyTranslateMode, menu: 'Translate mode'),
-      ];
-      List<RdoMenuButton> list = [];
-      final enabled = !ffi.ffiModel.viewOnly;
-      onChanged(String? value) async {
-        if (value == null) return;
-        await bind.sessionSetKeyboardMode(
-            sessionId: ffi.sessionId, value: value);
-        await ffi.inputModel.updateKeyboardMode();
-      }
-
-      // If use flutter to grab keys, we can only use one mode.
-      // Map mode and Legacy mode, at least one of them is supported.
-      String? modeOnly;
-      // Keep both map and legacy mode on web at the moment.
-      // TODO: Remove legacy mode after web supports translate mode on web.
-      if (isInputSourceFlutter && isDesktop) {
-        if (bind.sessionIsKeyboardModeSupported(
-            sessionId: ffi.sessionId, mode: kKeyMapMode)) {
-          modeOnly = kKeyMapMode;
-        } else if (bind.sessionIsKeyboardModeSupported(
-            sessionId: ffi.sessionId, mode: kKeyLegacyMode)) {
-          modeOnly = kKeyLegacyMode;
-        }
-      }
-
-      for (InputModeMenu mode in modes) {
-        if (modeOnly != null && mode.key != modeOnly) {
-          continue;
-        } else if (!bind.sessionIsKeyboardModeSupported(
-            sessionId: ffi.sessionId, mode: mode.key)) {
-          continue;
-        }
-
-        if (pi.isWayland && mode.key != kKeyMapMode) {
-          continue;
-        }
-
-        var text = translate(mode.menu);
-        if (mode.key == kKeyTranslateMode) {
-          text = '$text beta';
-        }
-        list.add(RdoMenuButton<String>(
-          child: Text(text),
-          value: mode.key,
-          groupValue: groupValue,
-          onChanged: enabled ? onChanged : null,
-          ffi: ffi,
-        ));
-      }
-      return Column(children: list);
-    });
-  }
-
-  localKeyboardType() {
-    final localPlatform = getLocalPlatformForKBLayoutType(pi.platform);
-    final visible = localPlatform != '';
-    if (!visible) return Offstage();
-    final enabled = !ffi.ffiModel.viewOnly;
-    return Column(
-      children: [
-        Divider(),
-        MenuButton(
-          child: Text(
-              '${translate('Local keyboard type')}: ${KBLayoutType.value}'),
-          trailingIcon: const Icon(Icons.settings),
-          ffi: ffi,
-          onPressed: enabled
-              ? () => showKBLayoutTypeChooser(localPlatform, ffi.dialogManager)
-              : null,
-        )
+      ),
+      menuChildrenGetter: (_) => [
+        _SolunarKeyboardPanel(id: id, ffi: ffi),
       ],
     );
   }
+}
 
-  inputSource() {
-    final supportedInputSource = bind.mainSupportedInputSource();
-    if (supportedInputSource.isEmpty) return Offstage();
-    late final List<dynamic> supportedInputSourceList;
+class _SolunarKeyboardPanel extends StatefulWidget {
+  final String id;
+  final FFI ffi;
+
+  const _SolunarKeyboardPanel({
+    Key? key,
+    required this.id,
+    required this.ffi,
+  }) : super(key: key);
+
+  @override
+  State<_SolunarKeyboardPanel> createState() => _SolunarKeyboardPanelState();
+}
+
+class _SolunarKeyboardPanelState extends State<_SolunarKeyboardPanel> {
+  String _keyboardMode = kKeyLegacyMode;
+
+  PeerInfo get _pi => widget.ffi.ffiModel.pi;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadMode();
+  }
+
+  Future<void> _loadMode() async {
     try {
-      supportedInputSourceList = jsonDecode(supportedInputSource);
-    } catch (e) {
-      debugPrint('Failed to decode $supportedInputSource, $e');
-      return;
-    }
-    if (supportedInputSourceList.length < 2) return Offstage();
-    final inputSource = stateGlobal.getInputSource();
-    final enabled = !ffi.ffiModel.viewOnly;
-    final children = <Widget>[Divider()];
-    children.addAll(supportedInputSourceList.map((e) {
-      final d = e as List<dynamic>;
-      return RdoMenuButton<String>(
-        child: Text(translate(d[1] as String)),
-        value: d[0] as String,
-        groupValue: inputSource,
-        onChanged: enabled
-            ? (v) async {
-                if (v != null) {
-                  await stateGlobal.setInputSource(ffi.sessionId, v);
-                  // Release native input; see the macOS trade-offs in RemotePage.
-                  if (isMacOS) ffi.inputModel.enterOrLeave(false);
-                  await ffi.ffiModel.checkDesktopKeyboardMode();
-                  await ffi.inputModel.updateKeyboardMode();
-                }
-              }
-            : null,
-        ffi: ffi,
-      );
-    }));
-    return Column(children: children);
+      final mode = await bind.sessionGetKeyboardMode(
+              sessionId: widget.ffi.sessionId) ??
+          kKeyLegacyMode;
+      if (mounted) {
+        setState(() => _keyboardMode = mode);
+      }
+    } catch (_) {}
   }
 
-  viewMode() {
-    final ffiModel = ffi.ffiModel;
-    final enabled = versionCmp(pi.version, '1.2.0') >= 0 && ffiModel.keyboard;
-    return CkbMenuButton(
-        value: ffiModel.viewOnly,
-        onChanged: enabled
-            ? (value) async {
-                if (value == null) return;
-                await bind.sessionToggleOption(
-                    sessionId: ffi.sessionId, value: kOptionToggleViewOnly);
-                final viewOnly = await bind.sessionGetToggleOption(
-                    sessionId: ffi.sessionId, arg: kOptionToggleViewOnly);
-                ffiModel.setViewOnly(id, viewOnly ?? value);
-                final showMyCursor = await bind.sessionGetToggleOption(
-                    sessionId: ffi.sessionId, arg: kOptionToggleShowMyCursor);
-                ffiModel.setShowMyCursor(showMyCursor ?? value);
-              }
-            : null,
-        ffi: ffi,
-        child: Text(translate('View Mode')));
+  Future<void> _setKeyboardMode(String value) async {
+    if (widget.ffi.ffiModel.viewOnly || _keyboardMode == value) return;
+    setState(() => _keyboardMode = value);
+    await bind.sessionSetKeyboardMode(
+        sessionId: widget.ffi.sessionId, value: value);
+    await widget.ffi.inputModel.updateKeyboardMode();
   }
 
-  showMyCursor() {
-    final ffiModel = ffi.ffiModel;
-    return CkbMenuButton(
-            value: ffiModel.showMyCursor,
-            onChanged: (value) async {
-              if (value == null) return;
-              await bind.sessionToggleOption(
-                  sessionId: ffi.sessionId, value: kOptionToggleShowMyCursor);
-              final showMyCursor = await bind.sessionGetToggleOption(
-                      sessionId: ffi.sessionId,
-                      arg: kOptionToggleShowMyCursor) ??
-                  value;
-              ffiModel.setShowMyCursor(showMyCursor);
+  @override
+  Widget build(BuildContext context) {
+    const primaryText = Color(0xFFF1F4FD);
+    const mutedText = Color(0xFF8E96B0);
+    const segmentBg = Color(0xFF181E2E);
+    const accent = Color(0xFF818CF8);
 
-              // Also set view only if showMyCursor is enabled and viewOnly is not enabled.
-              if (showMyCursor && !ffiModel.viewOnly) {
-                await bind.sessionToggleOption(
-                    sessionId: ffi.sessionId, value: kOptionToggleViewOnly);
-                final viewOnly = await bind.sessionGetToggleOption(
-                    sessionId: ffi.sessionId, arg: kOptionToggleViewOnly);
-                ffiModel.setViewOnly(id, viewOnly ?? value);
-              }
-            },
-            ffi: ffi,
-            child: Text(translate('Show my cursor')))
-        .paddingOnly(left: 26.0);
-  }
+    final ffiModel = widget.ffi.ffiModel;
+    final enabled = !ffiModel.viewOnly;
+    final viewModeEnabled =
+        versionCmp(_pi.version, '1.2.0') >= 0 && ffiModel.keyboard;
 
-  mobileActions() {
-    if (pi.platform != kPeerPlatformAndroid) return [];
-    final enabled = versionCmp(pi.version, '1.2.7') >= 0;
-    if (!enabled) return [];
-    return [
-      Divider(),
-      MenuButton(
-          child: Text(translate('Back')),
-          onPressed: () => ffi.inputModel.onMobileBack(),
-          ffi: ffi),
-      MenuButton(
-          child: Text(translate('Home')),
-          onPressed: () => ffi.inputModel.onMobileHome(),
-          ffi: ffi),
-      MenuButton(
-          child: Text(translate('Apps')),
-          onPressed: () => ffi.inputModel.onMobileApps(),
-          ffi: ffi),
-      MenuButton(
-          child: Text(translate('Volume up')),
-          onPressed: () => ffi.inputModel.onMobileVolumeUp(),
-          ffi: ffi),
-      MenuButton(
-          child: Text(translate('Volume down')),
-          onPressed: () => ffi.inputModel.onMobileVolumeDown(),
-          ffi: ffi),
-      MenuButton(
-          child: Text(translate('Power')),
-          onPressed: () => ffi.inputModel.onMobilePower(),
-          ffi: ffi),
+    final allModes = <InputModeMenu>[
+      InputModeMenu(key: kKeyLegacyMode, menu: 'Legacy mode'),
+      InputModeMenu(key: kKeyMapMode, menu: 'Map mode'),
+      InputModeMenu(key: kKeyTranslateMode, menu: 'Translate mode'),
     ];
+    String? modeOnly;
+    if (isInputSourceFlutter && isDesktop) {
+      if (bind.sessionIsKeyboardModeSupported(
+          sessionId: widget.ffi.sessionId, mode: kKeyMapMode)) {
+        modeOnly = kKeyMapMode;
+      } else if (bind.sessionIsKeyboardModeSupported(
+          sessionId: widget.ffi.sessionId, mode: kKeyLegacyMode)) {
+        modeOnly = kKeyLegacyMode;
+      }
+    }
+    final supportedModes = allModes.where((m) {
+      if (modeOnly != null && m.key != modeOnly) return false;
+      if (!bind.sessionIsKeyboardModeSupported(
+          sessionId: widget.ffi.sessionId, mode: m.key)) return false;
+      if (_pi.isWayland && m.key != kKeyMapMode) return false;
+      return true;
+    }).toList();
+
+    final localPlatform = getLocalPlatformForKBLayoutType(_pi.platform);
+    final extraToggles = toolbarKeyboardToggles(widget.ffi);
+    final showDesktopCursor = [
+      kPeerPlatformWindows,
+      kPeerPlatformMacOS,
+      kPeerPlatformLinux,
+    ].contains(_pi.platform);
+
+    return Container(
+      width: 340,
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: const Color(0xFF111521),
+        borderRadius: BorderRadius.circular(14),
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Text(
+                st('键鼠与输入'),
+                style: const TextStyle(
+                  fontSize: 14,
+                  fontWeight: FontWeight.w600,
+                  color: primaryText,
+                ),
+              ),
+              const Spacer(),
+              Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                decoration: BoxDecoration(
+                  color: accent.withOpacity(0.14),
+                  borderRadius: BorderRadius.circular(999),
+                  border: Border.all(color: accent.withOpacity(0.32)),
+                ),
+                child: Text(
+                  ffiModel.viewOnly ? translate('View Mode') : _keyboardMode,
+                  style: const TextStyle(
+                    fontSize: 10.5,
+                    fontWeight: FontWeight.w600,
+                    color: accent,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          if (supportedModes.isNotEmpty) ...[
+            const SizedBox(height: 12),
+            Text(
+              translate('Keyboard mode'),
+              style: const TextStyle(
+                fontSize: 11.5,
+                fontWeight: FontWeight.w500,
+                color: mutedText,
+              ),
+            ),
+            const SizedBox(height: 6),
+            Container(
+              padding: const EdgeInsets.all(3),
+              decoration: BoxDecoration(
+                color: segmentBg,
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: Colors.white.withOpacity(0.08)),
+              ),
+              child: Row(
+                children: [
+                  for (final m in supportedModes)
+                    Expanded(
+                      child: GestureDetector(
+                        onTap: enabled ? () => _setKeyboardMode(m.key) : null,
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(vertical: 7),
+                          decoration: BoxDecoration(
+                            color: _keyboardMode == m.key
+                                ? accent.withOpacity(0.22)
+                                : Colors.transparent,
+                            borderRadius: BorderRadius.circular(8),
+                            border: Border.all(
+                              color: _keyboardMode == m.key
+                                  ? accent.withOpacity(0.55)
+                                  : Colors.transparent,
+                            ),
+                          ),
+                          alignment: Alignment.center,
+                          child: Text(
+                            translate(m.menu).replaceAll(' mode', ''),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              fontWeight: _keyboardMode == m.key
+                                  ? FontWeight.w600
+                                  : FontWeight.w500,
+                              color: !enabled
+                                  ? mutedText.withOpacity(0.5)
+                                  : (_keyboardMode == m.key
+                                      ? primaryText
+                                      : mutedText),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ],
+          const SizedBox(height: 12),
+          Divider(height: 1, color: Colors.white.withOpacity(0.08)),
+          const SizedBox(height: 6),
+          _buildToggleRow(
+            label: Text(translate('View Mode')),
+            value: ffiModel.viewOnly,
+            onChanged: viewModeEnabled
+                ? (v) async {
+                    await bind.sessionToggleOption(
+                        sessionId: widget.ffi.sessionId,
+                        value: kOptionToggleViewOnly);
+                    final viewOnly = await bind.sessionGetToggleOption(
+                        sessionId: widget.ffi.sessionId,
+                        arg: kOptionToggleViewOnly);
+                    ffiModel.setViewOnly(widget.id, viewOnly ?? v);
+                    final showMyCursor = await bind.sessionGetToggleOption(
+                        sessionId: widget.ffi.sessionId,
+                        arg: kOptionToggleShowMyCursor);
+                    ffiModel.setShowMyCursor(showMyCursor ?? v);
+                    if (mounted) setState(() {});
+                  }
+                : null,
+          ),
+          if (showDesktopCursor)
+            _buildToggleRow(
+              label: Text(translate('Show my cursor')),
+              value: ffiModel.showMyCursor,
+              onChanged: (v) async {
+                await bind.sessionToggleOption(
+                    sessionId: widget.ffi.sessionId,
+                    value: kOptionToggleShowMyCursor);
+                final showMyCursor = await bind.sessionGetToggleOption(
+                        sessionId: widget.ffi.sessionId,
+                        arg: kOptionToggleShowMyCursor) ??
+                    v;
+                ffiModel.setShowMyCursor(showMyCursor);
+                if (showMyCursor && !ffiModel.viewOnly) {
+                  await bind.sessionToggleOption(
+                      sessionId: widget.ffi.sessionId,
+                      value: kOptionToggleViewOnly);
+                  final viewOnly = await bind.sessionGetToggleOption(
+                      sessionId: widget.ffi.sessionId,
+                      arg: kOptionToggleViewOnly);
+                  ffiModel.setViewOnly(widget.id, viewOnly ?? v);
+                }
+                if (mounted) setState(() {});
+              },
+            ),
+          for (final t in extraToggles)
+            _buildToggleRow(
+              label: t.child,
+              value: t.value,
+              onChanged: t.onChanged == null
+                  ? null
+                  : (v) {
+                      t.onChanged!(v);
+                      if (mounted) setState(() {});
+                    },
+            ),
+          if (localPlatform != '') ...[
+            const SizedBox(height: 8),
+            _buildActionRow(
+              context: context,
+              icon: Icons.keyboard_alt_outlined,
+              label:
+                  '${translate('Local keyboard type')}: ${KBLayoutType.value}',
+              enabled: enabled,
+              onTap: () => showKBLayoutTypeChooser(
+                  localPlatform, widget.ffi.dialogManager),
+            ),
+          ],
+          if (isDesktop && ffiModel.keyboard) ...[
+            const SizedBox(height: 8),
+            _buildActionRow(
+              context: context,
+              icon: Icons.mouse_outlined,
+              label: translate('Trackpad speed'),
+              enabled: enabled,
+              onTap: () =>
+                  trackpadSpeedDialog(widget.ffi.sessionId, widget.ffi),
+            ),
+          ],
+          if (_pi.platform == kPeerPlatformAndroid &&
+              versionCmp(_pi.version, '1.2.7') >= 0) ...[
+            const SizedBox(height: 10),
+            Divider(height: 1, color: Colors.white.withOpacity(0.08)),
+            const SizedBox(height: 10),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                _mobileTile('Back', () => widget.ffi.inputModel.onMobileBack()),
+                _mobileTile('Home', () => widget.ffi.inputModel.onMobileHome()),
+                _mobileTile('Apps', () => widget.ffi.inputModel.onMobileApps()),
+                _mobileTile('Volume up',
+                    () => widget.ffi.inputModel.onMobileVolumeUp()),
+                _mobileTile('Volume down',
+                    () => widget.ffi.inputModel.onMobileVolumeDown()),
+                _mobileTile(
+                    'Power', () => widget.ffi.inputModel.onMobilePower()),
+              ],
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildActionRow({
+    required BuildContext context,
+    required IconData icon,
+    required String label,
+    required bool enabled,
+    required VoidCallback onTap,
+  }) {
+    return Material(
+      color: const Color(0xFF181E2E),
+      borderRadius: BorderRadius.circular(10),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(10),
+        hoverColor: Colors.white.withOpacity(0.08),
+        onTap: enabled
+            ? () {
+                MenuController.maybeOf(context)?.close();
+                onTap();
+              }
+            : null,
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(color: Colors.white.withOpacity(0.08)),
+          ),
+          child: Row(
+            children: [
+              Icon(icon, size: 16, color: const Color(0xFF8E96B0)),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w500,
+                    color: enabled
+                        ? const Color(0xFFF1F4FD)
+                        : const Color(0xFF8E96B0),
+                  ),
+                ),
+              ),
+              const Icon(Icons.chevron_right_rounded,
+                  size: 16, color: Color(0xFF8E96B0)),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildToggleRow({
+    required Widget label,
+    required bool value,
+    required ValueChanged<bool>? onChanged,
+  }) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 3),
+      child: Row(
+        children: [
+          Expanded(
+            child: DefaultTextStyle.merge(
+              style: TextStyle(
+                fontSize: 12.5,
+                color: onChanged == null
+                    ? const Color(0xFF8E96B0).withOpacity(0.55)
+                    : const Color(0xFFF1F4FD),
+              ),
+              child: label,
+            ),
+          ),
+          Transform.scale(
+            scale: 0.78,
+            alignment: Alignment.centerRight,
+            child: Switch.adaptive(
+              value: value,
+              onChanged: onChanged,
+              activeColor: const Color(0xFF818CF8),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _mobileTile(String labelKey, VoidCallback onTap) {
+    return SizedBox(
+      width: 96,
+      child: Material(
+        color: const Color(0xFF181E2E),
+        borderRadius: BorderRadius.circular(8),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(8),
+          onTap: onTap,
+          child: Container(
+            padding: const EdgeInsets.symmetric(vertical: 7),
+            alignment: Alignment.center,
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(8),
+              border: Border.all(color: Colors.white.withOpacity(0.08)),
+            ),
+            child: Text(
+              translate(labelKey),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontSize: 11.5, color: Color(0xFFF1F4FD)),
+            ),
+          ),
+        ),
+      ),
+    );
   }
 }
 
@@ -3309,25 +3583,53 @@ class _ChatMenuState extends State<_ChatMenu> {
           color: Colors.transparent,
           hoverColor: Colors.white.withOpacity(0.10),
           menuStyle: _ToolbarTheme.defaultMenuStyle(context).copyWith(
-            padding: const MaterialStatePropertyAll(
-                EdgeInsets.symmetric(horizontal: 10, vertical: 10)),
+            padding: const MaterialStatePropertyAll(EdgeInsets.zero),
+            backgroundColor: const MaterialStatePropertyAll(Color(0xFF111521)),
+            shape: MaterialStatePropertyAll(
+              RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(14),
+                side: BorderSide(color: Colors.white.withOpacity(0.12)),
+              ),
+            ),
           ),
           menuChildrenGetter: (_) => [
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(8, 2, 8, 8),
-                  child: Text(
-                    st('语音与聊天'),
-                    style: const TextStyle(
-                      fontSize: 13,
-                      fontWeight: FontWeight.w600,
-                      color: Color(0xFFF1F4FD),
-                    ),
+                Container(
+                  width: 248,
+                  padding: const EdgeInsets.all(14),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF111521),
+                    borderRadius: BorderRadius.circular(14),
+                  ),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Text(
+                        st('语音与聊天'),
+                        style: const TextStyle(
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w600,
+                          color: Color(0xFFF1F4FD),
+                        ),
+                      ),
+                      const SizedBox(height: 10),
+                      _chatActionCard(
+                        context: context,
+                        icon: Icons.chat_bubble_outline_rounded,
+                        title: translate('Text chat'),
+                        onTap: _textChatOnPressed,
+                      ),
+                      const SizedBox(height: 8),
+                      _chatActionCard(
+                        context: context,
+                        icon: Icons.call_rounded,
+                        title: translate('Voice call'),
+                        onTap: () => bind.sessionRequestVoiceCall(
+                            sessionId: widget.ffi.sessionId),
+                      ),
+                    ],
                   ),
                 ),
-                Divider(height: 1, color: Colors.white.withOpacity(0.08)),
-                const SizedBox(height: 4),
-                textChat(),
-                voiceCall(),
               ]);
     }
   }
@@ -3344,11 +3646,49 @@ class _ChatMenuState extends State<_ChatMenu> {
     );
   }
 
-  textChat() {
-    return MenuButton(
-        child: Text(translate('Text chat')),
-        ffi: widget.ffi,
-        onPressed: _textChatOnPressed);
+  Widget _chatActionCard({
+    required BuildContext context,
+    required IconData icon,
+    required String title,
+    required VoidCallback onTap,
+  }) {
+    return Material(
+      color: const Color(0xFF181E2E),
+      borderRadius: BorderRadius.circular(10),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(10),
+        hoverColor: Colors.white.withOpacity(0.08),
+        onTap: () {
+          MenuController.maybeOf(context)?.close();
+          onTap();
+        },
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(color: Colors.white.withOpacity(0.08)),
+          ),
+          child: Row(
+            children: [
+              Icon(icon, size: 17, color: const Color(0xFF818CF8)),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(
+                  title,
+                  style: const TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w500,
+                    color: Color(0xFFF1F4FD),
+                  ),
+                ),
+              ),
+              const Icon(Icons.chevron_right_rounded,
+                  size: 16, color: Color(0xFF8E96B0)),
+            ],
+          ),
+        ),
+      ),
+    );
   }
 
   _textChatOnPressed() {
@@ -3362,15 +3702,6 @@ class _ChatMenuState extends State<_ChatMenu> {
     widget.ffi.chatModel
         .changeCurrentKey(MessageKey(widget.ffi.id, ChatModel.clientModeID));
     widget.ffi.chatModel.toggleChatOverlay(chatInitPos: initPos);
-  }
-
-  voiceCall() {
-    return MenuButton(
-      child: Text(translate('Voice call')),
-      ffi: widget.ffi,
-      onPressed: () =>
-          bind.sessionRequestVoiceCall(sessionId: widget.ffi.sessionId),
-    );
   }
 }
 

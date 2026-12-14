@@ -1407,11 +1407,17 @@ impl RendezvousMediator {
                 socket.send_to(&data, addr).await.ok();
             }
         });
-        // The home-router side sprays. A symmetric peer (the phone hotspot) sends
-        // to one port of ours; we have to cover the port their NAT actually used.
-        let plan = crate::direct_p2p::PunchPlan::v4(peer_addr, peer_upnp, peer_hint, true)
+        // The home-router side sprays. A symmetric peer (phone hotspot or multi-egress
+        // office NAT) sends from a Birthday-Paradox fan-out of local sockets; spraying
+        // 64 pseudo-random high ports across its egress IP pool maximizes collision odds.
+        let mut plan = crate::direct_p2p::PunchPlan::v4(peer_addr, peer_upnp, peer_hint, true)
             .with_peer_targets(peer_targets)
             .with_extras(extras);
+        if crate::net_kernel::use_spray_candidates()
+            && !matches!(peer_hint.class, crate::direct_p2p::MappingClass::Cone)
+        {
+            plan = plan.with_birthday_spray(64);
+        }
         log::info!(
             "p2p: spraying UDP toward {} exact={} predicted={} peer_class={:?}",
             peer_addr,

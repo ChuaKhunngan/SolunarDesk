@@ -581,44 +581,90 @@ impl Client {
         // delay launching this pure-TCP (`udp_port=0`) fallback so the preferred UDP+KCP
         // punch finishes its UDP NAT probe instead of being pre-empted by a LAN TCP shortcut.
         let tcp_fallback_delay_ms = crate::net_kernel::tcp_punch_fallback_delay_ms();
-        let (fallback_peer, fallback_key, fallback_token) =
-            (peer.to_owned(), key.to_owned(), token.to_owned());
-        let fallback_fut = async move {
-            if tcp_fallback_delay_ms > 0 {
-                log::info!(
-                    "p2p: delaying pure-TCP punch fallback by {}ms (kernel strategy)",
-                    tcp_fallback_delay_ms
-                );
-                tokio::time::sleep(Duration::from_millis(tcp_fallback_delay_ms)).await;
-            }
-            Self::_start_inner(
-                fallback_peer,
-                fallback_key,
-                fallback_token,
-                conn_type,
-                interface,
-                (None, None),
-                None,
-                None,
-                None,
-                rendezvous_server,
-                servers,
-                contained,
-                false,
-            )
-            .await
+        let mut fallback_futs = Vec::new();
+        {
+            let (fallback_peer, fallback_key, fallback_token) =
+                (peer.to_owned(), key.to_owned(), token.to_owned());
+            let (fallback_interface, fallback_rs, fallback_servers) = (
+                interface.clone(),
+                rendezvous_server.clone(),
+                servers.clone(),
+            );
+            fallback_futs.push(
+                async move {
+                    if tcp_fallback_delay_ms > 0 {
+                        log::info!(
+                            "p2p: delaying pure-TCP punch fallback by {}ms (kernel strategy)",
+                            tcp_fallback_delay_ms
+                        );
+                        tokio::time::sleep(Duration::from_millis(tcp_fallback_delay_ms)).await;
+                    }
+                    Self::_start_inner(
+                        fallback_peer,
+                        fallback_key,
+                        fallback_token,
+                        conn_type,
+                        fallback_interface,
+                        (None, None),
+                        None,
+                        None,
+                        None,
+                        fallback_rs,
+                        fallback_servers,
+                        contained,
+                        false,
+                    )
+                    .await
+                }
+                .boxed(),
+            );
         }
-        .boxed();
+        // Under multi-egress NAT (e.g. enterprise pools rotating across 4-8 public IPs),
+        // launch a staggered 2nd pure-TCP punch leg on an independent local socket so
+        // at least one leg lands on the same egress IP the remote Cone NAT punched.
+        if crate::direct_p2p::egress_varies() && crate::net_kernel::use_spray_candidates() {
+            let second_delay_ms = tcp_fallback_delay_ms.saturating_add(700);
+            let (fallback_peer, fallback_key, fallback_token) =
+                (peer.to_owned(), key.to_owned(), token.to_owned());
+            fallback_futs.push(
+                async move {
+                    log::info!(
+                        "p2p: scheduling 2nd pure-TCP punch leg at {}ms (multi-egress NAT)",
+                        second_delay_ms
+                    );
+                    tokio::time::sleep(Duration::from_millis(second_delay_ms)).await;
+                    Self::_start_inner(
+                        fallback_peer,
+                        fallback_key,
+                        fallback_token,
+                        conn_type,
+                        interface,
+                        (None, None),
+                        None,
+                        None,
+                        None,
+                        rendezvous_server,
+                        servers,
+                        contained,
+                        false,
+                    )
+                    .await
+                }
+                .boxed(),
+            );
+        }
         if has_webrtc_offerer {
             return race_transports_prefer_webrtc(
                 preferred_fut,
-                vec![fallback_fut],
+                fallback_futs,
                 Self::relay_fallback_delay_ms(),
                 |result| result.0 .1,
             )
             .await;
         }
-        let connect_futures = vec![preferred_fut, fallback_fut];
+        let mut connect_futures = Vec::with_capacity(1 + fallback_futs.len());
+        connect_futures.push(preferred_fut);
+        connect_futures.extend(fallback_futs);
         match select_ok(connect_futures).await {
             Ok(conn) => Ok((conn.0 .0, conn.0 .1, conn.0 .2)),
             Err(e) => Err(e),
@@ -1784,9 +1830,22 @@ impl Client {
         if let Some(udp_socket_nat) = udp_socket_nat {
             // Plain hint: the controlled peer did not send its own allocation step.
             // Unknown sprays a short window past the observed port; a locally
-            // symmetric NAT must not spray, or each extra destination mints a new
-            // mapping and walks off the port the peer was told to hit.
-            let allow_spray = !local_symmetric && crate::net_kernel::use_spray_candidates();
+            // symmetric NAT must not spray remote ports from a single socket, so
+            // instead we open a Birthday-Paradox fan-out of 32 ephemeral local
+            // UDP sockets all aimed at the peer's exact address(es).
+            let use_spray = crate::net_kernel::use_spray_candidates();
+            let allow_spray = !local_symmetric && use_spray;
+            let mut punch_extras = punch_extras;
+            if local_symmetric && use_spray {
+                let birthday = crate::direct_p2p::spawn_birthday_sockets(32).await;
+                if !birthday.is_empty() {
+                    log::info!(
+                        "p2p: Birthday-Paradox UDP fan-out enabled (+{} local sockets)",
+                        birthday.len()
+                    );
+                    punch_extras.extend(birthday);
+                }
+            }
             let plan = crate::direct_p2p::PunchPlan::v4(
                 peer,
                 peer_upnp_port,
@@ -1796,9 +1855,10 @@ impl Client {
             .with_peer_targets(peer_targets)
             .with_extras(punch_extras);
             log::info!(
-                "p2p: UDP punch to {peer} upnp={peer_upnp_port} exact={} predicted={} local_symmetric={local_symmetric}",
+                "p2p: UDP punch to {peer} upnp={peer_upnp_port} exact={} predicted={} sockets={} local_symmetric={local_symmetric}",
                 plan.exact.len(),
-                plan.predicted.len()
+                plan.predicted.len(),
+                1 + plan.extras.len()
             );
             direct_futures.push(
                 async move {

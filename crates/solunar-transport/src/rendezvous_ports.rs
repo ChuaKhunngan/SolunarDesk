@@ -71,6 +71,7 @@ pub fn has_explicit_port(host: &str) -> bool {
 pub fn invalidate() {
     *CACHE.lock().unwrap() = None;
     *RELAY_CACHE.lock().unwrap() = None;
+    crate::direct_p2p::invalidate_egress();
 }
 
 /// `host` is either `ip` or `ip:port`. A bare address is probed.
