@@ -10,7 +10,7 @@ use std::{
 };
 
 use hbb_common::{
-    config::{Config, RENDEZVOUS_PORT},
+    config::{Config, RELAY_PORT, RENDEZVOUS_PORT},
     futures_util::future::join_all,
     log, protobuf::Message as _,
     rendezvous_proto::*,
@@ -33,7 +33,14 @@ struct Cache {
     reachable: String,
 }
 
+struct RelayCache {
+    key: String,
+    host: String,
+    port: u16,
+}
+
 static CACHE: Mutex<Option<Cache>> = Mutex::new(None);
+static RELAY_CACHE: Mutex<Option<RelayCache>> = Mutex::new(None);
 
 type PortChooserFn = fn(&[RendezvousPortProbe]) -> Option<u16>;
 static PORT_CHOOSER: RwLock<Option<PortChooserFn>> = RwLock::new(None);
@@ -63,6 +70,7 @@ pub fn has_explicit_port(host: &str) -> bool {
 
 pub fn invalidate() {
     *CACHE.lock().unwrap() = None;
+    *RELAY_CACHE.lock().unwrap() = None;
 }
 
 /// `host` is either `ip` or `ip:port`. A bare address is probed.
@@ -86,6 +94,76 @@ pub async fn resolve_one(host: String) -> String {
     }
     log::info!("p2p: rendezvous port {RENDEZVOUS_PORT} selected");
     check_port(host, RENDEZVOUS_PORT)
+}
+
+/// Resolve a relay server address when configured without an explicit port.
+///
+/// - If `host` already contains a `:port` or the active profile is `rustdesk-native`,
+///   fall back to the classic `check_port(host, RELAY_PORT)` (`:21117`).
+/// - Otherwise (Solunar / Plugin mode with a bare IP or hostname such as `47.243.17.108`),
+///   probe `RELAY_CANDIDATES` (`443, 8443, 3479, 5350, 21117, ...`) in parallel and cache
+///   the highest-priority reachable port for the current gateway so users never have to
+///   type `:443` manually.
+pub async fn resolve_relay(host: String) -> String {
+    let host = host.trim().to_owned();
+    if host.is_empty() {
+        return host;
+    }
+    if has_explicit_port(&host) || is_rustdesk_native_profile() {
+        return check_port(host, RELAY_PORT);
+    }
+    let key = network_key();
+    if let Some(port) = cached_relay(&key, &host) {
+        log::info!("p2p: relay port {port} selected for {host} (cached)");
+        return format!("{host}:{port}");
+    }
+    log::info!("p2p: probing relay ports for {host} (cache key {key})");
+    let candidates = relay_port_candidates();
+    let results = join_all(candidates.iter().copied().map(|port| {
+        let host = host.clone();
+        async move {
+            let target = format!("{host}:{port}");
+            let ok = connect_tcp_local(target, None, 1500).await.is_ok();
+            (port, ok)
+        }
+    }))
+    .await;
+    if let Some((port, _)) = results.into_iter().find(|(_, ok)| *ok) {
+        *RELAY_CACHE.lock().unwrap() = Some(RelayCache {
+            key,
+            host: host.clone(),
+            port,
+        });
+        log::info!("p2p: relay port {port} selected for {host}");
+        return format!("{host}:{port}");
+    }
+    // In Solunar mode, standalone `solunar-relay` defaults to 443 when all probes fail.
+    log::info!("p2p: relay probe found no open port for {host}, defaulting to 443");
+    format!("{host}:443")
+}
+
+fn cached_relay(key: &str, host: &str) -> Option<u16> {
+    let guard = RELAY_CACHE.lock().unwrap();
+    let cache = guard.as_ref()?;
+    if cache.key == key && cache.host.eq_ignore_ascii_case(host) {
+        Some(cache.port)
+    } else {
+        None
+    }
+}
+
+fn relay_port_candidates() -> Vec<u16> {
+    let mut out = Vec::new();
+    for &p in RELAY_CANDIDATES {
+        if p > 0 && !out.contains(&p) {
+            out.push(p);
+        }
+    }
+    let default_relay = RELAY_PORT as u16;
+    if !out.contains(&default_relay) {
+        out.push(default_relay);
+    }
+    out
 }
 
 /// A relay hbbs (or the user) named is used as given. An empty one follows a
