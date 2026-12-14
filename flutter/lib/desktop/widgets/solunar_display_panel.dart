@@ -3,10 +3,12 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/common/shared_state.dart';
+import 'package:flutter_hbb/common/widgets/toolbar.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/models/model.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:flutter_hbb/solunar/i18n/solunar_i18n.dart';
+import 'package:get/get.dart';
 
 class SolunarDisplayPanel extends StatefulWidget {
   final String id;
@@ -32,6 +34,7 @@ class _SolunarDisplayPanelState extends State<SolunarDisplayPanel> {
   bool _muteRemoteSpeakers = false;
   bool _muteAudio = false;
   bool _disableClipboard = false;
+  bool _adaptiveResolution = false;
 
   SessionID get _sessionId => widget.ffi.sessionId;
   PeerInfo get _pi => widget.ffi.ffiModel.pi;
@@ -62,6 +65,9 @@ class _SolunarDisplayPanelState extends State<SolunarDisplayPanel> {
           sessionId: _sessionId, arg: 'disable-audio');
       final disableClipboard = bind.sessionGetToggleOptionSync(
           sessionId: _sessionId, arg: 'disable-clipboard');
+      final adaptiveResRaw = await bind.sessionGetOption(
+          sessionId: _sessionId, arg: 'solunar-adaptive-resolution');
+      final adaptiveRes = adaptiveResRaw == 'Y';
 
       String viewMode = 'adaptive';
       if (viewStyleRaw == kRemoteViewStyleOriginal) {
@@ -79,6 +85,7 @@ class _SolunarDisplayPanelState extends State<SolunarDisplayPanel> {
         _muteRemoteSpeakers = muteRemoteSpeakers;
         _muteAudio = muteAudio;
         _disableClipboard = disableClipboard;
+        _adaptiveResolution = adaptiveRes;
         _loaded = true;
       });
     } catch (_) {
@@ -176,6 +183,79 @@ class _SolunarDisplayPanelState extends State<SolunarDisplayPanel> {
         sessionId: _sessionId, value: 'disable-clipboard');
   }
 
+  Future<void> _toggleAdaptiveResolution(bool value) async {
+    setState(() => _adaptiveResolution = value);
+    await bind.sessionSetOption(
+      sessionId: _sessionId,
+      name: 'solunar-adaptive-resolution',
+      value: value ? 'Y' : 'N',
+    );
+    if (!value || !mounted) return;
+    final mq = MediaQuery.of(context);
+    final targetW = (mq.size.width * mq.devicePixelRatio).round();
+    final targetH = (mq.size.height * mq.devicePixelRatio).round();
+    if (targetW <= 0 || targetH <= 0) return;
+    int bestW = targetW;
+    int bestH = targetH;
+    final resolutions = _pi.resolutions;
+    if (resolutions.isNotEmpty) {
+      int bestDist = 1 << 30;
+      for (final r in resolutions) {
+        final dw = (r.width - targetW).abs();
+        final dh = (r.height - targetH).abs();
+        final dist = dw + dh;
+        if (dist < bestDist) {
+          bestDist = dist;
+          bestW = r.width;
+          bestH = r.height;
+        }
+      }
+    }
+    await _changeResolution(bestW, bestH);
+  }
+
+  Future<void> _addVirtualDisplay() async {
+    if (_pi.isAmyuniIdd) {
+      if (_pi.amyuniVirtualDisplayCount.value >= 4) return;
+      await bind.sessionToggleVirtualDisplay(
+        sessionId: _sessionId,
+        index: 0,
+        on: true,
+      );
+    } else if (_pi.isRustDeskIdd) {
+      final used = _pi.RustDeskVirtualDisplays;
+      for (var i = 1; i <= kMaxVirtualDisplayCount; i++) {
+        if (!used.contains(i)) {
+          await bind.sessionToggleVirtualDisplay(
+            sessionId: _sessionId,
+            index: i,
+            on: true,
+          );
+          break;
+        }
+      }
+    }
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _removeVirtualDisplay() async {
+    if (_pi.isAmyuniIdd) {
+      if (_pi.amyuniVirtualDisplayCount.value <= 0) return;
+      await bind.sessionToggleVirtualDisplay(
+        sessionId: _sessionId,
+        index: 0,
+        on: false,
+      );
+    } else if (_pi.isRustDeskIdd) {
+      await bind.sessionToggleVirtualDisplay(
+        sessionId: _sessionId,
+        index: kAllVirtualDisplay,
+        on: false,
+      );
+    }
+    if (mounted) setState(() {});
+  }
+
   @override
   Widget build(BuildContext context) {
     final accent = const Color(0xFF818CF8);
@@ -218,14 +298,32 @@ class _SolunarDisplayPanelState extends State<SolunarDisplayPanel> {
       accent: accent,
       onTap: hasMultiDisplay ? () => _switchDisplay(kAllDisplayValue) : null,
     ));
+    final privacyModeState = PrivacyModeState.find(widget.id);
+    final canVirtualDisplay = showVirtualDisplayMenu(widget.ffi) &&
+        widget.ffi.connType == ConnType.defaultConn &&
+        !viewOnly &&
+        privacyModeState.isEmpty;
+    final virtualCount = _pi.isAmyuniIdd
+        ? _pi.amyuniVirtualDisplayCount.value
+        : (_pi.isRustDeskIdd ? _pi.RustDeskVirtualDisplays.length : 0);
+
     gridTiles.add(_displayTile(
       label: st('+ 虚拟显示器'),
-      selected: false,
-      enabled: false,
-      badge: st('未生效'),
+      selected: virtualCount > 0,
+      enabled: canVirtualDisplay && virtualCount < 4,
+      badge: virtualCount > 0 ? '+$virtualCount' : null,
       accent: accent,
-      onTap: null,
+      onTap: canVirtualDisplay && virtualCount < 4 ? _addVirtualDisplay : null,
     ));
+    if (canVirtualDisplay && virtualCount > 0) {
+      gridTiles.add(_displayTile(
+        label: st('移除虚拟屏'),
+        selected: false,
+        enabled: true,
+        accent: const Color(0xFFF87171),
+        onTap: _removeVirtualDisplay,
+      ));
+    }
 
     // Pair tiles into 2-column rows
     final gridRows = <Widget>[];
@@ -417,12 +515,63 @@ class _SolunarDisplayPanelState extends State<SolunarDisplayPanel> {
                 ),
                 _toggleRow(
                   label: st('自适应远程分辨率'),
-                  value: false,
-                  enabled: false,
-                  badge: st('未生效'),
-                  onChanged: null,
+                  value: _adaptiveResolution,
+                  enabled: !viewOnly && _currentDisplay != kAllDisplayValue,
+                  onChanged: (!viewOnly && _currentDisplay != kAllDisplayValue)
+                      ? _toggleAdaptiveResolution
+                      : null,
                   accent: accent,
                 ),
+                if (widget.ffi.connType == ConnType.defaultConn &&
+                    (_pi.features.privacyMode ||
+                        privacyModeState.isNotEmpty) &&
+                    (widget.ffi.ffiModel.keyboard ||
+                        privacyModeState.isNotEmpty)) ...[
+                  const SizedBox(height: 6),
+                  Divider(height: 1, color: Colors.white.withOpacity(0.08)),
+                  const SizedBox(height: 6),
+                  _sectionLabel(st('被控端防窥屏'), mutedText),
+                  const SizedBox(height: 4),
+                  Obx(() {
+                    final privacyItems = toolbarPrivacyMode(
+                        privacyModeState, context, widget.id, widget.ffi);
+                    return Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        for (final item in privacyItems)
+                          Padding(
+                            padding: const EdgeInsets.symmetric(vertical: 3),
+                            child: Row(
+                              children: [
+                                Expanded(
+                                  child: DefaultTextStyle.merge(
+                                    style: TextStyle(
+                                      fontSize: 12.5,
+                                      color: item.onChanged == null
+                                          ? mutedText.withOpacity(0.55)
+                                          : primaryText,
+                                    ),
+                                    child: item.child,
+                                  ),
+                                ),
+                                Transform.scale(
+                                  scale: 0.78,
+                                  alignment: Alignment.centerRight,
+                                  child: Switch.adaptive(
+                                    value: item.value,
+                                    onChanged: item.onChanged == null
+                                        ? null
+                                        : (v) => item.onChanged!(v),
+                                    activeColor: accent,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                      ],
+                    );
+                  }),
+                ],
               ],
             ),
     );

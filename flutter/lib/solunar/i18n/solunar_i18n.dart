@@ -785,6 +785,8 @@ class SolunarI18n {
     '全部显示器': ['全部顯示器', 'All Displays', 'すべてのモニター', '모든 모니터', 'Todos los monitores'],
     '已合并显示全部显示器': ['已合併顯示全部顯示器', 'Showing all displays', 'すべてのモニターを表示中', '모든 모니터를 함께 표시합니다', 'Mostrando todos los monitores'],
     '+ 虚拟显示器': ['+ 虛擬顯示器', '+ Virtual Display', '+ 仮想モニター', '+ 가상 모니터', '+ Monitor virtual'],
+    '移除虚拟屏': ['移除虛擬螢幕', 'Remove Virtual', '仮想モニター削除', '가상 모니터 제거', 'Quitar virtual'],
+    '被控端防窥屏': ['被控端防窺螢幕', 'Host Privacy Screen', 'ホストプライバシー画面', '호스트 프라이버시 화면', 'Pantalla de privacidad'],
     '已创建远程虚拟显示器': ['已建立遠端虛擬顯示器', 'Created virtual display', '仮想モニターを作成しました', '원격 가상 모니터를 생성했습니다', 'Monitor virtual creado'],
     '远程控制操作': ['遠端控制操作', 'Remote Actions', 'リモート操作', '원격 제어 작업', 'Acciones remotas'],
     '锁定屏幕': ['鎖定螢幕', 'Lock Screen', '画面をロック', '화면 잠금', 'Bloquear pantalla'],
