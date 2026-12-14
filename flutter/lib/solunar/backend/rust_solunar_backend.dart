@@ -147,9 +147,12 @@ class RustSolunarBackend extends SolunarBackend {
 
   static const Set<String> _localOptionKeys = {
     'lang',
+    'solunar-lang',
     'theme',
     'enable-confirm-closing-tabs',
     'enable-open-new-connections-in-tabs',
+    'allow-multi-edge-toolbar-dock',
+    'allow-monitor-switch-main-toolbar',
     'use-texture-render',
     'enable-check-update',
     'enable-tcp-punch',
