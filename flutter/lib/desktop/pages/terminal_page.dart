@@ -40,6 +40,41 @@ class TerminalPage extends StatefulWidget {
 
   FFI get ffi => (_lastState.value! as _TerminalPageState)._ffi;
 
+  void sendCommand(String command) {
+    final s = _lastState.value;
+    if (s is _TerminalPageState && s.mounted) {
+      s._terminalModel.terminal.onOutput?.call('$command\r');
+    }
+  }
+
+  void clearScreen() {
+    final s = _lastState.value;
+    if (s is _TerminalPageState && s.mounted) {
+      s._terminalModel.terminal.eraseDisplay();
+      s._terminalModel.terminal.onOutput?.call('\x0c');
+    }
+  }
+
+  Future<void> copySelection() async {
+    final s = _lastState.value;
+    if (s is _TerminalPageState && s.mounted) {
+      final sel = s._terminalModel.terminalController.selection;
+      if (sel != null) {
+        final text = s._terminalModel.terminal.buffer.getText(sel);
+        if (text.isNotEmpty) {
+          await Clipboard.setData(ClipboardData(text: text));
+        }
+      }
+    }
+  }
+
+  void reconnect() {
+    final s = _lastState.value;
+    if (s is _TerminalPageState && s.mounted) {
+      s._terminalModel.openTerminal(force: true);
+    }
+  }
+
   @override
   State<TerminalPage> createState() {
     final state = _TerminalPageState();

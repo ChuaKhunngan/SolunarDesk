@@ -167,23 +167,108 @@ class _FileManagerPageState extends State<FileManagerPage>
       OverlayEntry(builder: (_) {
         return willPopScope(Scaffold(
           backgroundColor: Theme.of(context).scaffoldBackgroundColor,
-          body: Row(
+          body: Column(
             children: [
-              if (!isWeb)
-                Flexible(
-                    flex: 3,
-                    child: dropArea(FileManagerView(
-                        model.localController, _ffi, _mouseFocusScope))),
-              Flexible(
-                  flex: 3,
-                  child: dropArea(FileManagerView(
-                      model.remoteController, _ffi, _mouseFocusScope))),
-              Flexible(flex: 2, child: statusList())
+              Expanded(
+                child: Row(
+                  children: [
+                    if (!isWeb)
+                      Expanded(
+                          child: dropArea(FileManagerView(
+                              model.localController, _ffi, _mouseFocusScope))),
+                    if (!isWeb) _buildCenterTransferArrows(),
+                    Expanded(
+                        child: dropArea(FileManagerView(
+                            model.remoteController, _ffi, _mouseFocusScope))),
+                  ],
+                ),
+              ),
+              SizedBox(
+                height: 148,
+                child: statusList(),
+              ),
             ],
           ),
         ));
       })
     ]);
+  }
+
+  Widget _buildCenterTransferArrows() {
+    Widget arrowBtn({
+      required IconData icon,
+      required String tooltip,
+      required bool enabled,
+      required VoidCallback onTap,
+    }) {
+      return Tooltip(
+        message: tooltip,
+        child: Material(
+          color: enabled ? const Color(0xFF1F263B) : const Color(0xFF131826),
+          borderRadius: BorderRadius.circular(10),
+          child: InkWell(
+            borderRadius: BorderRadius.circular(10),
+            onTap: enabled ? onTap : null,
+            child: Container(
+              width: 34,
+              height: 34,
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(
+                  color: enabled
+                      ? const Color(0xFF818CF8).withOpacity(0.45)
+                      : Colors.white.withOpacity(0.08),
+                ),
+              ),
+              child: Icon(
+                icon,
+                size: 16,
+                color: enabled
+                    ? const Color(0xFFF1F4FD)
+                    : const Color(0xFF6B7390),
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 6),
+      child: Obx(() {
+        final localSelected = model.localController.selectedItems;
+        final remoteSelected = model.remoteController.selectedItems;
+        final canUpload = SelectedItems.valid(localSelected.items);
+        final canDownload = SelectedItems.valid(remoteSelected.items);
+        return Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            arrowBtn(
+              icon: Icons.arrow_forward_rounded,
+              tooltip: translate('Send'),
+              enabled: canUpload,
+              onTap: () {
+                final other = model.localController.getOtherSideDirectoryData();
+                model.localController.sendFiles(localSelected, other);
+                localSelected.clear();
+              },
+            ),
+            const SizedBox(height: 10),
+            arrowBtn(
+              icon: Icons.arrow_back_rounded,
+              tooltip: translate('Send'),
+              enabled: canDownload,
+              onTap: () {
+                final other =
+                    model.remoteController.getOtherSideDirectoryData();
+                model.remoteController.sendFiles(remoteSelected, other);
+                remoteSelected.clear();
+              },
+            ),
+          ],
+        );
+      }),
+    );
   }
 
   Widget dropArea(FileManagerView fileView) {
@@ -367,38 +452,92 @@ class _FileManagerPageState extends State<FileManagerPage>
           itemCount: jobController.jobTable.length,
         );
 
-    return PreferredSize(
-      preferredSize: const Size(200, double.infinity),
-      child: Container(
-          margin: const EdgeInsets.only(top: 16.0, bottom: 16.0, right: 16.0),
-          padding: const EdgeInsets.all(8.0),
-          child: Obx(
-            () => jobController.jobTable.isEmpty
-                ? generateCard(
-                    Center(
-                      child: Column(
+    return Container(
+      margin: const EdgeInsets.fromLTRB(12, 6, 12, 8),
+      padding: const EdgeInsets.fromLTRB(14, 10, 14, 10),
+      decoration: BoxDecoration(
+        color: Theme.of(context).brightness == Brightness.dark
+            ? const Color(0xFF111521)
+            : Theme.of(context).cardColor,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(
+          color: Theme.of(context).brightness == Brightness.dark
+              ? Colors.white.withOpacity(0.08)
+              : Colors.black.withOpacity(0.08),
+        ),
+      ),
+      child: Obx(() {
+        final jobs = jobController.jobTable;
+        final activeCount =
+            jobs.where((j) => j.state == JobState.inProgress).length;
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              children: [
+                Text(
+                  activeCount > 0
+                      ? '${translate("Transfers")} ($activeCount)'
+                      : translate("Transfers"),
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    color: Theme.of(context).brightness == Brightness.dark
+                        ? const Color(0xFFE2E6F3)
+                        : Theme.of(context).textTheme.bodyMedium?.color,
+                  ),
+                ),
+                const Spacer(),
+                if (jobs.any((j) => j.state != JobState.inProgress))
+                  InkWell(
+                    borderRadius: BorderRadius.circular(6),
+                    onTap: () {
+                      jobController.jobTable
+                          .removeWhere((j) => j.state != JobState.inProgress);
+                    },
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 6, vertical: 2),
+                      child: Text(
+                        translate('Clear'),
+                        style: const TextStyle(
+                          fontSize: 11.5,
+                          color: Color(0xFF8E96B0),
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 6),
+            Expanded(
+              child: jobs.isEmpty
+                  ? Center(
+                      child: Row(
                         mainAxisAlignment: MainAxisAlignment.center,
                         children: [
                           SvgPicture.asset(
                             "assets/transfer.svg",
                             colorFilter: svgColor(
                                 Theme.of(context).tabBarTheme.labelColor),
-                            height: 40,
-                          ).paddingOnly(bottom: 10),
+                            height: 20,
+                          ),
+                          const SizedBox(width: 8),
                           Text(
                             translate("No transfers in progress"),
-                            textAlign: TextAlign.center,
-                            textScaler: TextScaler.linear(1.20),
                             style: TextStyle(
-                                color:
-                                    Theme.of(context).tabBarTheme.labelColor),
+                              fontSize: 12.5,
+                              color: Theme.of(context).tabBarTheme.labelColor,
+                            ),
                           ),
                         ],
                       ),
-                    ),
-                  )
-                : statusListView(jobController.jobTable),
-          )),
+                    )
+                  : statusListView(jobs),
+            ),
+          ],
+        );
+      }),
     );
   }
 
