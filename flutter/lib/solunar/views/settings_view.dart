@@ -381,6 +381,16 @@ class _GeneralPane extends StatelessWidget {
               ),
             ),
             _SettingRow(
+              title: '开机自启（无人值守）',
+              hint: state.autoStartDaemonInstalled
+                  ? '守护服务已安装 · 开机自动启动，支持锁屏与 UAC 被控'
+                  : '未安装系统守护服务 · 开启后支持开机自启与无人值守',
+              trailing: SolunarSwitch(
+                value: state.autoStartDaemonInstalled,
+                onChanged: state.toggleAutoStartDaemon,
+              ),
+            ),
+            _SettingRow(
               title: '后台服务控制',
               hint: '运行中 · 可通过左栏「允许被控」开关启停服务',
               trailing: SolunarButton(

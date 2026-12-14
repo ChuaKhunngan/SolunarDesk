@@ -275,6 +275,9 @@ class SolunarI18n {
     '去授权': ['前往授權', 'Grant', '許可する', '권한 허용', 'Conceder'],
     '后台服务未就绪': ['背景服務未就緒', 'Daemon Service Not Ready', 'デーモンサービス未準備', '백그라운드 데몬 미준비', 'Servicio demonio no listo'],
     '安装 SolunarDesk 守护服务以支持开机自启': ['安裝 SolunarDesk 守護服務以支援開機自啟', 'Install SolunarDesk daemon to enable auto-start', '自動起動のためデーモンサービスをインストールします', '자동 시작을 위해 SolunarDesk 데몬을 설치하세요', 'Instala el servicio demonio para inicio automático'],
+    '开机自启（无人值守）': ['開機自啟（無人值守）', 'Launch at Boot (Unattended)', 'システム起動時に自動開始（無人）', '부팅 시 자동 시작 (무인)', 'Iniciar al arrancar (desatendido)'],
+    '守护服务已安装 · 开机自动启动，支持锁屏与 UAC 被控': ['守護服務已安裝 · 開機自動啟動，支援鎖定畫面與 UAC 被控', 'Daemon installed · Starts at boot with lock-screen & UAC support', 'デーモン導入済み・起動時に自動開始（ロック画面/UAC対応）', '데몬 설치됨 · 부팅 시 자동 시작 (잠금 화면 및 UAC 지원)', 'Demonio instalado · Inicia al arrancar con soporte de bloqueo y UAC'],
+    '未安装系统守护服务 · 开启后支持开机自启与无人值守': ['未安裝系統守護服務 · 開啟後支援開機自啟與無人值守', 'Daemon not installed · Enable for boot auto-start & unattended access', 'デーモン未導入・有効化すると起動時自動開始と無人接続に対応', '데몬 미설치 · 활성화하면 부팅 시 자동 시작 및 무인 접속 지원', 'Demonio no instalado · Activa para inicio automático y acceso desatendido'],
 
     // HomeView
     '最近': ['最近', 'Recent', '最近', '최근', 'Recientes'],

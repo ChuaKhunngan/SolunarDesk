@@ -363,6 +363,38 @@ class RustSolunarBackend extends SolunarBackend {
   }
 
   @override
+  bool isAutoStartDaemonInstalled() {
+    try {
+      return bind.mainIsInstalledDaemon(prompt: false);
+    } catch (_) {
+      return false;
+    }
+  }
+
+  @override
+  Future<BackendResult<void>> setAutoStartDaemon(bool enable) async {
+    try {
+      if (enable) {
+        if (Platform.isWindows && !bind.mainIsInstalled()) {
+          await rustDeskWinManager.closeAllSubWindows();
+          bind.mainGotoInstall();
+          return const BackendResult.ok();
+        }
+        if (Platform.isMacOS) {
+          bind.mainIsInstalledDaemon(prompt: true);
+          return const BackendResult.ok();
+        }
+        await start_service(true);
+      } else {
+        await start_service(false);
+      }
+      return const BackendResult.ok();
+    } catch (e) {
+      return BackendResult.error('切换开机自启服务失败: $e');
+    }
+  }
+
+  @override
   Future<BackendResult<void>> restartBackendService() async {
     try {
       await start_service(true);

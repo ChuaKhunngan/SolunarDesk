@@ -140,6 +140,11 @@ abstract class SolunarBackend {
 
   Future<String?> readSetting(String key) async => null;
 
+  bool isAutoStartDaemonInstalled() => false;
+
+  Future<BackendResult<void>> setAutoStartDaemon(bool enable) async =>
+      const BackendResult.unimplemented('开机自启服务');
+
   Future<BackendResult<void>> restartBackendService() async =>
       const BackendResult.unimplemented('重启后台服务');
 

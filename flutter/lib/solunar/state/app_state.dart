@@ -1281,6 +1281,18 @@ class SolunarAppState extends ChangeNotifier {
     showToast('已向 $peerName ($peerId) 发送局域网唤醒包 (WoL)');
   }
 
+  bool get autoStartDaemonInstalled => backend.isAutoStartDaemonInstalled();
+
+  Future<void> toggleAutoStartDaemon(bool enable) async {
+    final res = await backend.setAutoStartDaemon(enable);
+    if (res.isError) {
+      showToast(res.message ?? '切换开机自启服务失败');
+      return;
+    }
+    notifyListeners();
+    showToast(enable ? '正在安装并启用开机自启守护服务...' : '已停止开机自启守护服务');
+  }
+
   Future<void> restartBackendService() async {
     final res = await backend.restartBackendService();
     if (res.isError) {
