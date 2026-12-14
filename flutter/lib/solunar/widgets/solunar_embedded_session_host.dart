@@ -255,12 +255,15 @@ class _SolunarEmbeddedSessionHostState
             mode: 'terminal',
             password: tab.password,
           ),
-          child: FileManagerPage(
-            key: ValueKey(tab.key),
-            id: tab.peerId,
-            password: tab.password,
-            isSharedPassword: false,
-            tabController: _tabController,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(12, 8, 12, 12),
+            child: FileManagerPage(
+              key: ValueKey(tab.key),
+              id: tab.peerId,
+              password: tab.password,
+              isSharedPassword: false,
+              tabController: _tabController,
+            ),
           ),
         );
       case 'terminal':
@@ -276,14 +279,70 @@ class _SolunarEmbeddedSessionHostState
             mode: 'file',
             password: tab.password,
           ),
-          child: TerminalPage(
-            key: ValueKey(tab.key),
-            id: tab.peerId,
-            password: tab.password,
-            tabController: _tabController,
-            isSharedPassword: false,
-            terminalId: tab.terminalId,
-            tabKey: tab.key,
+          child: Container(
+            margin: const EdgeInsets.fromLTRB(16, 12, 16, 16),
+            decoration: BoxDecoration(
+              color: const Color(0xFF0A0D16),
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: context.solunar.borderSubtle),
+            ),
+            clipBehavior: Clip.antiAlias,
+            child: Column(
+              children: [
+                Container(
+                  height: 36,
+                  padding: const EdgeInsets.symmetric(horizontal: 14),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF111521),
+                    border: Border(
+                      bottom: BorderSide(color: context.solunar.borderSubtle),
+                    ),
+                  ),
+                  child: Row(
+                    children: [
+                      Container(
+                        width: 7,
+                        height: 7,
+                        decoration: BoxDecoration(
+                          color: context.solunar.statusOnline,
+                          shape: BoxShape.circle,
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Text(
+                        'Shell #${tab.terminalId}',
+                        style: TextStyle(
+                          fontFamily: SolunarTheme.monoFont,
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                          color: context.solunar.textPrimary,
+                        ),
+                      ),
+                      const Spacer(),
+                      Text(
+                        tab.peerId,
+                        style: TextStyle(
+                          fontFamily: SolunarTheme.monoFont,
+                          fontSize: 11,
+                          color: context.solunar.textTertiary,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                Expanded(
+                  child: TerminalPage(
+                    key: ValueKey(tab.key),
+                    id: tab.peerId,
+                    password: tab.password,
+                    tabController: _tabController,
+                    isSharedPassword: false,
+                    terminalId: tab.terminalId,
+                    tabKey: tab.key,
+                  ),
+                ),
+              ],
+            ),
           ),
         );
       case 'camera':

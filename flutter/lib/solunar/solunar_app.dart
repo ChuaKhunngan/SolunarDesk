@@ -75,8 +75,27 @@ class SolunarDeskShellHost extends StatefulWidget {
 class _SolunarDeskShellHostState extends State<SolunarDeskShellHost>
     with WindowListener {
   late final SolunarAppState _state = SolunarAppState(backend: widget.backend);
-  late final ThemeData _darkTheme = SolunarTheme.build(true);
-  late final ThemeData _lightTheme = SolunarTheme.build(false);
+  late final ThemeData _darkTheme = () {
+    final base = SolunarTheme.build(true);
+    return base.copyWith(
+      cardColor: const Color(0xFF131826),
+      extensions: <ThemeExtension<dynamic>>[
+        ...base.extensions.values,
+        ColorThemeExtension.dark,
+        TabbarTheme.dark,
+      ],
+    );
+  }();
+  late final ThemeData _lightTheme = () {
+    final base = SolunarTheme.build(false);
+    return base.copyWith(
+      extensions: <ThemeExtension<dynamic>>[
+        ...base.extensions.values,
+        ColorThemeExtension.light,
+        TabbarTheme.light,
+      ],
+    );
+  }();
 
   @override
   void initState() {
