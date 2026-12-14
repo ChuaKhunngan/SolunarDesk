@@ -1374,6 +1374,30 @@ class FfiModel with ChangeNotifier {
     _pi.hostname = evt['hostname'];
     _pi.platform = evt['platform'];
     _pi.sasEnabled = evt['sas_enabled'] == 'true';
+    // Smart Auto Mode: when connecting across macOS <-> Windows/Linux, automatically
+    // enable Ctrl/Command modifier swap so toolbar & session stay in sync.
+    if (!isCache &&
+        isDesktop &&
+        parent.target != null &&
+        parent.target!.connType == ConnType.defaultConn) {
+      try {
+        final autoRaw = await bind.mainGetOption(key: 'solunar-auto-mode');
+        final autoEnabled = autoRaw != 'N';
+        final crossMacOs = (isMacOS &&
+                _pi.platform.isNotEmpty &&
+                _pi.platform != kPeerPlatformMacOS) ||
+            (!isMacOS && _pi.platform == kPeerPlatformMacOS);
+        if (autoEnabled && crossMacOs) {
+          final sessionId = parent.target!.sessionId;
+          final alreadySwapped = bind.sessionGetToggleOptionSync(
+              sessionId: sessionId, arg: 'allow_swap_key');
+          if (!alreadySwapped) {
+            await bind.sessionToggleOption(
+                sessionId: sessionId, value: 'allow_swap_key');
+          }
+        }
+      } catch (_) {}
+    }
     final currentDisplay = int.parse(evt['current_display']);
     if (_pi.primaryDisplay == kInvalidDisplayIndex) {
       _pi.primaryDisplay = currentDisplay;

@@ -999,10 +999,30 @@ class SolunarAppState extends ChangeNotifier {
       if (!netUseWebSocket) {
         netDisableUdp = false;
       }
+      // Full-stack aggressive smart auto preset:
+      // enable hardware acceleration, ABR, LAN discovery, Direct IP, 120Hz auto-pacing,
+      // 200 Mbps Safe Cruise cap, and adaptive HiDPI scaling.
+      hwCodecEnabled = true;
+      securityExtra['允许直接 IP 访问'] = true;
+      defaultFpsModeSetting = '随场景自动';
+      defaultFpsCap = '120 fps';
+      defaultMaxBitrateMbps = 200;
+      defaultViewStyle = '自适应比例';
+      backend.syncSetting('enable-hwcodec', 'Y');
+      backend.syncSetting('enable-abr', 'Y');
+      backend.syncSetting('enable-udp-punch', 'Y');
+      backend.syncSetting('enable-lan-discovery', 'Y');
+      backend.syncSetting('direct-server', 'Y');
+      backend.syncSetting('solunar-fps-mode', 'auto');
+      backend.syncSetting('custom-fps', '120');
+      backend.syncSetting('solunar-max-bitrate-kbps', '200000');
+      backend.syncSetting('view_style', 'adaptive');
     }
     _pushNetworkConfig();
     if (notify) {
-      showToast(value ? '已开启自动模式：已应用推荐网络模块 (Solunar P2P)' : '已关闭自动模式：可自由调整网络参数');
+      showToast(value
+          ? st('已开启智能自动模式：已启用 Solunar Pulse、硬件加速、高刷串流与跨平台键位自适应')
+          : st('已关闭自动模式：可自由调整网络与串流参数'));
     } else {
       notifyListeners();
     }

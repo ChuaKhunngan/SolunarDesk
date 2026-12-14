@@ -1427,18 +1427,22 @@ class _MonitorMenu extends StatelessWidget {
 
   Widget buildMonitorMenu(BuildContext context) {
     final width = SimpleWrapper<double>(0);
-    final monitorsIcon =
-        globalMonitorsWidget(width, Colors.white, Colors.black38);
+    final monitorsIcon = globalMonitorsWidget(
+      width,
+      const Color(0xFFF1F4FD),
+      const Color(0xFF818CF8).withOpacity(0.32),
+    );
     return _IconSubmenuButton(
-        tooltip: 'Select Monitor',
+        tooltip: st('选择显示器'),
         icon: monitorsIcon,
         ffi: ffi,
         width: width.value,
-        color: _ToolbarTheme.blueColor,
-        hoverColor: _ToolbarTheme.hoverBlueColor,
-        menuStyle: MenuStyle(
-            padding:
-                MaterialStatePropertyAll(EdgeInsets.symmetric(horizontal: 6))),
+        color: const Color(0xFF181E2E),
+        hoverColor: Colors.white.withOpacity(0.12),
+        menuStyle: _ToolbarTheme.defaultMenuStyle(context).copyWith(
+          padding: const MaterialStatePropertyAll(
+              EdgeInsets.symmetric(horizontal: 8, vertical: 6)),
+        ),
         menuChildrenGetter: (_) => [buildMonitorSubmenuWidget(context)]);
   }
 
@@ -1576,11 +1580,16 @@ class _MonitorMenu extends StatelessWidget {
           height: dHeight * scale,
           child: Container(
             decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(3),
               border: Border.all(
-                color: Colors.grey,
+                color: display.value == i
+                    ? const Color(0xFF818CF8)
+                    : Colors.white.withOpacity(0.18),
                 width: 1.0,
               ),
-              color: display.value == i ? activeBgColor : Colors.white,
+              color: display.value == i
+                  ? activeBgColor
+                  : const Color(0xFF111521),
             ),
             child: Center(
                 child: Text(
@@ -1588,9 +1597,9 @@ class _MonitorMenu extends StatelessWidget {
               style: TextStyle(
                 color: display.value == i
                     ? activeTextColor
-                    : _ToolbarTheme.inactiveColor,
+                    : const Color(0xFF8E96B0),
                 fontSize: fontSize,
-                fontWeight: FontWeight.bold,
+                fontWeight: FontWeight.w600,
               ),
             )),
           ),
@@ -1777,6 +1786,7 @@ class _SolunarControlPanel extends StatelessWidget {
                           for (final e in groups[g])
                             SizedBox(
                               width: 148,
+                              height: 42,
                               child: Material(
                                 color: tileBg,
                                 borderRadius: BorderRadius.circular(10),
@@ -1791,59 +1801,63 @@ class _SolunarControlPanel extends StatelessWidget {
                                           e.onPressed!();
                                         },
                                   child: Container(
+                                    height: 42,
                                     padding: const EdgeInsets.symmetric(
-                                        horizontal: 10, vertical: 9),
+                                        horizontal: 10),
                                     decoration: BoxDecoration(
                                       borderRadius: BorderRadius.circular(10),
                                       border: Border.all(
                                         color: Colors.white.withOpacity(0.08),
                                       ),
                                     ),
-                                    child: Column(
-                                      crossAxisAlignment:
-                                          CrossAxisAlignment.start,
-                                      mainAxisSize: MainAxisSize.min,
+                                    alignment: Alignment.centerLeft,
+                                    child: Row(
                                       children: [
-                                        Row(
-                                          children: [
-                                            Expanded(
-                                              child: DefaultTextStyle.merge(
-                                                maxLines: 1,
-                                                overflow: TextOverflow.ellipsis,
-                                                style: TextStyle(
-                                                  fontSize: 12,
-                                                  fontWeight: FontWeight.w500,
-                                                  color: e.onPressed == null
-                                                      ? mutedText
-                                                      : primaryText,
-                                                ),
-                                                child: e.child,
-                                              ),
+                                        Expanded(
+                                          child: DefaultTextStyle.merge(
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: TextStyle(
+                                              fontSize: 12,
+                                              fontWeight: FontWeight.w500,
+                                              color: e.onPressed == null
+                                                  ? mutedText
+                                                  : primaryText,
                                             ),
-                                            if (e.trailingIcon != null) ...[
-                                              const SizedBox(width: 4),
-                                              IconTheme(
-                                                data: const IconThemeData(
-                                                    size: 14, color: mutedText),
-                                                child: e.trailingIcon!,
-                                              ),
-                                            ],
-                                          ],
+                                            child: e.child,
+                                          ),
                                         ),
                                         if (e.actionId != null &&
                                             ShortcutDisplay.formatFor(
                                                     e.actionId!) !=
                                                 null) ...[
-                                          const SizedBox(height: 4),
-                                          Text(
-                                            ShortcutDisplay.formatFor(
-                                                e.actionId!)!,
-                                            maxLines: 1,
-                                            overflow: TextOverflow.ellipsis,
-                                            style: const TextStyle(
-                                              fontSize: 10,
-                                              color: mutedText,
+                                          const SizedBox(width: 4),
+                                          Container(
+                                            padding: const EdgeInsets.symmetric(
+                                                horizontal: 5, vertical: 2),
+                                            decoration: BoxDecoration(
+                                              color: Colors.white
+                                                  .withOpacity(0.06),
+                                              borderRadius:
+                                                  BorderRadius.circular(4),
                                             ),
+                                            child: Text(
+                                              ShortcutDisplay.formatFor(
+                                                  e.actionId!)!,
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: const TextStyle(
+                                                fontSize: 9.5,
+                                                color: mutedText,
+                                              ),
+                                            ),
+                                          ),
+                                        ] else if (e.trailingIcon != null) ...[
+                                          const SizedBox(width: 4),
+                                          IconTheme(
+                                            data: const IconThemeData(
+                                                size: 14, color: mutedText),
+                                            child: e.trailingIcon!,
                                           ),
                                         ],
                                       ],

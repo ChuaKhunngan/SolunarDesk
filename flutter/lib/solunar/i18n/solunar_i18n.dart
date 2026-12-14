@@ -253,6 +253,21 @@ class SolunarI18n {
     '已开启 · 他人可通过本机 ID 发起连接': ['已開啟 · 他人可透過本機 ID 發起連線', 'On · Peers can connect using this ID', 'オン · この ID で接続を受け付けます', '켜짐 · 이 ID로 원격 연결을 허용합니다', 'Activado · Pueden conectarse con este ID'],
     '已暂停 · 拒绝所有新的远程接入请求': ['已暫停 · 拒絕所有新的遠端接入請求', 'Paused · Rejecting all new incoming requests', '一時停止 · 新規の受信接続を拒否します', '일시 중지됨 · 새 원격 연결 요청 거부', 'Pausado · Rechazando nuevas conexiones'],
     '自动模式': ['自動模式', 'Auto Mode', '自動モード', '자동 모드', 'Modo automático'],
+    '选择显示器': ['選擇顯示器', 'Select Monitor', 'モニター選択', '모니터 선택', 'Seleccionar monitor'],
+    '已开启智能自动模式：已启用 Solunar Pulse、硬件加速、高刷串流与跨平台键位自适应': [
+      '已開啟智慧自動模式：已啟用 Solunar Pulse、硬體加速、高更新率串流與跨平台鍵位自適應',
+      'Smart Auto Mode enabled: Solunar Pulse, hardware codec, 120Hz streaming & cross-OS keymap active',
+      'スマート自動モードを有効化：Solunar Pulse・ハードウェア加速・高リフレッシュ・OS間キー配列自動調整を適用しました',
+      '스마트 자동 모드 활성화: Solunar Pulse, 하드웨어 가속, 고주사율 스트리밍 및 OS 간 키맵 자동 적용',
+      'Modo automático inteligente activado: Solunar Pulse, aceleración por hardware, 120Hz y mapa de teclas multiplataforma',
+    ],
+    '已关闭自动模式：可自由调整网络与串流参数': [
+      '已關閉自動模式：可自由調整網路與串流參數',
+      'Auto Mode disabled: you can customize network and streaming settings freely',
+      '自動モードをオフにしました：ネットワークと配信設定を自由に調整できます',
+      '자동 모드 꺼짐: 네트워크 및 스트리밍 설정을 자유롭게 조정할 수 있습니다',
+      'Modo automático desactivado: puedes ajustar libremente la red y la transmisión',
+    ],
     '已开启 · 自动使用推荐网络模块与传输参数': ['已開啟 · 自動使用推薦網路模組與傳輸參數', 'On · Using recommended net kernel & transport', 'オン · 推奨ネットワークモジュールを使用中', '켜짐 · 권장 네트워크 모듈과 전송 설정 사용', 'Activado · Usando núcleo de red recomendado'],
     '手动模式 · 使用「设置 → 网络」中的自定义配置': ['手動模式 · 使用「設定 → 網路」中的自訂設定', 'Manual · Using custom config in Settings → Network', '手動 ·「設定 → ネットワーク」の構成を使用', '수동 ·「설정 → 네트워크」의 사용자 설정 사용', 'Manual · Usando ajustes de Red personalizados'],
 
