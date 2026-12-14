@@ -185,7 +185,7 @@ class _SolunarDisplayPanelState extends State<SolunarDisplayPanel> {
 
   Future<void> _toggleAdaptiveResolution(bool value) async {
     setState(() => _adaptiveResolution = value);
-    await bind.sessionSetOption(
+    await bind.sessionPeerOption(
       sessionId: _sessionId,
       name: 'solunar-adaptive-resolution',
       value: value ? 'Y' : 'N',
@@ -216,7 +216,7 @@ class _SolunarDisplayPanelState extends State<SolunarDisplayPanel> {
 
   Future<void> _addVirtualDisplay() async {
     if (_pi.isAmyuniIdd) {
-      if (_pi.amyuniVirtualDisplayCount.value >= 4) return;
+      if (_pi.amyuniVirtualDisplayCount >= 4) return;
       await bind.sessionToggleVirtualDisplay(
         sessionId: _sessionId,
         index: 0,
@@ -240,7 +240,7 @@ class _SolunarDisplayPanelState extends State<SolunarDisplayPanel> {
 
   Future<void> _removeVirtualDisplay() async {
     if (_pi.isAmyuniIdd) {
-      if (_pi.amyuniVirtualDisplayCount.value <= 0) return;
+      if (_pi.amyuniVirtualDisplayCount <= 0) return;
       await bind.sessionToggleVirtualDisplay(
         sessionId: _sessionId,
         index: 0,
@@ -304,7 +304,7 @@ class _SolunarDisplayPanelState extends State<SolunarDisplayPanel> {
         !viewOnly &&
         privacyModeState.isEmpty;
     final virtualCount = _pi.isAmyuniIdd
-        ? _pi.amyuniVirtualDisplayCount.value
+        ? _pi.amyuniVirtualDisplayCount
         : (_pi.isRustDeskIdd ? _pi.RustDeskVirtualDisplays.length : 0);
 
     gridTiles.add(_displayTile(
