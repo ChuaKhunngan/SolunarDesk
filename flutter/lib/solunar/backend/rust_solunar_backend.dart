@@ -266,8 +266,8 @@ class RustSolunarBackend extends SolunarBackend {
     } catch (_) {}
     return const {
       'mode': 'builtin',
-      'name': 'solunar-transport',
-      'version': '0.4.0',
+      'name': 'solunar-pulse',
+      'version': '1.4.1',
       'abi_version': 4,
       'protocol_version': 1,
       'path': '',
@@ -406,8 +406,8 @@ class RustSolunarBackend extends SolunarBackend {
       final profile = (kernelInfo['profile'] ??
               await bind.mainGetOption(key: 'solunar-net-profile'))
           .toString();
-      final name = (kernelInfo['name'] ?? 'solunar-transport').toString();
-      final ver = (kernelInfo['version'] ?? '0.4.0').toString();
+      final name = (kernelInfo['name'] ?? 'solunar-pulse').toString();
+      final ver = (kernelInfo['version'] ?? '1.4.1').toString();
       final sha = (kernelInfo['sha256'] ?? '').toString();
       final shortSha = sha.length >= 12 ? ' · sha256:${sha.substring(0, 12)}' : '';
       final kernelLabel = mode == 'plugin'
