@@ -459,7 +459,10 @@ impl RendezvousMediator {
                 if n < 3000 {
                     n = 3000;
                 }
-                if (latency - old_latency).abs() > n || old_latency <= 0 {
+                if (latency - old_latency).abs() > n
+                    || old_latency <= 0
+                    || hbb_common::config::get_online_state() <= 0
+                {
                     Config::update_latency(&host, latency);
                     log::debug!("Latency of {}: {}ms", host, latency as f64 / 1000.);
                     old_latency = latency;

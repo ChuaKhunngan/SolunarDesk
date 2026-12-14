@@ -815,6 +815,8 @@ pub async fn new_listener(postfix: &str) -> ResultType<Incoming> {
 pub struct CheckIfRestart {
     stop_service: String,
     rendezvous_servers: Vec<String>,
+    custom_rendezvous_server: String,
+    net_profile: String,
     relay_server: String,
     key: String,
     relay_key: String,
@@ -831,6 +833,8 @@ impl CheckIfRestart {
         CheckIfRestart {
             stop_service: Config::get_option("stop-service"),
             rendezvous_servers: Config::get_rendezvous_servers(),
+            custom_rendezvous_server: Config::get_option("custom-rendezvous-server"),
+            net_profile: Config::get_option("solunar-net-profile"),
             relay_server: Config::get_option("relay-server"),
             key: Config::get_option("key"),
             relay_key: Config::get_option("relay-key"),
@@ -853,6 +857,8 @@ impl Drop for CheckIfRestart {
         let allow_insecure_tls_fallback_changed = self.allow_insecure_tls_fallback
             != Config::get_option(keys::OPTION_ALLOW_INSECURE_TLS_FALLBACK);
         let server_or_key_changed = self.rendezvous_servers != Config::get_rendezvous_servers()
+            || self.custom_rendezvous_server != Config::get_option("custom-rendezvous-server")
+            || self.net_profile != Config::get_option("solunar-net-profile")
             || self.relay_server != Config::get_option("relay-server")
             || self.key != Config::get_option("key")
             || self.relay_key != Config::get_option("relay-key");

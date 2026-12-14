@@ -646,6 +646,8 @@ pub fn set_net_profile(raw: &str) -> String {
     // between Solunar and RustDesk Native immediately picks up the new built-in Signal server.
     if Config::get_option("custom-rendezvous-server").trim().is_empty() {
         Config::clear_cached_rendezvous_server();
+        Config::reset_online();
+        crate::rendezvous_mediator::RendezvousMediator::restart();
     }
     rendezvous_ports::invalidate();
 
