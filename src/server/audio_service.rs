@@ -195,6 +195,8 @@ mod audio_capture;
 mod audio_capture_error;
 #[cfg(not(any(target_os = "linux", target_os = "android")))]
 mod audio_capture_queue;
+#[cfg(windows)]
+mod win_process_loopback;
 
 #[cfg(not(any(target_os = "linux", target_os = "android")))]
 mod cpal_impl {
@@ -473,6 +475,24 @@ mod cpal_impl {
 
     fn play(sp: &GenericService) -> ResultType<ActiveCaptureStream> {
         use cpal::SampleFormat::*;
+        #[cfg(windows)]
+        if super::get_audio_input().is_empty() {
+            match super::win_process_loopback::try_start_process_loopback(sp) {
+                Ok((stream, sample_rate, channels, encoder_worker, errors)) => {
+                    return Ok(ActiveCaptureStream {
+                        stream: Some(stream),
+                        format: Arc::new(create_format_msg(sample_rate, channels as _)),
+                        _encoder_worker: encoder_worker,
+                        errors,
+                    });
+                }
+                Err(err) => {
+                    log::warn!(
+                        "Windows Process Loopback unavailable ({err:#}), falling back to standard WASAPI loopback"
+                    );
+                }
+            }
+        }
         let (device, config) = get_device()?;
         let sp = sp.clone();
         // Sample rate must be one of 8000, 12000, 16000, 24000, or 48000.

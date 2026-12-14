@@ -1,37 +1,40 @@
 use crate::{quartz, Frame, Pixfmt};
-use std::sync::{Arc, Mutex, TryLockError};
+use std::sync::{Arc, Condvar, Mutex};
 use std::{io, mem};
 
 pub struct Capturer {
     inner: quartz::Capturer,
-    frame: Arc<Mutex<Option<quartz::Frame>>>,
-    saved_raw_data: Vec<u8>, // for faster compare and copy
+    frame_slot: Arc<(Mutex<Option<quartz::Frame>>, Condvar)>,
 }
 
 impl Capturer {
     pub fn new(display: Display) -> io::Result<Capturer> {
-        let frame = Arc::new(Mutex::new(None));
+        let frame_slot = Arc::new((Mutex::new(None), Condvar::new()));
 
-        let f = frame.clone();
+        let slot = frame_slot.clone();
+        let cfg = quartz::Config {
+            cursor: false,
+            letterbox: true,
+            throttle: 0.0, // Uncapped for 120Hz+ ProMotion capture
+            queue_length: 4,
+        };
         let inner = quartz::Capturer::new(
             display.0,
             display.width(),
             display.height(),
             quartz::PixelFormat::Argb8888,
-            Default::default(),
+            cfg,
             move |inner| {
-                if let Ok(mut f) = f.lock() {
+                let (lock, cvar) = &*slot;
+                if let Ok(mut f) = lock.lock() {
                     *f = Some(inner);
+                    cvar.notify_one();
                 }
             },
         )
         .map_err(|_| io::Error::from(io::ErrorKind::Other))?;
 
-        Ok(Capturer {
-            inner,
-            frame,
-            saved_raw_data: Vec::new(),
-        })
+        Ok(Capturer { inner, frame_slot })
     }
 
     pub fn width(&self) -> usize {
@@ -44,30 +47,32 @@ impl Capturer {
 }
 
 impl crate::TraitCapturer for Capturer {
-    fn frame<'a>(&'a mut self, _timeout_ms: std::time::Duration) -> io::Result<Frame<'a>> {
-        match self.frame.try_lock() {
-            Ok(mut handle) => {
-                let mut frame = None;
-                mem::swap(&mut frame, &mut handle);
+    fn frame<'a>(&'a mut self, timeout_ms: std::time::Duration) -> io::Result<Frame<'a>> {
+        let (lock, cvar) = &*self.frame_slot;
+        let mut guard = lock.lock().map_err(|_| io::Error::from(io::ErrorKind::Other))?;
+        if guard.is_none() && !timeout_ms.is_zero() {
+            let (g, _) = cvar
+                .wait_timeout_while(guard, timeout_ms, |slot| slot.is_none())
+                .map_err(|_| io::Error::from(io::ErrorKind::Other))?;
+            guard = g;
+        }
+        let mut frame = None;
+        mem::swap(&mut frame, &mut *guard);
+        drop(guard);
 
-                match frame {
-                    Some(mut frame) => {
-                        crate::would_block_if_equal(&mut self.saved_raw_data, frame.inner())?;
-                        frame.surface_to_bgra(self.height());
-                        Ok(Frame::PixelBuffer(PixelBuffer {
-                            source: PixelSource::Screen(frame),
-                            width: self.width(),
-                            height: self.height(),
-                        }))
-                    }
-
-                    None => Err(io::ErrorKind::WouldBlock.into()),
-                }
+        match frame {
+            Some(mut frame) => {
+                // CGDisplayStream only delivers FrameComplete callbacks when
+                // display content actually changed, so skip the redundant
+                // full-framebuffer CPU memcmp+memcpy to cut 4K/120Hz latency.
+                frame.surface_to_bgra(self.height());
+                Ok(Frame::PixelBuffer(PixelBuffer {
+                    source: PixelSource::Screen(frame),
+                    width: self.width(),
+                    height: self.height(),
+                }))
             }
-
-            Err(TryLockError::WouldBlock) => Err(io::ErrorKind::WouldBlock.into()),
-
-            Err(TryLockError::Poisoned(..)) => Err(io::ErrorKind::Other.into()),
+            None => Err(io::ErrorKind::WouldBlock.into()),
         }
     }
 }

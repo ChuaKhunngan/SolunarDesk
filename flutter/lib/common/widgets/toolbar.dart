@@ -1479,6 +1479,9 @@ void registerToolbarShortcuts(BuildContext context, String id, FFI ffi) {
 }
 
 bool showVirtualDisplayMenu(FFI ffi) {
+  if (ffi.ffiModel.pi.platform == kPeerPlatformMacOS) {
+    return true;
+  }
   if (ffi.ffiModel.pi.platform != kPeerPlatformWindows) {
     return false;
   }

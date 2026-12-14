@@ -39,6 +39,8 @@ pub mod fields {
     pub const OPTION_MAX_BITRATE_KBPS_FIELD: u32 = 41;
     /// Custom varint unknown field on `OptionMessage`: `2` = mute host physical speakers, `1` = unmute.
     pub const OPTION_MUTE_REMOTE_SPEAKERS_FIELD: u32 = 42;
+    /// Custom varint unknown field on `OptionMessage`: `2` = enable HDR10 / Filmic highlight roll-off, `1` = standard SDR clip.
+    pub const OPTION_HDR10_FIELD: u32 = 43;
 }
 
 /// Default rendezvous and relay port groups probed when no explicit port is configured.

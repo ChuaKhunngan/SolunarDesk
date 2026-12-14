@@ -1,0 +1,152 @@
+//! Native macOS `CGVirtualDisplay` manager (macOS 12+ / Apple Silicon & Intel).
+//!
+//! Dynamically resolves `CGVirtualDisplay`, `CGVirtualDisplayDescriptor`,
+//! `CGVirtualDisplaySettings`, and `CGVirtualDisplayMode` through the Objective-C
+//! runtime so headless Mac Mini / Mac Studio hosts can create HiDPI virtual
+//! displays matching the remote viewer's resolution without linking private headers.
+
+use core_graphics::geometry::{CGPoint, CGSize};
+use hbb_common::{anyhow::bail, log, ResultType};
+use objc::{
+    msg_send,
+    rc::autoreleasepool,
+    runtime::{Class, Object, BOOL, YES},
+    sel, sel_impl,
+};
+use std::sync::Mutex;
+
+struct SendableObj(*mut Object);
+unsafe impl Send for SendableObj {}
+
+static ACTIVE_VIRTUAL_DISPLAYS: Mutex<Vec<(u32, SendableObj)>> = Mutex::new(Vec::new());
+
+/// Returns true if the macOS CoreGraphics runtime exposes `CGVirtualDisplay`.
+pub fn is_virtual_display_supported() -> bool {
+    Class::get("CGVirtualDisplay").is_some()
+        && Class::get("CGVirtualDisplayDescriptor").is_some()
+        && Class::get("CGVirtualDisplaySettings").is_some()
+        && Class::get("CGVirtualDisplayMode").is_some()
+}
+
+/// Creates a native macOS HiDPI virtual display (`width × height` logical/pixel
+/// target at `refresh_rate` Hz) and returns its `CGDirectDisplayID`.
+pub fn create_virtual_display(
+    name: &str,
+    width: u32,
+    height: u32,
+    refresh_rate: f64,
+    hidpi: bool,
+) -> ResultType<u32> {
+    if !is_virtual_display_supported() {
+        bail!("CGVirtualDisplay is not available on this macOS version");
+    }
+    let width = width.clamp(800, 7680);
+    let height = height.clamp(600, 4320);
+    let refresh_rate = refresh_rate.clamp(30.0, 240.0);
+
+    autoreleasepool(|| unsafe {
+        let desc_cls = Class::get("CGVirtualDisplayDescriptor").unwrap();
+        let settings_cls = Class::get("CGVirtualDisplaySettings").unwrap();
+        let mode_cls = Class::get("CGVirtualDisplayMode").unwrap();
+        let display_cls = Class::get("CGVirtualDisplay").unwrap();
+        let ns_string_cls = Class::get("NSString").unwrap();
+        let ns_array_cls = Class::get("NSArray").unwrap();
+
+        let descriptor: *mut Object = msg_send![desc_cls, alloc];
+        let descriptor: *mut Object = msg_send![descriptor, init];
+        if descriptor.is_null() {
+            bail!("Failed to allocate CGVirtualDisplayDescriptor");
+        }
+
+        let c_name = std::ffi::CString::new(name).unwrap_or_else(|_| {
+            std::ffi::CString::new("SolunarDesk Virtual Display").unwrap()
+        });
+        let ns_name: *mut Object =
+            msg_send![ns_string_cls, stringWithUTF8String: c_name.as_ptr()];
+
+        let max_w: u32 = if hidpi { width.saturating_mul(2).min(7680) } else { width };
+        let max_h: u32 = if hidpi { height.saturating_mul(2).min(4320) } else { height };
+        let size_mm = CGSize::new(600.0, 340.0);
+
+        let () = msg_send![descriptor, setName: ns_name];
+        let () = msg_send![descriptor, setMaxPixelsWide: max_w];
+        let () = msg_send![descriptor, setMaxPixelsHigh: max_h];
+        let () = msg_send![descriptor, setSizeInMillimeters: size_mm];
+        let () = msg_send![descriptor, setProductID: 0x534Cu32];
+        let () = msg_send![descriptor, setVendorID: 0x534Cu32];
+        let () = msg_send![descriptor, setSerialNum: 0x0001u32];
+        let () = msg_send![descriptor, setWhitePoint: CGPoint::new(0.3127, 0.3290)];
+        let () = msg_send![descriptor, setRedPrimary: CGPoint::new(0.6400, 0.3300)];
+        let () = msg_send![descriptor, setGreenPrimary: CGPoint::new(0.3000, 0.6000)];
+        let () = msg_send![descriptor, setBluePrimary: CGPoint::new(0.1500, 0.0600)];
+
+        let display: *mut Object = msg_send![display_cls, alloc];
+        let display: *mut Object = msg_send![display, initWithDescriptor: descriptor];
+        let () = msg_send![descriptor, release];
+        if display.is_null() {
+            bail!("CGVirtualDisplay initWithDescriptor returned null");
+        }
+
+        let mode: *mut Object = msg_send![mode_cls, alloc];
+        let mode: *mut Object = msg_send![
+            mode,
+            initWithWidth: width as usize
+            height: height as usize
+            refreshRate: refresh_rate
+        ];
+        if mode.is_null() {
+            let () = msg_send![display, release];
+            bail!("CGVirtualDisplayMode allocation failed");
+        }
+
+        let modes: *mut Object = msg_send![ns_array_cls, arrayWithObject: mode];
+        let () = msg_send![mode, release];
+
+        let settings: *mut Object = msg_send![settings_cls, alloc];
+        let settings: *mut Object = msg_send![settings, init];
+        let () = msg_send![settings, setHiDPI: if hidpi { 1u32 } else { 0u32 }];
+        let () = msg_send![settings, setModes: modes];
+
+        let applied: BOOL = msg_send![display, applySettings: settings];
+        let () = msg_send![settings, release];
+        if applied != YES {
+            let () = msg_send![display, release];
+            bail!("CGVirtualDisplay applySettings returned NO");
+        }
+
+        let display_id: u32 = msg_send![display, displayID];
+        ACTIVE_VIRTUAL_DISPLAYS
+            .lock()
+            .unwrap()
+            .push((display_id, SendableObj(display)));
+        log::info!(
+            "Created macOS CGVirtualDisplay id={} ({}x{} @ {}Hz, hidpi={})",
+            display_id,
+            width,
+            height,
+            refresh_rate,
+            hidpi
+        );
+        Ok(display_id)
+    })
+}
+
+/// Destroys all SolunarDesk-created macOS virtual displays.
+pub fn destroy_all_virtual_displays() {
+    let items: Vec<(u32, SendableObj)> = {
+        let mut guard = ACTIVE_VIRTUAL_DISPLAYS.lock().unwrap();
+        std::mem::take(&mut *guard)
+    };
+    autoreleasepool(|| unsafe {
+        for (id, obj) in items {
+            if !obj.0.is_null() {
+                let () = msg_send![obj.0, release];
+            }
+            log::info!("Destroyed macOS CGVirtualDisplay id={}", id);
+        }
+    });
+}
+
+pub fn active_virtual_display_count() -> usize {
+    ACTIVE_VIRTUAL_DISPLAYS.lock().unwrap().len()
+}

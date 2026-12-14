@@ -76,6 +76,7 @@ class _SolunarStreamQualityPanelState extends State<SolunarStreamQualityPanel> {
     'h264': false,
   };
   bool _i444 = false;
+  bool _hdr10 = true;
 
   SessionID get _sessionId => widget.ffi.sessionId;
 
@@ -108,6 +109,11 @@ class _SolunarStreamQualityPanelState extends State<SolunarStreamQualityPanel> {
           await bind.sessionAlternativeCodecs(sessionId: _sessionId);
       final i444 = bind.sessionGetToggleOptionSync(
           sessionId: _sessionId, arg: 'i444');
+      final hdr10Raw = await bind.sessionGetOption(
+          sessionId: _sessionId, arg: 'solunar-hdr10');
+      final hdr10 = hdr10Raw == null || hdr10Raw.isEmpty
+          ? true
+          : (hdr10Raw == 'Y' || hdr10Raw.toLowerCase() == 'true');
 
       final parsedFps = int.tryParse(fpsRaw ?? '') ?? 60;
       final snappedFps = _snapFps(parsedFps);
@@ -142,6 +148,7 @@ class _SolunarStreamQualityPanelState extends State<SolunarStreamQualityPanel> {
         _codec = (codecRaw == null || codecRaw.isEmpty) ? 'auto' : codecRaw;
         _codecSupport = support;
         _i444 = i444;
+        _hdr10 = hdr10;
         _loaded = true;
       });
     } catch (_) {
@@ -275,6 +282,15 @@ class _SolunarStreamQualityPanelState extends State<SolunarStreamQualityPanel> {
     await bind.sessionPeerOption(
         sessionId: _sessionId, name: kOptionCodecPreference, value: codec);
     await bind.sessionChangePreferCodec(sessionId: _sessionId);
+  }
+
+  Future<void> _toggleHdr10(bool value) async {
+    setState(() => _hdr10 = value);
+    await bind.sessionPeerOption(
+      sessionId: _sessionId,
+      name: 'solunar-hdr10',
+      value: value ? 'Y' : 'N',
+    );
   }
 
   Future<void> _toggleI444(bool value) async {
@@ -493,10 +509,9 @@ class _SolunarStreamQualityPanelState extends State<SolunarStreamQualityPanel> {
                 // Bottom toggles (encoding-specific only; display/cursor moved to Display panel)
                 _toggleRow(
                   label: st('HDR10 高动态范围'),
-                  value: false,
-                  enabled: false,
-                  badge: st('未生效'),
-                  onChanged: null,
+                  value: _hdr10,
+                  enabled: true,
+                  onChanged: _toggleHdr10,
                   accent: accent,
                 ),
                 _toggleRow(

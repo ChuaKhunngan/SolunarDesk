@@ -30,7 +30,10 @@ use super::ComPtr;
 use hbb_common::log;
 use std::{
     io, mem, ptr,
-    sync::{atomic::AtomicBool, OnceLock},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        OnceLock,
+    },
     time::{Duration, Instant},
 };
 use winapi::{
@@ -72,6 +75,11 @@ pub fn is_permanent(err: &io::Error) -> bool {
     err.kind() == io::ErrorKind::Unsupported
 }
 
+/// When true (default), HDR scRGB highlights above SDR white (> 1.0) are
+/// smoothly compressed with a shoulder roll-off instead of hard-clipping to
+/// flat white on 8-bit SDR/EDR viewers.
+pub static HDR_FILMIC_ROLLOFF: AtomicBool = AtomicBool::new(true);
+
 const VS_SRC: &str = "\
 float4 main(uint id : SV_VertexID) : SV_Position {
     float2 uv = float2((id << 1) & 2, id & 2);
@@ -80,9 +88,19 @@ float4 main(uint id : SV_VertexID) : SV_Position {
 
 const PS_SRC: &str = "\
 Texture2D<float4> src : register(t0);
-cbuffer Params : register(b0) { float inv_sdr_white; float3 pad; };
+cbuffer Params : register(b0) { float inv_sdr_white; float rolloff_enabled; float2 pad; };
+float3 soft_hdr_rolloff(float3 c) {
+    // Preserve exact SDR response up to 0.85, then smoothly compress HDR
+    // highlights (> 1.0 up to ~12x SDR white) into [0.85, 1.0] without clipping.
+    float peak = max(c.r, max(c.g, c.b));
+    if (peak <= 0.85) return c;
+    float excess = peak - 0.85;
+    float mapped = 0.85 + 0.15 * (excess / (excess + 0.35));
+    return c * (mapped / max(peak, 1e-5));
+}
 float4 main(float4 pos : SV_Position) : SV_Target {
-    float3 lin = saturate(src.Load(int3(pos.xy, 0)).rgb * inv_sdr_white);
+    float3 raw = max(src.Load(int3(pos.xy, 0)).rgb * inv_sdr_white, 0.0);
+    float3 lin = saturate(rolloff_enabled > 0.5 ? soft_hdr_rolloff(raw) : raw);
     float3 lo = lin * 12.92;
     float3 hi = 1.055 * pow(lin, 1.0 / 2.4) - 0.055;
     return float4(lerp(hi, lo, step(lin, 0.0031308)), 1.0);
@@ -110,6 +128,7 @@ pub struct HdrToSdr {
     factory: ComPtr<IDXGIFactory1>,
     output6: ComPtr<IDXGIOutput6>,
     is_hdr: bool,
+    rolloff_enabled: bool,
     // DISPLAYCONFIG units (1000 == 80 nits == scRGB 1.0). `None` when it could
     // not be read, in which case 80 nits is assumed until it can.
     sdr_white_level: Option<u32>,
@@ -178,7 +197,8 @@ impl HdrToSdr {
                      assuming 80 nits until it can"
                 );
             }
-            let init = params_data(sdr_white_level);
+            let rolloff_enabled = HDR_FILMIC_ROLLOFF.load(Ordering::Relaxed);
+            let init = params_data(sdr_white_level, rolloff_enabled);
             let desc = D3D11_BUFFER_DESC {
                 ByteWidth: mem::size_of_val(&init) as _,
                 Usage: D3D11_USAGE_DEFAULT,
@@ -218,6 +238,7 @@ impl HdrToSdr {
                 factory,
                 output6,
                 is_hdr,
+                rolloff_enabled,
                 sdr_white_level,
                 queried_at: Instant::now(),
             })
@@ -348,13 +369,18 @@ impl HdrToSdr {
         } else {
             None
         };
+        let rolloff_now = HDR_FILMIC_ROLLOFF.load(Ordering::Relaxed);
         // A transiently unreadable level keeps the last known one.
-        if is_hdr == self.is_hdr && (level.is_none() || level == self.sdr_white_level) {
+        if is_hdr == self.is_hdr
+            && rolloff_now == self.rolloff_enabled
+            && (level.is_none() || level == self.sdr_white_level)
+        {
             return;
         }
         log::info!(
-            "output changed: hdr {} -> {is_hdr}, sdr white level {:?} -> {level:?}",
+            "output changed: hdr {} -> {is_hdr}, rolloff {} -> {rolloff_now}, sdr white level {:?} -> {level:?}",
             self.is_hdr,
+            self.rolloff_enabled,
             self.sdr_white_level
         );
         if is_hdr && level.is_none() {
@@ -363,8 +389,9 @@ impl HdrToSdr {
             );
         }
         self.is_hdr = is_hdr;
+        self.rolloff_enabled = rolloff_now;
         self.sdr_white_level = level;
-        let data = params_data(level);
+        let data = params_data(level, rolloff_now);
         (*self.context.0).UpdateSubresource(
             self.params.0 as *mut _,
             0,
@@ -378,10 +405,10 @@ impl HdrToSdr {
 
 // `None` is either a non-HDR (WCG) output, where 1.0 already is the display's
 // reference white, or an HDR output whose level is unknown; both use 1.0.
-fn params_data(sdr_white_level: Option<u32>) -> [f32; 4] {
+fn params_data(sdr_white_level: Option<u32>, rolloff: bool) -> [f32; 4] {
     [
         1000.0 / sdr_white_level.unwrap_or(1000) as f32,
-        0.0,
+        if rolloff { 1.0 } else { 0.0 },
         0.0,
         0.0,
     ]

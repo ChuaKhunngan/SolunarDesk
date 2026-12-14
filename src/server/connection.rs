@@ -4219,6 +4219,25 @@ impl Connection<'_> {
                             self.toggle_virtual_display(t).await;
                         }
                     }
+                    #[cfg(target_os = "macos")]
+                    Some(misc::Union::ToggleVirtualDisplay(t)) => {
+                        if !self.view_camera {
+                            if t.on {
+                                let res = crate::platform::macos_virtual_display::create_virtual_display(
+                                    "SolunarDesk Virtual Display",
+                                    2560,
+                                    1600,
+                                    120.0,
+                                    true,
+                                );
+                                if let Err(e) = res {
+                                    log::warn!("macOS CGVirtualDisplay create failed: {e:#}");
+                                }
+                            } else {
+                                crate::platform::macos_virtual_display::destroy_all_virtual_displays();
+                            }
+                        }
+                    }
                     Some(misc::Union::TogglePrivacyMode(t)) => {
                         if !self.view_camera {
                             self.toggle_privacy_mode(t).await;
@@ -5272,6 +5291,7 @@ impl Connection<'_> {
             let mut fps_mode_opt = None;
             let mut max_bitrate_opt = None;
             let mut mute_speakers_opt = None;
+            let mut hdr10_opt = None;
             for (field_num, value) in o.special_fields.unknown_fields().iter() {
                 if let UnknownValueRef::Varint(v) = value {
                     if field_num == solunar_transport::OPTION_FPS_MODE_FIELD {
@@ -5284,9 +5304,23 @@ impl Connection<'_> {
                         max_bitrate_opt = Some(if v == 0 { None } else { Some(v as u32) });
                     } else if field_num == solunar_transport::OPTION_MUTE_REMOTE_SPEAKERS_FIELD {
                         mute_speakers_opt = Some(v == 2);
+                    } else if field_num == solunar_transport::OPTION_HDR10_FIELD {
+                        hdr10_opt = Some(v == 2);
                     }
                 }
             }
+            #[cfg(windows)]
+            if let Some(hdr_rolloff) = hdr10_opt {
+                scrap::dxgi::hdr::HDR_FILMIC_ROLLOFF
+                    .store(hdr_rolloff, std::sync::atomic::Ordering::Relaxed);
+                log::info!(
+                    "Solunar HDR filmic tone-mapping set to {} (conn {})",
+                    hdr_rolloff,
+                    self.inner.id()
+                );
+            }
+            #[cfg(not(windows))]
+            let _ = hdr10_opt;
             if let Some(mute) = mute_speakers_opt {
                 if self.remote_speakers_muted != mute {
                     self.remote_speakers_muted = mute;

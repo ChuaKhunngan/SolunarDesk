@@ -680,6 +680,22 @@ impl<T: InvokeUiSession> Session<T> {
             let mut msg_out = Message::new();
             msg_out.set_misc(misc);
             self.send(Data::Message(msg_out));
+        } else if k == "solunar-hdr10" {
+            let hdr_val: u64 = if v == "Y" || v.eq_ignore_ascii_case("true") {
+                2
+            } else {
+                1
+            };
+            let mut option = OptionMessage::new();
+            option
+                .special_fields
+                .mut_unknown_fields()
+                .add_varint(solunar_transport::OPTION_HDR10_FIELD, hdr_val);
+            let mut misc = Misc::new();
+            misc.set_option(option);
+            let mut msg_out = Message::new();
+            msg_out.set_misc(misc);
+            self.send(Data::Message(msg_out));
         }
     }
 
