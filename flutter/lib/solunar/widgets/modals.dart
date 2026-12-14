@@ -4,11 +4,15 @@ import '../state/app_state.dart';
 import '../theme/solunar_theme.dart';
 import 'common_widgets.dart';
 
-Future<void> showConnectModal(BuildContext context, SolunarAppState state) {
+Future<void> showConnectModal(
+  BuildContext context,
+  SolunarAppState state, {
+  String initialMode = 'control',
+}) {
   return showDialog(
     context: context,
     barrierColor: Colors.black.withOpacity(0.58),
-    builder: (ctx) => _ConnectModal(state: state),
+    builder: (ctx) => _ConnectModal(state: state, initialMode: initialMode),
   );
 }
 
@@ -125,8 +129,9 @@ class _ModalShell extends StatelessWidget {
 }
 
 class _ConnectModal extends StatefulWidget {
-  const _ConnectModal({required this.state});
+  const _ConnectModal({required this.state, this.initialMode = 'control'});
   final SolunarAppState state;
+  final String initialMode;
 
   @override
   State<_ConnectModal> createState() => _ConnectModalState();
@@ -134,7 +139,13 @@ class _ConnectModal extends StatefulWidget {
 
 class _ConnectModalState extends State<_ConnectModal> {
   final _ctrl = TextEditingController();
-  String _mode = 'control';
+  late String _mode;
+
+  @override
+  void initState() {
+    super.initState();
+    _mode = widget.initialMode;
+  }
 
   static const _modes = [
     ('control', '控制桌面', Icons.desktop_mac_outlined),

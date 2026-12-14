@@ -5,6 +5,7 @@ import '../i18n/solunar_i18n.dart';
 import '../state/app_state.dart';
 import '../theme/solunar_theme.dart';
 import 'common_widgets.dart';
+import 'modals.dart';
 
 class SolunarSidebar extends StatelessWidget {
   const SolunarSidebar({
@@ -85,10 +86,9 @@ class SolunarSidebar extends StatelessWidget {
                   icon: Icons.folder_outlined,
                   label: st('文件传输'),
                   active: state.currentView == AppView.files,
-                  unimplemented: state.isLiveBackend,
                   onTap: () {
                     if (state.isLiveBackend) {
-                      state.showToast(st('「独立文件传输页」暂未生效（请在远程会话窗口中使用）'));
+                      showConnectModal(context, state, initialMode: 'file');
                     } else {
                       state.setView(AppView.files);
                     }
@@ -99,10 +99,9 @@ class SolunarSidebar extends StatelessWidget {
                   icon: Icons.terminal_rounded,
                   label: st('远程终端'),
                   active: state.currentView == AppView.terminal,
-                  unimplemented: state.isLiveBackend,
                   onTap: () {
                     if (state.isLiveBackend) {
-                      state.showToast(st('「独立远程终端页」暂未生效（请在远程会话窗口中使用）'));
+                      showConnectModal(context, state, initialMode: 'terminal');
                     } else {
                       state.setView(AppView.terminal);
                     }
