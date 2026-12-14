@@ -26,6 +26,9 @@ pub struct PulseBbrState {
     pub safe_bw_kbps: u32,
     pub loss_permille: u32,
     pub target_bitrate_kbps: f64,
+    /// Latched real link ceiling when queue growth or loss proves the link is saturated.
+    /// `None` while the link is clean & app-limited, allowing smooth climb up to the UI cap.
+    pub congested_ceiling_kbps: Option<f64>,
     overuse_streak: u8,
     clean_streak: u8,
     samples_seen: u64,
@@ -46,7 +49,8 @@ impl PulseBbrState {
             btlbw_kbps: init.clamp(15_000, 45_000),
             safe_bw_kbps: init.clamp(12_000, 20_000),
             loss_permille: 0,
-            target_bitrate_kbps: init.clamp(MIN_BITRATE_KBPS, 18_000) as f64,
+            target_bitrate_kbps: init.clamp(MIN_BITRATE_KBPS, 25_000) as f64,
+            congested_ceiling_kbps: None,
             overuse_streak: 0,
             clean_streak: 0,
             samples_seen: 0,
@@ -220,53 +224,73 @@ impl PulseBbrState {
             MIN_BITRATE_KBPS as f64
         };
 
-        // "Safe Cruise" Optimal Bitrate Ceiling:
-        // The UI Max Bitrate slider (e.g. 200 Mbps) is ONLY a user ceiling — the kernel must
-        // autonomously hold the encoder at the link's sustained sweet spot (30th-percentile
-        // safe floor × 0.82) so fluctuating Wi-Fi NEVER causes sawtooth overshoot stutters!
-        let safe_cap_kbps = if self.bw_window.len() >= 3 {
-            ((self.safe_bw_kbps as f64) * 0.82).clamp(floor_kbps, MAX_BITRATE_KBPS as f64)
-        } else if !self.bw_window.is_empty() {
-            ((self.safe_bw_kbps as f64) * 0.78).clamp(floor_kbps, 22_000.0)
-        } else {
-            // Gentle startup before first SACK delivery sample (never slam 200M on frame 1!).
-            18_000.0
-        };
-
         let queue_delay_ms = sample
             .rtt_ms
             .saturating_sub((self.rtprop_us / 1000).max(1));
 
         let in_hold = self.hold_until.map(|u| now < u).unwrap_or(false);
 
-        // Update smooth internal `target_bitrate_kbps` (fast drop on queue/loss, cautious climb).
+        // Measured delivery ceiling is ONLY meaningful when the link actually shows
+        // queue growth or packet loss (otherwise the sender is app-limited by the encoder
+        // and `safe_bw_kbps` merely reflects our own previous cap!).
+        let measured_safe_kbps = if !self.bw_window.is_empty() {
+            ((self.safe_bw_kbps as f64) * 0.86).clamp(floor_kbps, MAX_BITRATE_KBPS as f64)
+        } else {
+            20_000.0
+        };
+
+        // Update smooth internal `target_bitrate_kbps`:
+        // - On real congestion (loss or queue growth): back off fast and latch `congested_ceiling_kbps`
+        //   for a 5-6s Safe Cruise hold so fluctuating Wi-Fi never sawtooth-overshoots.
+        // - On a rock-clean link (0 loss, <10ms queue): probe smoothly upward all the way up
+        //   to `MAX_BITRATE_KBPS` (500 Mbps, bounded by the user's UI slider in `video_qos.rs`)
+        //   so 1000M wired / fast Wi-Fi 6 can actually reach 100-500 Mbps!
         if sample.loss_permille >= 40 || queue_delay_ms >= 150 {
             self.overuse_streak = self.overuse_streak.saturating_add(1);
             self.clean_streak = 0;
-            self.target_bitrate_kbps = (self.target_bitrate_kbps * 0.80)
-                .clamp(floor_kbps, safe_cap_kbps);
-            self.hold_until = Some(now + Duration::from_secs(3));
-        } else if sample.loss_permille >= 15 || queue_delay_ms >= 35 {
+            let cap = measured_safe_kbps.min(self.target_bitrate_kbps * 0.80);
+            self.congested_ceiling_kbps = Some(cap.clamp(floor_kbps, MAX_BITRATE_KBPS as f64));
+            self.target_bitrate_kbps = cap.clamp(floor_kbps, MAX_BITRATE_KBPS as f64);
+            self.hold_until = Some(now + Duration::from_secs(6));
+        } else if sample.loss_permille >= 15 || queue_delay_ms >= 25 {
             self.overuse_streak = self.overuse_streak.saturating_add(1);
             self.clean_streak = 0;
-            self.target_bitrate_kbps = (self.target_bitrate_kbps * 0.90)
-                .clamp(floor_kbps, safe_cap_kbps);
-            self.hold_until = Some(now + Duration::from_secs(2));
+            let cap = measured_safe_kbps.min(self.target_bitrate_kbps * 0.90);
+            self.congested_ceiling_kbps = Some(cap.clamp(floor_kbps, MAX_BITRATE_KBPS as f64));
+            self.target_bitrate_kbps = cap.clamp(floor_kbps, MAX_BITRATE_KBPS as f64);
+            self.hold_until = Some(now + Duration::from_secs(5));
         } else {
             self.overuse_streak = 0;
             self.clean_streak = self.clean_streak.saturating_add(1);
-            if self.target_bitrate_kbps > safe_cap_kbps {
-                // Smoothly pull down to the new safe floor if Wi-Fi RSSI dipped.
-                self.target_bitrate_kbps = (self.target_bitrate_kbps * 0.85).max(safe_cap_kbps);
-            } else if !in_hold && self.clean_streak >= 3 {
-                // Cautious +4% climb per tick (max ~20%/s) toward `safe_cap_kbps` when rock-clean.
-                self.target_bitrate_kbps = (self.target_bitrate_kbps * 1.04 + 200.0)
-                    .clamp(floor_kbps, safe_cap_kbps);
+            if in_hold {
+                if let Some(ceil) = self.congested_ceiling_kbps {
+                    if self.target_bitrate_kbps > ceil {
+                        self.target_bitrate_kbps =
+                            (self.target_bitrate_kbps * 0.90).max(ceil);
+                    }
+                }
+            } else if self.clean_streak >= 3 && queue_delay_ms < 10 && sample.loss_permille < 5 {
+                let next = if self.congested_ceiling_kbps.is_some() {
+                    // Cautious re-probe after a prior Wi-Fi congestion event (+6%/tick).
+                    self.target_bitrate_kbps * 1.06 + 500.0
+                } else {
+                    // Uncongested gigabit / clean 5GHz ramp (+14%/tick -> 25M to 500M in ~4s).
+                    self.target_bitrate_kbps * 1.14 + 2_000.0
+                };
+                self.target_bitrate_kbps = next.clamp(floor_kbps, MAX_BITRATE_KBPS as f64);
+                if self.clean_streak >= 20 {
+                    self.congested_ceiling_kbps = None;
+                }
             }
         }
 
+        let ceiling = if in_hold {
+            self.congested_ceiling_kbps.unwrap_or(MAX_BITRATE_KBPS as f64)
+        } else {
+            MAX_BITRATE_KBPS as f64
+        };
         let target = (self.target_bitrate_kbps.round() as u32)
-            .clamp(floor_kbps as u32, safe_cap_kbps as u32);
+            .clamp(floor_kbps as u32, ceiling as u32);
 
         // CRITICAL: `video_qos.rs` enforces `target_bitrate_kbps` whenever `level >= ELEVATED`
         // and `target < current_bitrate`. Zero deadband ensures the encoder stays locked at
@@ -332,5 +356,67 @@ impl MicroPacer {
             let deficit = needed - self.tokens_bytes;
             Duration::from_secs_f64((deficit / bytes_per_sec).min(0.0015))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clean_gigabit_link_ramps_to_500_mbps() {
+        let mut bbr = PulseBbrState::new(20_000);
+        let now = Instant::now();
+        bbr.on_rtt_sample_us(1_000, now);
+        // Simulate an app-limited sender whose measured delivery matches its current target
+        // on a zero-loss, 1ms wired LAN link.
+        let mut last_target = 20_000u32;
+        for i in 0..35 {
+            let t = now + Duration::from_millis(i * 200);
+            bbr.on_delivery_rate_kbps(last_target, t);
+            let fb = bbr.on_host_sample(CongestionSampleV1 {
+                rtt_ms: 1,
+                loss_permille: 0,
+                current_bitrate_kbps: last_target,
+                ..Default::default()
+            });
+            last_target = fb.target_bitrate_kbps;
+        }
+        assert!(
+            last_target >= 450_000,
+            "clean gigabit link should ramp toward 500 Mbps, got {last_target} kbps"
+        );
+    }
+
+    #[test]
+    fn saturated_wifi_latches_safe_cruise_ceiling() {
+        let mut bbr = PulseBbrState::new(20_000);
+        let now = Instant::now();
+        bbr.on_rtt_sample_us(3_000, now);
+        bbr.on_delivery_rate_kbps(18_000, now);
+        // Trigger real Wi-Fi queue growth (+40ms) and packet loss (2%).
+        let fb = bbr.on_host_sample(CongestionSampleV1 {
+            rtt_ms: 43,
+            loss_permille: 20,
+            current_bitrate_kbps: 22_000,
+            ..Default::default()
+        });
+        assert!(
+            fb.target_bitrate_kbps <= 18_000,
+            "congested Wi-Fi should latch below 18 Mbps, got {} kbps",
+            fb.target_bitrate_kbps
+        );
+        // During the 5s hold window, target stays latched smoothly.
+        let fb2 = bbr.on_host_sample(CongestionSampleV1 {
+            rtt_ms: 4,
+            loss_permille: 0,
+            current_bitrate_kbps: 15_000,
+            ..Default::default()
+        });
+        assert!(
+            fb2.target_bitrate_kbps <= 18_000,
+            "during Safe Cruise hold, target should stay latched, got {} kbps",
+            fb2.target_bitrate_kbps
+        );
     }
 }
