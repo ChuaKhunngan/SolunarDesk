@@ -83,32 +83,53 @@ class SolunarTitlebar extends StatelessWidget {
                 children: [
                   _WinTab(
                     label: st('控制台'),
-                    active: state.currentView == AppView.home ||
-                        state.currentView == AppView.settings,
-                    onTap: () => state.setView(AppView.home),
+                    active: state.isLiveBackend
+                        ? state.activeSessionKey == null
+                        : (state.currentView == AppView.home ||
+                            state.currentView == AppView.settings),
+                    onTap: () => state.isLiveBackend
+                        ? state.selectConsoleHome()
+                        : state.setView(AppView.home),
                   ),
-                  if (state.remoteTabOpen)
-                    _WinTab(
-                      label: state.activePeerName,
-                      active: state.currentView == AppView.remote,
-                      onlineDot: true,
-                      onTap: () => state.setView(AppView.remote),
-                      onClose: () => state.closeSessionTab(AppView.remote),
-                    ),
-                  if (state.terminalTabOpen)
-                    _WinTab(
-                      label: st('终端 · Ubuntu 网关'),
-                      active: state.currentView == AppView.terminal,
-                      onTap: () => state.setView(AppView.terminal),
-                      onClose: () => state.closeSessionTab(AppView.terminal),
-                    ),
-                  if (state.filesTabOpen)
-                    _WinTab(
-                      label: st('文件 · Win11 节点'),
-                      active: state.currentView == AppView.files,
-                      onTap: () => state.setView(AppView.files),
-                      onClose: () => state.closeSessionTab(AppView.files),
-                    ),
+                  if (state.isLiveBackend)
+                    for (final tab in state.openSessions)
+                      _WinTab(
+                        label: switch (tab.mode) {
+                          'file' => '${st('文件')} · ${tab.peerName}',
+                          'terminal' => '${st('终端')} · ${tab.peerName}',
+                          'camera' => '${st('摄像头')} · ${tab.peerName}',
+                          _ => tab.peerName,
+                        },
+                        active: state.activeSessionKey == tab.key,
+                        onlineDot:
+                            tab.mode == 'control' || tab.mode == 'camera',
+                        onTap: () => state.selectSessionTab(tab.key),
+                        onClose: () => state.closeEmbeddedSession(tab.key),
+                      )
+                  else ...[
+                    if (state.remoteTabOpen)
+                      _WinTab(
+                        label: state.activePeerName,
+                        active: state.currentView == AppView.remote,
+                        onlineDot: true,
+                        onTap: () => state.setView(AppView.remote),
+                        onClose: () => state.closeSessionTab(AppView.remote),
+                      ),
+                    if (state.terminalTabOpen)
+                      _WinTab(
+                        label: st('终端 · Ubuntu 网关'),
+                        active: state.currentView == AppView.terminal,
+                        onTap: () => state.setView(AppView.terminal),
+                        onClose: () => state.closeSessionTab(AppView.terminal),
+                      ),
+                    if (state.filesTabOpen)
+                      _WinTab(
+                        label: st('文件 · Win11 节点'),
+                        active: state.currentView == AppView.files,
+                        onTap: () => state.setView(AppView.files),
+                        onClose: () => state.closeSessionTab(AppView.files),
+                      ),
+                  ],
                 ],
               ),
             ),

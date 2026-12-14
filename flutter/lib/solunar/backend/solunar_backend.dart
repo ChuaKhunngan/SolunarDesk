@@ -58,6 +58,13 @@ abstract class SolunarBackend {
   // 3. Remote Session, Video Texture & Telemetry
   // ---------------------------------------------------------------------------
 
+  Future<BackendResult<void>> preparePeerConnection({
+    required String peerId,
+    required String password,
+    bool rememberPassword = true,
+  }) async =>
+      const BackendResult.ok();
+
   Future<BackendResult<VideoFrameSurface>> connectRemoteDesktop({
     required String peerId,
     required String password,

@@ -297,6 +297,30 @@ class RustSolunarBackend extends SolunarBackend {
   }
 
   @override
+  Future<BackendResult<void>> preparePeerConnection({
+    required String peerId,
+    required String password,
+    bool rememberPassword = true,
+  }) async {
+    final cleanId = peerId.replaceAll(RegExp(r'\s+'), '');
+    if (cleanId.isEmpty) {
+      return const BackendResult.error('请输入有效的远程设备 ID');
+    }
+    try {
+      if (password.isNotEmpty) {
+        await bind.mainSetPeerOption(
+          id: cleanId,
+          key: 'solunar-remember-password',
+          value: rememberPassword ? 'Y' : 'N',
+        );
+      }
+      return const BackendResult.ok();
+    } catch (e) {
+      return BackendResult.error('准备远程连接失败: $e');
+    }
+  }
+
+  @override
   Future<BackendResult<VideoFrameSurface>> connectRemoteDesktop({
     required String peerId,
     required String password,

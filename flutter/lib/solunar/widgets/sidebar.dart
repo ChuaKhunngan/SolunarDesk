@@ -85,7 +85,9 @@ class SolunarSidebar extends StatelessWidget {
                 _SidebarNavItem(
                   icon: Icons.folder_outlined,
                   label: st('文件传输'),
-                  active: state.currentView == AppView.files,
+                  active: state.activeSession?.mode == 'file' ||
+                      (state.activeSession == null &&
+                          state.currentView == AppView.files),
                   onTap: () {
                     if (state.isLiveBackend) {
                       showConnectModal(context, state, initialMode: 'file');
@@ -98,7 +100,9 @@ class SolunarSidebar extends StatelessWidget {
                 _SidebarNavItem(
                   icon: Icons.terminal_rounded,
                   label: st('远程终端'),
-                  active: state.currentView == AppView.terminal,
+                  active: state.activeSession?.mode == 'terminal' ||
+                      (state.activeSession == null &&
+                          state.currentView == AppView.terminal),
                   onTap: () {
                     if (state.isLiveBackend) {
                       showConnectModal(context, state, initialMode: 'terminal');
@@ -111,7 +115,8 @@ class SolunarSidebar extends StatelessWidget {
                 _SidebarNavItem(
                   icon: Icons.settings_outlined,
                   label: st('偏好设置'),
-                  active: state.currentView == AppView.settings,
+                  active: state.activeSession == null &&
+                      state.currentView == AppView.settings,
                   showBadgeDot: state.availableUpdate != null,
                   onTap: () => state.setView(AppView.settings),
                 ),

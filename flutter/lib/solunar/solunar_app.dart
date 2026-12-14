@@ -15,6 +15,7 @@ import 'views/settings_view.dart';
 import 'views/terminal_view.dart';
 import 'widgets/modals.dart';
 import 'widgets/sidebar.dart';
+import 'widgets/solunar_embedded_session_host.dart';
 import 'widgets/titlebar.dart';
 
 void main() {
@@ -89,6 +90,16 @@ class _SolunarDeskShellHostState extends State<SolunarDeskShellHost>
   }
 
   @override
+  void onWindowEnterFullScreen() {
+    _state.syncNativeFullscreenState(true);
+  }
+
+  @override
+  void onWindowLeaveFullScreen() {
+    _state.syncNativeFullscreenState(false);
+  }
+
+  @override
   void onWindowClose() async {
     try {
       await saveWindowPosition(WindowType.Main);
@@ -142,8 +153,14 @@ class _SolunarShell extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final c = context.solunar;
-    final hideChrome =
-        state.currentView == AppView.remote && state.isRemoteFullscreen;
+    final activeSession = state.activeSession;
+    final hasSessionView = state.hasActiveEmbeddedSession;
+    final hideChrome = state.isRemoteFullscreen &&
+        (hasSessionView || state.currentView == AppView.remote);
+    final hideSidebar = hideChrome ||
+        (hasSessionView &&
+            (activeSession!.mode == 'control' ||
+                activeSession.mode == 'camera'));
 
     return Shortcuts(
       shortcuts: const {
@@ -163,7 +180,7 @@ class _SolunarShell extends StatelessWidget {
           ),
           _ToggleFullscreenIntent: CallbackAction<_ToggleFullscreenIntent>(
             onInvoke: (_) {
-              if (state.currentView == AppView.remote) {
+              if (hasSessionView || state.currentView == AppView.remote) {
                 state.toggleRemoteFullscreen();
               }
               return null;
@@ -171,8 +188,7 @@ class _SolunarShell extends StatelessWidget {
           ),
           _ExitFullscreenIntent: CallbackAction<_ExitFullscreenIntent>(
             onInvoke: (_) {
-              if (state.currentView == AppView.remote &&
-                  state.isRemoteFullscreen) {
+              if (state.isRemoteFullscreen) {
                 state.setRemoteFullscreen(false);
               }
               return null;
@@ -198,30 +214,47 @@ class _SolunarShell extends StatelessWidget {
                       child: Row(
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
-                          if (!hideChrome)
+                          if (!hideSidebar)
                             SolunarSidebar(
                               state: state,
                               onOpenSetPassword: () =>
                                   showSetPasswordModal(context, state),
                             ),
                           Expanded(
-                            child: switch (state.currentView) {
-                              AppView.home => HomeView(
-                                  state: state,
-                                  onOpenConnect: () =>
-                                      showConnectModal(context, state),
-                                  onOpenAuth: (id) =>
-                                      showAuthModal(context, state, id),
+                            child: Stack(
+                              fit: StackFit.expand,
+                              children: [
+                                Offstage(
+                                  offstage: hasSessionView,
+                                  child: switch (state.currentView) {
+                                    AppView.home => HomeView(
+                                        state: state,
+                                        onOpenConnect: () =>
+                                            showConnectModal(context, state),
+                                        onOpenAuth: (id) =>
+                                            showAuthModal(context, state, id),
+                                      ),
+                                    AppView.remote => RemoteView(state: state),
+                                    AppView.terminal =>
+                                      TerminalView(state: state),
+                                    AppView.files => FilesView(state: state),
+                                    AppView.settings => SettingsView(
+                                        state: state,
+                                        onOpenSetPassword: () =>
+                                            showSetPasswordModal(
+                                                context, state),
+                                      ),
+                                  },
                                 ),
-                              AppView.remote => RemoteView(state: state),
-                              AppView.terminal => TerminalView(state: state),
-                              AppView.files => FilesView(state: state),
-                              AppView.settings => SettingsView(
-                                  state: state,
-                                  onOpenSetPassword: () =>
-                                      showSetPasswordModal(context, state),
-                                ),
-                            },
+                                if (state.isLiveBackend &&
+                                    state.openSessions.isNotEmpty)
+                                  Offstage(
+                                    offstage: !hasSessionView,
+                                    child: SolunarEmbeddedSessionHost(
+                                        state: state),
+                                  ),
+                              ],
+                            ),
                           ),
                         ],
                       ),

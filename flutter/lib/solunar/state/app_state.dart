@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:math';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:window_manager/window_manager.dart';
 import '../backend/backend_models.dart';
 import '../backend/mock_solunar_backend.dart';
 import '../backend/solunar_backend.dart';
@@ -81,6 +82,26 @@ class ChatMessage {
   final bool isLocal;
 }
 
+class SolunarSessionTab {
+  const SolunarSessionTab({
+    required this.key,
+    required this.peerId,
+    required this.peerName,
+    required this.mode,
+    this.password,
+    this.terminalId = 1,
+  });
+
+  final String key;
+  final String peerId;
+  final String peerName;
+
+  /// 'control' | 'file' | 'terminal' | 'camera'
+  final String mode;
+  final String? password;
+  final int terminalId;
+}
+
 /// Decoupled application state — currently backed by mock data,
 /// designed to bind cleanly to Rust backend FFI streams/commands.
 class SolunarAppState extends ChangeNotifier {
@@ -98,6 +119,21 @@ class SolunarAppState extends ChangeNotifier {
   int serverConnectStatus = 0;
   String kernelLabel = '内置内核 solunar-pulse v1.4.1';
   bool isLiveBackend = false;
+
+  /// Unified single-window embedded session tabs (live backend).
+  final List<SolunarSessionTab> openSessions = [];
+  String? activeSessionKey;
+  int _nextTerminalId = 1;
+
+  SolunarSessionTab? get activeSession {
+    if (activeSessionKey == null) return null;
+    for (final s in openSessions) {
+      if (s.key == activeSessionKey) return s;
+    }
+    return null;
+  }
+
+  bool get hasActiveEmbeddedSession => isLiveBackend && activeSession != null;
 
   /// Active platform permission / portable-install notice (macOS / Windows).
   SystemNotice? _rawSystemNotice;
@@ -912,6 +948,9 @@ class SolunarAppState extends ChangeNotifier {
     if (view != AppView.remote && isRemoteFullscreen) {
       setRemoteFullscreen(false, notifyToast: false);
     }
+    if (view == AppView.home || view == AppView.settings) {
+      activeSessionKey = null;
+    }
     currentView = view;
     if (view == AppView.remote) remoteTabOpen = true;
     if (view == AppView.terminal) terminalTabOpen = true;
@@ -922,6 +961,92 @@ class SolunarAppState extends ChangeNotifier {
     notifyListeners();
   }
 
+  String _resolvePeerDisplayName(String peerId) {
+    final norm = peerId.replaceAll(RegExp(r'\s+'), '');
+    for (final d in devices) {
+      if (d.id.replaceAll(RegExp(r'\s+'), '') == norm &&
+          d.name.trim().isNotEmpty) {
+        return d.name.trim();
+      }
+    }
+    return peerId.trim();
+  }
+
+  void openEmbeddedSession({
+    required String peerId,
+    required String mode,
+    String? password,
+  }) {
+    final normId = peerId.replaceAll(RegExp(r'\s+'), '');
+    if (normId.isEmpty) return;
+    final normalizedMode = (mode == 'file' || mode == 'terminal' || mode == 'camera')
+        ? mode
+        : 'control';
+    for (final existing in openSessions) {
+      if (existing.peerId == normId && existing.mode == normalizedMode) {
+        activeSessionKey = existing.key;
+        notifyListeners();
+        return;
+      }
+    }
+    final tid = normalizedMode == 'terminal' ? _nextTerminalId++ : 1;
+    final tabKey = normalizedMode == 'terminal'
+        ? '${normId}_$tid'
+        : '${normalizedMode}_$normId';
+    final tab = SolunarSessionTab(
+      key: tabKey,
+      peerId: normId,
+      peerName: _resolvePeerDisplayName(peerId),
+      mode: normalizedMode,
+      password: (password != null && password.isNotEmpty) ? password : null,
+      terminalId: tid,
+    );
+    openSessions.add(tab);
+    activeSessionKey = tab.key;
+    notifyListeners();
+  }
+
+  void selectSessionTab(String key) {
+    if (activeSessionKey == key) return;
+    final exists = openSessions.any((s) => s.key == key);
+    if (!exists) return;
+    activeSessionKey = key;
+    notifyListeners();
+  }
+
+  void selectConsoleHome() {
+    if (isRemoteFullscreen) {
+      setRemoteFullscreen(false, notifyToast: false);
+    }
+    activeSessionKey = null;
+    currentView = AppView.home;
+    notifyListeners();
+  }
+
+  void closeEmbeddedSession(String key) {
+    final idx = openSessions.indexWhere((s) => s.key == key);
+    if (idx < 0) return;
+    openSessions.removeAt(idx);
+    if (activeSessionKey == key) {
+      if (isRemoteFullscreen) {
+        setRemoteFullscreen(false, notifyToast: false);
+      }
+      if (openSessions.isNotEmpty) {
+        activeSessionKey = openSessions[max(0, idx - 1)].key;
+      } else {
+        activeSessionKey = null;
+        currentView = AppView.home;
+      }
+    }
+    showToast(st('已关闭会话标签'));
+  }
+
+  void syncNativeFullscreenState(bool fullscreen) {
+    if (isRemoteFullscreen == fullscreen) return;
+    isRemoteFullscreen = fullscreen;
+    notifyListeners();
+  }
+
   Future<void> setRemoteFullscreen(
     bool fullscreen, {
     bool notifyToast = true,
@@ -929,14 +1054,16 @@ class SolunarAppState extends ChangeNotifier {
     if (isRemoteFullscreen == fullscreen) return;
     isRemoteFullscreen = fullscreen;
     if (notifyToast) {
-      showToast(fullscreen ? '已进入全屏控制（按 Esc 退出）' : '已退出全屏模式');
+      showToast(fullscreen ? st('已进入全屏控制（按 Esc 退出）') : st('已退出全屏模式'));
     } else {
       notifyListeners();
     }
     try {
-      await _windowChannel.invokeMethod('setFullScreen', fullscreen);
+      await windowManager.setFullScreen(fullscreen);
     } catch (_) {
-      // Fallback gracefully to in-app immersive fullscreen when channel is unavailable
+      try {
+        await _windowChannel.invokeMethod('setFullScreen', fullscreen);
+      } catch (_) {}
     }
   }
 
@@ -1260,27 +1387,27 @@ class SolunarAppState extends ChangeNotifier {
     String mode = 'control',
   }) async {
     if (backend.isSupported(BackendFeature.remoteDesktop)) {
-      final res = await backend.connectRemoteDesktop(
+      final res = await backend.preparePeerConnection(
         peerId: peerId,
         password: password,
         rememberPassword: rememberPassword,
-        mode: mode,
       );
       if (res.isError) {
         showToast(res.message ?? '连接失败');
         return;
       }
-      if (res.data != null) {
-        activeVideoSurface = res.data!;
-      }
+      openEmbeddedSession(
+        peerId: peerId,
+        mode: mode,
+        password: password,
+      );
       final modeLabel = switch (mode) {
-        'file' => '文件传输',
-        'terminal' => '远程终端',
-        'camera' => '摄像头',
-        _ => '远程桌面',
+        'file' => st('文件传输'),
+        'terminal' => st('远程终端'),
+        'camera' => st('摄像头'),
+        _ => st('远程桌面'),
       };
-      showToast('正在以$modeLabel模式连接 $peerId ...');
-      notifyListeners();
+      showToast('${st('正在连接')} $peerId ($modeLabel)...');
       return;
     }
     if (mode == 'file') {

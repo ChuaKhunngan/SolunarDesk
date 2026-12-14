@@ -1,0 +1,426 @@
+import 'dart:async';
+import 'package:flutter/material.dart';
+import 'package:flutter_hbb/desktop/pages/file_manager_page.dart';
+import 'package:flutter_hbb/desktop/pages/remote_page.dart';
+import 'package:flutter_hbb/desktop/pages/terminal_page.dart';
+import 'package:flutter_hbb/desktop/pages/view_camera_page.dart';
+import 'package:flutter_hbb/desktop/widgets/remote_toolbar.dart';
+import 'package:flutter_hbb/desktop/widgets/tabbar_widget.dart';
+import 'package:flutter_hbb/models/state_model.dart';
+import 'package:get/get.dart';
+import '../i18n/solunar_i18n.dart';
+import '../state/app_state.dart';
+import '../theme/solunar_theme.dart';
+import 'common_widgets.dart';
+
+/// Custom [DesktopTabController] bridging RustDesk's embedded session pages
+/// (`RemotePage`, `FileManagerPage`, `TerminalPage`, `ViewCameraPage`) into
+/// SolunarDesk's single-window unified top-tab architecture.
+///
+/// Crucially, closing a session (via toolbar "Disconnect", connecting cancel,
+/// or error dialog) closes ONLY that tab in [SolunarAppState] and NEVER closes
+/// the main application window.
+class _SolunarEmbeddedTabController extends DesktopTabController {
+  _SolunarEmbeddedTabController(this.appState)
+      : super(tabType: DesktopTabType.remoteScreen) {
+    onRemoved = (_, key) => _closeMatchingKey(key);
+    onCloseWindow = () async {
+      final active = appState.activeSessionKey;
+      if (active != null) {
+        appState.closeEmbeddedSession(active);
+      }
+    };
+  }
+
+  final SolunarAppState appState;
+  List<String> _lastKeys = const [];
+  int _lastSelected = -1;
+
+  void _closeMatchingKey(String? key) {
+    if (key == null || key.isEmpty) {
+      final active = appState.activeSessionKey;
+      if (active != null) {
+        appState.closeEmbeddedSession(active);
+      }
+      return;
+    }
+    // 1. Exact tab key match (e.g. TerminalPage passes widget.tabKey).
+    for (final s in appState.openSessions) {
+      if (s.key == key) {
+        appState.closeEmbeddedSession(s.key);
+        return;
+      }
+    }
+    // 2. Active tab matches bare peerId (e.g. RemoteToolbar passes widget.id).
+    final active = appState.activeSession;
+    if (active != null && active.peerId == key) {
+      appState.closeEmbeddedSession(active.key);
+      return;
+    }
+    // 3. Fallback: prefer closing control/camera tab for that peerId, else any.
+    SolunarSessionTab? fallback;
+    for (final s in appState.openSessions) {
+      if (s.peerId == key) {
+        if (s.mode == 'control' || s.mode == 'camera') {
+          appState.closeEmbeddedSession(s.key);
+          return;
+        }
+        fallback ??= s;
+      }
+    }
+    if (fallback != null) {
+      appState.closeEmbeddedSession(fallback.key);
+    }
+  }
+
+  @override
+  void closeBy(String? key) {
+    _closeMatchingKey(key);
+  }
+
+  /// Keeps RustDesk's tab state (keys + selected index) aligned with
+  /// [SolunarAppState] so macOS/Windows input focus hooks and Terminal focus
+  /// management activate ONLY when their respective tab is selected.
+  void syncFromAppState() {
+    final sessions = appState.openSessions;
+    final nextKeys = sessions
+        .map((s) => (s.mode == 'control' || s.mode == 'camera')
+            ? s.peerId
+            : s.key)
+        .toList(growable: false);
+    final activeKey = appState.activeSessionKey;
+    final nextSelected = activeKey == null
+        ? -1
+        : sessions.indexWhere((s) => s.key == activeKey);
+
+    bool changed = nextSelected != _lastSelected ||
+        nextKeys.length != _lastKeys.length;
+    if (!changed) {
+      for (int i = 0; i < nextKeys.length; i++) {
+        if (nextKeys[i] != _lastKeys[i]) {
+          changed = true;
+          break;
+        }
+      }
+    }
+    if (!changed) return;
+
+    _lastKeys = nextKeys;
+    _lastSelected = nextSelected;
+
+    state.update((val) {
+      if (val == null) return;
+      val.tabs
+        ..clear()
+        ..addAll([
+          for (int i = 0; i < sessions.length; i++)
+            TabInfo(
+              key: nextKeys[i],
+              label: sessions[i].peerName,
+              page: const SizedBox.shrink(),
+            ),
+        ]);
+      val.selected = nextSelected;
+    });
+  }
+}
+
+/// Hosts all live embedded sessions (`RemotePage`, `FileManagerPage`,
+/// `TerminalPage`, `ViewCameraPage`) inside an [IndexedStack] so switching
+/// between tabs or back to Console/Settings keeps every session alive without
+/// disconnecting.
+class SolunarEmbeddedSessionHost extends StatefulWidget {
+  const SolunarEmbeddedSessionHost({
+    super.key,
+    required this.state,
+  });
+
+  final SolunarAppState state;
+
+  @override
+  State<SolunarEmbeddedSessionHost> createState() =>
+      _SolunarEmbeddedSessionHostState();
+}
+
+class _SolunarEmbeddedSessionHostState
+    extends State<SolunarEmbeddedSessionHost> {
+  late final _SolunarEmbeddedTabController _tabController;
+  final Map<String, ToolbarState> _toolbarStates = {};
+  StreamSubscription<bool>? _fullscreenSub;
+
+  @override
+  void initState() {
+    super.initState();
+    _tabController = _SolunarEmbeddedTabController(widget.state);
+    if (Get.isRegistered<DesktopTabController>()) {
+      Get.delete<DesktopTabController>(force: true);
+    }
+    Get.put<DesktopTabController>(_tabController);
+    widget.state.addListener(_onAppStateChanged);
+    _tabController.syncFromAppState();
+    _fullscreenSub = stateGlobal.fullscreen.listen((isFs) {
+      widget.state.syncNativeFullscreenState(isFs);
+    });
+  }
+
+  @override
+  void dispose() {
+    widget.state.removeListener(_onAppStateChanged);
+    _fullscreenSub?.cancel();
+    if (Get.isRegistered<DesktopTabController>() &&
+        identical(Get.find<DesktopTabController>(), _tabController)) {
+      Get.delete<DesktopTabController>(force: true);
+    }
+    super.dispose();
+  }
+
+  void _onAppStateChanged() {
+    final openKeys = widget.state.openSessions.map((s) => s.key).toSet();
+    _toolbarStates.removeWhere((k, _) => !openKeys.contains(k));
+    _tabController.syncFromAppState();
+  }
+
+  ToolbarState _toolbarStateFor(String tabKey) {
+    return _toolbarStates.putIfAbsent(tabKey, () => ToolbarState());
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final sessions = widget.state.openSessions;
+    if (sessions.isEmpty) {
+      return const SizedBox.shrink();
+    }
+    final activeKey = widget.state.activeSessionKey;
+    final rawIdx = activeKey == null
+        ? 0
+        : sessions.indexWhere((s) => s.key == activeKey);
+    final activeIndex = rawIdx < 0 ? 0 : rawIdx;
+
+    return IndexedStack(
+      index: activeIndex,
+      children: [
+        for (final tab in sessions)
+          KeyedSubtree(
+            key: ValueKey('solunar_embedded_${tab.key}'),
+            child: _buildSessionTab(context, tab),
+          ),
+      ],
+    );
+  }
+
+  Widget _buildSessionTab(BuildContext context, SolunarSessionTab tab) {
+    switch (tab.mode) {
+      case 'file':
+        return _SolunarEmbeddedChromeWrapper(
+          state: widget.state,
+          tab: tab,
+          title: '${st('文件传输')} · ${tab.peerName}',
+          subtitle: '${st('目标 ID')} ${tab.peerId}',
+          secondaryActionLabel: st('远程终端'),
+          secondaryActionIcon: Icons.terminal_rounded,
+          onSecondaryAction: () => widget.state.openEmbeddedSession(
+            peerId: tab.peerId,
+            mode: 'terminal',
+            password: tab.password,
+          ),
+          child: FileManagerPage(
+            key: ValueKey(tab.key),
+            id: tab.peerId,
+            password: tab.password,
+            isSharedPassword: false,
+            tabController: _tabController,
+          ),
+        );
+      case 'terminal':
+        return _SolunarEmbeddedChromeWrapper(
+          state: widget.state,
+          tab: tab,
+          title: '${st('远程终端')} · ${tab.peerName}',
+          subtitle: '${st('目标 ID')} ${tab.peerId}',
+          secondaryActionLabel: st('文件传输'),
+          secondaryActionIcon: Icons.folder_open_rounded,
+          onSecondaryAction: () => widget.state.openEmbeddedSession(
+            peerId: tab.peerId,
+            mode: 'file',
+            password: tab.password,
+          ),
+          child: TerminalPage(
+            key: ValueKey(tab.key),
+            id: tab.peerId,
+            password: tab.password,
+            tabController: _tabController,
+            isSharedPassword: false,
+            terminalId: tab.terminalId,
+            tabKey: tab.key,
+          ),
+        );
+      case 'camera':
+        return ViewCameraPage(
+          key: ValueKey(tab.key),
+          id: tab.peerId,
+          password: tab.password,
+          toolbarState: _toolbarStateFor(tab.key),
+          tabController: _tabController,
+          isSharedPassword: false,
+        );
+      default:
+        return RemotePage(
+          key: ValueKey(tab.key),
+          id: tab.peerId,
+          password: tab.password,
+          toolbarState: _toolbarStateFor(tab.key),
+          tabController: _tabController,
+          isSharedPassword: false,
+        );
+    }
+  }
+}
+
+/// Solunar dark-glass header wrapper for embedded File Transfer & Remote
+/// Terminal tabs, matching the SolunarDesk desktop design language.
+class _SolunarEmbeddedChromeWrapper extends StatelessWidget {
+  const _SolunarEmbeddedChromeWrapper({
+    required this.state,
+    required this.tab,
+    required this.title,
+    required this.subtitle,
+    required this.secondaryActionLabel,
+    required this.secondaryActionIcon,
+    required this.onSecondaryAction,
+    required this.child,
+  });
+
+  final SolunarAppState state;
+  final SolunarSessionTab tab;
+  final String title;
+  final String subtitle;
+  final String secondaryActionLabel;
+  final IconData secondaryActionIcon;
+  final VoidCallback onSecondaryAction;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.solunar;
+    return Container(
+      color: c.bgCanvas,
+      child: Column(
+        children: [
+          Container(
+            padding: const EdgeInsets.fromLTRB(20, 12, 20, 12),
+            decoration: BoxDecoration(
+              color: c.bgCanvas,
+              border: Border(bottom: BorderSide(color: c.borderSubtle)),
+            ),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Flexible(
+                            child: Text(
+                              title,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 16,
+                                fontWeight: FontWeight.w700,
+                                letterSpacing: -0.2,
+                                color: c.textPrimary,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 7,
+                              vertical: 2,
+                            ),
+                            decoration: BoxDecoration(
+                              color: c.statusOnline.withOpacity(0.14),
+                              borderRadius: BorderRadius.circular(99),
+                              border: Border.all(
+                                color: c.statusOnline.withOpacity(0.28),
+                              ),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Container(
+                                  width: 5,
+                                  height: 5,
+                                  decoration: BoxDecoration(
+                                    color: c.statusOnline,
+                                    shape: BoxShape.circle,
+                                  ),
+                                ),
+                                const SizedBox(width: 5),
+                                Text(
+                                  st('已连接'),
+                                  style: TextStyle(
+                                    fontFamily: SolunarTheme.monoFont,
+                                    fontSize: 10.5,
+                                    fontWeight: FontWeight.w600,
+                                    color: c.statusOnline,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        subtitle,
+                        style: TextStyle(
+                          fontFamily: SolunarTheme.monoFont,
+                          fontSize: 11.5,
+                          color: c.textTertiary,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 12),
+                SolunarButton(
+                  label: secondaryActionLabel,
+                  icon: secondaryActionIcon,
+                  small: true,
+                  variant: SolunarButtonVariant.secondary,
+                  onPressed: onSecondaryAction,
+                ),
+                const SizedBox(width: 8),
+                SolunarButton(
+                  label: st('切回远程桌面'),
+                  small: true,
+                  variant: SolunarButtonVariant.primary,
+                  onPressed: () => state.openEmbeddedSession(
+                    peerId: tab.peerId,
+                    mode: 'control',
+                    password: tab.password,
+                  ),
+                ),
+                const SizedBox(width: 6),
+                SolunarIconButton(
+                  icon: state.isRemoteFullscreen
+                      ? Icons.fullscreen_exit_rounded
+                      : Icons.fullscreen_rounded,
+                  tooltip: state.isRemoteFullscreen ? st('退出全屏') : st('全屏'),
+                  onPressed: state.toggleRemoteFullscreen,
+                ),
+              ],
+            ),
+          ),
+          Expanded(
+            child: ClipRect(
+              child: child,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
