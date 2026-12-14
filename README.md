@@ -168,9 +168,11 @@ SolunarDesk uses per-module semantic versioning so independent transport and cod
 | **v0.1 – v0.2** | Brand &amp; runtime decoupling, modern Flutter 3.44.9 shell (Lunar/Solar/System, 6 languages), standalone `solunar-signal` | 🟢 Done |
 | **v0.3** | Modular network kernel (ABI v3), delay-gradient congestion control, token-bucket pacing, runtime plugin hot-load | 🟢 Done |
 | **v0.4** | Windows cross-vendor VRAM zero-copy 120/144Hz (VFR/CFR + Mbps cap), `solunar-hwcodec` hardware AV1 encode, macOS VideoToolbox AV1 decode + fallback, redesigned Display / Stream Quality / Telemetry HUD panels | 🟢 Done |
-| **v0.5** *(Current)* | **Built-in `Solunar Pulse v1.4.1`** (zero-KCP/TCP SLNP + BBRv3 Safe Cruise + GF(256) RLNC FEC + Priority-0 Input), **Mihomo-style C-ABI v4 hot-swap kernels**, **480 Hz / 500 Mbps unlock**, **NVENC Hardware YUV 4:4:4**, dual audio mute, unified Solunar floating toolbar, &amp; `2560×1600 @ 120Hz` benchmark suite | 🟢 Done |
-| **v0.6** *(Next)* | **HDR10 (10-bit P010)** end-to-end streaming, virtual display driver integration, adaptive remote resolution, and Windows Process Loopback audio isolation | 🟡 Planned |
-| **v0.7+** | Standalone dual-pane File Transfer &amp; multi-tab Remote Terminal workspace views, Linux PipeWire/DMA-BUF desktop support, and mobile viewer | 🟣 Planned |
+| **v0.5** *(Current)* | **Built-in `Solunar Pulse v1.4.1`** (zero-KCP/TCP SLNP + BBRv3 Safe Cruise + GF(256) RLNC FEC + Priority-0 Input), **Mihomo-style C-ABI v4 hot-swap kernels**, **480 Hz / 500 Mbps unlock**, **NVENC Hardware YUV 4:4:4** (codec pipeline), Birthday-Paradox UDP / dual-leg TCP punch + TUN fake-SYN-ACK immunity, dual audio mute, unified Solunar floating toolbar, &amp; `2560×1600 @ 120Hz` benchmark suite | 🟢 Done |
+| **v0.5.x** *(Next)* | Complete **Hardware YUV 4:4:4** capability negotiation, fix **Direct IP** connections, enable **File Transfer &amp; Remote Terminal** modern views, clean up Home Connect actions (4 items, dropping TCP Tunnel &amp; View Only), complete all **Settings WIP** items, optional **Lock on Disconnect** (Win/macOS), and verify **Screen Recording &amp; Remote Camera** | 🟡 Planned |
+| **v0.6** | **HDR10 (10-bit P010)** end-to-end streaming, **Virtual Display** &amp; adaptive remote resolution, **Privacy Screen** (blackout or custom wallpaper on host), and Windows Process Loopback audio isolation | 🟠 Planned |
+| **v0.7** | Modern **Linux** desktop client (PipeWire / DMA-BUF) &amp; modern **Android** viewer-only client | 🟣 Planned |
+| **v0.8+** | Open network kernel plugin platform &amp; public C-ABI v4 benchmark sandbox | ⚪ Future |
 
 ---
 
