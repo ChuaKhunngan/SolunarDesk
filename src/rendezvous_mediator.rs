@@ -1330,9 +1330,11 @@ impl RendezvousMediator {
         peer_targets: Vec<SocketAddr>,
     ) -> ResultType<()> {
         let (socket, addr) = new_direct_udp_for(&self.host).await?;
+        solunar_transport::direct_p2p::bind_udp_to_physical_nic(&socket);
         let mut extras = Vec::new();
         for _ in 0..2 {
             if let Ok(extra) = hbb_common::tokio::net::UdpSocket::bind("0.0.0.0:0").await {
+                solunar_transport::direct_p2p::bind_udp_to_physical_nic(&extra);
                 extras.push(Arc::new(extra));
             }
         }

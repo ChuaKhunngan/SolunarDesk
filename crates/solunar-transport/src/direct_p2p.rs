@@ -547,12 +547,189 @@ pub fn our_direct_info(udp_port: u16) -> DirectInfo {
     }
 }
 
+fn is_tun_or_virtual_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    const PATTERNS: &[&str] = &[
+        "utun", "wintun", "clash", "mihomo", "flclash", "surge", "tun", "tap",
+        "tailscale", "wireguard", "zerotier", "awdl", "llw", "bridge", "anpi",
+        "vmnet", "vmware", "virtualbox", "vbox", "vethernet", "hyper-v", "docker",
+        "loopback", "lo0", "gif", "stf", "feth", "ap1",
+    ];
+    PATTERNS.iter().any(|p| lower.contains(p))
+}
+
+fn is_fake_tun_ipv4(ip: Ipv4Addr) -> bool {
+    // 198.18.0.0/15 is the benchmark range used by Clash/Mihomo/Surge TUN fake-ip.
+    let o = ip.octets();
+    o[0] == 198 && (o[1] == 18 || o[1] == 19)
+}
+
+/// Detects whether a proxy TUN interface (e.g. FlClash / Mihomo / WinTUN / Surge)
+/// is currently active and returns the best physical NIC `(if_index, name)` to
+/// bind P2P UDP sockets to so they bypass user-space TUN NAT remapping.
+#[cfg(any(target_os = "macos", windows))]
+fn detect_tun_and_physical_nic() -> Option<(String, u32, String)> {
+    let ifaces = default_net::get_interfaces();
+    let mut active_tun: Option<String> = None;
+    let mut best_phys: Option<(u8, u32, String)> = None;
+
+    for iface in &ifaces {
+        let desc = iface.description.as_deref().unwrap_or("");
+        let combined = if desc.is_empty() {
+            iface.name.clone()
+        } else {
+            format!("{} ({})", iface.name, desc)
+        };
+        let has_fake_tun_ip = iface.ipv4.iter().any(|n| is_fake_tun_ipv4(n.addr));
+        let lower_combined = combined.to_ascii_lowercase();
+        if has_fake_tun_ip
+            || lower_combined.contains("wintun")
+            || lower_combined.contains("clash")
+            || lower_combined.contains("mihomo")
+            || lower_combined.contains("flclash")
+            || lower_combined.contains("surge")
+        {
+            if active_tun.is_none() {
+                active_tun = Some(combined.clone());
+            }
+            continue;
+        }
+        if iface.index == 0 || is_tun_or_virtual_name(&combined) {
+            continue;
+        }
+        let has_usable_v4 = iface.ipv4.iter().any(|n| {
+            let ip = n.addr;
+            !ip.is_loopback()
+                && !ip.is_link_local()
+                && !ip.is_unspecified()
+                && !is_fake_tun_ipv4(ip)
+        });
+        if !has_usable_v4 {
+            continue;
+        }
+        // Score: prefer interface with a real gateway, and on macOS prefer en0/en1.
+        let mut score: u8 = 1;
+        if iface.gateway.is_some() {
+            score += 4;
+        }
+        if iface.name == "en0" || iface.name == "en1" {
+            score += 2;
+        }
+        if best_phys.as_ref().map_or(true, |(s, _, _)| score > *s) {
+            best_phys = Some((score, iface.index, iface.name.clone()));
+        }
+    }
+
+    let tun_name = active_tun?;
+    let (_, if_index, nic_name) = best_phys?;
+    Some((tun_name, if_index, nic_name))
+}
+
+/// Bind a P2P UDP socket directly to the host's physical network interface when a
+/// proxy TUN (FlClash/Mihomo/WinTUN) is active and no explicit SOCKS5 proxy is
+/// configured. This prevents TUN user-space NAT from turning Cone NAT into
+/// Symmetric NAT while keeping explicit proxy configs & TCP Relay untouched.
+pub fn bind_udp_to_physical_nic(socket: &UdpSocket) -> Option<String> {
+    if hbb_common::config::Config::get_socks().is_some() {
+        return None;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::unix::io::AsRawFd;
+        let (tun_name, if_index, nic_name) = detect_tun_and_physical_nic()?;
+        let fd = socket.as_raw_fd();
+        let is_v6 = socket.local_addr().map(|a| a.is_ipv6()).unwrap_or(false);
+        const IP_BOUND_IF: hbb_common::libc::c_int = 25;
+        const IPV6_BOUND_IF: hbb_common::libc::c_int = 125;
+        let idx = if_index as u32;
+        let rc = unsafe {
+            if is_v6 {
+                hbb_common::libc::setsockopt(
+                    fd,
+                    hbb_common::libc::IPPROTO_IPV6,
+                    IPV6_BOUND_IF,
+                    (&idx as *const u32) as *const hbb_common::libc::c_void,
+                    std::mem::size_of::<u32>() as hbb_common::libc::socklen_t,
+                )
+            } else {
+                hbb_common::libc::setsockopt(
+                    fd,
+                    hbb_common::libc::IPPROTO_IP,
+                    IP_BOUND_IF,
+                    (&idx as *const u32) as *const hbb_common::libc::c_void,
+                    std::mem::size_of::<u32>() as hbb_common::libc::socklen_t,
+                )
+            }
+        };
+        if rc == 0 {
+            log::debug!(
+                "p2p: TUN ({tun_name}) active -> bound UDP socket to physical NIC {nic_name} (if_index={if_index})"
+            );
+            return Some(nic_name);
+        }
+        None
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawSocket;
+        #[link(name = "ws2_32")]
+        extern "system" {
+            fn setsockopt(s: usize, level: i32, optname: i32, optval: *const u8, optlen: i32)
+                -> i32;
+        }
+        let (tun_name, if_index, nic_name) = detect_tun_and_physical_nic()?;
+        let raw = socket.as_raw_socket() as usize;
+        let is_v6 = socket.local_addr().map(|a| a.is_ipv6()).unwrap_or(false);
+        const IPPROTO_IP: i32 = 0;
+        const IPPROTO_IPV6: i32 = 41;
+        const IP_UNICAST_IF: i32 = 31;
+        const IPV6_UNICAST_IF: i32 = 31;
+        let rc = unsafe {
+            if is_v6 {
+                let idx_host = if_index;
+                setsockopt(
+                    raw,
+                    IPPROTO_IPV6,
+                    IPV6_UNICAST_IF,
+                    (&idx_host as *const u32) as *const u8,
+                    std::mem::size_of::<u32>() as i32,
+                )
+            } else {
+                // Per Microsoft Docs, IP_UNICAST_IF takes the interface index in network byte order.
+                let idx_be = if_index.to_be();
+                setsockopt(
+                    raw,
+                    IPPROTO_IP,
+                    IP_UNICAST_IF,
+                    (&idx_be as *const u32) as *const u8,
+                    std::mem::size_of::<u32>() as i32,
+                )
+            }
+        };
+        if rc == 0 {
+            log::debug!(
+                "p2p: TUN ({tun_name}) active -> bound UDP socket to physical NIC {nic_name} (if_index={if_index})"
+            );
+            return Some(nic_name);
+        }
+        None
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
+    {
+        let _ = socket;
+        None
+    }
+}
+
 /// Bind `count` ephemeral IPv4 UDP sockets for Birthday-Paradox symmetric NAT punching.
 pub async fn spawn_birthday_sockets(count: usize) -> Vec<std::sync::Arc<UdpSocket>> {
     let mut out = Vec::with_capacity(count);
     for _ in 0..count {
         match UdpSocket::bind("0.0.0.0:0").await {
-            Ok(sock) => out.push(std::sync::Arc::new(sock)),
+            Ok(sock) => {
+                bind_udp_to_physical_nic(&sock);
+                out.push(std::sync::Arc::new(sock));
+            }
             Err(_) => break,
         }
     }

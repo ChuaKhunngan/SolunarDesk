@@ -42,7 +42,8 @@ use windows::{
         },
         System::{
             Com::{
-                CoInitializeEx, CoUninitialize, IAgileObject, StructuredStorage::{
+                CoInitializeEx, CoUninitialize, IAgileObject, IAgileObject_Impl,
+                StructuredStorage::{
                     PROPVARIANT, PROPVARIANT_0, PROPVARIANT_0_0, PROPVARIANT_0_0_0,
                 },
                 BLOB, COINIT_MULTITHREADED,
@@ -63,6 +64,8 @@ const PACKET_SAMPLES: usize = (LOOPBACK_SAMPLE_RATE as usize / 100) * LOOPBACK_C
 struct ActivationHandler {
     state: Arc<(Mutex<Option<windows::core::Result<IAudioClient>>>, Condvar)>,
 }
+
+impl IAgileObject_Impl for ActivationHandler_Impl {}
 
 impl IActivateAudioInterfaceCompletionHandler_Impl for ActivationHandler_Impl {
     fn ActivateCompleted(
