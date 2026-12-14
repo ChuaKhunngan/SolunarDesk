@@ -1022,9 +1022,9 @@ class _RemoteToolbarState extends State<RemoteToolbar> {
       toolbarItems.add(_ScreenshotQuickButton(ffi: widget.ffi));
     }
     if (!isWeb) toolbarItems.add(_RecordMenu());
-    toolbarItems.add(_CloseMenu(id: widget.id, ffi: widget.ffi));
+    final List<Widget> pinnedRightItems = [];
     if (isHorizontal) {
-      toolbarItems.add(
+      pinnedRightItems.add(
         Container(
           width: 1,
           height: 16,
@@ -1032,7 +1032,8 @@ class _RemoteToolbarState extends State<RemoteToolbar> {
           color: Colors.white.withOpacity(0.14),
         ),
       );
-      toolbarItems.add(
+      pinnedRightItems.add(_CloseMenu(id: widget.id, ffi: widget.ffi));
+      pinnedRightItems.add(
         Obx(() => _IconMenuButton(
               iconData: stateGlobal.fullscreen.isTrue
                   ? Icons.fullscreen_exit_rounded
@@ -1045,7 +1046,7 @@ class _RemoteToolbarState extends State<RemoteToolbar> {
               hoverColor: Colors.white.withOpacity(0.10),
             )),
       );
-      toolbarItems.add(
+      pinnedRightItems.add(
         _IconMenuButton(
           iconData: edge == _ToolbarEdge.bottom
               ? Icons.keyboard_arrow_down_rounded
@@ -1056,6 +1057,8 @@ class _RemoteToolbarState extends State<RemoteToolbar> {
           hoverColor: Colors.white.withOpacity(0.10),
         ),
       );
+    } else {
+      toolbarItems.add(_CloseMenu(id: widget.id, ffi: widget.ffi));
     }
     final toolbarBorderRadius = isHorizontal
         ? BorderRadius.circular(99.0)
@@ -1066,7 +1069,7 @@ class _RemoteToolbarState extends State<RemoteToolbar> {
     final innerAxis = isHorizontal ? Axis.horizontal : Axis.vertical;
     final outerAxis = isHorizontal ? Axis.vertical : Axis.horizontal;
     final spacer = isHorizontal
-        ? const SizedBox(width: 8)
+        ? const SizedBox(width: 4)
         : const SizedBox(height: 8);
     final Widget? statusPill = isHorizontal
         ? ChangeNotifierProvider.value(
@@ -1178,27 +1181,31 @@ class _RemoteToolbarState extends State<RemoteToolbar> {
             ),
           )
         : null;
-    final toolbarMaterial = Container(
-      decoration: BoxDecoration(
-        borderRadius: toolbarBorderRadius,
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withOpacity(0.45),
-            blurRadius: 24,
-            offset: const Offset(0, 8),
-          ),
-        ],
-      ),
-      child: ClipRRect(
-        borderRadius: toolbarBorderRadius,
-        child: BackdropFilter(
-          filter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
-          child: Material(
-            elevation: 0,
-            color: const Color(0xE00C0F18),
-            borderRadius: toolbarBorderRadius,
-            child: SingleChildScrollView(
-              scrollDirection: innerAxis,
+    final maxToolbarWidth =
+        (MediaQuery.of(context).size.width - 24).clamp(320.0, double.infinity);
+    final toolbarMaterial = ConstrainedBox(
+      constraints: isHorizontal
+          ? BoxConstraints(maxWidth: maxToolbarWidth)
+          : const BoxConstraints(),
+      child: Container(
+        decoration: BoxDecoration(
+          borderRadius: toolbarBorderRadius,
+          boxShadow: [
+            BoxShadow(
+              color: Colors.black.withOpacity(0.45),
+              blurRadius: 24,
+              offset: const Offset(0, 8),
+            ),
+          ],
+        ),
+        child: ClipRRect(
+          borderRadius: toolbarBorderRadius,
+          child: BackdropFilter(
+            filter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
+            child: Material(
+              elevation: 0,
+              color: const Color(0xE00C0F18),
+              borderRadius: toolbarBorderRadius,
               child: Theme(
                 data: themeData(),
                 child: Container(
@@ -1212,16 +1219,38 @@ class _RemoteToolbarState extends State<RemoteToolbar> {
                       width: 1,
                     ),
                   ),
-                  child: Flex(
-                    direction: innerAxis,
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      spacer,
-                      if (statusPill != null) statusPill,
-                      ...toolbarItems,
-                      spacer,
-                    ],
-                  ),
+                  child: isHorizontal
+                      ? Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            spacer,
+                            Flexible(
+                              child: SingleChildScrollView(
+                                scrollDirection: Axis.horizontal,
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    if (statusPill != null) statusPill,
+                                    ...toolbarItems,
+                                  ],
+                                ),
+                              ),
+                            ),
+                            ...pinnedRightItems,
+                            spacer,
+                          ],
+                        )
+                      : SingleChildScrollView(
+                          scrollDirection: Axis.vertical,
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              spacer,
+                              ...toolbarItems,
+                              spacer,
+                            ],
+                          ),
+                        ),
                 ),
               ),
             ),

@@ -72,8 +72,8 @@ class SolunarSidebar extends StatelessWidget {
                           isSolarAccent: true,
                           title: st('自动模式'),
                           description: state.autoNetworkMode
-                              ? st('已开启 · 自动使用推荐网络模块与传输参数')
-                              : st('手动模式 · 使用「设置 → 网络」中的自定义配置'),
+                              ? st('已开启 · 自动优化传输内核、硬件编码、高刷码率与跨端自适应')
+                              : st('手动模式 · 使用「设置」中的自定义网络与串流参数'),
                           value: state.autoNetworkMode,
                           onChanged: (v) => state.setAutoNetworkMode(v),
                         ),

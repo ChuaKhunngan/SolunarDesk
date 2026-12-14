@@ -268,6 +268,20 @@ class SolunarI18n {
       '자동 모드 꺼짐: 네트워크 및 스트리밍 설정을 자유롭게 조정할 수 있습니다',
       'Modo automático desactivado: puedes ajustar libremente la red y la transmisión',
     ],
+    '已开启 · 自动优化传输内核、硬件编码、高刷码率与跨端自适应': [
+      '已開啟 · 自動最佳化傳輸核心、硬體編碼、高刷碼率與跨端自適應',
+      'On · Auto-optimizing transport kernel, HW codec, high-FPS bitrate & cross-OS scaling',
+      'オン · 転送カーネル・HWコーデック・高FPS・クロスOS最適化を自動適用中',
+      '켜짐 · 전송 커널·HW 코덱·고주사율·크로스 OS 최적화 자동 적용 중',
+      'Activado · Optimizando núcleo de red, códec HW, altos FPS y adaptación entre sistemas',
+    ],
+    '手动模式 · 使用「设置」中的自定义网络与串流参数': [
+      '手動模式 · 使用「設定」中的自訂網路與串流參數',
+      'Manual · Using custom network & streaming settings',
+      '手動モード · 「設定」のカスタムネットワークと配信パラメータを使用',
+      '수동 모드 · 설정의 사용자 지정 네트워크 및 스트리밍 매개변수 사용',
+      'Manual · Usando parámetros personalizados de red y transmisión en Ajustes',
+    ],
     '已开启 · 自动使用推荐网络模块与传输参数': ['已開啟 · 自動使用推薦網路模組與傳輸參數', 'On · Using recommended net kernel & transport', 'オン · 推奨ネットワークモジュールを使用中', '켜짐 · 권장 네트워크 모듈과 전송 설정 사용', 'Activado · Usando núcleo de red recomendado'],
     '手动模式 · 使用「设置 → 网络」中的自定义配置': ['手動模式 · 使用「設定 → 網路」中的自訂設定', 'Manual · Using custom config in Settings → Network', '手動 ·「設定 → ネットワーク」の構成を使用', '수동 ·「설정 → 네트워크」의 사용자 설정 사용', 'Manual · Usando ajustes de Red personalizados'],
 
@@ -452,6 +466,27 @@ class SolunarI18n {
     '接入会话期间保持屏幕常亮': ['接入工作階段期間保持螢幕常亮', 'Keep screen awake during incoming sessions', '受信セッション中は画面をオンに保つ', '수신 세션 중 화면 꺼짐 방지', 'Mantener pantalla activa en sesiones entrantes'],
 
     // Settings — Network
+    '智能自动模式（全局推荐配置）': [
+      '智慧自動模式（全域推薦設定）',
+      'Smart Auto Mode (Global Recommended Preset)',
+      'スマート自動モード（推奨グローバル設定）',
+      '스마트 자동 모드 (전역 권장 설정)',
+      'Modo automático inteligente (ajuste global recomendado)',
+    ],
+    '与左栏开关同步 · 自动启用 Solunar Pulse、硬件编解码、纹理渲染、自适应分辨率与高刷码率；手动修改任意托管项将切为手动模式': [
+      '與左欄開關同步 · 自動啟用 Solunar Pulse、硬體編解碼、紋理渲染、自適應解析度與高刷碼率；手動修改任意託管項將切為手動模式',
+      'Synced with sidebar · Auto-enables Solunar Pulse, HW codec, texture render, adaptive resolution & high-FPS bitrate; changing any managed option switches to manual',
+      'サイドバーと同期 · Solunar Pulse・HWコーデック・テクスチャ描画・適応解像度・高FPSを自動有効化（手動変更で自動解除）',
+      '사이드바와 동기화 · Solunar Pulse·HW 코덱·텍스처 렌더링·적응형 해상도·고주사율 자동 적용 (수동 변경 시 수동 모드 전환)',
+      'Sincronizado con la barra lateral · Activa Solunar Pulse, códec HW, render de textura, resolución adaptativa y altos FPS; cualquier cambio manual pasa a modo manual',
+    ],
+    '当前为手动配置 · 开启后将一键恢复推荐网络内核、硬件加速与高刷画质默认参数': [
+      '目前為手動設定 · 開啟後將一鍵恢復推薦網路核心、硬體加速與高刷畫質預設參數',
+      'Manual mode · Enable to restore recommended transport kernel, HW acceleration & high-FPS quality defaults',
+      '現在手動設定 · 有効にすると推奨カーネル・HWアクセラレーション・高FPS既定値を一括復元します',
+      '현재 수동 설정 · 활성화하면 권장 네트워크 커널·HW 가속·고주사율 기본값을 일괄 복원합니다',
+      'Modo manual · Actívalo para restaurar el núcleo de red recomendado, aceleración HW y calidad de altos FPS',
+    ],
     '自动模式（推荐网络设置）': ['自動模式（推薦網路設定）', 'Auto Mode (Recommended Network)', '自動モード（推奨ネットワーク設定）', '자동 모드 (권장 네트워크 설정)', 'Modo automático (red recomendada)'],
     '与左栏开关同步 · 当前由系统自动应用推荐网络模块与传输参数，修改下方任意项将自动切为手动模式': [
       '與左欄開關同步 · 目前由系統自動套用推薦網路模組與傳輸參數，修改下方任意項將自動切為手動模式',

@@ -1133,6 +1133,12 @@ class SolunarAppState extends ChangeNotifier {
     }
   }
 
+  void _disableAutoModeOnManualChange() {
+    if (!autoNetworkMode) return;
+    autoNetworkMode = false;
+    backend.syncSetting('solunar-auto-mode', 'N');
+  }
+
   void setAutoNetworkMode(bool value, {bool notify = true}) {
     autoNetworkMode = value;
     if (value) {
@@ -1144,14 +1150,19 @@ class SolunarAppState extends ChangeNotifier {
         netDisableUdp = false;
       }
       // Full-stack aggressive smart auto preset:
-      // enable hardware acceleration, ABR, LAN discovery, Direct IP, 120Hz auto-pacing,
-      // 200 Mbps Safe Cruise cap, and adaptive HiDPI scaling.
+      // enable hardware acceleration, ABR, LAN discovery, Direct IP, Best Quality,
+      // 120Hz auto-pacing, 200 Mbps Safe Cruise cap, Auto codec, and adaptive HiDPI scaling.
       hwCodecEnabled = true;
       generalOtherOptions['使用纹理渲染'] = true;
+      generalOtherOptions['自适应码率'] = true;
+      generalOtherOptions['启用 UDP 打洞'] = true;
+      securityExtra['禁止局域网发现'] = false;
       securityExtra['允许直接 IP 访问'] = true;
+      defaultQuality = '画质优先';
       defaultFpsModeSetting = '随场景自动';
       defaultFpsCap = '120 fps';
       defaultMaxBitrateMbps = 200;
+      defaultCodec = 'Auto';
       defaultViewStyle = '自适应比例';
       backend.syncSetting('enable-hwcodec', 'Y');
       backend.syncSetting('use-texture-render', 'Y');
@@ -1159,9 +1170,11 @@ class SolunarAppState extends ChangeNotifier {
       backend.syncSetting('enable-udp-punch', 'Y');
       backend.syncSetting('enable-lan-discovery', 'Y');
       backend.syncSetting('direct-server', 'Y');
+      backend.syncSetting('image_quality', 'best');
       backend.syncSetting('solunar-fps-mode', 'auto');
       backend.syncSetting('custom-fps', '120');
       backend.syncSetting('solunar-max-bitrate-kbps', '200000');
+      backend.syncSetting('codec-preference', 'auto');
       backend.syncSetting('solunar-adaptive-resolution', 'Y');
       backend.syncSetting('view_style', 'adaptive');
     }
@@ -1548,6 +1561,7 @@ class SolunarAppState extends ChangeNotifier {
 
   void setHwCodec(bool val) {
     hwCodecEnabled = val;
+    if (!val) _disableAutoModeOnManualChange();
     backend.syncSetting(
       'enable-hwcodec',
       _encodeBoolOption(val, defaultTrue: true),
@@ -1566,6 +1580,10 @@ class SolunarAppState extends ChangeNotifier {
 
   void toggleGeneralOption(String label, bool val) {
     generalOtherOptions[label] = val;
+    if (!val &&
+        (label == '使用纹理渲染' || label == '自适应码率' || label == '启用 UDP 打洞')) {
+      _disableAutoModeOnManualChange();
+    }
     final meta = _generalOptionKeys[label];
     if (meta != null) {
       backend.syncSetting(
@@ -1610,6 +1628,9 @@ class SolunarAppState extends ChangeNotifier {
       return;
     }
     securityExtra[label] = val;
+    if ((label == '禁止局域网发现' && val) || (label == '允许直接 IP 访问' && !val)) {
+      _disableAutoModeOnManualChange();
+    }
     final effective = meta.inverted ? !val : val;
     backend.syncSetting(
       meta.key,
@@ -1620,6 +1641,7 @@ class SolunarAppState extends ChangeNotifier {
 
   void setDefaultViewStyle(String v) {
     defaultViewStyle = v;
+    if (v != '自适应比例') _disableAutoModeOnManualChange();
     backend.syncSetting('view_style', v == '自适应比例' ? 'adaptive' : 'original');
     showToast('已切换：$v');
   }
@@ -1632,6 +1654,7 @@ class SolunarAppState extends ChangeNotifier {
 
   void setDefaultQuality(String v) {
     defaultQuality = v;
+    if (v != '画质优先') _disableAutoModeOnManualChange();
     final rustVal = v == '画质优先'
         ? 'best'
         : v == '响应优先'
@@ -1643,6 +1666,7 @@ class SolunarAppState extends ChangeNotifier {
 
   void setDefaultFpsMode(String v) {
     defaultFpsModeSetting = v;
+    if (v != '随场景自动') _disableAutoModeOnManualChange();
     final rustVal = v.contains('CFR')
         ? 'cfr'
         : v.contains('VFR')
@@ -1655,6 +1679,7 @@ class SolunarAppState extends ChangeNotifier {
 
   void setDefaultFpsCap(String v) {
     defaultFpsCap = v;
+    if (v != '120 fps') _disableAutoModeOnManualChange();
     final fps = int.tryParse(v.replaceAll(RegExp(r'[^0-9]'), '')) ?? 60;
     backend.syncSetting('custom-fps', fps.toString());
     notifyListeners();
@@ -1686,6 +1711,7 @@ class SolunarAppState extends ChangeNotifier {
 
   void setDefaultMaxBitrateMbps(int mbps) {
     defaultMaxBitrateMbps = snapBitrateStopMbps(mbps.clamp(0, 500));
+    if (defaultMaxBitrateMbps != 200) _disableAutoModeOnManualChange();
     backend.syncSetting(
         'solunar-max-bitrate-kbps', '${defaultMaxBitrateMbps * 1000}');
     notifyListeners();
@@ -1693,6 +1719,7 @@ class SolunarAppState extends ChangeNotifier {
 
   void setDefaultCodec(String v) {
     defaultCodec = v;
+    if (v != 'Auto') _disableAutoModeOnManualChange();
     backend.syncSetting('codec-preference', v.toLowerCase());
     showToast('默认编解码器：$v');
   }

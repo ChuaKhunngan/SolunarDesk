@@ -906,7 +906,7 @@ class _NetworkPaneState extends State<_NetworkPane> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(st('自动模式（推荐网络设置）'),
+                    Text(st('智能自动模式（全局推荐配置）'),
                         style: TextStyle(
                             fontSize: 13,
                             fontWeight: FontWeight.w600,
@@ -914,8 +914,8 @@ class _NetworkPaneState extends State<_NetworkPane> {
                     const SizedBox(height: 2),
                     Text(
                       autoOn
-                          ? st('与左栏开关同步 · 当前由系统自动应用推荐网络模块与传输参数，修改下方任意项将自动切为手动模式')
-                          : st('当前为手动配置 · 开启自动模式将一键恢复推荐网络模块与默认传输参数'),
+                          ? st('与左栏开关同步 · 自动启用 Solunar Pulse、硬件编解码、纹理渲染、自适应分辨率与高刷码率；手动修改任意托管项将切为手动模式')
+                          : st('当前为手动配置 · 开启后将一键恢复推荐网络内核、硬件加速与高刷画质默认参数'),
                       style: TextStyle(fontSize: 11.5, color: c.textTertiary),
                     ),
                   ],
