@@ -26,7 +26,7 @@ use std::{
     time::Duration,
 };
 use windows::{
-    core::{self as windows_core, implement, Interface, Ref},
+    core::{implement, Interface, Ref},
     Win32::{
         Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0},
         Media::Audio::{
