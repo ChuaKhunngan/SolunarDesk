@@ -850,7 +850,6 @@ class SolunarI18n {
     '开启远程声音（取消被控端静音）': ['開啟遠端聲音（取消被控端靜音）', 'Unmute Remote Speakers', 'リモート音声をオン', '원격 소리 켜기', 'Activar altavoz remoto'],
     '关闭本地声音（主控端静音）': ['關閉本機聲音（主控端靜音）', 'Mute Local Playback', 'ローカル音声をオフ', '로컬 소리 끄기', 'Silenciar audio local'],
     '开启本地声音（取消主控端静音）': ['開啟本機聲音（取消主控端靜音）', 'Unmute Local Playback', 'ローカル音声をオン', '로컬 소리 켜기', 'Activar audio local'],
-    '远程控制操作': ['遠端控制操作', 'Remote Actions', 'リモート操作', '원격 제어 작업', 'Acciones remotas'],
     '系统密码': ['系統密碼', 'OS Password', 'OS パスワード', 'OS 비밀번호', 'Contraseña del SO'],
     '挂断通话': ['掛斷通話', 'End Call', '通話終了', '통화 종료', 'Colgar'],
     '呼叫中...': ['呼叫中...', 'Calling...', '発信中...', '호출 중...', 'Llamando...'],

@@ -1511,16 +1511,32 @@ fn get_install_info_with_subkey(subkey: String) -> (String, String, String, Stri
     (subkey, path, start_menu, exe)
 }
 
+fn paths_equal_windows(a: &str, b: &str) -> bool {
+    fn normalize(p: &str) -> String {
+        let stripped = p.trim().strip_prefix(r"\\?\").unwrap_or(p.trim());
+        stripped
+            .replace('/', "\\")
+            .trim_end_matches('\\')
+            .to_ascii_lowercase()
+    }
+    let na = normalize(a);
+    let nb = normalize(b);
+    !na.is_empty() && na == nb
+}
+
 pub fn copy_raw_cmd(src_raw: &str, _raw: &str, _path: &str) -> ResultType<String> {
-    let main_raw = format!(
-        "XCOPY \"{}\" \"{}\" /Y /E /H /C /I /K /R /Z",
-        PathBuf::from(src_raw)
-            .parent()
-            .ok_or(anyhow!("Can't get parent directory of {src_raw}"))?
-            .to_string_lossy()
-            .to_string(),
-        _path
-    );
+    let src_dir = PathBuf::from(src_raw)
+        .parent()
+        .ok_or(anyhow!("Can't get parent directory of {src_raw}"))?
+        .to_string_lossy()
+        .to_string();
+    // Installing in-place into the exact directory where the portable exe is
+    // already running: XCOPY refuses cyclic self-copies, and all binaries/DLLs
+    // are already present in `_path`.
+    if paths_equal_windows(&src_dir, _path) {
+        return Ok(String::new());
+    }
+    let main_raw = format!("XCOPY \"{}\" \"{}\" /Y /E /H /C /I /K /R /Z", src_dir, _path);
     return Ok(main_raw);
 }
 
@@ -1792,9 +1808,9 @@ copy /Y \"{tmp_path}\\{app_name} Tray.lnk\" \"%PROGRAMDATA%\\Microsoft\\Windows\
     let install_remote_printer = if install_printer {
         // No need to use `|| true` here.
         // The script will not exit even if `--install-remote-printer` panics.
-        format!("\"{}\" --install-remote-printer", &src_exe)
+        format!("\"{}\" --install-remote-printer", &exe)
     } else if is_win_10_or_greater() {
-        format!("\"{}\" --uninstall-remote-printer", &src_exe)
+        format!("\"{}\" --uninstall-remote-printer", &exe)
     } else {
         "".to_owned()
     };
@@ -1818,6 +1834,7 @@ copy /Y \"{tmp_path}\\{app_name} Tray.lnk\" \"%PROGRAMDATA%\\Microsoft\\Windows\
 {uninstall_str}
 chcp 65001
 md \"{path}\"
+cd /d \"{path}\"
 {copy_exe}
 reg add {subkey} /f
 reg add {subkey} /f /v DisplayIcon /t REG_SZ /d \"{display_icon}\"
@@ -1933,6 +1950,18 @@ fn get_uninstall(kill_self: bool, uninstall_printer: bool) -> ResultType<String>
             }
         }
     }
+    let running_in_target_dir = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.to_string_lossy().to_string()))
+        .is_some_and(|cur_dir| paths_equal_windows(&cur_dir, &path));
+    // Never recursively delete `path` when the running installer/app itself
+    // lives inside `path` (e.g. installing in-place into the portable folder);
+    // doing so wipes unlocked DLLs/assets while leaving locked EXEs behind.
+    let remove_install_dir_cmd = if !kill_self && running_in_target_dir {
+        "".to_string()
+    } else {
+        format!("if exist \"{path}\" rd /s /q \"{path}\"")
+    };
     Ok(format!(
         "
     {before_uninstall}
@@ -1940,7 +1969,7 @@ fn get_uninstall(kill_self: bool, uninstall_printer: bool) -> ResultType<String>
     {uninstall_cert_cmd}
     reg delete {subkey} /f
     {uninstall_amyuni_idd}
-    if exist \"{path}\" rd /s /q \"{path}\"
+    {remove_install_dir_cmd}
     if exist \"{start_menu}\" rd /s /q \"{start_menu}\"
     if exist \"%PUBLIC%\\Desktop\\{app_name}.lnk\" del /f /q \"%PUBLIC%\\Desktop\\{app_name}.lnk\"
     if exist \"%PROGRAMDATA%\\Microsoft\\Windows\\Start Menu\\Programs\\Startup\\{app_name} Tray.lnk\" del /f /q \"%PROGRAMDATA%\\Microsoft\\Windows\\Start Menu\\Programs\\Startup\\{app_name} Tray.lnk\"
@@ -4150,16 +4179,28 @@ sc start {app_name}
 }
 
 fn run_after_run_cmds(silent: bool) {
-    let (_, _, _, exe) = get_install_info();
+    let (_, install_dir, _, exe) = get_install_info();
+    let work_dir = std::path::Path::new(&exe)
+        .parent()
+        .map(|p| p.to_path_buf())
+        .unwrap_or_else(|| PathBuf::from(&install_dir));
     if !silent {
         log::debug!("Spawn new window");
-        allow_err!(std::process::Command::new("cmd")
-            .args(&["/c", "timeout", "/t", "2", "&", &format!("{exe}")])
-            .creation_flags(winapi::um::winbase::CREATE_NO_WINDOW)
-            .spawn());
+        let mut cmd = std::process::Command::new("cmd");
+        cmd.args(&["/c", "timeout", "/t", "2", "&", &format!("{exe}")])
+            .creation_flags(winapi::um::winbase::CREATE_NO_WINDOW);
+        if work_dir.is_dir() {
+            cmd.current_dir(&work_dir);
+        }
+        allow_err!(cmd.spawn());
     }
     if Config::get_option("stop-service") != "Y" {
-        allow_err!(std::process::Command::new(&exe).arg("--tray").spawn());
+        let mut tray = std::process::Command::new(&exe);
+        tray.arg("--tray");
+        if work_dir.is_dir() {
+            tray.current_dir(&work_dir);
+        }
+        allow_err!(tray.spawn());
     }
     std::thread::sleep(std::time::Duration::from_millis(300));
 }

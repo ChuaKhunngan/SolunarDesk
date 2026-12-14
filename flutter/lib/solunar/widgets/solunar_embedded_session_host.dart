@@ -326,13 +326,13 @@ class _SolunarEmbeddedChromeWrapper extends StatelessWidget {
   Widget build(BuildContext context) {
     final c = context.solunar;
     return Container(
-      color: c.bgCanvas,
+      color: c.bgWindow,
       child: Column(
         children: [
           Container(
             padding: const EdgeInsets.fromLTRB(20, 12, 20, 12),
             decoration: BoxDecoration(
-              color: c.bgCanvas,
+              color: c.bgWindow,
               border: Border(bottom: BorderSide(color: c.borderSubtle)),
             ),
             child: Row(
