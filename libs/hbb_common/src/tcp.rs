@@ -121,6 +121,21 @@ impl FramedStream {
         local_addr: Option<SocketAddr>,
         ms_timeout: u64,
     ) -> ResultType<Self> {
+        Self::new_verified(remote_addr, local_addr, ms_timeout, false).await
+    }
+
+    /// Connect via TCP and, when `verify_first_byte` is true, wait until the remote peer
+    /// actually delivers at least 1 handshake byte (`MSG_PEEK`, without consuming it).
+    ///
+    /// This defeats local TUN proxies / transparent middleboxes (e.g. Clash/Mihomo TUN)
+    /// that reply with a fake local TCP `SYN-ACK` in ~2ms even when the upstream target
+    /// port is dead, preventing a dead TCP/UPnP candidate from hijacking the P2P race.
+    pub async fn new_verified<T: ToSocketAddrs + std::fmt::Display>(
+        remote_addr: T,
+        local_addr: Option<SocketAddr>,
+        ms_timeout: u64,
+        verify_first_byte: bool,
+    ) -> ResultType<Self> {
         let mut last_error = None;
         for remote_addr in lookup_host(&remote_addr).await? {
             let local = if let Some(addr) = local_addr {
@@ -129,8 +144,19 @@ impl FramedStream {
                 crate::config::Config::get_any_listen_addr(remote_addr.is_ipv4())
             };
             let result: ResultType<_> = async {
+                let start = std::time::Instant::now();
                 let socket = new_socket(local, true)?;
-                Ok(super::timeout(ms_timeout, socket.connect(remote_addr)).await??)
+                let stream = super::timeout(ms_timeout, socket.connect(remote_addr)).await??;
+                if verify_first_byte {
+                    let elapsed = start.elapsed().as_millis() as u64;
+                    let remaining = ms_timeout.saturating_sub(elapsed).max(200);
+                    let mut probe = [0u8; 1];
+                    let n = super::timeout(remaining, stream.peek(&mut probe)).await??;
+                    if n == 0 {
+                        bail!("TCP peer closed before sending handshake");
+                    }
+                }
+                Ok(stream)
             }
             .await;
             match result {
@@ -560,5 +586,41 @@ mod tests {
             picked: KX_VERSION_LATEST,
         };
         assert!(Encrypt::new_split(secretbox::gen_key(), true, &t).is_err());
+    }
+
+    #[tokio::test]
+    async fn test_new_verified_rejects_silent_syn_ack_proxy() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let _server = tokio::spawn(async move {
+            let (_sock, _) = listener.accept().await.unwrap();
+            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+        });
+        let res = FramedStream::new_verified(addr, None, 250, true).await;
+        assert!(
+            res.is_err(),
+            "silent fake-SYN-ACK peer must not pass first-byte verification"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_new_verified_preserves_first_frame_from_real_peer() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let _server = tokio::spawn(async move {
+            let (sock, peer_addr) = listener.accept().await.unwrap();
+            let mut framed = FramedStream::from(sock, peer_addr);
+            framed.send_bytes(Bytes::from_static(b"hello-signed-id")).await.unwrap();
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        });
+        let mut client = FramedStream::new_verified(addr, None, 1000, true)
+            .await
+            .expect("real peer speaking first should pass verification");
+        let frame = client
+            .next_timeout(500)
+            .await
+            .expect("frame expected")
+            .expect("frame ok");
+        assert_eq!(&frame[..], b"hello-signed-id");
     }
 }

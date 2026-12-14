@@ -55,7 +55,10 @@ use hbb_common::{
     rand,
     rendezvous_proto::*,
     sha2::{Digest, Sha256},
-    socket_client::{connect_tcp, connect_tcp_local, ipv4_to_ipv6, new_direct_udp_for_unverified},
+    socket_client::{
+        connect_tcp, connect_tcp_local, connect_tcp_local_verified, ipv4_to_ipv6,
+        new_direct_udp_for_unverified,
+    },
     sodiumoxide::{base64, crypto::sign},
     timeout,
     tokio::{
@@ -1715,6 +1718,12 @@ impl Client {
             } else {
                 0
             };
+        // When the rendezvous server signed the peer's identity, the server always speaks
+        // first (`SignedId`) immediately upon TCP accept. Verify at least 1 handshake byte
+        // via `MSG_PEEK` before letting a TCP/UPnP candidate win `direct_futures`, so local
+        // TUN proxies (e.g. Clash/Mihomo) that spoof `SYN-ACK` in ~2ms for dead ports cannot
+        // hijack the P2P race and cancel UDP (`SLNP`) punch / real TCP punch / Relay.
+        let verify_tcp_first_byte = !signed_id_pk.is_empty();
         if allow_tcp_punch {
             let tcp_label = if peer_upnp_port > 0 && peer.port() == peer_upnp_port {
                 "UPnP"
@@ -1729,7 +1738,13 @@ impl Client {
                         ))
                         .await;
                     }
-                    let conn = connect_tcp_local(peer, Some(local_addr), connect_timeout).await?;
+                    let conn = connect_tcp_local_verified(
+                        peer,
+                        Some(local_addr),
+                        connect_timeout,
+                        verify_tcp_first_byte,
+                    )
+                    .await?;
                     log::info!("p2p: won {tcp_label} to {peer}");
                     Ok((conn, None, tcp_label, true))
                 }
@@ -1746,7 +1761,13 @@ impl Client {
                             ))
                             .await;
                         }
-                        let conn = connect_tcp_local(upnp_addr, None, connect_timeout).await?;
+                        let conn = connect_tcp_local_verified(
+                            upnp_addr,
+                            None,
+                            connect_timeout,
+                            verify_tcp_first_byte,
+                        )
+                        .await?;
                         log::info!("p2p: won UPnP TCP {upnp_addr}");
                         Ok((conn, None, "UPnP", true))
                     }
@@ -1821,7 +1842,12 @@ impl Client {
             );
             if let Some(v6_peer) = v6_for_tcp {
                 if allow_tcp_punch {
-                    let fut = connect_tcp_local(v6_peer, None, connect_timeout);
+                    let fut = connect_tcp_local_verified(
+                        v6_peer,
+                        None,
+                        connect_timeout,
+                        verify_tcp_first_byte,
+                    );
                     direct_futures.push(
                         async move {
                             let conn = fut.await?;
@@ -1960,12 +1986,17 @@ impl Client {
         let res = Self::secure_connection(peer_id, signed_id_pk.clone(), key, &mut conn).await;
         let pk: Option<Vec<u8>> = match res {
             Ok(pk) => pk,
-            Err(e) if typ == "WebRTC" && !relay_server.is_empty() => {
-                // WebRTC won the race but identity/DTLS binding failed; fall back to a freshly
-                // coordinated relay instead of failing the whole attempt. The guard is dropped
-                // first so the bad pc is closed promptly.
-                log::warn!("WebRTC secure handshake failed ({}), falling back to relay", e);
-                drop(webrtc_guard.take());
+            Err(e) if typ != "Relay" && !relay_server.is_empty() => {
+                // A direct path (UPnP/TCP/UDP/WebRTC) won the race but failed the secure
+                // handshake (e.g. middlebox/TUN RST, stale NAT mapping, or DTLS mismatch).
+                // Fall back to a freshly coordinated relay instead of aborting the session.
+                log::warn!(
+                    "{typ} secure handshake failed ({}), falling back to relay",
+                    e
+                );
+                if typ == "WebRTC" {
+                    drop(webrtc_guard.take());
+                }
                 match Self::request_relay(
                     peer_id,
                     relay_server.to_owned(),
@@ -1997,7 +2028,7 @@ impl Client {
                     Err(relay_e) => {
                         interface.update_direct(Some(direct));
                         bail!(
-                            "WebRTC secure failed ({}); relay fallback also failed: {}",
+                            "{typ} secure failed ({}); relay fallback also failed: {}",
                             e,
                             relay_e
                         );

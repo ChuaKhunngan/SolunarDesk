@@ -155,6 +155,18 @@ pub async fn connect_tcp_local<
     local: Option<SocketAddr>,
     ms_timeout: u64,
 ) -> ResultType<Stream> {
+    connect_tcp_local_verified(target, local, ms_timeout, false).await
+}
+
+pub async fn connect_tcp_local_verified<
+    't,
+    T: IntoTargetAddr<'t> + ToSocketAddrs + IsResolvedSocketAddr + std::fmt::Display,
+>(
+    target: T,
+    local: Option<SocketAddr>,
+    ms_timeout: u64,
+    verify_first_byte: bool,
+) -> ResultType<Stream> {
     if let Some(conf) = Config::get_socks() {
         return Ok(Stream::Tcp(
             FramedStream::connect(target, local, &conf, ms_timeout).await?,
@@ -166,14 +178,20 @@ pub async fn connect_tcp_local<
             if local_addr.is_ipv6() && target_addr.is_ipv4() {
                 let resolved_target = query_nip_io(target_addr).await?;
                 return Ok(Stream::Tcp(
-                    FramedStream::new(resolved_target, Some(local_addr), ms_timeout).await?,
+                    FramedStream::new_verified(
+                        resolved_target,
+                        Some(local_addr),
+                        ms_timeout,
+                        verify_first_byte,
+                    )
+                    .await?,
                 ));
             }
         }
     }
 
     Ok(Stream::Tcp(
-        FramedStream::new(target, local, ms_timeout).await?,
+        FramedStream::new_verified(target, local, ms_timeout, verify_first_byte).await?,
     ))
 }
 
