@@ -7252,6 +7252,7 @@ fn set_host_speakers_muted(mute: bool) {
     }
     #[cfg(target_os = "windows")]
     {
+        use windows::Win32::Foundation::BOOL;
         use windows::Win32::Media::Audio::{
             eConsole, eRender, Endpoints::IAudioEndpointVolume, IMMDeviceEnumerator,
             MMDeviceEnumerator,
@@ -7267,7 +7268,7 @@ fn set_host_speakers_muted(mute: bool) {
             {
                 if let Ok(device) = enumerator.GetDefaultAudioEndpoint(eRender, eConsole) {
                     if let Ok(vol) = device.Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None) {
-                        let _ = vol.SetMute(mute, std::ptr::null());
+                        let _ = vol.SetMute(BOOL::from(mute), std::ptr::null());
                     }
                 }
             }
