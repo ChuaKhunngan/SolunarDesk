@@ -49,7 +49,9 @@ fn max_repeat_frames(codec: CodecFormat, quality: f32, backend: HardwareBackend)
         (CodecFormat::H265, MediaCodec) => (90, 20, 20, 20),
         (CodecFormat::H264, _) => (90, 60, 60, 30),
         (CodecFormat::H265, _) => (90, 60, 60, 30),
-        (CodecFormat::AV1 | CodecFormat::Unknown, _) => return 0,
+        (CodecFormat::AV1, Nvenc) => (60, 40, 30, 20),
+        (CodecFormat::AV1, _) => (40, 30, 20, 15),
+        (CodecFormat::Unknown, _) => return 0,
     };
     if quality >= BR_BEST {
         best
