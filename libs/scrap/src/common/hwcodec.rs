@@ -417,6 +417,18 @@ pub struct HwRamDecoderImage<'a> {
 }
 
 impl HwRamDecoderImage<'_> {
+    pub fn cv_pixel_buffer(&self) -> *mut std::ffi::c_void {
+        self.frame.cv_pixel_buffer
+    }
+
+    pub fn width(&self) -> usize {
+        self.frame.width as _
+    }
+
+    pub fn height(&self) -> usize {
+        self.frame.height as _
+    }
+
     // rgb [in/out] fmt and stride must be set in ImageRgb
     pub fn to_fmt(&self, rgb: &mut ImageRgb, i420: &mut Vec<u8>) -> ResultType<()> {
         let frame = self.frame;
@@ -529,6 +541,9 @@ impl HwRamDecoderImage<'_> {
                     width,
                     height,
                 ));
+            }
+            AVPixelFormat::AV_PIX_FMT_VIDEOTOOLBOX_CV => {
+                bail!("CVPixelBuffer zero-copy frame should be rendered via GPU texture path")
             }
         }
         Ok(())

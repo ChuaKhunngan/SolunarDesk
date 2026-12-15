@@ -289,7 +289,7 @@ pub type FlutterRgbaRendererPluginOnRgba = unsafe extern "C" fn(
     dst_rgba_stride: c_int,
 );
 
-#[cfg(feature = "vram")]
+#[cfg(any(feature = "vram", target_os = "macos"))]
 pub type FlutterGpuTextureRendererPluginCApiSetTexture =
     unsafe extern "C" fn(output: *mut c_void, texture: *mut c_void);
 
@@ -302,7 +302,7 @@ struct DisplaySessionInfo {
     // TextureRgba pointer in flutter native.
     texture_rgba_ptr: TextureRgbaPtr,
     size: (usize, usize),
-    #[cfg(feature = "vram")]
+    #[cfg(any(feature = "vram", target_os = "macos"))]
     gpu_output_ptr: usize,
     notify_render_type: Option<RenderType>,
 }
@@ -314,7 +314,7 @@ struct VideoRenderer {
     map_display_sessions: Arc<RwLock<HashMap<usize, DisplaySessionInfo>>>,
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     on_rgba_func: Option<Symbol<'static, FlutterRgbaRendererPluginOnRgba>>,
-    #[cfg(feature = "vram")]
+    #[cfg(any(feature = "vram", target_os = "macos"))]
     on_texture_func: Option<Symbol<'static, FlutterGpuTextureRendererPluginCApiSetTexture>>,
 }
 
@@ -360,13 +360,37 @@ impl Default for VideoRenderer {
                 None
             }
         };
+        #[cfg(all(target_os = "macos", not(feature = "vram")))]
+        let on_texture_func = match &*TEXTURE_RGBA_RENDERER_PLUGIN {
+            Ok(lib) => {
+                let find_sym_res = unsafe {
+                    lib.symbol::<FlutterGpuTextureRendererPluginCApiSetTexture>(
+                        "SolunarCvTextureSetPixelBuffer",
+                    )
+                };
+                match find_sym_res {
+                    Ok(sym) => {
+                        log::info!("macOS zero-copy CVPixelBuffer Metal texture renderer active");
+                        Some(sym)
+                    }
+                    Err(e) => {
+                        log::error!("Failed to find symbol SolunarCvTextureSetPixelBuffer, {e}");
+                        None
+                    }
+                }
+            }
+            Err(e) => {
+                log::error!("Failed to open self library for CVPixelBuffer texture renderer, {e}");
+                None
+            }
+        };
 
         Self {
             map_display_sessions: Default::default(),
             is_support_multi_ui_session: false,
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             on_rgba_func,
-            #[cfg(feature = "vram")]
+            #[cfg(any(feature = "vram", target_os = "macos"))]
             on_texture_func,
         }
     }
@@ -385,7 +409,7 @@ impl VideoRenderer {
                 DisplaySessionInfo {
                     texture_rgba_ptr: usize::default(),
                     size: (width, height),
-                    #[cfg(feature = "vram")]
+                    #[cfg(any(feature = "vram", target_os = "macos"))]
                     gpu_output_ptr: usize::default(),
                     notify_render_type: None,
                 },
@@ -400,7 +424,7 @@ impl VideoRenderer {
                 if info.texture_rgba_ptr != usize::default() {
                     info.texture_rgba_ptr = usize::default();
                 }
-                #[cfg(feature = "vram")]
+                #[cfg(any(feature = "vram", target_os = "macos"))]
                 if info.gpu_output_ptr != usize::default() {
                     return;
                 }
@@ -426,7 +450,7 @@ impl VideoRenderer {
                         DisplaySessionInfo {
                             texture_rgba_ptr: ptr as _,
                             size: (0, 0),
-                            #[cfg(feature = "vram")]
+                            #[cfg(any(feature = "vram", target_os = "macos"))]
                             gpu_output_ptr: usize::default(),
                             notify_render_type: None,
                         },
@@ -436,7 +460,7 @@ impl VideoRenderer {
         }
     }
 
-    #[cfg(feature = "vram")]
+    #[cfg(any(feature = "vram", target_os = "macos"))]
     pub fn register_gpu_output(&self, display: usize, ptr: usize) {
         let mut sessions_lock = self.map_display_sessions.write().unwrap();
         if ptr == 0 {
@@ -525,7 +549,7 @@ impl VideoRenderer {
         }
     }
 
-    #[cfg(feature = "vram")]
+    #[cfg(any(feature = "vram", target_os = "macos"))]
     pub fn on_texture(&self, display: usize, texture: *mut c_void) -> bool {
         let mut write_lock = self.map_display_sessions.write().unwrap();
         let opt_info = if !self.is_support_multi_ui_session {
@@ -883,7 +907,7 @@ impl InvokeUiSession for FlutterHandler {
     }
 
     #[inline]
-    #[cfg(feature = "vram")]
+    #[cfg(any(feature = "vram", target_os = "macos"))]
     fn on_texture(&self, display: usize, texture: *mut c_void) {
         if !self.use_texture_render.load(Ordering::Relaxed) {
             return;
@@ -1803,7 +1827,7 @@ pub fn session_register_pixelbuffer_texture(session_id: SessionID, display: usiz
 
 #[inline]
 pub fn session_register_gpu_texture(_session_id: SessionID, _display: usize, _output_ptr: usize) {
-    #[cfg(feature = "vram")]
+    #[cfg(any(feature = "vram", target_os = "macos"))]
     for s in sessions::get_sessions() {
         if let Some(h) = s
             .ui_handler

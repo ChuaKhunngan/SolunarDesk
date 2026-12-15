@@ -767,7 +767,14 @@ impl Decoder {
             video_frame::Union::Av1s(av1s) => {
                 #[cfg(feature = "hwcodec")]
                 if let Some(hw_av1) = &mut self.av1_ram {
-                    match Decoder::handle_hwram_video_frame(hw_av1, av1s, rgb, &mut self.i420) {
+                    match Decoder::handle_hwram_video_frame(
+                        hw_av1,
+                        av1s,
+                        rgb,
+                        _texture,
+                        _pixelbuffer,
+                        &mut self.i420,
+                    ) {
                         Ok(res) => {
                             *chroma = Some(Chroma::I420);
                             return Ok(res);
@@ -797,7 +804,14 @@ impl Decoder {
                 }
                 #[cfg(feature = "hwcodec")]
                 if let Some(decoder) = &mut self.h264_ram {
-                    return Decoder::handle_hwram_video_frame(decoder, h264s, rgb, &mut self.i420);
+                    return Decoder::handle_hwram_video_frame(
+                        decoder,
+                        h264s,
+                        rgb,
+                        _texture,
+                        _pixelbuffer,
+                        &mut self.i420,
+                    );
                 }
                 Err(anyhow!("don't support h264!"))
             }
@@ -811,7 +825,14 @@ impl Decoder {
                 }
                 #[cfg(feature = "hwcodec")]
                 if let Some(decoder) = &mut self.h265_ram {
-                    return Decoder::handle_hwram_video_frame(decoder, h265s, rgb, &mut self.i420);
+                    return Decoder::handle_hwram_video_frame(
+                        decoder,
+                        h265s,
+                        rgb,
+                        _texture,
+                        _pixelbuffer,
+                        &mut self.i420,
+                    );
                 }
                 Err(anyhow!("don't support h265!"))
             }
@@ -897,13 +918,27 @@ impl Decoder {
         decoder: &mut HwRamDecoder,
         frames: &EncodedVideoFrames,
         rgb: &mut ImageRgb,
+        texture: &mut ImageTexture,
+        pixelbuffer: &mut bool,
         i420: &mut Vec<u8>,
     ) -> ResultType<bool> {
         let mut ret = false;
         for h264 in frames.frames.iter() {
             for image in decoder.decode(&h264.data)? {
+                #[cfg(target_os = "macos")]
+                if !image.cv_pixel_buffer().is_null() {
+                    *texture = ImageTexture {
+                        texture: image.cv_pixel_buffer(),
+                        w: image.width(),
+                        h: image.height(),
+                    };
+                    *pixelbuffer = false;
+                    ret = true;
+                    continue;
+                }
                 // TODO: just process the last frame
                 if image.to_fmt(rgb, i420).is_ok() {
+                    *pixelbuffer = true;
                     ret = true;
                 }
             }

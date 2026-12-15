@@ -1,5 +1,6 @@
 import Cocoa
 import AVFoundation
+import CoreVideo
 import FlutterMacOS
 import desktop_multi_window
 // import bitsdojo_window_macos
@@ -18,6 +19,101 @@ import wakelock_plus
 import window_manager
 import window_size
 import texture_rgba_renderer
+
+// Zero-copy CVPixelBuffer FlutterTexture bridge for macOS VideoToolbox hardware decoding.
+final class SolunarCvTexture: NSObject, FlutterTexture {
+    private let registry: FlutterTextureRegistry
+    private var lock = os_unfair_lock_s()
+    private var currentBuffer: CVPixelBuffer?
+    var textureId: Int64 = -1
+
+    init(registry: FlutterTextureRegistry) {
+        self.registry = registry
+        super.init()
+    }
+
+    func setPixelBuffer(_ buffer: CVPixelBuffer) {
+        os_unfair_lock_lock(&lock)
+        currentBuffer = buffer
+        let id = textureId
+        os_unfair_lock_unlock(&lock)
+        if id >= 0 {
+            registry.textureFrameAvailable(id)
+        }
+    }
+
+    func copyPixelBuffer() -> Unmanaged<CVPixelBuffer>? {
+        os_unfair_lock_lock(&lock)
+        let buf = currentBuffer
+        os_unfair_lock_unlock(&lock)
+        guard let buf = buf else { return nil }
+        return Unmanaged.passRetained(buf)
+    }
+}
+
+final class SolunarCvTextureRegistryStore {
+    static let shared = SolunarCvTextureRegistryStore()
+    private var lock = os_unfair_lock_s()
+    private var textures: [Int64: (texture: SolunarCvTexture, registry: FlutterTextureRegistry)] = [:]
+
+    func register(with registry: FlutterTextureRegistry) -> (Int64, Int) {
+        let tex = SolunarCvTexture(registry: registry)
+        let id = registry.register(tex)
+        tex.textureId = id
+        os_unfair_lock_lock(&lock)
+        textures[id] = (tex, registry)
+        os_unfair_lock_unlock(&lock)
+        let ptr = Int(bitPattern: Unmanaged.passUnretained(tex).toOpaque())
+        return (id, ptr)
+    }
+
+    func unregister(textureId: Int64) {
+        os_unfair_lock_lock(&lock)
+        let entry = textures.removeValue(forKey: textureId)
+        os_unfair_lock_unlock(&lock)
+        if let entry = entry {
+            entry.registry.unregisterTexture(textureId)
+        }
+    }
+
+    static func attachChannel(registrar: FlutterPluginRegistrar) {
+        // Keep the @_cdecl C entry point alive against Release dead-stripping.
+        _ = unsafeBitCast(
+            SolunarCvTextureSetPixelBuffer as @convention(c) (UnsafeMutableRawPointer?, UnsafeMutableRawPointer?) -> Void,
+            to: UnsafeRawPointer.self
+        )
+        let channel = FlutterMethodChannel(
+            name: "solunar/cv_texture",
+            binaryMessenger: registrar.messenger
+        )
+        let registry = registrar.textures
+        channel.setMethodCallHandler { call, result in
+            switch call.method {
+            case "registerTexture":
+                let (id, ptr) = SolunarCvTextureRegistryStore.shared.register(with: registry)
+                result(["textureId": id, "output": ptr])
+            case "unregisterTexture":
+                if let id = (call.arguments as? NSNumber)?.int64Value {
+                    SolunarCvTextureRegistryStore.shared.unregister(textureId: id)
+                }
+                result(nil)
+            default:
+                result(FlutterMethodNotImplemented)
+            }
+        }
+    }
+}
+
+@_cdecl("SolunarCvTextureSetPixelBuffer")
+public func SolunarCvTextureSetPixelBuffer(
+    _ output: UnsafeMutableRawPointer?,
+    _ pixelBuffer: UnsafeMutableRawPointer?
+) {
+    guard let output = output, let pixelBuffer = pixelBuffer else { return }
+    let tex = Unmanaged<SolunarCvTexture>.fromOpaque(output).takeUnretainedValue()
+    let pb = Unmanaged<CVPixelBuffer>.fromOpaque(pixelBuffer).takeUnretainedValue()
+    tex.setPixelBuffer(pb)
+}
 
 // Global state for relative mouse mode
 // All properties and methods must be accessed on the main thread since they
@@ -65,6 +161,7 @@ class MainFlutterWindow: NSWindow {
         // register self method handler
         let registrar = flutterViewController.registrar(forPlugin: "RustDeskPlugin")
         setMethodHandler(registrar: registrar)
+        SolunarCvTextureRegistryStore.attachChannel(registrar: registrar)
 
         let solunarWindowChannel = FlutterMethodChannel(
             name: "solunar/window",
@@ -110,7 +207,9 @@ class MainFlutterWindow: NSWindow {
             // Register the plugin which you want access from other isolate.
             // DesktopLifecyclePlugin.register(with: controller.registrar(forPlugin: "DesktopLifecyclePlugin"))
             // Note: copy below from above RegisterGeneratedPlugins
-            self.setMethodHandler(registrar: controller.registrar(forPlugin: "RustDeskPlugin"))
+            let subRegistrar = controller.registrar(forPlugin: "RustDeskPlugin")
+            self.setMethodHandler(registrar: subRegistrar)
+            SolunarCvTextureRegistryStore.attachChannel(registrar: subRegistrar)
             DesktopDropPlugin.register(with: controller.registrar(forPlugin: "DesktopDropPlugin"))
             DeviceInfoPlusMacosPlugin.register(with: controller.registrar(forPlugin: "DeviceInfoPlusMacosPlugin"))
             FlutterCustomCursorPlugin.register(with: controller.registrar(forPlugin: "FlutterCustomCursorPlugin"))

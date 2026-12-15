@@ -27,6 +27,12 @@ pub struct DecodeContext {
     pub thread_count: i32,
 }
 
+#[cfg(target_os = "macos")]
+extern "C" {
+    fn CVPixelBufferRetain(texture: *mut c_void) -> *mut c_void;
+    fn CVPixelBufferRelease(texture: *mut c_void);
+}
+
 pub struct DecodeFrame {
     pub pixfmt: AVPixelFormat,
     pub width: i32,
@@ -34,6 +40,20 @@ pub struct DecodeFrame {
     pub data: Vec<Vec<u8>>,
     pub linesize: Vec<i32>,
     pub key: bool,
+    /// Non-null on macOS VideoToolbox zero-copy path (retained `CVPixelBufferRef`).
+    pub cv_pixel_buffer: *mut c_void,
+}
+
+impl Drop for DecodeFrame {
+    fn drop(&mut self) {
+        #[cfg(target_os = "macos")]
+        if !self.cv_pixel_buffer.is_null() {
+            unsafe {
+                CVPixelBufferRelease(self.cv_pixel_buffer);
+            }
+            self.cv_pixel_buffer = std::ptr::null_mut();
+        }
+    }
 }
 
 impl std::fmt::Display for DecodeFrame {
@@ -125,7 +145,19 @@ impl Decoder {
             data: vec![],
             linesize: vec![],
             key: key != 0,
+            cv_pixel_buffer: std::ptr::null_mut(),
         };
+
+        #[cfg(target_os = "macos")]
+        if pixfmt == AVPixelFormat::AV_PIX_FMT_VIDEOTOOLBOX_CV as c_int {
+            let pb = datas[3] as *mut c_void;
+            if !pb.is_null() {
+                CVPixelBufferRetain(pb);
+                frame.cv_pixel_buffer = pb;
+                frames.push(frame);
+            }
+            return;
+        }
 
         if pixfmt == AVPixelFormat::AV_PIX_FMT_YUV420P as c_int {
             let y = from_raw_parts(datas[0], (linesizes[0] * height) as usize).to_vec();

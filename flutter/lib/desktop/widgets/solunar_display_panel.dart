@@ -135,6 +135,58 @@ class _SolunarDisplayPanelState extends State<SolunarDisplayPanel> {
     }
   }
 
+  /// Curates up to 12 resolutions prioritizing 16:10 (4K/2.5K/MacBook Pro) and
+  /// 16:9 standards. On virtual displays, always offers 16:10 4K/2.5K/Retina
+  /// quick presets even when the driver omits them from its top reported modes.
+  List<Resolution> _curatedResolutions(
+    List<Resolution> reported, {
+    required bool isVirtualDisplay,
+  }) {
+    const preferredOrder = <(int, int)>[
+      (3840, 2400), // 4K 16:10
+      (3840, 2160), // 4K 16:9
+      (3456, 2234), // MacBook Pro 16"
+      (3024, 1964), // MacBook Pro 14"
+      (2880, 1800), // Retina 16:10
+      (2560, 1600), // 2.5K 16:10
+      (2560, 1440), // 2K 16:9
+      (1920, 1200), // FHD+ 16:10
+      (1920, 1080), // 1080p 16:9
+    ];
+    const virtualGuaranteed16x10 = <(int, int)>[
+      (3840, 2400),
+      (2880, 1800),
+      (2560, 1600),
+      (1920, 1200),
+    ];
+
+    final reportedSet = <String>{
+      for (final r in reported) '${r.width}x${r.height}',
+    };
+    final result = <Resolution>[];
+    final added = <String>{};
+
+    void addIfNew(int w, int h) {
+      final key = '${w}x$h';
+      if (added.add(key)) {
+        result.add(Resolution(w, h));
+      }
+    }
+
+    for (final (w, h) in preferredOrder) {
+      final key = '${w}x$h';
+      if (reportedSet.contains(key) ||
+          (isVirtualDisplay && virtualGuaranteed16x10.contains((w, h)))) {
+        addIfNew(w, h);
+      }
+    }
+    for (final r in reported) {
+      if (result.length >= 12) break;
+      addIfNew(r.width, r.height);
+    }
+    return result.take(12).toList(growable: false);
+  }
+
   Future<void> _changeResolution(int w, int h) async {
     if (_pi.currentDisplay == kAllDisplayValue) return;
     await bind.sessionChangeResolution(
@@ -455,7 +507,11 @@ class _SolunarDisplayPanelState extends State<SolunarDisplayPanel> {
                               currentDisplayObj.originalHeight,
                             ),
                           ),
-                        ...resolutions.take(6).map((r) {
+                        ..._curatedResolutions(
+                          resolutions,
+                          isVirtualDisplay:
+                              _pi.isRustDeskIdd || _pi.amyuniVirtualDisplayCount > 0,
+                        ).map((r) {
                           final selected = r.width == curW && r.height == curH;
                           return _resChip(
                             label: '${r.width}×${r.height}',

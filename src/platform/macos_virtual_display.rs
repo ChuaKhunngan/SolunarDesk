@@ -75,7 +75,7 @@ pub fn create_virtual_display(
         let mode_cls = Class::get("CGVirtualDisplayMode").unwrap();
         let display_cls = Class::get("CGVirtualDisplay").unwrap();
         let ns_string_cls = Class::get("NSString").unwrap();
-        let ns_array_cls = Class::get("NSArray").unwrap();
+        let _ = Class::get("NSArray");
 
         let descriptor: *mut Object = msg_send![desc_cls, alloc];
         let descriptor: *mut Object = msg_send![descriptor, init];
@@ -115,20 +115,43 @@ pub fn create_virtual_display(
             bail!("CGVirtualDisplay initWithDescriptor returned null");
         }
 
-        let mode: *mut Object = msg_send![mode_cls, alloc];
-        let mode: *mut Object = msg_send![
-            mode,
-            initWithWidth: width as usize
-            height: height as usize
-            refreshRate: refresh_rate
+        let ns_mut_array_cls = Class::get("NSMutableArray").unwrap();
+        let modes: *mut Object = msg_send![ns_mut_array_cls, array];
+        let preset_modes: &[(u32, u32)] = &[
+            (width, height),
+            (3840, 2400), // 4K 16:10
+            (3840, 2160), // 4K 16:9
+            (3456, 2234), // MacBook Pro 16" native
+            (3024, 1964), // MacBook Pro 14" native
+            (2880, 1800), // Retina 16:10
+            (2560, 1600), // 2.5K 16:10
+            (2560, 1440), // 2K 16:9
+            (1920, 1200), // FHD+ 16:10
+            (1920, 1080), // 1080p 16:9
         ];
-        if mode.is_null() {
+        let mut seen = Vec::with_capacity(preset_modes.len());
+        for &(w, h) in preset_modes {
+            if seen.contains(&(w, h)) {
+                continue;
+            }
+            seen.push((w, h));
+            let mode: *mut Object = msg_send![mode_cls, alloc];
+            let mode: *mut Object = msg_send![
+                mode,
+                initWithWidth: w as usize
+                height: h as usize
+                refreshRate: refresh_rate
+            ];
+            if !mode.is_null() {
+                let () = msg_send![modes, addObject: mode];
+                let () = msg_send![mode, release];
+            }
+        }
+        let count: usize = msg_send![modes, count];
+        if count == 0 {
             let () = msg_send![display, release];
             bail!("CGVirtualDisplayMode allocation failed");
         }
-
-        let modes: *mut Object = msg_send![ns_array_cls, arrayWithObject: mode];
-        let () = msg_send![mode, release];
 
         let settings: *mut Object = msg_send![settings_cls, alloc];
         let settings: *mut Object = msg_send![settings, init];

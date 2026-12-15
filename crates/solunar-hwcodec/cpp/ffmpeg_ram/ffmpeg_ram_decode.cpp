@@ -195,6 +195,22 @@ private:
       }
 
       if (hwaccel_) {
+#ifdef __APPLE__
+        if (frame_->format == AV_PIX_FMT_VIDEOTOOLBOX && frame_->data[3] != NULL) {
+          // Zero-copy CVPixelBufferRef path on macOS: skip av_hwframe_transfer_data
+          // so the IOSurface-backed CVPixelBuffer flows straight to Metal/FlutterTexture.
+          decoded = true;
+#if FF_API_FRAME_KEY
+          int key_frame = frame_->flags & AV_FRAME_FLAG_KEY;
+#else
+          int key_frame = frame_->key_frame;
+#endif
+          callback_(obj, frame_->width, frame_->height,
+                    (AVPixelFormat)1000, frame_->linesize,
+                    frame_->data, key_frame);
+          continue;
+        }
+#endif
         if (!frame_->hw_frames_ctx) {
           LOG_ERROR(std::string("hw_frames_ctx is NULL"));
           goto _exit;

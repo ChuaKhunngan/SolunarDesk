@@ -1,4 +1,7 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_gpu_texture_renderer/flutter_gpu_texture_renderer.dart';
 import 'package:flutter_hbb/common/shared_state.dart';
 import 'package:flutter_hbb/consts.dart';
@@ -68,6 +71,8 @@ class _GpuTexture {
   int get display => _display;
 
   final gpuTextureRenderer = FlutterGpuTextureRenderer();
+  static const MethodChannel _macCvChannel =
+      MethodChannel('solunar/cv_texture');
 
   _GpuTexture();
 
@@ -75,6 +80,28 @@ class _GpuTexture {
     if (support) {
       _sessionId = sessionId;
       _display = d;
+
+      if (!isWeb && Platform.isMacOS) {
+        _macCvChannel.invokeMapMethod<String, dynamic>('registerTexture').then(
+          (res) {
+            final id = (res?['textureId'] as num?)?.toInt();
+            final output = (res?['output'] as num?)?.toInt();
+            _id = id;
+            _output = output;
+            if (id != null && output != null) {
+              _textureId = id;
+              ffi.textureModel.setGpuTextureId(display: d, id: id);
+              platformFFI.registerGpuTexture(sessionId, d, output);
+              debugPrint(
+                  "create macOS CVPixelBuffer texture: peerId: ${ffi.id} display:$_display, textureId:$id, output:$output");
+            }
+          },
+          onError: (err) {
+            debugPrint("Failed to register macOS CVPixelBuffer texture:$err");
+          },
+        );
+        return;
+      }
 
       gpuTextureRenderer.registerTexture().then((id) async {
         _id = id;
@@ -104,7 +131,11 @@ class _GpuTexture {
         // sleep for a while to avoid the texture is used after it's unregistered.
         await Future.delayed(Duration(milliseconds: 100));
       }
-      await gpuTextureRenderer.unregisterTexture(_textureId);
+      if (!isWeb && Platform.isMacOS) {
+        await _macCvChannel.invokeMethod('unregisterTexture', _textureId);
+      } else {
+        await gpuTextureRenderer.unregisterTexture(_textureId);
+      }
       _textureId = -1;
       _destroying = false;
       debugPrint(

@@ -2529,7 +2529,7 @@ pub fn main_has_file_clipboard() -> SyncReturn<bool> {
 }
 
 pub fn main_has_gpu_texture_render() -> SyncReturn<bool> {
-    SyncReturn(cfg!(feature = "vram"))
+    SyncReturn(cfg!(any(feature = "vram", target_os = "macos")))
 }
 
 pub fn cm_init() {
