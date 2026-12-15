@@ -1135,10 +1135,18 @@ class _NetworkPaneState extends State<_NetworkPane> {
             _SettingRow(
               title: '禁用 UDP',
               hint: 'Disable UDP · 强制仅使用 TCP 进行信令与传输',
-              showDivider: false,
               trailing: SolunarSwitch(
                 value: state.netDisableUdp,
                 onChanged: (v) => state.setNetOption(noUdp: v),
+              ),
+            ),
+            _SettingRow(
+              title: 'P2P 绕过代理 TUN',
+              hint: '开启代理 TUN 时直连物理网卡防打洞降级；若需通过 Tailscale / WireGuard 虚拟内网互连请关闭',
+              showDivider: false,
+              trailing: SolunarSwitch(
+                value: state.netBypassTun,
+                onChanged: state.setBypassTun,
               ),
             ),
           ],

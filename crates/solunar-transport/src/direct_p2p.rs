@@ -630,7 +630,9 @@ fn detect_tun_and_physical_nic() -> Option<(String, u32, String)> {
 /// configured. This prevents TUN user-space NAT from turning Cone NAT into
 /// Symmetric NAT while keeping explicit proxy configs & TCP Relay untouched.
 pub fn bind_udp_to_physical_nic(socket: &UdpSocket) -> Option<String> {
-    if hbb_common::config::Config::get_socks().is_some() {
+    if hbb_common::config::Config::get_socks().is_some()
+        || hbb_common::config::Config::get_option("solunar-bypass-tun").eq_ignore_ascii_case("N")
+    {
         return None;
     }
     #[cfg(target_os = "macos")]

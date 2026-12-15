@@ -579,6 +579,34 @@ class SolunarI18n {
     '使用 WebSocket': ['使用 WebSocket', 'Use WebSocket', 'WebSocket を使用', 'WebSocket 사용', 'Usar WebSocket'],
     '允许不安全的 TLS 回退': ['允許不安全的 TLS 回退', 'Allow Insecure TLS Fallback', '安全でない TLS フォールバックを許可', '안전하지 않은 TLS 폴백 허용', 'Permitir TLS inseguro'],
     '禁用 UDP': ['停用 UDP', 'Disable UDP', 'UDP を無効化', 'UDP 비활성화', 'Desactivar UDP'],
+    'P2P 绕过代理 TUN': [
+      'P2P 繞過代理 TUN',
+      'Bypass Proxy TUN for P2P',
+      'P2P でプロキシ TUN をバイパス',
+      'P2P 프록시 TUN 우회',
+      'Omitir TUN de proxy para P2P',
+    ],
+    '开启代理 TUN 时直连物理网卡防打洞降级；若需通过 Tailscale / WireGuard 虚拟内网互连请关闭': [
+      '開啟代理 TUN 時直連實體網卡防打洞降級；若需透過 Tailscale / WireGuard 虛擬內網互連請關閉',
+      'Bind P2P UDP directly to physical NIC when a proxy TUN is active; disable to connect over Tailscale / WireGuard virtual networks',
+      'プロキシ TUN 有効時に物理 NIC へ直接バインドして P2P 劣化を防止。Tailscale / WireGuard 経由で接続する場合はオフにしてください',
+      '프록시 TUN 활성화 시 물리 NIC에 직접 바인딩하여 P2P 저하를 방지합니다. Tailscale / WireGuard 가상망 연결 시 끄세요',
+      'Vincula UDP P2P a la NIC física cuando el TUN proxy está activo; desactívalo para conectar por redes virtuales Tailscale / WireGuard',
+    ],
+    '已开启 P2P 绕过代理 TUN（新连接生效）': [
+      '已開啟 P2P 繞過代理 TUN（新連線生效）',
+      'P2P Proxy TUN bypass enabled (applies to new connections)',
+      'P2P プロキシ TUN バイパスを有効にしました（新規接続から適用）',
+      'P2P 프록시 TUN 우회가 활성화되었습니다 (새 연결부터 적용)',
+      'Omisión de TUN de proxy para P2P activada (aplica en nuevas conexiones)',
+    ],
+    '已关闭 P2P 绕过代理 TUN（允许经由 Tailscale / VPN 虚拟网卡直连）': [
+      '已關閉 P2P 繞過代理 TUN（允許經由 Tailscale / VPN 虛擬網卡直連）',
+      'P2P Proxy TUN bypass disabled (allows direct connections over Tailscale / VPN virtual adapters)',
+      'P2P プロキシ TUN バイパスを無効にしました（Tailscale / VPN 仮想アダプタ経由の接続を許可）',
+      'P2P 프록시 TUN 우회가 비활성화되었습니다 (Tailscale / VPN 가상 어댑터 직접 연결 허용)',
+      'Omisión de TUN de proxy para P2P desactivada (permite conexión directa por Tailscale / VPN)',
+    ],
 
     // Settings — Display & About
     '视图与画面编码': ['檢視與畫面編碼', 'View & Video Codec', '表示と映像コーデック', '보기 및 비디오 코덱', 'Vista y códec de vídeo'],

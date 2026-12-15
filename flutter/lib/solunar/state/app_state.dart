@@ -392,6 +392,10 @@ class SolunarAppState extends ChangeNotifier {
     if (noUdpRaw != null) {
       netDisableUdp = _decodeBoolOption(noUdpRaw, defaultTrue: false);
     }
+    final bypassTunRaw = await backend.readSetting('solunar-bypass-tun');
+    if (bypassTunRaw != null) {
+      netBypassTun = _decodeBoolOption(bypassTunRaw, defaultTrue: true);
+    }
 
     final viewStyle = await backend.readSetting('view_style');
     if (viewStyle == 'adaptive') {
@@ -719,6 +723,7 @@ class SolunarAppState extends ChangeNotifier {
   bool netUseWebSocket = false;
   bool netInsecureTls = false;
   bool netDisableUdp = false;
+  bool netBypassTun = true;
 
   // Security Settings
   String permPreset = 'custom'; // custom | full | view
@@ -1157,6 +1162,8 @@ class SolunarAppState extends ChangeNotifier {
       if (!netUseWebSocket) {
         netDisableUdp = false;
       }
+      netBypassTun = true;
+      backend.syncSetting('solunar-bypass-tun', 'Y');
       // Full-stack aggressive smart auto preset:
       // enable hardware acceleration, ABR, LAN discovery, Direct IP, Best Quality,
       // 120Hz auto-pacing, 200 Mbps Safe Cruise cap, Auto codec, and adaptive HiDPI scaling.
@@ -1241,6 +1248,14 @@ class SolunarAppState extends ChangeNotifier {
     if (!silentSuccess) {
       showToast(st('已加载外部内核：{name}', {'name': kernelLabel}));
     }
+  }
+
+  void setBypassTun(bool enabled) {
+    netBypassTun = enabled;
+    backend.syncSetting('solunar-bypass-tun', enabled ? 'Y' : 'N');
+    showToast(enabled
+        ? st('已开启 P2P 绕过代理 TUN（新连接生效）')
+        : st('已关闭 P2P 绕过代理 TUN（允许经由 Tailscale / VPN 虚拟网卡直连）'));
   }
 
   void setNetOption({bool? ws, bool? tls, bool? noUdp}) {
