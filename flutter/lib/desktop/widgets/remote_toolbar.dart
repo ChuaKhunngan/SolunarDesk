@@ -4136,7 +4136,7 @@ class _RemoteSpeakerToggleButtonState
   }
 
   @override
-  void didUpdateWidget(covariant _RemoteMuteToggleButton oldWidget) {
+  void didUpdateWidget(covariant _RemoteSpeakerToggleButton oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.ffi.sessionId != widget.ffi.sessionId) {
       _load();
