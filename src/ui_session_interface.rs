@@ -453,6 +453,22 @@ impl<T: InvokeUiSession> Session<T> {
     }
 
     pub fn toggle_virtual_display(&self, index: i32, on: bool) {
+        if !on {
+            // Clear persisted virtual-display entry so reconnecting never
+            // resurrects or duplicates a removed/disabled virtual display.
+            let mut lc = self.lc.write().unwrap();
+            let cur = lc.get_option("virtual-display");
+            if !cur.is_empty() {
+                let remaining: Vec<&str> = if index < 0 {
+                    Vec::new()
+                } else {
+                    cur.split(',')
+                        .filter(|s| !s.is_empty() && s.parse::<i32>().ok() != Some(index))
+                        .collect()
+                };
+                lc.set_option("virtual-display".to_owned(), remaining.join(","));
+            }
+        }
         let mut misc = Misc::new();
         misc.set_toggle_virtual_display(ToggleVirtualDisplay {
             display: index,
