@@ -836,8 +836,8 @@ class _RemotePageState extends State<RemotePage>
     }
 
     return Obx(() {
-      final transparentForDirectMetal =
-          isMacOS && SolunarDirectMetalBridge.active.value;
+      final directMetalActive = SolunarDirectMetalBridge.active.value;
+      final transparentForDirectMetal = isMacOS && directMetalActive;
       return Scaffold(
       backgroundColor: transparentForDirectMetal
           ? Colors.transparent
@@ -1413,7 +1413,8 @@ class _ImagePaintState extends State<ImagePaint> {
                   }
                 });
               }
-              if (canDirectMetal && SolunarDirectMetalBridge.active.value) {
+              final directMetalActive = SolunarDirectMetalBridge.active.value;
+              if (canDirectMetal && directMetalActive) {
                 return const ColoredBox(color: Colors.transparent);
               }
               return Texture(

@@ -216,8 +216,8 @@ class _SolunarShell extends StatelessWidget {
         child: Focus(
           autofocus: true,
           child: Obx(() {
-            final transparentForDirectMetal =
-                hideChrome && SolunarDirectMetalBridge.active.value;
+            final directMetalActive = SolunarDirectMetalBridge.active.value;
+            final transparentForDirectMetal = hideChrome && directMetalActive;
             return Scaffold(
             backgroundColor:
                 transparentForDirectMetal ? Colors.transparent : c.bgWindow,
