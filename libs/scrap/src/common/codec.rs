@@ -799,8 +799,26 @@ impl Decoder {
                 *chroma = Some(Chroma::I420);
                 #[cfg(feature = "vram")]
                 if let Some(decoder) = &mut self.h264_vram {
-                    *_pixelbuffer = false;
-                    return Decoder::handle_vram_video_frame(decoder, h264s, _texture);
+                    match Decoder::handle_vram_video_frame(decoder, h264s, _texture) {
+                        Ok(res) => {
+                            *_pixelbuffer = false;
+                            return Ok(res);
+                        }
+                        Err(e) => {
+                            // D3D11VA VRAM decoder only supports NV12 (4:2:0).
+                            // When the host switches to H.264 4:4:4, fall back seamlessly
+                            // to HwRamDecoder (which handles YUV444P).
+                            log::warn!(
+                                "H264 VRAM decode failed ({}), falling back to HwRamDecoder",
+                                e
+                            );
+                            self.h264_vram = None;
+                            #[cfg(feature = "hwcodec")]
+                            if self.h264_ram.is_none() {
+                                self.h264_ram = HwRamDecoder::new(CodecFormat::H264).ok();
+                            }
+                        }
+                    }
                 }
                 #[cfg(feature = "hwcodec")]
                 if let Some(decoder) = &mut self.h264_ram {
@@ -820,8 +838,26 @@ impl Decoder {
                 *chroma = Some(Chroma::I420);
                 #[cfg(feature = "vram")]
                 if let Some(decoder) = &mut self.h265_vram {
-                    *_pixelbuffer = false;
-                    return Decoder::handle_vram_video_frame(decoder, h265s, _texture);
+                    match Decoder::handle_vram_video_frame(decoder, h265s, _texture) {
+                        Ok(res) => {
+                            *_pixelbuffer = false;
+                            return Ok(res);
+                        }
+                        Err(e) => {
+                            // D3D11VA VRAM decoder only supports NV12 (4:2:0).
+                            // When the host switches to H.265 4:4:4, fall back seamlessly
+                            // to HwRamDecoder (which handles YUV444P).
+                            log::warn!(
+                                "H265 VRAM decode failed ({}), falling back to HwRamDecoder",
+                                e
+                            );
+                            self.h265_vram = None;
+                            #[cfg(feature = "hwcodec")]
+                            if self.h265_ram.is_none() {
+                                self.h265_ram = HwRamDecoder::new(CodecFormat::H265).ok();
+                            }
+                        }
+                    }
                 }
                 #[cfg(feature = "hwcodec")]
                 if let Some(decoder) = &mut self.h265_ram {
