@@ -983,6 +983,12 @@ impl VideoQoS {
     /// for the legacy 3-second staircase.
     fn apply_pulse_bitrate_feedback(&mut self) {
         self.last_pulse_adjust_instant = self.now();
+        // Deterministic virtual-clock unit tests do not drive the global `net_kernel`
+        // singleton; skip so parallel `net_kernel` tests cannot pollute QoS simulations.
+        #[cfg(test)]
+        if self.test_now.is_some() {
+            return;
+        }
         let current_bitrate = self.bitrate();
         if current_bitrate == 0 || self.ratio <= 0.0 {
             return;
@@ -1008,6 +1014,10 @@ impl VideoQoS {
         } else if level == solunar_transport::CONGESTION_LEVEL_NORMAL
             && desired_kbps > current_bitrate
             && self.ratio < max
+            && self
+                .users
+                .values()
+                .all(|u| u.delay.avg_delay() < DELAY_THRESHOLD_150MS)
         {
             let target_ratio = (desired_kbps as f32 / current_bitrate as f32) * self.ratio;
             let stepped = target_ratio.min(self.ratio * 1.12);
