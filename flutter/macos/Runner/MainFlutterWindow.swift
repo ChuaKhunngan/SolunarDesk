@@ -2,6 +2,7 @@ import Cocoa
 import AVFoundation
 import CoreVideo
 import QuartzCore
+import os.lock
 import FlutterMacOS
 import desktop_multi_window
 // import bitsdojo_window_macos

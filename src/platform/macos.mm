@@ -772,6 +772,9 @@ static void TeardownEventTapOnMainThread() {
 
 // Internal function to turn off privacy mode without acquiring the mutex
 // Must be called while holding g_privacyModeMutex
+static void ClosePrivacyWallpaperWindowsOnMainThread();
+extern "C" bool MacSetPrivacyMode(bool on);
+
 static bool TurnOffPrivacyModeInternal() {
     if (!g_privacyModeActive) {
         return true;

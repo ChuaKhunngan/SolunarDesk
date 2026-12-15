@@ -336,7 +336,7 @@ impl Encoder {
                 CodecFormat::H264 => h264_i444,
                 CodecFormat::VP9 => vp9_i444,
                 CodecFormat::AV1 => av1_i444,
-                CodecFormat::VP8 => false,
+                _ => false,
             };
             if !current_supports_i444 {
                 if h265_i444 {
