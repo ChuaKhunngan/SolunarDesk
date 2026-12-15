@@ -16,7 +16,7 @@ All C-ABI v4 hot-swappable kernels were compiled with `--release` and benchmarke
 | **Direct TCP (`TCP_NODELAY`)** | RustDesk Native LAN default | OS Cubic / Reno | TCP ARQ (full-stream HoL blocking) | Shared with video (**HoL-blocked**) |
 | **RustDesk Native (`v0.5.1`)** | RustDesk WAN P2P (`KCP nc=1`) | None (unpaced ARQ) | Pure KCP ARQ | Shared with video (**HoL-blocked**) |
 | **Hybrid KCP (`v0.6.1`)** | Optional Solunar KCP plugin | KCP + host QoS feedback | KCP ARQ | Separate KCP sibling lane |
-| **Solunar Pulse (`SLNP`)** | **SolunarDesk built-in default** | **Wired/Wireless Dual-Mode BBRv3** (`<2ms` Wired `2MB` direct-TX; Wi-Fi `3×BDP` + `45M` floor + RFC 8985 TLP RTO) | **Loss-Adaptive GF(256) RLNC 0-RTT FEC** (LAN `M=0`, WAN `K=10/5`) + `4ms` Surgical NACK | **Priority-0 `AES-256-GCM` `LANE_INPUT`** (zero pacing + 2× weak-net dup) |
+| **Solunar Pulse `v1.5.0` (`SLNP`)** | **SolunarDesk built-in default** | **3-Regime `LinkClass` BBRv3** (`<2ms` Wired `2MB` + 1024-bit SACK + `sendmsg_x`; Wi-Fi `3×BDP` + `45M` floor + `1s` fast-forget + TLP RTO) | **Loss-Adaptive GF(256) RLNC 0-RTT FEC** (LAN `M=0`, WAN `K=10/5`) + `4ms` Surgical NACK | **Priority-0 `LANE_INPUT` + Priority-1 `LANE_AUDIO`** (`AES-256-GCM` + `WMM AC_VO` DSCP `0xB8`) |
 
 ---
 

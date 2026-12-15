@@ -1,0 +1,125 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 390" width="880" height="390" role="img" aria-label="Solunar Pulse SLNP vs Direct TCP on Dual-Wi-Fi and Gigabit LAN">
+  <defs>
+    <linearGradient id="bgGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0E111C"/>
+      <stop offset="100%" stop-color="#131829"/>
+    </linearGradient>
+    <linearGradient id="tcpBar" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#64748B" stop-opacity="0.60"/>
+      <stop offset="100%" stop-color="#475569" stop-opacity="0.40"/>
+    </linearGradient>
+    <linearGradient id="slnpBar" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#818CF8"/>
+      <stop offset="100%" stop-color="#6366F1"/>
+    </linearGradient>
+    <linearGradient id="greenBar" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#34D399"/>
+      <stop offset="100%" stop-color="#10B981"/>
+    </linearGradient>
+  </defs>
+
+  <rect x="0.5" y="0.5" width="879" height="389" rx="16" fill="url(#bgGrad)" stroke="#232B45" stroke-width="1"/>
+
+  <!-- Header -->
+  <text x="32" y="38" fill="#F1F5F9" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, sans-serif" font-size="16" font-weight="600">Solunar Pulse (SLNP) vs Direct TCP (RustDesk Native LAN Default)</text>
+  <text x="32" y="58" fill="#94A3B8" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, sans-serif" font-size="12">120Hz video streaming across real-hardware 5GHz Dual-Wi-Fi &amp; Wired Gigabit LAN · lower jitter/stall is better</text>
+
+  <!-- Callout Pill -->
+  <rect x="652" y="22" width="196" height="28" rx="14" fill="#10B981" fill-opacity="0.14" stroke="#10B981" stroke-opacity="0.45" stroke-width="1"/>
+  <text x="750" y="40" text-anchor="middle" fill="#34D399" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, sans-serif" font-size="12" font-weight="600">-68% Wi-Fi · -48% 500M LAN</text>
+
+  <!-- Shared Legend -->
+  <g transform="translate(32, 76)" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, sans-serif" font-size="11.5" fill="#CBD5E1">
+    <rect x="0" y="0" width="10" height="10" rx="3" fill="url(#tcpBar)"/>
+    <text x="16" y="9">Direct TCP (RustDesk Native LAN Default)</text>
+    <rect x="274" y="0" width="10" height="10" rx="3" fill="url(#slnpBar)"/>
+    <text x="290" y="9" fill="#F8FAFC" font-weight="600">Solunar Pulse (SLNP · Dual-Wi-Fi)</text>
+    <rect x="504" y="0" width="10" height="10" rx="3" fill="url(#greenBar)"/>
+    <text x="520" y="9" fill="#F8FAFC" font-weight="600">Solunar Pulse (SLNP · Wired Gigabit)</text>
+  </g>
+
+  <!-- Divider between Left & Right panels -->
+  <line x1="452" y1="98" x2="452" y2="368" stroke="#232B45" stroke-width="1" stroke-dasharray="4,4"/>
+
+  <!-- LEFT PANEL: Real-Hardware Dual-Wi-Fi Max Frame Stall (ms) -->
+  <text x="32" y="116" fill="#CBD5E1" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, sans-serif" font-size="12.5" font-weight="600">A. Live Dual-Wi-Fi Max Frame Stall (ms)</text>
+
+  <!-- Left Grid (y=135 to 320, h=185, max=300ms -> 0.6167 px/ms) -->
+  <g stroke="#1E2640" stroke-width="1" stroke-dasharray="3,4">
+    <line x1="62" y1="320" x2="430" y2="320" stroke-dasharray="none" stroke="#283252"/>
+    <line x1="62" y1="258.3" x2="430" y2="258.3"/>
+    <line x1="62" y1="196.7" x2="430" y2="196.7"/>
+    <line x1="62" y1="135.0" x2="430" y2="135.0"/>
+  </g>
+  <g font-family="ui-monospace, monospace" font-size="10" fill="#64748B" text-anchor="end">
+    <text x="54" y="324">0</text>
+    <text x="54" y="262">100</text>
+    <text x="54" y="200">200</text>
+    <text x="54" y="139">300</text>
+  </g>
+
+  <!-- Left Group 1: 120Hz @ 20M (TCP 149.0ms vs SLNP 76.7ms) -->
+  <g transform="translate(106, 0)">
+    <rect x="0" y="228.1" width="38" height="91.9" rx="5" fill="url(#tcpBar)"/>
+    <text x="19" y="221" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10.5" fill="#94A3B8">149.0</text>
+    <rect x="48" y="272.7" width="38" height="47.3" rx="5" fill="url(#slnpBar)"/>
+    <text x="67" y="266" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10.5" font-weight="700" fill="#A5B4FC">76.7</text>
+    <text x="43" y="344" text-anchor="middle" font-family="-apple-system, sans-serif" font-size="12" fill="#CBD5E1">Dual-Wi-Fi · 20M</text>
+    <text x="43" y="360" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10" fill="#34D399">+31% FPS · -54% stalls</text>
+  </g>
+
+  <!-- Left Group 2: 120Hz @ 60M (TCP 280.3ms vs SLNP 90.6ms) -->
+  <g transform="translate(274, 0)">
+    <rect x="0" y="147.1" width="38" height="172.9" rx="5" fill="url(#tcpBar)"/>
+    <text x="19" y="140" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10.5" fill="#94A3B8">280.3</text>
+    <rect x="48" y="264.1" width="38" height="55.9" rx="5" fill="url(#slnpBar)"/>
+    <text x="67" y="257" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10.5" font-weight="700" fill="#A5B4FC">90.6</text>
+    <text x="43" y="344" text-anchor="middle" font-family="-apple-system, sans-serif" font-size="12" fill="#CBD5E1">Dual-Wi-Fi · 60M</text>
+    <text x="43" y="360" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10" fill="#34D399">+45% FPS · -68% max</text>
+  </g>
+
+  <!-- RIGHT PANEL: Wired Gigabit LAN 500 Mbps @ 120Hz (Frame Gap p95 / p99 / Max ms) -->
+  <text x="476" y="116" fill="#CBD5E1" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, sans-serif" font-size="12.5" font-weight="600">B. Wired Gigabit 500M @ 120Hz Frame Gap (ms)</text>
+
+  <!-- Right Grid (y=135 to 320, h=185, max=25ms -> 7.4 px/ms) -->
+  <g stroke="#1E2640" stroke-width="1" stroke-dasharray="3,4">
+    <line x1="506" y1="320" x2="848" y2="320" stroke-dasharray="none" stroke="#283252"/>
+    <line x1="506" y1="246.0" x2="848" y2="246.0"/>
+    <line x1="506" y1="172.0" x2="848" y2="172.0"/>
+  </g>
+  <g font-family="ui-monospace, monospace" font-size="10" fill="#64748B" text-anchor="end">
+    <text x="498" y="324">0</text>
+    <text x="498" y="250">10</text>
+    <text x="498" y="176">20</text>
+  </g>
+
+  <!-- Right Group 1: p95 (TCP 10.34 vs SLNP 8.55) -->
+  <g transform="translate(528, 0)">
+    <rect x="0" y="243.5" width="32" height="76.5" rx="4" fill="url(#tcpBar)"/>
+    <text x="16" y="237" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10" fill="#94A3B8">10.3</text>
+    <rect x="38" y="256.7" width="32" height="63.3" rx="4" fill="url(#greenBar)"/>
+    <text x="54" y="250" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10" font-weight="700" fill="#34D399">8.6</text>
+    <text x="35" y="344" text-anchor="middle" font-family="-apple-system, sans-serif" font-size="12" fill="#CBD5E1">Gap p95</text>
+    <text x="35" y="360" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10" fill="#64748B">500M · 120fps</text>
+  </g>
+
+  <!-- Right Group 2: p99 (TCP 12.18 vs SLNP 8.69) -->
+  <g transform="translate(642, 0)">
+    <rect x="0" y="229.9" width="32" height="90.1" rx="4" fill="url(#tcpBar)"/>
+    <text x="16" y="223" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10" fill="#94A3B8">12.2</text>
+    <rect x="38" y="255.7" width="32" height="64.3" rx="4" fill="url(#greenBar)"/>
+    <text x="54" y="249" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10" font-weight="700" fill="#34D399">8.7</text>
+    <text x="35" y="344" text-anchor="middle" font-family="-apple-system, sans-serif" font-size="12" fill="#CBD5E1">Gap p99</text>
+    <text x="35" y="360" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10" fill="#34D399">-29% tighter</text>
+  </g>
+
+  <!-- Right Group 3: Max (TCP 20.89 vs SLNP 10.95) -->
+  <g transform="translate(756, 0)">
+    <rect x="0" y="165.4" width="32" height="154.6" rx="4" fill="url(#tcpBar)"/>
+    <text x="16" y="159" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10" fill="#94A3B8">20.9</text>
+    <rect x="38" y="239.0" width="32" height="81.0" rx="4" fill="url(#greenBar)"/>
+    <text x="54" y="232" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10" font-weight="700" fill="#34D399">11.0</text>
+    <text x="35" y="344" text-anchor="middle" font-family="-apple-system, sans-serif" font-size="12" fill="#CBD5E1">Max Gap</text>
+    <text x="35" y="360" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10" fill="#34D399">-48% vs TCP</text>
+  </g>
+</svg>

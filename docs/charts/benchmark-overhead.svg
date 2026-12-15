@@ -35,7 +35,7 @@
     <rect x="164" y="0" width="10" height="10" rx="3" fill="url(#kcpBar)"/>
     <text x="180" y="9">Hybrid KCP (Dual-Lane)</text>
     <rect x="334" y="0" width="10" height="10" rx="3" fill="url(#pulseBar)"/>
-    <text x="350" y="9" fill="#F8FAFC" font-weight="600">Solunar Pulse v1.4.1 (SLNP)</text>
+    <text x="350" y="9" fill="#F8FAFC" font-weight="600">Solunar Pulse v1.5.0 (SLNP)</text>
   </g>
 
   <!-- Gridlines (chart area: y=110 to y=320, height=210, max=85% -> 2.4706 px/%) -->
