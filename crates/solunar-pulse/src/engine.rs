@@ -555,6 +555,7 @@ impl PulseSession {
             let mut last_hello_at = epoch - Duration::from_secs(1);
             let mut last_ping_at = epoch;
             let mut last_fec_flush_at = epoch;
+            let mut last_primary_rto_probe_at = epoch;
             let mut dup_input_queue: VecDeque<(Instant, Vec<u8>)> = VecDeque::new();
 
             let now_us = |ep: Instant| -> u32 { (ep.elapsed().as_micros() & 0xFFFF_FFFF) as u32 };
@@ -1131,46 +1132,78 @@ impl PulseSession {
                             );
                         }
 
-                        // PRIORITY 1: Selective SACK / RTO retransmit.
-                        // Primary retransmits go through `solunar-pacer` so they NEVER flood
-                        // the Wi-Fi AP above `btlbw_kbps`! Input retransmits stay unpaced.
+                        // PRIORITY 1: Selective SACK fast-retransmit + RFC 8985 TLP-paced RTO.
+                        // - Fast-retransmit (SACK-confirmed gaps) runs immediately (up to 6/tick).
+                        // - RTO on LANE_PRIMARY is TLP-paced (at most 2 probe packets per
+                        //   max(srtt, 25ms)) so a transient 150-250ms dual-Wi-Fi AWDL pause
+                        //   NEVER triggers a 100+ packet duplicate storm or fake loss spike!
                         let rto_dur = Duration::from_micros(rto_us as u64);
                         let fast_retx_age =
                             Duration::from_micros(srtt_us.saturating_add(srtt_us / 2).max(20_000) as u64);
+                        let rto_probe_cooldown =
+                            Duration::from_micros(srtt_us.max(25_000) as u64);
                         let retx_pace_kbps = bbr_shared
                             .lock()
                             .map(|b| b.pacing_params().0)
                             .unwrap_or(25_000);
                         for (is_primary, tx_lane) in [(false, &mut input_tx), (true, &mut primary_tx)] {
-                            let mut retx_budget = 6usize;
+                            let mut fast_budget = 6usize;
+                            let mut rto_budget = if !is_primary {
+                                6usize
+                            } else if now.duration_since(last_primary_rto_probe_at) >= rto_probe_cooldown {
+                                2usize
+                            } else {
+                                0usize
+                            };
+                            let mut sent_primary_rto = false;
                             for pkt in tx_lane.inflight.values_mut() {
-                                if retx_budget == 0 {
+                                if fast_budget == 0 && rto_budget == 0 {
                                     break;
                                 }
                                 let age = now.duration_since(pkt.sent_at);
                                 let backoff_rto = (rto_dur * (1u32 << pkt.retrans_count.min(2)))
-                                    .min(Duration::from_millis(300));
+                                    .min(Duration::from_millis(600));
                                 let fast_trigger = pkt.sack_skip_count >= 3 && age >= fast_retx_age;
-                                if age >= backoff_rto || fast_trigger {
+                                let rto_trigger = age >= backoff_rto;
+                                if fast_trigger && fast_budget > 0 {
                                     if is_primary {
                                         if pacer_tx.try_send((pkt.wire.clone(), retx_pace_kbps)).is_err() {
                                             break;
                                         }
                                         tx_lane.window_retrans += 1;
                                         stats_c.tx_retrans_pkts.fetch_add(1, Ordering::Relaxed);
-                                        if age >= backoff_rto {
-                                            stats_c.retx_rto.fetch_add(1, Ordering::Relaxed);
-                                        } else {
-                                            stats_c.retx_fast.fetch_add(1, Ordering::Relaxed);
-                                        }
+                                        stats_c.retx_fast.fetch_add(1, Ordering::Relaxed);
                                     } else {
                                         let _ = send_datagram(&pkt.wire);
                                     }
                                     pkt.sent_at = now;
                                     pkt.retrans_count = pkt.retrans_count.saturating_add(1);
                                     pkt.sack_skip_count = 0;
-                                    retx_budget -= 1;
+                                    fast_budget -= 1;
+                                } else if rto_trigger && rto_budget > 0 {
+                                    if is_primary {
+                                        if pacer_tx.try_send((pkt.wire.clone(), retx_pace_kbps)).is_err() {
+                                            break;
+                                        }
+                                        // Only count confirmed repeat-RTOs in `window_retrans`; a single
+                                        // TLP probe during a Wi-Fi AWDL pause is not real packet loss.
+                                        if pkt.retrans_count >= 1 {
+                                            tx_lane.window_retrans += 1;
+                                        }
+                                        stats_c.tx_retrans_pkts.fetch_add(1, Ordering::Relaxed);
+                                        stats_c.retx_rto.fetch_add(1, Ordering::Relaxed);
+                                        sent_primary_rto = true;
+                                    } else {
+                                        let _ = send_datagram(&pkt.wire);
+                                    }
+                                    pkt.sent_at = now;
+                                    pkt.retrans_count = pkt.retrans_count.saturating_add(1);
+                                    pkt.sack_skip_count = 0;
+                                    rto_budget -= 1;
                                 }
+                            }
+                            if sent_primary_rto {
+                                last_primary_rto_probe_at = now;
                             }
                         }
 

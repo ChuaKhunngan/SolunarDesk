@@ -22,7 +22,9 @@ pub struct PulseBbrState {
     pub rttvar_us: u32,
     /// 85th-percentile peak delivery rate (used for transport pacing & IDR burst drain).
     pub btlbw_kbps: u32,
-    /// 30th-percentile sustained delivery floor (used for jitter-free video encoder ceiling!).
+    /// Most recent receiver-reported delivery rate (distinguishes clean ramp from link saturation).
+    pub last_rx_kbps: u32,
+    /// 50th-percentile (median) sustained delivery rate (rejects both burst spikes and AWDL pause valleys).
     pub safe_bw_kbps: u32,
     pub loss_permille: u32,
     pub target_bitrate_kbps: f64,
@@ -47,6 +49,7 @@ impl PulseBbrState {
             srtt_us: 6_000,
             rttvar_us: 2_000,
             btlbw_kbps: init.clamp(15_000, 45_000),
+            last_rx_kbps: init.clamp(15_000, 45_000),
             safe_bw_kbps: init.clamp(12_000, 20_000),
             loss_permille: 0,
             target_bitrate_kbps: init.clamp(MIN_BITRATE_KBPS, 25_000) as f64,
@@ -101,6 +104,7 @@ impl PulseBbrState {
         if rx_kbps == 0 {
             return;
         }
+        self.last_rx_kbps = rx_kbps.clamp(MIN_BITRATE_KBPS, MAX_BITRATE_KBPS);
         self.bw_window.push_back((now, rx_kbps));
         let cutoff = now - Duration::from_secs(5);
         while self
@@ -117,8 +121,9 @@ impl PulseBbrState {
         let idx_hi = ((vals.len().saturating_sub(1)) * 85) / 100;
         let est_hi = vals.get(idx_hi).copied().unwrap_or(rx_kbps);
         self.btlbw_kbps = est_hi.clamp(MIN_BITRATE_KBPS, MAX_BITRATE_KBPS);
-        // 30th percentile: sustained safe floor for video encoder (never chases Wi-Fi peaks!).
-        let idx_safe = ((vals.len().saturating_sub(1)) * 30) / 100;
+        // 50th percentile (median): sustained safe rate for video encoder
+        // (rejects both Wi-Fi burst-dump spikes and transient AWDL pause valleys!).
+        let idx_safe = ((vals.len().saturating_sub(1)) * 50) / 100;
         let est_safe = vals.get(idx_safe).copied().unwrap_or(rx_kbps);
         self.safe_bw_kbps = est_safe.clamp(MIN_BITRATE_KBPS, MAX_BITRATE_KBPS);
     }
@@ -140,31 +145,42 @@ impl PulseBbrState {
         }
     }
 
-    /// Adaptive RTO in microseconds: >= 130ms floor absorbs macOS AWDL 100ms Wi-Fi pauses
-    /// without triggering spurious retransmit storms, and >= 2× SRTT prevents false RTOs on WAN.
+    /// Adaptive RTO in microseconds: >= 180ms floor absorbs macOS AWDL / dual-Wi-Fi
+    /// channel-scan pauses without triggering spurious retransmit storms (real non-tail
+    /// drops are already recovered in 1 RTT by surgical PKT_NACK + SACK fast-retransmit).
     pub fn rto_us(&self) -> u32 {
         let base = self
             .srtt_us
             .saturating_add(self.rttvar_us.saturating_mul(4))
             .max(self.srtt_us.saturating_mul(2));
-        base.clamp(130_000, 600_000)
+        base.clamp(180_000, 600_000)
     }
 
     /// Loss-adaptive RLNC FEC coding parameters `(group_k, parity_m)`:
-    /// - Clean 0%-loss LAN/Wi-Fi (`rtprop < 30ms`, `loss < 0.5%`, no NACK): `M=0` (ZERO wasted airtime!)
-    /// - WAN (`rtprop >= 30ms`) or mild loss (`0.5%..3.5%`) or active NACK: proactive `K=10, M=1` (0-RTT single-drop fix)
+    /// - LAN/Wi-Fi (`rtprop < 25ms`): 1-RTT surgical NACK recovers drops in 3–8ms (< 1 frame),
+    ///   so keep `M=0` unless sustained loss >= 2.5% to avoid wasting half-duplex Wi-Fi airtime!
+    /// - WAN (`rtprop >= 25ms`) or sustained heavy loss: proactive `K=10, M=1` (0-RTT single-drop fix)
     /// - Heavy WAN loss (`>= 3.5%`): `K=5, M=2` (recovers 2 simultaneous drops at 0-RTT)
     pub fn fec_params(&self) -> (u8, u8) {
-        let nack_active = self
-            .nack_boost_until
-            .map(|until| Instant::now() < until)
-            .unwrap_or(false);
-        if self.loss_permille >= 35 {
-            (5, 2)
-        } else if self.rtprop_us >= 30_000 || self.loss_permille >= 5 || nack_active {
-            (10, 1)
+        let is_lan = self.rtprop_us < 25_000;
+        if is_lan {
+            if self.loss_permille >= 25 {
+                (10, 1)
+            } else {
+                (12, 0)
+            }
         } else {
-            (12, 0)
+            let nack_active = self
+                .nack_boost_until
+                .map(|until| Instant::now() < until)
+                .unwrap_or(false);
+            if self.loss_permille >= 35 {
+                (5, 2)
+            } else if self.rtprop_us >= 30_000 || self.loss_permille >= 5 || nack_active {
+                (10, 1)
+            } else {
+                (12, 0)
+            }
         }
     }
 
@@ -234,18 +250,27 @@ impl PulseBbrState {
         // queue growth or packet loss (otherwise the sender is app-limited by the encoder
         // and `safe_bw_kbps` merely reflects our own previous cap!).
         let measured_safe_kbps = if !self.bw_window.is_empty() {
-            ((self.safe_bw_kbps as f64) * 0.86).clamp(floor_kbps, MAX_BITRATE_KBPS as f64)
+            ((self.safe_bw_kbps as f64) * 0.90).clamp(floor_kbps, MAX_BITRATE_KBPS as f64)
         } else {
             20_000.0
         };
 
+        // Pacer / link-saturation detector: when BBRv3 pacing + inflight_cap keeps router
+        // queues low (0% loss, <40ms RTT), link saturation manifests as the encoder pushing
+        // >1.25× BOTH the windowed `btlbw_kbps` AND the latest receiver delivery rate
+        // (`last_rx_kbps`). Comparing against `max(btlbw_kbps, last_rx_kbps)` ensures a
+        // clean gigabit ramp (+14%/tick) is never mistaken for link saturation!
+        let peak_rx_kbps = self.btlbw_kbps.max(self.last_rx_kbps);
+        let link_saturated = !self.bw_window.is_empty()
+            && sample.current_bitrate_kbps >= 12_000
+            && (sample.current_bitrate_kbps as u64) * 100 > (peak_rx_kbps as u64) * 125;
+
         // Update smooth internal `target_bitrate_kbps`:
         // - Severe congestion (>=4% loss or >=150ms queue): back off immediately.
-        // - Mild congestion (>=2% loss or >=40ms queue on LAN / >=25ms WAN): require
-        //   2 consecutive ticks (`overuse_streak >= 2`) so a single 25-35ms Wi-Fi
-        //   beacon/power-save jitter spike never crushes bitrate down to an app-limited
-        //   7-10 Mbps floor and locks it for 5 seconds!
-        // - Clean link: probe smoothly upward up to `MAX_BITRATE_KBPS` (bounded by UI cap).
+        // - Mild congestion (>=2% loss, >=40ms LAN / >=25ms WAN queue, or link-limited
+        //   pacer saturation): require 2 consecutive ticks for 0%-loss events so single
+        //   Wi-Fi beacon spikes never slash bitrate.
+        // - Clean app-limited link: probe smoothly upward up to `MAX_BITRATE_KBPS`.
         let mild_queue_ms = if is_lan { 40 } else { 25 };
         if sample.loss_permille >= 40 || queue_delay_ms >= 150 {
             self.overuse_streak = self.overuse_streak.saturating_add(1);
@@ -254,15 +279,16 @@ impl PulseBbrState {
             self.congested_ceiling_kbps = Some(cap.clamp(floor_kbps, MAX_BITRATE_KBPS as f64));
             self.target_bitrate_kbps = cap.clamp(floor_kbps, MAX_BITRATE_KBPS as f64);
             self.hold_until = Some(now + Duration::from_secs(5));
-        } else if sample.loss_permille >= 20 || queue_delay_ms >= mild_queue_ms {
+        } else if sample.loss_permille >= 20 || queue_delay_ms >= mild_queue_ms || link_saturated {
             self.overuse_streak = self.overuse_streak.saturating_add(1);
             self.clean_streak = 0;
-            // Real packet loss (>=2%) reacts immediately; pure 0%-loss Wi-Fi queue
-            // jitter requires 2 consecutive ticks so single beacon spikes never slash
-            // bitrate down to an app-limited 7-10 Mbps floor.
+            // Real packet loss (>=2%) reacts immediately; 0%-loss queue jitter or
+            // pacer saturation requires 2 consecutive ticks.
             if sample.loss_permille >= 20 || self.overuse_streak >= 2 {
                 let cap = if sample.loss_permille >= 20 {
                     measured_safe_kbps.min(self.target_bitrate_kbps * 0.88)
+                } else if link_saturated {
+                    ((self.btlbw_kbps as f64) * 0.85).min(self.target_bitrate_kbps * 0.88)
                 } else {
                     self.target_bitrate_kbps * 0.88
                 };
@@ -429,6 +455,30 @@ mod tests {
             fb2.target_bitrate_kbps <= 18_000,
             "during Safe Cruise hold, target should stay latched, got {} kbps",
             fb2.target_bitrate_kbps
+        );
+    }
+
+    #[test]
+    fn link_limited_wifi_clamps_below_btlbw_without_loss() {
+        let mut bbr = PulseBbrState::new(25_000);
+        let now = Instant::now();
+        bbr.on_rtt_sample_us(3_500, now);
+        // Dual-Wi-Fi link saturates at 50 Mbps with 0% loss and low RTT (pacer-bounded).
+        let mut last_target = 25_000u32;
+        for i in 0..25 {
+            let t = now + Duration::from_millis(i * 200);
+            bbr.on_delivery_rate_kbps(last_target.min(50_000), t);
+            let fb = bbr.on_host_sample(CongestionSampleV1 {
+                rtt_ms: 12,
+                loss_permille: 0,
+                current_bitrate_kbps: last_target,
+                ..Default::default()
+            });
+            last_target = fb.target_bitrate_kbps;
+        }
+        assert!(
+            (35_000..=65_000).contains(&last_target),
+            "link-limited 50 Mbps Wi-Fi should cruise near 40-55 Mbps without runaway, got {last_target} kbps"
         );
     }
 }
