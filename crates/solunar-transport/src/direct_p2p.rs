@@ -937,12 +937,12 @@ pub fn send_udp_voice(socket: &UdpSocket, pkt: &[u8]) -> std::io::Result<usize> 
 /// - Linux: `sendmmsg`
 /// - Windows / fallback: zero-await `try_send` burst
 /// Returns the number of packets accepted by the kernel (`0..=packets.len()`).
-pub fn send_udp_batch(socket: &UdpSocket, packets: &[Vec<u8>]) -> usize {
+pub fn send_udp_batch<T: AsRef<[u8]>>(socket: &UdpSocket, packets: &[T]) -> usize {
     if packets.is_empty() {
         return 0;
     }
     if packets.len() == 1 {
-        return usize::from(socket.try_send(&packets[0]).is_ok());
+        return usize::from(socket.try_send(packets[0].as_ref()).is_ok());
     }
     #[cfg(target_os = "macos")]
     {
@@ -969,9 +969,12 @@ pub fn send_udp_batch(socket: &UdpSocket, packets: &[Vec<u8>]) -> usize {
         let n = packets.len().min(32);
         let mut iovs: Vec<hbb_common::libc::iovec> = packets[..n]
             .iter()
-            .map(|p| hbb_common::libc::iovec {
-                iov_base: p.as_ptr() as *mut hbb_common::libc::c_void,
-                iov_len: p.len(),
+            .map(|p| {
+                let s = p.as_ref();
+                hbb_common::libc::iovec {
+                    iov_base: s.as_ptr() as *mut hbb_common::libc::c_void,
+                    iov_len: s.len(),
+                }
             })
             .collect();
         let mut msgs: Vec<MsghdrX> = Vec::with_capacity(n);
@@ -984,7 +987,7 @@ pub fn send_udp_batch(socket: &UdpSocket, packets: &[Vec<u8>]) -> usize {
                 msg_control: std::ptr::null_mut(),
                 msg_controllen: 0,
                 msg_flags: 0,
-                msg_datalen: packets[i].len(),
+                msg_datalen: packets[i].as_ref().len(),
             });
         }
         let rc = unsafe { sendmsg_x(socket.as_raw_fd(), msgs.as_ptr(), n as u32, 0) };
@@ -994,7 +997,7 @@ pub fn send_udp_batch(socket: &UdpSocket, packets: &[Vec<u8>]) -> usize {
         // Fallback if kernel returned EAGAIN/EINVAL
         let mut sent = 0;
         for p in &packets[..n] {
-            if socket.try_send(p).is_ok() {
+            if socket.try_send(p.as_ref()).is_ok() {
                 sent += 1;
             } else {
                 break;
@@ -1008,9 +1011,12 @@ pub fn send_udp_batch(socket: &UdpSocket, packets: &[Vec<u8>]) -> usize {
         let n = packets.len().min(32);
         let mut iovs: Vec<hbb_common::libc::iovec> = packets[..n]
             .iter()
-            .map(|p| hbb_common::libc::iovec {
-                iov_base: p.as_ptr() as *mut hbb_common::libc::c_void,
-                iov_len: p.len(),
+            .map(|p| {
+                let s = p.as_ref();
+                hbb_common::libc::iovec {
+                    iov_base: s.as_ptr() as *mut hbb_common::libc::c_void,
+                    iov_len: s.len(),
+                }
             })
             .collect();
         let mut msgs: Vec<hbb_common::libc::mmsghdr> = Vec::with_capacity(n);
@@ -1031,7 +1037,7 @@ pub fn send_udp_batch(socket: &UdpSocket, packets: &[Vec<u8>]) -> usize {
         }
         let mut sent = 0;
         for p in &packets[..n] {
-            if socket.try_send(p).is_ok() {
+            if socket.try_send(p.as_ref()).is_ok() {
                 sent += 1;
             } else {
                 break;
@@ -1043,7 +1049,7 @@ pub fn send_udp_batch(socket: &UdpSocket, packets: &[Vec<u8>]) -> usize {
     {
         let mut sent = 0;
         for p in packets {
-            if socket.try_send(p).is_ok() {
+            if socket.try_send(p.as_ref()).is_ok() {
                 sent += 1;
             } else {
                 break;

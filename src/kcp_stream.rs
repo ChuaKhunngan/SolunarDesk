@@ -98,7 +98,7 @@ impl KcpStream {
         //   drained in batches of up to 32 packets via `sendmsg_x` (macOS) / `sendmmsg` (Linux).
         let udp_tx = udp_socket.clone();
         tokio::spawn(async move {
-            let mut batch: Vec<Vec<u8>> = Vec::with_capacity(32);
+            let mut batch: Vec<hbb_common::bytes::Bytes> = Vec::with_capacity(32);
             loop {
                 let first = tokio::select! {
                     biased;
