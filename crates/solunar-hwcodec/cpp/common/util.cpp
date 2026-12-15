@@ -56,7 +56,8 @@ void set_av_codec_ctx(AVCodecContext *c, const std::string &name, int kbs,
   c->color_trc = AVCOL_TRC_SMPTE170M;
 
   if (name.find("h264") != std::string::npos) {
-    if (c->pix_fmt == AV_PIX_FMT_YUV444P) {
+    if (c->pix_fmt == AV_PIX_FMT_YUV444P ||
+        c->sw_pix_fmt == AV_PIX_FMT_YUV444P) {
 #ifdef FF_PROFILE_H264_HIGH_444_PREDICTIVE
       c->profile = FF_PROFILE_H264_HIGH_444_PREDICTIVE;
 #else
@@ -66,7 +67,8 @@ void set_av_codec_ctx(AVCodecContext *c, const std::string &name, int kbs,
       c->profile = FF_PROFILE_H264_HIGH;
     }
   } else if (name.find("hevc") != std::string::npos) {
-    if (c->pix_fmt == AV_PIX_FMT_YUV444P) {
+    if (c->pix_fmt == AV_PIX_FMT_YUV444P ||
+        c->sw_pix_fmt == AV_PIX_FMT_YUV444P) {
 #ifdef FF_PROFILE_HEVC_REXT
       c->profile = FF_PROFILE_HEVC_REXT;
 #else

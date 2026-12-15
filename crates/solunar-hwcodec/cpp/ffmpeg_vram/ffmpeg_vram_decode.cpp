@@ -9,6 +9,9 @@ extern "C" {
 #include <libavutil/pixdesc.h>
 }
 #include <libavutil/hwcontext_d3d11va.h>
+#ifdef _WIN32
+#include "cuda_d3d11_interop.h"
+#endif
 #include <memory>
 #include <mutex>
 #include <stdbool.h>
@@ -47,6 +50,10 @@ public:
 
   bool bt709_ = false;
   bool full_range_ = false;
+  bool use_cuda_i444_ = false;
+#ifdef _WIN32
+  CudaD3D11Interop cuda_interop_;
+#endif
 
   FFmpegVRamDecoder(void *device, int64_t luid, DataFormat dataFormat) {
     device_ = device;
@@ -84,6 +91,9 @@ public:
     };
     if (frame_)
       release([&] { av_frame_free(&frame_); });
+#ifdef _WIN32
+    release([&] { cuda_interop_.Destroy(); });
+#endif
     if (pkt_)
       release([&] { av_packet_free(&pkt_); });
     if (c_)
@@ -153,6 +163,18 @@ public:
       LOG_ERROR(std::string("av_hwdevice_ctx_init failed, ret = ") + av_err2str(ret));
       return -1;
     }
+    if (use_cuda_i444_) {
+      AVBufferRef *cuda_ctx = nullptr;
+      ret = av_hwdevice_ctx_create_derived(&cuda_ctx, AV_HWDEVICE_TYPE_CUDA,
+                                           hw_device_ctx_, 0);
+      if (ret < 0 || !cuda_ctx) {
+        LOG_ERROR(std::string("av_hwdevice_ctx_create_derived(CUDA) failed, ret = ") +
+                  av_err2str(ret));
+        return -1;
+      }
+      av_buffer_unref(&hw_device_ctx_);
+      hw_device_ctx_ = cuda_ctx;
+    }
     c_->hw_device_ctx = av_buffer_ref(hw_device_ctx_);
 
     if (!(pkt_ = av_packet_alloc())) {
@@ -208,8 +230,20 @@ private:
         }
         goto _exit;
       }
-      if (frame_->format != AV_PIX_FMT_D3D11) {
-        LOG_ERROR(std::string("only AV_PIX_FMT_D3D11 is supported"));
+      if (frame_->format != AV_PIX_FMT_D3D11 &&
+          frame_->format != AV_PIX_FMT_CUDA) {
+        if (!use_cuda_i444_ && native_->GetVendor() == ADAPTER_VENDOR_NVIDIA &&
+            frame_->format == AV_PIX_FMT_YUV444P) {
+          LOG_INFO(std::string("Detected 4:4:4 stream on NVIDIA; switching VRAM decoder to CUDA-D3D11 zero-copy"));
+          use_cuda_i444_ = true;
+          av_packet_unref(pkt_);
+          if (reset() == 0) {
+            return -1; // next keyframe / frame decodes via CUDA zero-copy
+          }
+          use_cuda_i444_ = false;
+        }
+        LOG_ERROR(std::string("unsupported decoded frame format: ") +
+                  std::to_string(frame_->format));
         goto _exit;
       }
       lockContext(this);
@@ -233,6 +267,44 @@ private:
   }
 
   bool convert(AVFrame *frame, DecodeCallback callback, const void *obj) {
+    if (frame->format == AV_PIX_FMT_CUDA) {
+#ifdef _WIN32
+      if (c_->sw_pix_fmt != AV_PIX_FMT_YUV444P) {
+        LOG_ERROR(std::string("CUDA VRAM decode expected YUV444P, got sw_pix_fmt=") +
+                  std::to_string(c_->sw_pix_fmt));
+        return false;
+      }
+      if (!native_->EnsureTexture(frame->width, frame->height)) {
+        LOG_ERROR(std::string("Failed to EnsureTexture for CUDA 4:4:4"));
+        return false;
+      }
+      native_->next();
+      if (!cuda_interop_.IsInitialized() ||
+          cuda_interop_.Width() != frame->width ||
+          cuda_interop_.Height() != frame->height) {
+        AVHWDeviceContext *cuda_dev_ctx =
+            (AVHWDeviceContext *)hw_device_ctx_->data;
+        auto *cuda_hwctx =
+            reinterpret_cast<SolunarAvCudaDeviceContext *>(cuda_dev_ctx->hwctx);
+        if (!cuda_hwctx || !cuda_hwctx->cuda_ctx ||
+            !cuda_interop_.Init(cuda_hwctx->cuda_ctx, cuda_hwctx->stream,
+                                d3d11Device_, frame->width, frame->height)) {
+          LOG_ERROR(std::string("CUDA-D3D11 decode interop init failed"));
+          return false;
+        }
+      }
+      if (!cuda_interop_.CudaYuv444ToBgraTexture(
+              d3d11DeviceContext_, frame->data[0], frame->linesize[0],
+              frame->data[1], frame->linesize[1], frame->data[2],
+              frame->linesize[2], native_->GetCurrentTexture())) {
+        LOG_ERROR(std::string("CUDA-D3D11 YUV444P->BGRA failed"));
+        return false;
+      }
+      return true;
+#else
+      return false;
+#endif
+    }
 
     ID3D11Texture2D *texture = (ID3D11Texture2D *)frame->data[0];
     if (!texture) {

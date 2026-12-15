@@ -161,9 +161,13 @@ impl Encoder {
                     codec: Box::new(tex),
                 }),
                 Err(e) => {
-                    log::error!("new vram encoder failed: {e:?}, clear config");
-                    HwCodecConfig::clear(true, true);
-                    *ENCODE_CODEC_FORMAT.lock().unwrap() = CodecFormat::VP9;
+                    if i444 {
+                        log::warn!("VRAM CUDA 4:4:4 encoder failed: {e:?}; keeping HwCodecConfig for fallback");
+                    } else {
+                        log::error!("new vram encoder failed: {e:?}, clear config");
+                        HwCodecConfig::clear(true, true);
+                        *ENCODE_CODEC_FORMAT.lock().unwrap() = CodecFormat::VP9;
+                    }
                     Err(e)
                 }
             },
@@ -430,8 +434,18 @@ impl Encoder {
         }
         #[cfg(feature = "vram")]
         if enable_vram_option(true) {
-            encoding.h264 |= VRamEncoder::available(CodecFormat::H264).len() > 0;
-            encoding.h265 |= VRamEncoder::available(CodecFormat::H265).len() > 0;
+            let vram_h264 = VRamEncoder::available(CodecFormat::H264);
+            let vram_h265 = VRamEncoder::available(CodecFormat::H265);
+            encoding.h264 |= !vram_h264.is_empty();
+            encoding.h265 |= !vram_h265.is_empty();
+            if let Some(i444) = encoding.i444.as_mut() {
+                if vram_h264.iter().any(|c| c.vendor == crate::vram::Driver::NV) {
+                    i444.h264 = true;
+                }
+                if vram_h265.iter().any(|c| c.vendor == crate::vram::Driver::NV) {
+                    i444.h265 = true;
+                }
+            }
         }
         encoding
     }
@@ -507,7 +521,13 @@ impl Encoder {
                     && (cfg.name.contains("h264") || cfg.name.contains("hevc"))
             }
             #[cfg(feature = "vram")]
-            EncoderCfg::VRAM(_) => false,
+            EncoderCfg::VRAM(cfg) => {
+                cfg.feature.vendor == crate::vram::Driver::NV
+                    && matches!(
+                        cfg.feature.data_format,
+                        hwcodec::common::DataFormat::H264 | hwcodec::common::DataFormat::H265
+                    )
+            }
         };
         prefer_i444 && i444_useable && !decodings.is_empty()
     }

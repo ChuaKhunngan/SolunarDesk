@@ -50,6 +50,7 @@ fn build_common(builder: &mut Build) {
         let win_path = _platform_path.join("win");
         builder.include(&win_path);
         builder.file(win_path.join("win.cpp"));
+        builder.file(win_path.join("cuda_d3d11_interop.cpp"));
     }
     #[cfg(target_os = "linux")]
     {

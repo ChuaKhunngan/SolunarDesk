@@ -61,7 +61,7 @@ pub struct VRamEncoder {
 }
 
 impl EncoderApi for VRamEncoder {
-    fn new(cfg: EncoderCfg, _i444: bool) -> ResultType<Self>
+    fn new(cfg: EncoderCfg, i444: bool) -> ResultType<Self>
     where
         Self: Sized,
     {
@@ -87,13 +87,14 @@ impl EncoderApi for VRamEncoder {
                         gop,
                     },
                 };
-                match Encoder::new(ctx.clone()) {
+                match Encoder::new_with_i444(ctx.clone(), i444) {
                     Ok(encoder) => {
                         log::info!(
-                            "VRAM zero-copy encoder active: vendor={:?}, luid={}, format={:?}, {}x{} @ {}fps, bitrate={}kbps (cap={:?})",
+                            "VRAM zero-copy encoder active: vendor={:?}, luid={}, format={:?}, i444={}, {}x{} @ {}fps, bitrate={}kbps (cap={:?})",
                             config.feature.vendor,
                             config.feature.luid,
                             config.feature.data_format,
+                            i444,
                             config.width,
                             config.height,
                             framerate,

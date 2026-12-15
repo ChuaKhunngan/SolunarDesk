@@ -8,6 +8,7 @@ extern "C" {
 
 #ifdef _WIN32
 #include <libavutil/hwcontext_d3d11va.h>
+#include "cuda_d3d11_interop.h"
 #endif
 
 #include <memory>
@@ -82,13 +83,17 @@ public:
   int32_t kbs_;
   int32_t framerate_;
   int32_t gop_;
+  bool i444_ = false;
+#ifdef _WIN32
+  CudaD3D11Interop cuda_interop_;
+#endif
 
   const int align_ = 0;
   const bool full_range_ = false;
   const bool bt709_ = false;
   FFmpegVRamEncoder(void *handle, int64_t luid, DataFormat dataFormat,
                     int32_t width, int32_t height, int32_t kbs,
-                    int32_t framerate, int32_t gop) {
+                    int32_t framerate, int32_t gop, bool i444 = false) {
     handle_ = handle;
     luid_ = luid;
     dataFormat_ = dataFormat;
@@ -97,6 +102,7 @@ public:
     kbs_ = kbs;
     framerate_ = framerate;
     gop_ = gop;
+    i444_ = i444;
   }
 
   ~FFmpegVRamEncoder() {}
@@ -222,6 +228,20 @@ public:
         return false;
       }
       encode_texture_ = (ID3D11Texture2D *)mapped_frame_->data[0];
+    } else if (frame_->format == AV_PIX_FMT_CUDA) {
+#ifdef _WIN32
+      AVHWDeviceContext *cuda_dev_ctx = (AVHWDeviceContext *)hw_device_ctx_->data;
+      auto *cuda_hwctx =
+          reinterpret_cast<SolunarAvCudaDeviceContext *>(cuda_dev_ctx->hwctx);
+      if (!cuda_hwctx || !cuda_hwctx->cuda_ctx ||
+          !cuda_interop_.Init(cuda_hwctx->cuda_ctx, cuda_hwctx->stream,
+                              d3d11Device_, width_, height_)) {
+        LOG_ERROR(std::string("CUDA-D3D11 4:4:4 interop init failed"));
+        return false;
+      }
+#else
+      return false;
+#endif
     } else {
       encode_texture_ = (ID3D11Texture2D *)frame_->data[0];
     }
@@ -275,6 +295,9 @@ public:
     };
     if (pkt_)
       release([&] { av_packet_free(&pkt_); });
+#ifdef _WIN32
+    release([&] { cuda_interop_.Destroy(); });
+#endif
     if (frame_)
       release([&] { av_frame_free(&frame_); });
     if (mapped_frame_)
@@ -318,10 +341,23 @@ private:
         LOG_ERROR(std::string("Unsupported data format: ") + std::to_string(dataFormat_));
         return false;
       }
+      if (i444_) {
+        if (dataFormat_ != H264 && dataFormat_ != H265) {
+          LOG_ERROR(std::string("NVENC VRAM 4:4:4 only supports H264/H265"));
+          return false;
+        }
+        encoder_ = std::make_unique<Encoder>(
+            EncoderDriver::NVENC, name, AV_HWDEVICE_TYPE_D3D11VA,
+            AV_HWDEVICE_TYPE_CUDA, AV_PIX_FMT_CUDA, AV_PIX_FMT_YUV444P);
+        return true;
+      }
       encoder_ = std::make_unique<Encoder>(
           EncoderDriver::NVENC, name, AV_HWDEVICE_TYPE_D3D11VA,
           AV_HWDEVICE_TYPE_NONE, AV_PIX_FMT_D3D11, AV_PIX_FMT_NV12);
       return true;
+    } else if (i444_) {
+      LOG_INFO(std::string("VRAM 4:4:4 zero-copy requires NVIDIA CUDA interop"));
+      return false;
     } else if (ADAPTER_VENDOR_AMD == vendor) {
       const char *name = nullptr;
       if (dataFormat_ == H264) {
@@ -425,6 +461,19 @@ private:
         return false;
       }
       return true;
+    } else if (frame_->format == AV_PIX_FMT_CUDA) {
+#ifdef _WIN32
+      if (!cuda_interop_.BgraTextureToCudaYuv444(
+              d3d11DeviceContext_, (ID3D11Texture2D *)texture, frame_->data[0],
+              frame_->linesize[0], frame_->data[1], frame_->linesize[1],
+              frame_->data[2], frame_->linesize[2])) {
+        LOG_ERROR(std::string("convert: CUDA-D3D11 BGRA->YUV444P failed"));
+        return false;
+      }
+      return true;
+#else
+      return false;
+#endif
     } else {
       LOG_ERROR(std::string("convert: unsupported format, ") +
                 std::to_string(frame_->format));
@@ -448,12 +497,15 @@ private:
     frames_ctx->width = width_;
     frames_ctx->height = height_;
     frames_ctx->initial_pool_size = 0;
-    if (encoder_->device_type_ == AV_HWDEVICE_TYPE_D3D11VA) {
+    if (encoder_->derived_device_type_ == AV_HWDEVICE_TYPE_NONE &&
+        encoder_->device_type_ == AV_HWDEVICE_TYPE_D3D11VA) {
       frames_ctx->initial_pool_size = 1;
       AVD3D11VAFramesContext *frames_hwctx =
           (AVD3D11VAFramesContext *)frames_ctx->hwctx;
       frames_hwctx->BindFlags = D3D11_BIND_RENDER_TARGET;
       frames_hwctx->MiscFlags = 0;
+    } else if (encoder_->derived_device_type_ == AV_HWDEVICE_TYPE_CUDA) {
+      frames_ctx->initial_pool_size = 2;
     }
     if ((err = av_hwframe_ctx_init(hw_frames_ref)) < 0) {
       LOG_ERROR(std::string("av_hwframe_ctx_init failed."));
@@ -483,11 +535,12 @@ int ffmpeg_vram_destroy_encoder(FFmpegVRamEncoder *encoder) noexcept;
 FFmpegVRamEncoder *ffmpeg_vram_new_encoder(void *handle, int64_t luid,
                                            DataFormat dataFormat, int32_t width,
                                            int32_t height, int32_t kbs,
-                                           int32_t framerate, int32_t gop) noexcept {
+                                           int32_t framerate, int32_t gop,
+                                           int32_t i444) noexcept {
   try {
     std::unique_ptr<FFmpegVRamEncoder, decltype(&ffmpeg_vram_destroy_encoder)> encoder(
         new FFmpegVRamEncoder(handle, luid, dataFormat, width,
-                              height, kbs, framerate, gop),
+                              height, kbs, framerate, gop, i444 != 0),
         ffmpeg_vram_destroy_encoder);
     if (encoder) {
       if (encoder->init()) {
@@ -594,7 +647,7 @@ int ffmpeg_vram_test_encode(int64_t *outLuids, int32_t *outVendors, int32_t maxD
         EncoderPtr e(
             ffmpeg_vram_new_encoder(
                 (void *)adapter.get()->device_.Get(), currentLuid,
-                dataFormat, width, height, kbs, framerate, gop),
+                dataFormat, width, height, kbs, framerate, gop, 0),
             ffmpeg_vram_destroy_encoder);
         if (!e)
           continue;

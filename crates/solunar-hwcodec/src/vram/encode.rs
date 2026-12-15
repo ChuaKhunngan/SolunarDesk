@@ -19,6 +19,10 @@ unsafe impl Sync for Encoder {}
 
 impl Encoder {
     pub fn new(ctx: EncodeContext) -> Result<Self, ()> {
+        Self::new_with_i444(ctx, false)
+    }
+
+    pub fn new_with_i444(ctx: EncodeContext, i444: bool) -> Result<Self, ()> {
         init_av_log();
         if ctx.d.width % 2 == 1 || ctx.d.height % 2 == 1 {
             return Err(());
@@ -36,6 +40,7 @@ impl Encoder {
                 ctx.d.kbitrate,
                 ctx.d.framerate,
                 ctx.d.gop,
+                if i444 { 1 } else { 0 },
             );
             if codec.is_null() {
                 return Err(());

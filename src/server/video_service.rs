@@ -1224,13 +1224,13 @@ fn get_encoder_config(
     let negotiated_codec = Encoder::negotiated_codec();
     match negotiated_codec {
         CodecFormat::H264 | CodecFormat::H265 => {
-            // VRAM zero-copy encodes NV12 (4:2:0) only. When the viewer requests
-            // True Color 4:4:4 (I444), skip VRAM so NVENC HWRAM encodes native YUV 4:4:4.
+            // VRAM zero-copy: NV12 (4:2:0) on all GPUs, plus native CUDA-D3D11
+            // Interop YUV 4:4:4 zero-copy on NVIDIA (NVENC) when I444 is requested.
             #[cfg(feature = "vram")]
-            if !Encoder::prefer_i444() {
-                if let Some(feature) =
-                    VRamEncoder::try_get_for_display(&name, &c.device(), negotiated_codec)
-                {
+            if let Some(feature) =
+                VRamEncoder::try_get_for_display(&name, &c.device(), negotiated_codec)
+            {
+                if !Encoder::prefer_i444() || feature.vendor == scrap::vram::Driver::NV {
                     let (target_fps, max_bitrate_kbps) = {
                         let qos = VIDEO_QOS.lock().unwrap();
                         (
