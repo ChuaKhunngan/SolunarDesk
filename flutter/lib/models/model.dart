@@ -2281,6 +2281,9 @@ class CanvasModel with ChangeNotifier {
   bool _locked = false;
   double _devicePixelRatio = 1.0;
   Size _size = Size.zero;
+  Size? _viewportSize;
+  Offset _viewportOrigin = Offset.zero;
+  bool _hasViewportMetrics = false;
   // the tabbar over the image
   // double tabBarHeight = 0.0;
   // the window border's width
@@ -2330,7 +2333,23 @@ class CanvasModel with ChangeNotifier {
   bool get locked => _locked;
   double get devicePixelRatio => _devicePixelRatio;
   Size get size => _size;
+  Offset get viewportOrigin => _viewportOrigin;
+  bool get hasViewportMetrics => _hasViewportMetrics;
   ScrollStyle get scrollStyle => _scrollStyle;
+
+  void updateViewportMetrics(Size viewportSize, Offset origin) {
+    final sizeChanged = _viewportSize != viewportSize;
+    final originChanged = (_viewportOrigin - origin).distanceSquared > 0.01;
+    final firstSet = !_hasViewportMetrics;
+    _viewportSize = viewportSize;
+    _viewportOrigin = origin;
+    _hasViewportMetrics = true;
+    if (sizeChanged || firstSet) {
+      updateViewStyle();
+    } else if (originChanged) {
+      notifyListeners();
+    }
+  }
   ViewStyle get viewStyle => _lastViewStyle;
   RxBool get imageOverflow => _imageOverflow;
 
@@ -2372,6 +2391,12 @@ class CanvasModel with ChangeNotifier {
       isDesktop ? windowBorderWidth + kDragToResizeAreaPadding.bottom : 0;
 
   Size getSize() {
+    if (isDesktop &&
+        _viewportSize != null &&
+        _viewportSize!.width > 0 &&
+        _viewportSize!.height > 0) {
+      return _viewportSize!;
+    }
     final mediaData = MediaQueryData.fromView(ui.window);
     final size = mediaData.size;
     // If minimized, w or h may be negative here.

@@ -1096,8 +1096,26 @@ class _ViewStyleUpdater extends StatefulWidget {
 
 class _ViewStyleUpdaterState extends State<_ViewStyleUpdater> {
   Size? _lastSize;
+  Offset? _lastOrigin;
   double? _lastDevicePixelRatio;
   bool _callbackScheduled = false;
+
+  void _scheduleViewportSync(Size currentSize) {
+    if (_callbackScheduled) return;
+    _callbackScheduled = true;
+    SchedulerBinding.instance.addPostFrameCallback((_) {
+      _callbackScheduled = false;
+      final sizeNow = _lastSize ?? currentSize;
+      if (!mounted) return;
+      final renderBox = context.findRenderObject() as RenderBox?;
+      final origin = (renderBox != null && renderBox.hasSize)
+          ? renderBox.localToGlobal(Offset.zero)
+          : Offset.zero;
+      _lastOrigin = origin;
+      widget.canvasModel.updateViewportMetrics(sizeNow, origin);
+      widget.inputModel.updateImageWidgetSize(sizeNow);
+    });
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -1111,23 +1129,20 @@ class _ViewStyleUpdaterState extends State<_ViewStyleUpdater> {
           return widget.child;
         }
         final newSize = Size(maxWidth, maxHeight);
-        if (_lastSize != newSize || _lastDevicePixelRatio != devicePixelRatio) {
+        final renderBox = context.findRenderObject() as RenderBox?;
+        final currentOrigin = (renderBox != null && renderBox.hasSize)
+            ? renderBox.localToGlobal(Offset.zero)
+            : null;
+        final originChanged = currentOrigin != null &&
+            (_lastOrigin == null ||
+                (currentOrigin - _lastOrigin!).distanceSquared > 0.01);
+        if (_lastSize != newSize ||
+            _lastDevicePixelRatio != devicePixelRatio ||
+            originChanged ||
+            !widget.canvasModel.hasViewportMetrics) {
           _lastSize = newSize;
           _lastDevicePixelRatio = devicePixelRatio;
-          // Schedule the update for after the current frame to avoid setState during build.
-          // Use _callbackScheduled flag to prevent accumulating multiple callbacks
-          // when size changes rapidly before any callback executes.
-          if (!_callbackScheduled) {
-            _callbackScheduled = true;
-            SchedulerBinding.instance.addPostFrameCallback((_) {
-              _callbackScheduled = false;
-              final currentSize = _lastSize;
-              if (mounted && currentSize != null) {
-                widget.canvasModel.updateViewStyle();
-                widget.inputModel.updateImageWidgetSize(currentSize);
-              }
-            });
-          }
+          _scheduleViewportSync(newSize);
         }
         return widget.child;
       },

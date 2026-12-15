@@ -2272,11 +2272,15 @@ class InputModel {
       }
     }
 
-    y -= CanvasModel.topToEdge;
-    x -= CanvasModel.leftToEdge;
+    final canvasModel = parent.target!.canvasModel;
+    if (canvasModel.hasViewportMetrics) {
+      x -= canvasModel.viewportOrigin.dx;
+      y -= canvasModel.viewportOrigin.dy;
+    } else {
+      y -= CanvasModel.topToEdge;
+      x -= CanvasModel.leftToEdge;
+    }
     if (isMove) {
-      final canvasModel = parent.target!.canvasModel;
-
       if (edgeScroll) {
         canvasModel.edgeScrollMouse(x, y);
       } else if (moveCanvas) {
