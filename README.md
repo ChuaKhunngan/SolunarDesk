@@ -10,7 +10,7 @@
 
 <p>
   <a href="https://github.com/ChuaKhunngan/SolunarDesk/releases">
-    <img src="https://img.shields.io/badge/release-v0.6.1-6B7CFF?style=flat-square" alt="Release v0.6.1" />
+    <img src="https://img.shields.io/badge/release-v0.6.2-6B7CFF?style=flat-square" alt="Release v0.6.2" />
   </a>&nbsp;
   <img src="https://img.shields.io/badge/transport-Solunar%20Pulse%20v1.5.0%20(SLNP)-10B981?style=flat-square" alt="Solunar Pulse v1.5.0 SLNP" />&nbsp;
   <img src="https://img.shields.io/badge/base-RustDesk%201.5.4-4B5563?style=flat-square" alt="Based on RustDesk 1.5.4" />&nbsp;
@@ -56,7 +56,7 @@ Download the latest desktop builds from [**GitHub Releases**](https://github.com
    ```bash
    xattr -cr /Applications/SolunarDesk.app
    ```
-   *(Subsequent updates can be installed directly inside the app — SolunarDesk extracts and clears quarantine attributes automatically.)*
+   *(Subsequent updates install **in-place** directly inside the app — SolunarDesk extracts, clears quarantine attributes, replaces the bundle, and relaunches automatically.)*
 
 ### Quick Setup Tips
 - **Zero-config start**: Ships with a built-in default signaling server and **Smart Auto Mode** enabled out of the box.
@@ -132,11 +132,11 @@ First, huge thanks to the **RustDesk** team and open-source community — Soluna
 | :--- | :--- | :--- |
 | **🌐 Transport** | • Monolithic KCP/TCP<br/>• HoL-blocked input<br/>• Coupled `hbbs/hbbr` | • Built-in **`Solunar Pulse` (`SLNP`)**: pure-Rust BBRv3 + `3×BDP` Safe Cruise + RFC 8985 TLP RTO<br/>• Loss-adaptive GF(256) RLNC 0-RTT FEC<br/>• Priority-0 `AES-256-GCM` input lane<br/>• Zero-disconnect C-ABI v4 hot-swap kernels |
 | **🕳️ NAT &amp; Proxy** | • Degrades under Clash / Mihomo TUN<br/>• Fails on symmetric NAT | • Kernel-level **Proxy TUN Bypass** (`IP_BOUND_IF` / `IP_UNICAST_IF`, toggleable for Tailscale / VPN)<br/>• Birthday-Paradox 32-socket UDP + 64-port spray<br/>• Parallel dual-leg TCP punch &amp; 443-first auto port probing<br/>• Direct IP enabled by default |
-| **🖥️ Capture &amp; Encode** | • 30 fps VRAM cap<br/>• Global GDI fallback on virtual displays<br/>• 4:2:0 chroma only | • Cross-vendor **D3D11 VRAM zero-copy** (NVENC / AMF / QSV) up to **480 Hz**<br/>• Hardware **AV1** &amp; **NVENC YUV 4:4:4**<br/>• macOS 120 Hz `IOSurface` zero-copy capture<br/>• **HDR10 Filmic Roll-Off**, **Virtual Display** &amp; **Adaptive 1:1 Resolution** |
-| **🍏 Decode &amp; Render** | • CPU frame copies<br/>• Software AV1 only | • **macOS VideoToolbox → Metal zero-copy `CVPixelBuffer`** + EDR headroom<br/>• Hardware AV1 decode on M3+<br/>• Seamless Win→Win 4:4:4 fallback<br/>• `FilterQuality.high` + physical-pixel snapping |
-| **🎛️ Scene-Aware QoS** | • Single 3-second bitrate staircase | • 4 end-to-end **Scene Policies** (`Office Eco`, `Balanced`, `Editing 4:4:4`, `Gaming`)<br/>• **500 ms** Pulse congestion closed-loop<br/>• Hardware **`encode_ms`** overload protection<br/>• VFR idle text sharpening (`StaticRefresh`) |
-| **🔊 Audio &amp; Privacy** | • Muting host speakers silences remote audio | • **Windows Process Loopback** &amp; **macOS 14.2+ CoreAudio Process Tap** speaker-mute isolation<br/>• **Privacy Screen** (pure blackout or custom wallpaper)<br/>• **Lock on Disconnect** &amp; **Unattended Auto-Start** |
-| **🎨 Workspace** | • Multi-window clutter<br/>• Manual macOS quarantine commands | • **Single-window unified top-tab workspace** (Desktop, File Transfer, Terminal, Camera)<br/>• Responsive dark-glass floating toolbar &amp; **Smart Auto Mode**<br/>• Automatic Win ↔ macOS `Ctrl ↔ Command` keymaps<br/>• **In-app updater** (auto `xattr -cr` on macOS) &amp; 6 languages |
+| **🖥️ Capture &amp; Encode** | • 30 fps VRAM cap<br/>• Global GDI fallback on virtual displays<br/>• 4:2:0 chroma only | • Cross-vendor **D3D11 VRAM zero-copy** (NVENC / AMF / QSV) up to **480 Hz**<br/>• **CUDA–D3D11 Interop 4:4:4 zero-copy** (NVENC) &amp; hardware **AV1**<br/>• **True 10-bit PQ HDR10** (`RGBA16F → P010` Main10/AV1) with live switching<br/>• macOS 12.3+ **`ScreenCaptureKit` 120 Hz** zero-copy + **Virtual Display** &amp; **Adaptive 1:1** |
+| **🍏 Decode &amp; Render** | • CPU frame copies<br/>• Software AV1 only<br/>• Blurry non-1:1 scaling | • **macOS Fullscreen `CAMetalLayer` Direct-Out** + `.rgba16Float` **EDR HDR10** &amp; Metal **`YUV444P`**<br/>• **1-Pass FidelityFX CAS GPU sharpening** (macOS Metal fullscreen/windowed &amp; Windows D3D11)<br/>• Windows **CUDA–D3D11 4:4:4** &amp; **`P010` 10-bit** VRAM decode<br/>• Hardware AV1 decode on M3+ &amp; pixel-accurate windowed/fullscreen cursor |
+| **🎛️ Scene-Aware QoS** | • Single 3-second bitrate staircase | • 4 end-to-end **Scene Policies** (`Office Eco`, `Balanced`, `Editing 4:4:4`, `Gaming`)<br/>• **500 ms** Pulse congestion closed-loop &amp; hardware **`encode_ms`** overload protection<br/>• **5 ms Low-Delay Gaming Opus** audio framing + VFR idle text sharpening (`StaticRefresh`) |
+| **🔊 Audio, Peripherals &amp; Privacy** | • Muting host speakers silences remote audio<br/>• No gamepad / unattended mic | • **Windows Process Loopback** &amp; **macOS 14.2+ CoreAudio Process Tap** speaker-mute isolation<br/>• **125 Hz XInput / DualSense Gamepad Passthrough** (`LANE_INPUT` → ViGEmBus) &amp; **Unattended Local Mic Redirection**<br/>• **Privacy Screen** (obsidian/solar-lunar glow or custom wallpaper), **Lock on Disconnect** &amp; **Auto-Start** |
+| **🎨 Workspace** | • Multi-window clutter<br/>• Manual macOS quarantine commands | • **Single-window unified top-tab workspace** (Desktop, File Transfer, Terminal, Camera) + auto-fullscreen on connect<br/>• Responsive dark-glass floating toolbar &amp; **Smart Auto Mode**<br/>• Automatic Win ↔ macOS `Ctrl ↔ Command` keymaps<br/>• **True in-place auto-updater + auto-relaunch** &amp; 6 languages |
 
 ---
 
@@ -144,7 +144,8 @@ First, huge thanks to the **RustDesk** team and open-source community — Soluna
 
 ### 1. Pure-Rust Transport Kernel (`Solunar Pulse` / `SLNP`)
 - **Zero-KCP, Zero-TCP, Zero-C-Dependency Data Plane**: Built in pure Rust with **BBRv3 ProbeBW**, **`3×BDP` Safe Cruise** pacing, and **BBR link-saturation detection** — scaling cleanly up to **500 Mbps** on wired gigabit LAN while cruising smoothly at the true physical sweet spot on constrained Wi-Fi without bufferbloat.
-- **Zero-HoL Priority-0 Input Lane**: Mouse and keyboard events bypass video bursts over an independent **`AES-256-GCM`** lane with automatic 2× packet duplication on lossy WAN links.
+- **Zero-HoL 3-Lane Transport (`PRIMARY` / `INPUT` / `AUDIO`)**: Mouse, keyboard, and 125 Hz gamepad events bypass video bursts on Priority-0 **`LANE_INPUT`**, while audio flows on an independent encrypted Priority-1 **`LANE_AUDIO`** with per-packet **`WMM AC_VO` / DSCP EF** QoS and zero-copy UDP batch TX (`sendmsg_x` / `sendmmsg`).
+- **One-Shot Relay → Direct P2P Upgrade &amp; Ethernet-First LAN**: Sessions that start on Relay silently upgrade to Direct P2P once 60 seconds of continuous direct stability is verified (strictly one-shot, zero flapping); wired Ethernet NICs are prioritized ahead of Wi-Fi on dual-homed hosts.
 - **Wi-Fi &amp; WAN Intelligence**:
   - **LAN / Wi-Fi (`< 25 ms` RTT)**: **RFC 8985 TLP-paced RTO** absorbs macOS AWDL off-channel scan pauses without retransmit storms, while 1-RTT surgical NACK recovers drops in 3–6 ms with **0% wasted FEC airtime**.
   - **WAN (`>= 25 ms` RTT)**: **Loss-adaptive GF(256) RLNC 0-RTT FEC** recovers single and double packet drops in zero round-trips.
@@ -160,15 +161,18 @@ First, huge thanks to the **RustDesk** team and open-source community — Soluna
   - **Editing 4:4:4 (`VFR · 60 fps · 60 Mbps · Best · YUV 4:4:4`)**: Zero chroma subsampling color bleed, generous `150–260 ms` AoI deadline to protect large 4:4:4 keyframes, protected quality floor.
   - **Gaming Low-Latency (`CFR · 120 fps · 60 Mbps · 4:2:0 HW`)**: Tight `50–90 ms` AoI deadline, bitrate yields first under congestion to hold 120 fps, strictly hardware-accelerated.
 - **Hardware Encode-Time Closed Loop**: Tracks host `encode_ms` (EWMA) and smoothly caps FPS if the remote GPU is saturated (e.g., running a heavy 3A game), preventing silent encoder queue lag.
-- **End-to-End Zero-Copy**:
-  - **Windows Host**: Per-display D3D11 VRAM zero-copy (`NVENC / AMF / QSV`) up to **480 Hz / 500 Mbps**, hardware **AV1**, and **NVENC H.265/H.264 YUV 4:4:4** with seamless Win→Win VRAM-to-RAM fallback.
-  - **macOS Viewer &amp; Host**: VideoToolbox hardware decode directly into **Metal `CVPixelBuffer` `FlutterTexture`** (zero CPU copy) + EDR headroom; event-driven `IOSurface` 120 Hz ProMotion host capture.
-- **Virtual Display, Adaptive 1:1 Resolution &amp; HDR10 Filmic Roll-Off**:
+- **End-to-End Zero-Copy &amp; Native Direct-Out**:
+  - **Windows Host &amp; Viewer**: Per-display D3D11 VRAM zero-copy (`NVENC / AMF / QSV`) up to **480 Hz / 500 Mbps**, **CUDA–D3D11 Interop 4:4:4 zero-copy** (dynamic `nvcuda.dll` + embedded PTX 6.0 kernels for dual-NVIDIA Win ↔ Win), **1-pass D3D11 HLSL FidelityFX CAS** sharpening, and native **`DXGI_FORMAT_P010`** 10-bit decode.
+  - **macOS Viewer &amp; Host**: Fullscreen **native `CAMetalLayer` direct-out** (bypasses Flutter compositor, `displaySyncEnabled = false`, auto-fullscreen on connect) + **1-pass Metal FidelityFX CAS** in both fullscreen and windowed modes (toggleable in Settings), Metal 3-plane **`YUV444P`** shader, and **macOS 12.3+ `ScreenCaptureKit` 120 Hz ProMotion** zero-copy `IOSurface` capture (with automatic `CGDisplayStream` fallback).
+- **Virtual Display, Adaptive 1:1 Resolution &amp; True 10-Bit HDR10**:
   - Built-in Windows `IddCx` and native macOS **`CGVirtualDisplay`** with curated **16:10 (4K / 2.5K / MacBook Pro)** and **16:9** modes; **Adaptive Remote Resolution** matches remote output 1:1 to your viewer window's physical pixels.
-  - **HDR10 Filmic Highlight Roll-Off** prevents blown-out highlights when streaming Windows HDR desktops.
+  - **True 10-Bit End-to-End HDR10**: Windows HDR hosts pass `RGBA16F` scRGB straight into `P010` BT.2020 PQ (HEVC Main10 / AV1 10-bit) with live mid-session switching, rendered on macOS XDR displays via `.rgba16Float` + `extendedLinearITUR_2020` ST 2084 PQ EOTF (with SDR filmic roll-off when HDR10 is off).
 
-### 3. Audio Isolation, Privacy &amp; Unattended Reliability
-- **True Speaker-Mute Audio Isolation**: Uses **Windows Process Loopback** (`VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK`) and **macOS 14.2+ CoreAudio Process Tap** to capture system audio *before* endpoint mute — mute physical speakers on the remote machine while still hearing full-volume audio locally.
+### 3. Audio Isolation, Gaming Peripherals, Privacy &amp; Unattended Reliability
+- **True Speaker-Mute Audio Isolation &amp; 5 ms Gaming Opus**: Uses **Windows Process Loopback** (`VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK`) and **macOS 14.2+ CoreAudio Process Tap** to capture system audio *before* endpoint mute; Gaming mode switches Opus framing to **5 ms `LowDelay`** for minimal audio latency.
+- **Gamepad Passthrough &amp; Unattended Local Microphone**:
+  - **125 Hz XInput / DualSense Gamepad Passthrough** over Priority-0 `LANE_INPUT` — polls Windows XInput (`xinput1_4.dll`) and macOS `GameController.framework` (DualSense, DualShock 4, Xbox, Switch Pro) and injects virtual Xbox 360 controllers on Windows hosts via dynamic `ViGEmClient.dll` (ViGEmBus).
+  - **One-Click Local Microphone Redirection**: Authenticated control sessions auto-accept reverse microphone streams on unattended hosts.
 - **Host Privacy Screen &amp; Custom Wallpaper**: Black out the remote monitor with a clean obsidian curtain or your own **custom privacy wallpaper** (Windows &amp; macOS), plus optional **Lock on Disconnect**.
 - **Unattended Auto-Start**: Built-in Launch-at-Boot service/daemon toggle (`Windows Service` + `macOS LaunchDaemon`).
 - **Smart Auto Mode**: One switch enables Solunar Pulse, hardware acceleration, 120 Hz auto-pacing, adaptive 1:1 HiDPI scaling, TUN bypass, and automatic **Win ↔ macOS `Ctrl ↔ Command`** keymap linkage.
@@ -176,7 +180,7 @@ First, huge thanks to the **RustDesk** team and open-source community — Soluna
 ### 4. Unified Single-Window Desktop Workspace
 - **Top-Tab Multi-Session Workspace**: Remote Desktop, **Dual-Pane File Transfer** (with center arrows &amp; live bottom Transfer Queue), **Multi-Shell Remote Terminal** (with `+` sub-tabs &amp; quick command pills), and Remote Camera live in one window with zero-disconnect tab switching and native fullscreen.
 - **Responsive Dark-Glass Floating Toolbar**: Compact auto-fitting toolbar with right-pinned Disconnect / Fullscreen / Collapse, Display &amp; Virtual Monitor panel, Stream Quality panel, 2×4 Remote Actions, Keyboard/Mouse, inline Chat + Voice Call, Camera / Remote Mute / Local Mute / Screenshot / Record quick buttons, and live Telemetry HUD (`SLNP` / `TCP` badge).
-- **In-App Updater &amp; 6 Languages**: Download and install updates directly inside Settings, localized across **English, 简体中文, 繁體中文, 日本語, 한국어, and Español**.
+- **True In-Place Auto-Updater &amp; 6 Languages**: Download, replace in-place (with automatic `xattr -cr` / UAC elevation when needed), and relaunch directly inside Settings, localized across **English, 简体中文, 繁體中文, 日本語, 한국어, and Español**.
 
 ---
 
@@ -184,9 +188,9 @@ First, huge thanks to the **RustDesk** team and open-source community — Soluna
 
 | Codec | Chroma | Windows Host (Encode) | macOS Host (Encode) | macOS Viewer (Decode) | Fallback |
 | :--- | :---: | :--- | :--- | :--- | :--- |
-| **H.265 (HEVC)** *(Default)* | `4:2:0` / `4:4:4` | D3D11 VRAM Zero-Copy (`NVENC / AMF / QSV`); **NVENC HW `4:4:4`** | VideoToolbox (`IOSurface` zero-copy capture) | **VideoToolbox → Metal `CVPixelBuffer` Zero-Copy** (Apple Silicon) | HWRAM → VP9 |
-| **AV1** | `4:2:0` / `4:4:4` | D3D11 VRAM Zero-Copy (`av1_nvenc / av1_amf / av1_qsv`) | Software (`libaom`) | **VideoToolbox HW (M3+)**; `AomDecoder` (M1/M2) | Multi-threaded `libaom` |
-| **H.264 (AVC)** | `4:2:0` / `4:4:4` | D3D11 VRAM Zero-Copy (`NVENC / AMF / QSV`); **NVENC HW `4:4:4`** | VideoToolbox (`IOSurface` zero-copy capture) | **VideoToolbox → Metal `CVPixelBuffer` Zero-Copy** (Apple Silicon) | HWRAM → VP9 |
+| **H.265 (HEVC)** *(Default)* | `4:2:0` / `4:4:4` / `10-bit PQ` | D3D11 VRAM Zero-Copy (`NVENC / AMF / QSV`); **CUDA–D3D11 HW `4:4:4`**; **`P010` Main10 HDR10** | VideoToolbox (`ScreenCaptureKit` 120 Hz `IOSurface`) | **VideoToolbox → Metal `CAMetalLayer` Direct-Out + CAS + `.rgba16Float` EDR** | HWRAM → VP9 |
+| **AV1** | `4:2:0` / `4:4:4` / `10-bit PQ` | D3D11 VRAM Zero-Copy (`av1_nvenc / av1_amf / av1_qsv`) + `P010` HDR10 | Software (`libaom`) | **VideoToolbox HW (M3+)**; `AomDecoder` (M1/M2) | Multi-threaded `libaom` |
+| **H.264 (AVC)** | `4:2:0` / `4:4:4` | D3D11 VRAM Zero-Copy (`NVENC / AMF / QSV`); **CUDA–D3D11 HW `4:4:4`** | VideoToolbox (`ScreenCaptureKit` 120 Hz `IOSurface`) | **VideoToolbox → Metal `CAMetalLayer` Direct-Out + CAS** | HWRAM → VP9 |
 | **VP9** | `4:2:0` / `4:4:4` | Multi-threaded `libvpx` (`StaticRefresh` crisp idle) | Multi-threaded `libvpx` | Software (`libvpx`) | Universal fallback |
 
 ---
@@ -201,11 +205,11 @@ First, huge thanks to the **RustDesk** team and open-source community — Soluna
 
 | Module | Path | Version | ABI / Proto | Role |
 | :--- | :--- | :---: | :---: | :--- |
-| **SolunarDesk Client** | `Cargo.toml` / `flutter/` | `0.6.1` *(base `1.5.4`)* | — | Desktop Host &amp; Viewer (Windows x64, macOS arm64) |
+| **SolunarDesk Client** | `Cargo.toml` (`solunardesk` / `libsolunardesk`) | `0.6.2` *(base `1.5.4`)* | — | Desktop Host &amp; Viewer (Windows x64, macOS arm64) |
 | **solunar-pulse** *(Default Built-in Kernel)* | `crates/solunar-pulse` | `1.5.0` | `ABI v4 / SLNP v1` | Pure-Rust 3-Lane (`PRIMARY`/`INPUT`/`AUDIO`) + `LinkClass` BBRv3 + 1024-bit SACK + `sendmsg_x` + RLNC FEC |
-| **solunar-protocol** | `crates/solunar-protocol` | `0.2.0` | `ABI v4 / Proto v1` | Shared wire constants (`OptionMessage` fields 40–44) &amp; C-ABI v4 vtable |
-| **solunar-transport** *(Host P2P &amp; Plugin Runtime)* | `crates/solunar-transport` | `0.5.0` | `ABI v4` | NAT traversal, Proxy TUN bypass, 443-first port probing, C-ABI v4 plugin loader &amp; `solunar-net-cli` |
-| **solunar-hwcodec** (`hwcodec`) | `crates/solunar-hwcodec` | `0.9.1` | — | Cross-vendor GPU zero-copy encode, NVENC `YUV 4:4:4`, macOS VideoToolbox `CVPixelBuffer` zero-copy decode |
+| **solunar-protocol** | `crates/solunar-protocol` | `0.2.0` | `ABI v4 / Proto v1` | Shared wire constants (`OptionMessage` fields 40–44, 16-byte `GamepadState` field 45) &amp; C-ABI v4 vtable |
+| **solunar-transport** *(Host P2P &amp; Plugin Runtime)* | `crates/solunar-transport` | `0.5.0` | `ABI v4` | NAT traversal, Proxy TUN bypass, Ethernet-first LAN, 443-first port probing, C-ABI v4 plugin loader &amp; `solunar-net-cli` |
+| **solunar-hwcodec** (`hwcodec`) | `crates/solunar-hwcodec` | `0.9.1` | — | Cross-vendor VRAM zero-copy, Windows CUDA–D3D11 `4:4:4` &amp; `P010` HDR10, macOS `ScreenCaptureKit` &amp; VideoToolbox zero-copy |
 | **solunar-net-plugin** *(Optional KCP Kernel)* | `crates/solunar-net-plugin` | `0.6.1` | `ABI v4` | Hot-swappable Hybrid KCP + dual-lane adaptive plugin (`libsolunar_net`) |
 | **solunar-net-rustdesk** *(Optional Compat Kernel)* | `crates/solunar-net-rustdesk` | `0.5.1` | `ABI v4` | Hot-swappable upstream RustDesk-compatible KCP plugin (`libsolunar_net_rustdesk`) |
 | **solunar-signal / solunar-relay** | `server/rustdesk-server` / `deploy/` | `0.3.0` *(base `1.1.14`)* | `Proto v1` | Standalone decoupled Linux P2P Signal &amp; Relay servers + one-click installer |
@@ -261,8 +265,9 @@ All C-ABI v4 kernels (**RustDesk Native KCP**, **Hybrid KCP**, and **Solunar Pul
 | **v0.4** | • Windows cross-vendor **D3D11 VRAM zero-copy** (NVENC / AMF / QSV) with per-display isolation<br/>• Hardware **AV1** encode (`solunar-hwcodec`) &amp; macOS VideoToolbox AV1 decode (`M3+`) with automatic fallback<br/>• Redesigned floating Display, Stream Quality, and Live Telemetry HUD panels | 🟢 Done |
 | **v0.5** | • Built-in pure-Rust **`Solunar Pulse v1.4.1` (`SLNP`)**: BBRv3 ProbeBW, `3×BDP` Safe Cruise, GF(256) RLNC 0-RTT FEC, &amp; Priority-0 `AES-256-GCM` Input<br/>• Mihomo-style **C-ABI v4 hot-swap kernels** (`solunar-pulse`, `rustdesk-native`, external plugins)<br/>• Unlocked **30–480 Hz** (VFR / CFR) &amp; **500 Mbps** ceiling + `2560×1600 @ 120 Hz` transport benchmark suite<br/>• Extreme NAT traversal: Birthday-Paradox 32-socket UDP + 64-port spray, parallel dual-leg TCP punch, `MSG_PEEK` anti-fake-SYN-ACK, 443-first auto port probing, &amp; Direct IP | 🟢 Done |
 | **v0.6.0** | • **Single-window unified top-tab workspace**: Remote Desktop, Dual-Pane File Transfer (+ live queue), Multi-Shell Remote Terminal, &amp; Camera<br/>• **macOS Zero-Copy Pipeline**: VideoToolbox → Metal `CVPixelBuffer` `FlutterTexture` decode (+ EDR), event-driven `IOSurface` 120 Hz capture, &amp; native `CGVirtualDisplay` (16:10 4K / 2.5K / MBP)<br/>• **Visuals &amp; Color**: NVENC hardware **YUV 4:4:4** negotiation (+ Win→Win fallback), **HDR10 Filmic Roll-Off**, Adaptive 1:1 Remote Resolution, &amp; `FilterQuality.high` HiDPI snapping<br/>• **End-to-End Scene QoS &amp; Dual-Wi-Fi**: 4 synced Scene Policies (`Office Eco / Balanced / Editing / Gaming`), 500 ms Pulse closed-loop, hardware `encode_ms` overload protection, RFC 8985 TLP RTO &amp; BBR link-saturation clamp<br/>• **Audio, Privacy &amp; UX**: Windows Process Loopback &amp; macOS 14.2+ CoreAudio Process Tap audio isolation, Privacy Screen + custom wallpaper, Lock on Disconnect, Proxy TUN Bypass toggle (default ON), Unattended Launch-at-Boot, automatic Win ↔ macOS `Ctrl ↔ Command` keymaps, &amp; one-click in-app updater (auto `xattr -cr` on macOS) | 🟢 Done |
-| **v0.6.1** | • **Network Overhaul (`Solunar Pulse v1.5.0`)**: Real-time `LinkClass` (`Wired` / `WiFi` / `Wan`) BBRv3 with `1024-bit` extended SACK (`499.6 Mbps @ 120.3 fps` Wired LAN) &amp; `1s` Wi-Fi `bw_window` fast-forget<br/>• **3-Lane Physical NIC QoS**: Independent encrypted Priority-1 **`LANE_AUDIO`** (`AudioFrame` decoupled from video HoL) + per-packet **`WMM AC_VO` / DSCP EF (`0xB8`)** for `LANE_INPUT` &amp; `LANE_AUDIO` while keeping bulk video `AC_BE`<br/>• **UDP Batch TX**: `sendmsg_x` (macOS) / `sendmmsg` (Linux) / zero-await burst (Windows) up to 32 packets per syscall | 🟢 Done |
-| **v0.6.x** *(Next)* | • **Desktop GPU Scaling**: 1-pass Metal / D3D11 FidelityFX CAS sharpening shader (macOS + Windows all-GPU)<br/>• Windows ↔ Windows CUDA–D3D11 zero-copy 4:4:4 &amp; true 10-bit PQ HDR10<br/>• Low-latency Gamepad (`XInput` / `DualSense`) passthrough &amp; reverse local microphone | 🔵 Planned |
+| **v0.6.1** | • **Network Overhaul (`Solunar Pulse v1.5.0`)**: Real-time `LinkClass` (`Wired` / `WiFi` / `Wan`) BBRv3 with `1024-bit` extended SACK (`499.6 Mbps @ 120.3 fps` Wired LAN) &amp; `1s` Wi-Fi `bw_window` fast-forget<br/>• **3-Lane Physical NIC QoS**: Independent encrypted Priority-1 **`LANE_AUDIO`** + per-packet **`WMM AC_VO` / DSCP EF (`0xB8`)** + UDP Batch TX (`sendmsg_x` / `sendmmsg`)<br/>• **One-Shot Relay → Direct Upgrade** (60 s verified stability), Clash/Mihomo TUN Fake-IP &amp; proxied ID-server fixes, 15 s interface cache, &amp; live recording timer | 🟢 Done |
+| **v0.6.2** | • **Native Rendering &amp; GPU Sharpening**: macOS fullscreen **`CAMetalLayer` Direct-Out** (auto-fullscreen on connect) + **1-pass FidelityFX CAS** on macOS (Metal fullscreen &amp; windowed) &amp; Windows (D3D11 HLSL) with Settings toggle; pixel-accurate windowed cursor alignment fix<br/>• **Zero-Copy 4:4:4 &amp; True 10-Bit HDR10**: Windows **CUDA–D3D11 Interop 4:4:4** zero-copy (`nvcuda.dll` + PTX 6.0), end-to-end **10-bit PQ HDR10** (Windows `RGBA16F → P010` Main10/AV1 + macOS Metal `.rgba16Float` EDR), &amp; macOS 12.3+ **`ScreenCaptureKit` 120 Hz** + Metal `YUV444P`<br/>• **Gaming Peripherals, Audio &amp; Core Packaging**: **5 ms Gaming Opus**, 125 Hz **XInput / DualSense Gamepad Passthrough** (`LANE_INPUT` → ViGEmBus), unattended **Local Microphone Redirection**, `solunardesk` / `libsolunardesk` native rename, &amp; **true in-place auto-updater + auto-relaunch** | 🟢 Done |
+| **v0.6.x** *(Next)* | • Windows **DirectComposition / `DXGI` Flip Model (`ALLOW_TEARING`)** fullscreen bypass &amp; raw fullscreen `CGEvent` / `WM_INPUT` direct-to-Rust input<br/>• Gamepad haptic **rumble &amp; gyro** reverse feedback<br/>• Signed / notarized macOS **`.dmg`** installer | 🔵 Planned |
 | **v0.7** | • Modern **Linux** desktop client (PipeWire / Wayland / DMA-BUF)<br/>• Modern **Android** viewer-only client | 🟣 Planned |
 | **v0.8+** | • Open network kernel plugin platform (C-ABI v4 SDK)<br/>• Public transport benchmark sandbox | ⚪ Future |
 
