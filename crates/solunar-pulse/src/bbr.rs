@@ -173,13 +173,13 @@ impl PulseBbrState {
         self.loss_permille >= 10 || self.rttvar_us >= 12_000 || self.rtprop_us >= 25_000
     }
 
-    /// True BBRv3 bounded inflight cap (`3 × BDP` with 64 KB floor, 300 KB cap):
-    /// prevents 13× BDP bufferbloat on 16 Mbps MCS-1 Wi-Fi while keeping 40-60 Mbps LAN/AWDL at 120 fps!
+    /// True BBRv3 bounded inflight cap (`3 × BDP` with 64 KB floor, 512 KB cap):
+    /// prevents bufferbloat on 16 Mbps MCS-1 Wi-Fi while allowing 100-500 Mbps LAN / 4K IDR bursts!
     pub fn inflight_cap_bytes(&self) -> usize {
         let bw_bytes_per_sec = (self.btlbw_kbps.max(12_000) as u64) * 125;
         let rtt_us = self.rtprop_us.max(10_000) as u64;
         let bdp = (bw_bytes_per_sec * rtt_us) / 1_000_000;
-        (bdp * 3).clamp(64 * 1024, 300 * 1024) as usize
+        (bdp * 3).clamp(64 * 1024, 512 * 1024) as usize
     }
 
     /// True BBRv3 `ProbeBW` pacing rate (kbps) & burst ceiling (bytes):
@@ -240,25 +240,37 @@ impl PulseBbrState {
         };
 
         // Update smooth internal `target_bitrate_kbps`:
-        // - On real congestion (loss or queue growth): back off fast and latch `congested_ceiling_kbps`
-        //   for a 5-6s Safe Cruise hold so fluctuating Wi-Fi never sawtooth-overshoots.
-        // - On a rock-clean link (0 loss, <10ms queue): probe smoothly upward all the way up
-        //   to `MAX_BITRATE_KBPS` (500 Mbps, bounded by the user's UI slider in `video_qos.rs`)
-        //   so 1000M wired / fast Wi-Fi 6 can actually reach 100-500 Mbps!
+        // - Severe congestion (>=4% loss or >=150ms queue): back off immediately.
+        // - Mild congestion (>=2% loss or >=40ms queue on LAN / >=25ms WAN): require
+        //   2 consecutive ticks (`overuse_streak >= 2`) so a single 25-35ms Wi-Fi
+        //   beacon/power-save jitter spike never crushes bitrate down to an app-limited
+        //   7-10 Mbps floor and locks it for 5 seconds!
+        // - Clean link: probe smoothly upward up to `MAX_BITRATE_KBPS` (bounded by UI cap).
+        let mild_queue_ms = if is_lan { 40 } else { 25 };
         if sample.loss_permille >= 40 || queue_delay_ms >= 150 {
             self.overuse_streak = self.overuse_streak.saturating_add(1);
             self.clean_streak = 0;
             let cap = measured_safe_kbps.min(self.target_bitrate_kbps * 0.80);
             self.congested_ceiling_kbps = Some(cap.clamp(floor_kbps, MAX_BITRATE_KBPS as f64));
             self.target_bitrate_kbps = cap.clamp(floor_kbps, MAX_BITRATE_KBPS as f64);
-            self.hold_until = Some(now + Duration::from_secs(6));
-        } else if sample.loss_permille >= 15 || queue_delay_ms >= 25 {
+            self.hold_until = Some(now + Duration::from_secs(5));
+        } else if sample.loss_permille >= 20 || queue_delay_ms >= mild_queue_ms {
             self.overuse_streak = self.overuse_streak.saturating_add(1);
             self.clean_streak = 0;
-            let cap = measured_safe_kbps.min(self.target_bitrate_kbps * 0.90);
-            self.congested_ceiling_kbps = Some(cap.clamp(floor_kbps, MAX_BITRATE_KBPS as f64));
-            self.target_bitrate_kbps = cap.clamp(floor_kbps, MAX_BITRATE_KBPS as f64);
-            self.hold_until = Some(now + Duration::from_secs(5));
+            // Real packet loss (>=2%) reacts immediately; pure 0%-loss Wi-Fi queue
+            // jitter requires 2 consecutive ticks so single beacon spikes never slash
+            // bitrate down to an app-limited 7-10 Mbps floor.
+            if sample.loss_permille >= 20 || self.overuse_streak >= 2 {
+                let cap = if sample.loss_permille >= 20 {
+                    measured_safe_kbps.min(self.target_bitrate_kbps * 0.88)
+                } else {
+                    self.target_bitrate_kbps * 0.88
+                };
+                self.congested_ceiling_kbps =
+                    Some(cap.clamp(floor_kbps, MAX_BITRATE_KBPS as f64));
+                self.target_bitrate_kbps = cap.clamp(floor_kbps, MAX_BITRATE_KBPS as f64);
+                self.hold_until = Some(now + Duration::from_millis(2_500));
+            }
         } else {
             self.overuse_streak = 0;
             self.clean_streak = self.clean_streak.saturating_add(1);
@@ -269,16 +281,16 @@ impl PulseBbrState {
                             (self.target_bitrate_kbps * 0.90).max(ceil);
                     }
                 }
-            } else if self.clean_streak >= 3 && queue_delay_ms < 10 && sample.loss_permille < 5 {
+            } else if self.clean_streak >= 2 && queue_delay_ms < 15 && sample.loss_permille < 5 {
                 let next = if self.congested_ceiling_kbps.is_some() {
-                    // Cautious re-probe after a prior Wi-Fi congestion event (+6%/tick).
-                    self.target_bitrate_kbps * 1.06 + 500.0
+                    // Steady re-probe after a prior Wi-Fi congestion event (+8%/tick).
+                    self.target_bitrate_kbps * 1.08 + 1_000.0
                 } else {
                     // Uncongested gigabit / clean 5GHz ramp (+14%/tick -> 25M to 500M in ~4s).
                     self.target_bitrate_kbps * 1.14 + 2_000.0
                 };
                 self.target_bitrate_kbps = next.clamp(floor_kbps, MAX_BITRATE_KBPS as f64);
-                if self.clean_streak >= 20 {
+                if self.clean_streak >= 15 {
                     self.congested_ceiling_kbps = None;
                 }
             }
