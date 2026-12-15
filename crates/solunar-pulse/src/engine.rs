@@ -591,6 +591,7 @@ impl PulseSession {
 
             let flush_primary_tx = |primary_tx: &mut LaneTxState,
                                     last_fec_flush_at: &mut Instant,
+                                    peer_ext_sack: bool,
                                     now: Instant| {
                 let (fec_k, fec_m, inflight_cap, pacing_kbps, is_wired, max_sack_span) = {
                     let bbr = bbr_shared.lock().unwrap();
@@ -602,7 +603,7 @@ impl PulseSession {
                         bbr.inflight_cap_bytes(),
                         pk,
                         bbr.is_wired_gigabit(),
-                        bbr.max_sack_span(true),
+                        bbr.max_sack_span(peer_ext_sack),
                     )
                 };
                 stats_c.pacing_kbps.store(pacing_kbps, Ordering::Relaxed);
@@ -612,7 +613,7 @@ impl PulseSession {
                 } else {
                     stats_c.sack_span.store(0, Ordering::Relaxed);
                 }
-                let max_burst = if is_wired { 512usize } else { 128usize };
+                let max_burst = if is_wired { 128usize } else { 64usize };
                 let mut burst_sent = 0usize;
                 while primary_tx.inflight_bytes < inflight_cap && burst_sent < max_burst {
                     // SACK-window invariant: 240 pkts on Wi-Fi/WAN (fits 256-bit SACK bitmap
@@ -829,13 +830,13 @@ impl PulseSession {
                     maybe_frame = primary_in_rx.recv(), if handshake_done && primary_tx.pending_frags.is_empty() => {
                         if let Some(data) = maybe_frame {
                             primary_tx.enqueue_message(LANE_PRIMARY, &data);
-                            flush_primary_tx(&mut primary_tx, &mut last_fec_flush_at, Instant::now());
+                            flush_primary_tx(&mut primary_tx, &mut last_fec_flush_at, peer_ext_sack, Instant::now());
                         }
                     },
 
                     // Instant wakeup as soon as `solunar-pacer` drains a slot (zero pacer starvation!).
                     _ = pacer_ready.notified(), if handshake_done && !primary_tx.pending_frags.is_empty() => {
-                        flush_primary_tx(&mut primary_tx, &mut last_fec_flush_at, Instant::now());
+                        flush_primary_tx(&mut primary_tx, &mut last_fec_flush_at, peer_ext_sack, Instant::now());
                     },
 
                     dg = dg_rx.recv() => {
@@ -989,7 +990,7 @@ impl PulseSession {
                                             stats_c.btlbw_kbps.store(bbr.btlbw_kbps, Ordering::Relaxed);
                                         }
                                         // Immediately transmit more fragments as soon as SACK frees inflight!
-                                        flush_primary_tx(&mut primary_tx, &mut last_fec_flush_at, now);
+                                        flush_primary_tx(&mut primary_tx, &mut last_fec_flush_at, peer_ext_sack, now);
                                     }
                                 }
                             }
@@ -1021,8 +1022,9 @@ impl PulseSession {
                                     }
                                 }
                                 // Adaptive ACK cadence partitioned by LinkClass:
-                                // - LANE_INPUT / LANE_AUDIO: immediate ACK
-                                // - Wired Gigabit (<2ms): every 16 pkts or 2ms (with 1024-bit SACK!)
+                                // - LANE_INPUT: immediate ACK (low-rate cursor/key events)
+                                // - LANE_AUDIO: coalesced every 4 pkts or 20ms (avoids 50/s Wi-Fi ACK collisions)
+                                // - Wired Gigabit (<1.5ms sustained): every 16 pkts or 2ms (with 1024-bit SACK!)
                                 // - Half-duplex Wi-Fi: every 32 pkts or 8ms
                                 // - WAN: every 16 pkts or 6ms
                                 let (ack_pkts, ack_delay, use_ext_sack) = bbr_shared
@@ -1032,10 +1034,15 @@ impl PulseSession {
                                         (p, d, peer_ext_sack && b.is_wired_gigabit())
                                     })
                                     .unwrap_or((32, Duration::from_millis(8), false));
-                                let send_ack = is_input
-                                    || is_audio
-                                    || rx_lane.unacked_pkts >= ack_pkts
-                                    || now.duration_since(rx_lane.last_ack_at) >= ack_delay;
+                                let send_ack = if is_input {
+                                    true
+                                } else if is_audio {
+                                    rx_lane.unacked_pkts >= 4
+                                        || now.duration_since(rx_lane.last_ack_at) >= Duration::from_millis(20)
+                                } else {
+                                    rx_lane.unacked_pkts >= ack_pkts
+                                        || now.duration_since(rx_lane.last_ack_at) >= ack_delay
+                                };
                                 if send_ack {
                                     let ext = use_ext_sack && hdr.lane_id == LANE_PRIMARY;
                                     let sack = rx_lane.build_sack(ext);
@@ -1219,6 +1226,8 @@ impl PulseSession {
                         ] {
                             let delay_limit = if lane_id == LANE_PRIMARY {
                                 max_ack_delay
+                            } else if lane_id == LANE_AUDIO {
+                                Duration::from_millis(20)
                             } else {
                                 Duration::from_millis(2)
                             };
@@ -1369,7 +1378,7 @@ impl PulseSession {
                         }
 
                         // PRIORITY 2: BBRv3-paced LANE_PRIMARY fresh video fragments (bounded BDP cap!).
-                        flush_primary_tx(&mut primary_tx, &mut last_fec_flush_at, now);
+                        flush_primary_tx(&mut primary_tx, &mut last_fec_flush_at, peer_ext_sack, now);
 
                         // Flush partial FEC group after 6ms idle so the tail of every frame is also 0-RTT protected!
                         if fec_m > 0

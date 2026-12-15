@@ -110,7 +110,11 @@ impl KcpStream {
                 };
                 batch.clear();
                 let is_voice_pkt = |p: &[u8]| -> bool {
-                    p.len() >= 24 && &p[0..4] == b"SLNP" && (p[6] == 1 || p[6] == 2)
+                    // Only apply per-packet AC_VO QoS toggling on low-rate LANE_INPUT (1)
+                    // mouse/keyboard packets. High-rate LANE_AUDIO (2) stays unpaced in SLNP
+                    // without thrashing shared-socket SO_NET_SERVICE_TYPE (which disrupts
+                    // macOS Wi-Fi A-MPDU aggregation for bulk video).
+                    p.len() >= 24 && &p[0..4] == b"SLNP" && p[6] == 1
                 };
                 if is_voice_pkt(&first) {
                     if solunar_transport::direct_p2p::send_udp_voice(&udp_tx, &first).is_err() {

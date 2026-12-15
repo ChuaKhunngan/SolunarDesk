@@ -1330,7 +1330,7 @@ impl RendezvousMediator {
         peer_targets: Vec<SocketAddr>,
     ) -> ResultType<()> {
         let (socket, addr) = new_direct_udp_for(&self.host).await?;
-        solunar_transport::direct_p2p::bind_udp_to_physical_nic(&socket);
+        solunar_transport::direct_p2p::bind_udp_to_physical_nic_for(&socket, addr);
         let mut extras = Vec::new();
         for _ in 0..2 {
             if let Ok(extra) = hbb_common::tokio::net::UdpSocket::bind("0.0.0.0:0").await {
@@ -1923,13 +1923,18 @@ async fn punch_tcp_until_connected(
 
     // Not fatal on its own - the punch below can still meet the controller's SYN without it, and
     // that half is the one a listener the OS refused to bind could not have covered anyway.
-    let listener = match new_listener(local_addr, true).await {
+    let listen_addr = if solunar_transport::direct_p2p::is_fake_tun_ip(local_addr.ip()) {
+        SocketAddr::new(std::net::IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED), local_addr.port())
+    } else {
+        local_addr
+    };
+    let listener = match new_listener(listen_addr, true).await {
         Ok(listener) => {
-            log::info!("Server listening on: {local_addr}");
+            log::info!("Server listening on: {listen_addr}");
             Some(listener)
         }
         Err(err) => {
-            log::warn!("Failed to listen on {local_addr} after punching: {err}");
+            log::warn!("Failed to listen on {listen_addr} after punching: {err}");
             None
         }
     };

@@ -558,6 +558,13 @@ fn is_tun_or_virtual_name(name: &str) -> bool {
     PATTERNS.iter().any(|p| lower.contains(p))
 }
 
+pub fn is_fake_tun_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => is_fake_tun_ipv4(v4),
+        IpAddr::V6(v6) => v6.to_ipv4_mapped().map(is_fake_tun_ipv4).unwrap_or(false),
+    }
+}
+
 fn is_fake_tun_ipv4(ip: Ipv4Addr) -> bool {
     // 198.18.0.0/15 is the benchmark range used by Clash/Mihomo/Surge TUN fake-ip.
     let o = ip.octets();
@@ -623,6 +630,19 @@ fn detect_tun_and_physical_nic() -> Option<(String, u32, String)> {
     let tun_name = active_tun?;
     let (_, if_index, nic_name) = best_phys?;
     Some((tun_name, if_index, nic_name))
+}
+
+/// Bind a P2P UDP socket to the physical NIC only when `target` is a real routable IP.
+/// If `target` is a Clash/Mihomo/Surge Fake-IP (`198.18.0.0/15`), binding to the physical
+/// NIC would send packets to `198.18.x.x` on the LAN router where they are blackholed!
+pub fn bind_udp_to_physical_nic_for(socket: &UdpSocket, target: SocketAddr) -> Option<String> {
+    if is_fake_tun_ip(target.ip()) {
+        log::debug!(
+            "p2p: skipping physical NIC bind for Fake-IP target {target} so signaling routes through TUN"
+        );
+        return None;
+    }
+    bind_udp_to_physical_nic(socket)
 }
 
 /// Bind a P2P UDP socket directly to the host's physical network interface when a
@@ -1079,11 +1099,27 @@ fn local_lan_sockets(udp_port: u16) -> Vec<SocketAddr> {
         return Vec::new();
     }
     let mut out = Vec::new();
+    let mut link_local = Vec::new();
     #[cfg(not(target_os = "ios"))]
     for interface in default_net::get_interfaces() {
+        let desc = interface.description.as_deref().unwrap_or("");
+        let combined = if desc.is_empty() {
+            interface.name.as_str()
+        } else {
+            desc
+        };
+        if is_tun_or_virtual_name(&interface.name) || is_tun_or_virtual_name(combined) {
+            continue;
+        }
         for ipv4 in &interface.ipv4 {
-            if is_lan_ip(IpAddr::V4(ipv4.addr)) {
-                out.push(SocketAddr::new(IpAddr::V4(ipv4.addr), udp_port));
+            if is_fake_tun_ipv4(ipv4.addr) {
+                continue;
+            }
+            let ip = IpAddr::V4(ipv4.addr);
+            if ipv4.addr.is_link_local() {
+                link_local.push(SocketAddr::new(ip, udp_port));
+            } else if is_lan_ip(ip) {
+                out.push(SocketAddr::new(ip, udp_port));
             }
         }
         for ipv6 in &interface.ipv6 {
@@ -1092,6 +1128,7 @@ fn local_lan_sockets(udp_port: u16) -> Vec<SocketAddr> {
             }
         }
     }
+    out.extend(link_local);
     if out.is_empty() {
         if let Some(ip) = outbound_lan_ip() {
             out.push(SocketAddr::new(ip, udp_port));
@@ -1103,10 +1140,31 @@ fn local_lan_sockets(udp_port: u16) -> Vec<SocketAddr> {
 }
 
 fn outbound_lan_ip() -> Option<IpAddr> {
-    let socket = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
-    socket.connect("1.1.1.1:80").ok()?;
-    let ip = socket.local_addr().ok()?.ip();
-    is_lan_ip(ip).then_some(ip)
+    if let Ok(socket) = std::net::UdpSocket::bind("0.0.0.0:0") {
+        if socket.connect("1.1.1.1:80").is_ok() {
+            if let Ok(addr) = socket.local_addr() {
+                if is_lan_ip(addr.ip()) && !is_fake_tun_ip(addr.ip()) {
+                    return Some(addr.ip());
+                }
+            }
+        }
+    }
+    // When a proxy TUN (e.g. Clash/Mihomo 198.18.0.1) owns the default route,
+    // fall back to the active physical NIC's private IPv4 address.
+    #[cfg(not(target_os = "ios"))]
+    for interface in default_net::get_interfaces() {
+        let desc = interface.description.as_deref().unwrap_or("");
+        if is_tun_or_virtual_name(&interface.name) || is_tun_or_virtual_name(desc) {
+            continue;
+        }
+        for ipv4 in &interface.ipv4 {
+            let ip = IpAddr::V4(ipv4.addr);
+            if is_lan_ip(ip) && !ipv4.addr.is_link_local() && !is_fake_tun_ipv4(ipv4.addr) {
+                return Some(ip);
+            }
+        }
+    }
+    None
 }
 
 pub(crate) fn gateway_v4() -> Option<Ipv4Addr> {

@@ -505,7 +505,7 @@ impl Client {
         // Shared state for UDP NAT test result
         if crate::get_udp_punch_enabled() && !interface.is_force_relay() {
             if let Ok((socket, addr)) = new_direct_udp_for_unverified(&rendezvous_server).await {
-                solunar_transport::direct_p2p::bind_udp_to_physical_nic(&socket);
+                solunar_transport::direct_p2p::bind_udp_to_physical_nic_for(&socket, addr);
                 let udp_port = Arc::new(Mutex::new(0));
                 let up_cloned = udp_port.clone();
                 let socket_cloned = socket.clone();

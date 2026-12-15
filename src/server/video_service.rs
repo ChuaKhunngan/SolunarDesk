@@ -930,7 +930,7 @@ fn run(vs: VideoService) -> ResultType<()> {
                 #[cfg(windows)]
                 {
                     #[cfg(feature = "vram")]
-                    if try_gdi == 1 && !c.is_gdi() {
+                    if try_gdi > 0 && !c.is_gdi() {
                         VRamEncoder::set_fallback_gdi(sp.name(), false);
                     }
                     try_gdi = 0;
@@ -948,7 +948,7 @@ fn run(vs: VideoService) -> ResultType<()> {
                     .unwrap_or(true)
                 {
                     if try_gdi > 0 && !c.is_gdi() {
-                        if try_gdi > 3 {
+                        if try_gdi > 3 && start.elapsed() >= time::Duration::from_millis(800) {
                             c.set_gdi();
                             try_gdi = 0;
                             log::info!("No image, fall back to gdi");

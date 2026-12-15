@@ -267,13 +267,18 @@ impl PulseBbrState {
     }
 
     /// True when the active path is a clean, ultra-low-latency Wired Gigabit / 2.5G LAN
-    /// (`rtprop < 2ms`, low jitter, 0% loss). Used to unlock 500+ Mbps direct-TX without
-    /// altering Wi-Fi half-duplex airtime protection!
+    /// (`>= 8` RTT samples, `rtprop < 1.5ms`, max window RTT `< 3ms`, `rttvar < 800us`, `0%` loss).
+    /// Strict gating prevents 5 GHz / Wi-Fi 6 LAN from misfiring into unpaced wired bursts!
     pub fn is_wired_gigabit(&self) -> bool {
-        !self.rtt_window.is_empty()
-            && self.rtprop_us < 2_000
-            && self.rttvar_us < 1_500
-            && self.loss_permille == 0
+        if self.rtt_window.len() < 8
+            || self.rtprop_us >= 1_500
+            || self.rttvar_us >= 800
+            || self.loss_permille != 0
+        {
+            return false;
+        }
+        let max_rtt_us = self.rtt_window.iter().map(|(_, r)| *r).max().unwrap_or(u32::MAX);
+        max_rtt_us < 3_000
     }
 
     /// True BBRv3 bounded inflight cap:
@@ -605,7 +610,9 @@ mod tests {
     fn link_class_and_bw_window_fast_forget() {
         let mut bbr = PulseBbrState::new(25_000);
         let t0 = Instant::now();
-        bbr.on_rtt_sample_us(500, t0);
+        for i in 0..8 {
+            bbr.on_rtt_sample_us(500, t0 + Duration::from_millis(i * 10));
+        }
         assert_eq!(bbr.link_class(), LinkClass::Wired);
         assert_eq!(bbr.max_sack_span(true), 960);
         assert_eq!(bbr.max_sack_span(false), 240);
