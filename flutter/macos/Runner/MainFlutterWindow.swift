@@ -160,6 +160,45 @@ fragment float4 solunar_p010_pq_cas_fs(VertexOut in [[stage_in]],
     }
     return float4(pq_to_linear_edr(c), 1.0);
 }
+
+inline float3 sample_yuv444_bt709(texture2d<float, access::sample> texY,
+                                  texture2d<float, access::sample> texU,
+                                  texture2d<float, access::sample> texV,
+                                  sampler s,
+                                  float2 uv,
+                                  uint fullRange) {
+    float y = texY.sample(s, uv).r;
+    float cb = texU.sample(s, uv).r - 0.5;
+    float cr = texV.sample(s, uv).r - 0.5;
+    if (fullRange == 0u) {
+        y = (y - (16.0 / 255.0)) * (255.0 / 219.0);
+        cb *= (255.0 / 224.0);
+        cr *= (255.0 / 224.0);
+    }
+    float r = y + 1.5748 * cr;
+    float g = y - 0.187324 * cb - 0.468124 * cr;
+    float b = y + 1.8556 * cb;
+    return clamp(float3(r, g, b), 0.0, 1.0);
+}
+
+fragment float4 solunar_yuv444_cas_fs(VertexOut in [[stage_in]],
+                                      texture2d<float, access::sample> texY [[texture(0)]],
+                                      texture2d<float, access::sample> texU [[texture(1)]],
+                                      texture2d<float, access::sample> texV [[texture(2)]],
+                                      sampler linSampler [[sampler(0)]],
+                                      constant SolunarDirectUniforms& u [[buffer(0)]]) {
+    float2 uv = in.uv;
+    float3 c = sample_yuv444_bt709(texY, texU, texV, linSampler, uv, u.fullRange);
+    if (u.sharpness <= 0.001) {
+        return float4(c, 1.0);
+    }
+    float2 texel = float2(1.0 / float(texY.get_width()), 1.0 / float(texY.get_height()));
+    float3 n = sample_yuv444_bt709(texY, texU, texV, linSampler, uv + float2(0.0, -texel.y), u.fullRange);
+    float3 s = sample_yuv444_bt709(texY, texU, texV, linSampler, uv + float2(0.0,  texel.y), u.fullRange);
+    float3 w = sample_yuv444_bt709(texY, texU, texV, linSampler, uv + float2(-texel.x, 0.0), u.fullRange);
+    float3 e = sample_yuv444_bt709(texY, texU, texV, linSampler, uv + float2( texel.x, 0.0), u.fullRange);
+    return float4(apply_cas(c, n, s, w, e, u.sharpness), 1.0);
+}
 """
 
 private struct SolunarDirectUniformsSwift {
@@ -206,6 +245,7 @@ final class SolunarMetalDirectRenderer {
     private let nv12Pipeline: MTLRenderPipelineState?
     private let bgraPipeline: MTLRenderPipelineState?
     private let hdr10PqPipeline: MTLRenderPipelineState?
+    private let yuv444Pipeline: MTLRenderPipelineState?
     private let hdrColorSpace: CGColorSpace?
     private let sampler: MTLSamplerState?
     private let renderQueue = DispatchQueue(label: "com.solunar.metal.direct", qos: .userInteractive)
@@ -262,10 +302,21 @@ final class SolunarMetalDirectRenderer {
                 } else {
                     self.hdr10PqPipeline = nil
                 }
+
+                if let fs444 = lib.makeFunction(name: "solunar_yuv444_cas_fs") {
+                    let d4 = MTLRenderPipelineDescriptor()
+                    d4.vertexFunction = vs
+                    d4.fragmentFunction = fs444
+                    d4.colorAttachments[0].pixelFormat = .bgra8Unorm
+                    self.yuv444Pipeline = try? dev.makeRenderPipelineState(descriptor: d4)
+                } else {
+                    self.yuv444Pipeline = nil
+                }
             } else {
                 self.nv12Pipeline = nil
                 self.bgraPipeline = nil
                 self.hdr10PqPipeline = nil
+                self.yuv444Pipeline = nil
             }
             self.hdrColorSpace = CGColorSpace(name: CGColorSpace.extendedLinearITUR_2020)
                 ?? CGColorSpace(name: CGColorSpace.extendedLinearDisplayP3)
@@ -274,6 +325,7 @@ final class SolunarMetalDirectRenderer {
             self.nv12Pipeline = nil
             self.bgraPipeline = nil
             self.hdr10PqPipeline = nil
+            self.yuv444Pipeline = nil
             self.hdrColorSpace = nil
         }
     }
@@ -368,8 +420,10 @@ final class SolunarMetalDirectRenderer {
             || fmt == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
         let isP010 = fmt == kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange
             || fmt == kCVPixelFormatType_420YpCbCr10BiPlanarFullRange
+        let isYuv444Planar = CVPixelBufferGetPlaneCount(pixelBuffer) == 3
+            && self.yuv444Pipeline != nil
         let isBgra = fmt == kCVPixelFormatType_32BGRA
-        if !isNv12_8 && !isP010 && !isBgra {
+        if !isNv12_8 && !isP010 && !isYuv444Planar && !isBgra {
             os_unfair_lock_unlock(&lock)
             return false
         }
@@ -443,6 +497,43 @@ final class SolunarMetalDirectRenderer {
                 enc.setRenderPipelineState(pipe)
                 enc.setFragmentTexture(ty, index: 0)
                 enc.setFragmentTexture(tuv, index: 1)
+                enc.setFragmentSamplerState(sampler, index: 0)
+                enc.setFragmentBytes(&uniforms, length: MemoryLayout<SolunarDirectUniformsSwift>.size, index: 0)
+                enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+            } else if isYuv444Planar {
+                guard let pipe = self.yuv444Pipeline else {
+                    enc.endEncoding()
+                    return
+                }
+                let wY = CVPixelBufferGetWidthOfPlane(pixelBuffer, 0)
+                let hY = CVPixelBufferGetHeightOfPlane(pixelBuffer, 0)
+                let wU = CVPixelBufferGetWidthOfPlane(pixelBuffer, 1)
+                let hU = CVPixelBufferGetHeightOfPlane(pixelBuffer, 1)
+                let wV = CVPixelBufferGetWidthOfPlane(pixelBuffer, 2)
+                let hV = CVPixelBufferGetHeightOfPlane(pixelBuffer, 2)
+                var cvY: CVMetalTexture?
+                var cvU: CVMetalTexture?
+                var cvV: CVMetalTexture?
+                let r1 = CVMetalTextureCacheCreateTextureFromImage(
+                    kCFAllocatorDefault, cache, pixelBuffer, nil, .r8Unorm, wY, hY, 0, &cvY
+                )
+                let r2 = CVMetalTextureCacheCreateTextureFromImage(
+                    kCFAllocatorDefault, cache, pixelBuffer, nil, .r8Unorm, wU, hU, 1, &cvU
+                )
+                let r3 = CVMetalTextureCacheCreateTextureFromImage(
+                    kCFAllocatorDefault, cache, pixelBuffer, nil, .r8Unorm, wV, hV, 2, &cvV
+                )
+                guard r1 == kCVReturnSuccess, r2 == kCVReturnSuccess, r3 == kCVReturnSuccess,
+                      let ty = cvY.flatMap({ CVMetalTextureGetTexture($0) }),
+                      let tu = cvU.flatMap({ CVMetalTextureGetTexture($0) }),
+                      let tv = cvV.flatMap({ CVMetalTextureGetTexture($0) }) else {
+                    enc.endEncoding()
+                    return
+                }
+                enc.setRenderPipelineState(pipe)
+                enc.setFragmentTexture(ty, index: 0)
+                enc.setFragmentTexture(tu, index: 1)
+                enc.setFragmentTexture(tv, index: 2)
                 enc.setFragmentSamplerState(sampler, index: 0)
                 enc.setFragmentBytes(&uniforms, length: MemoryLayout<SolunarDirectUniformsSwift>.size, index: 0)
                 enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)

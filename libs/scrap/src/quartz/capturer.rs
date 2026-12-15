@@ -9,9 +9,41 @@ use super::display::Display;
 use super::ffi::*;
 use super::frame::Frame;
 
+#[cfg(feature = "hwcodec")]
+extern "C" {
+    fn solunar_sck_start(
+        display_id: u32,
+        width: i32,
+        height: i32,
+        max_fps: i32,
+        cb: extern "C" fn(*mut c_void, *mut c_void),
+        user_data: *mut c_void,
+    ) -> *mut c_void;
+    fn solunar_sck_stop(handle: *mut c_void);
+}
+
+#[cfg(feature = "hwcodec")]
+struct SckContext {
+    handle: *mut c_void,
+    cb_box: *mut Box<dyn Fn(Frame) + 'static>,
+}
+
+#[cfg(feature = "hwcodec")]
+extern "C" fn sck_trampoline(iosurface: *mut c_void, user_data: *mut c_void) {
+    if iosurface.is_null() || user_data.is_null() {
+        return;
+    }
+    unsafe {
+        let cb = &*(user_data as *const Box<dyn Fn(Frame) + 'static>);
+        cb(Frame::new(iosurface as IOSurfaceRef));
+    }
+}
+
 pub struct Capturer {
     stream: CGDisplayStreamRef,
     queue: DispatchQueue,
+    #[cfg(feature = "hwcodec")]
+    sck: Option<SckContext>,
 
     width: usize,
     height: usize,
@@ -30,53 +62,141 @@ impl Capturer {
         handler: F,
     ) -> Result<Capturer, CGError> {
         let stopped = Arc::new(Mutex::new(false));
-        let cloned_stopped = stopped.clone();
-        let handler: FrameAvailableHandler = ConcreteBlock::new(move |status, _, surface, _| {
-            use self::CGDisplayStreamFrameStatus::*;
-            if status == Stopped {
-                let mut lock = cloned_stopped.lock().unwrap();
-                *lock = true;
-                return;
+
+        // Prefer modern ScreenCaptureKit (120Hz ProMotion zero-copy IOSurface)
+        // on macOS 12.3+; gracefully fall back to CGDisplayStream if unavailable.
+        #[cfg(feature = "hwcodec")]
+        {
+            let boxed: Box<Box<dyn Fn(Frame) + 'static>> = Box::new(Box::new(handler));
+            let cb_ptr = Box::into_raw(boxed);
+            let sck_handle = unsafe {
+                solunar_sck_start(
+                    display.id(),
+                    width as i32,
+                    height as i32,
+                    120,
+                    sck_trampoline,
+                    cb_ptr as *mut c_void,
+                )
+            };
+            if !sck_handle.is_null() {
+                return Ok(Capturer {
+                    stream: ptr::null_mut(),
+                    queue: ptr::null_mut(),
+                    sck: Some(SckContext {
+                        handle: sck_handle,
+                        cb_box: cb_ptr,
+                    }),
+                    width,
+                    height,
+                    format,
+                    display,
+                    stopped,
+                });
             }
-            if status == FrameComplete {
-                handler(unsafe { Frame::new(surface) });
+            // Recover closure for CGDisplayStream fallback without leaking.
+            let handler = *unsafe { Box::from_raw(cb_ptr) };
+            let cloned_stopped = stopped.clone();
+            let handler: FrameAvailableHandler = ConcreteBlock::new(move |status, _, surface, _| {
+                use self::CGDisplayStreamFrameStatus::*;
+                if status == Stopped {
+                    let mut lock = cloned_stopped.lock().unwrap();
+                    *lock = true;
+                    return;
+                }
+                if status == FrameComplete {
+                    handler(unsafe { Frame::new(surface) });
+                }
+            })
+            .copy();
+
+            let queue = unsafe {
+                dispatch_queue_create(
+                    b"quadrupleslap.scrap\0".as_ptr() as *const i8,
+                    ptr::null_mut(),
+                )
+            };
+
+            let stream = unsafe {
+                let config = config.build();
+                let stream = CGDisplayStreamCreateWithDispatchQueue(
+                    display.id(),
+                    width,
+                    height,
+                    format,
+                    config,
+                    queue,
+                    &*handler as *const Block<_, _> as *const c_void,
+                );
+                CFRelease(config);
+                stream
+            };
+
+            return match unsafe { CGDisplayStreamStart(stream) } {
+                CGError::Success => Ok(Capturer {
+                    stream,
+                    queue,
+                    sck: None,
+                    width,
+                    height,
+                    format,
+                    display,
+                    stopped,
+                }),
+                x => Err(x),
+            };
+        }
+
+        #[cfg(not(feature = "hwcodec"))]
+        {
+            let cloned_stopped = stopped.clone();
+            let handler: FrameAvailableHandler = ConcreteBlock::new(move |status, _, surface, _| {
+                use self::CGDisplayStreamFrameStatus::*;
+                if status == Stopped {
+                    let mut lock = cloned_stopped.lock().unwrap();
+                    *lock = true;
+                    return;
+                }
+                if status == FrameComplete {
+                    handler(unsafe { Frame::new(surface) });
+                }
+            })
+            .copy();
+
+            let queue = unsafe {
+                dispatch_queue_create(
+                    b"quadrupleslap.scrap\0".as_ptr() as *const i8,
+                    ptr::null_mut(),
+                )
+            };
+
+            let stream = unsafe {
+                let config = config.build();
+                let stream = CGDisplayStreamCreateWithDispatchQueue(
+                    display.id(),
+                    width,
+                    height,
+                    format,
+                    config,
+                    queue,
+                    &*handler as *const Block<_, _> as *const c_void,
+                );
+                CFRelease(config);
+                stream
+            };
+
+            match unsafe { CGDisplayStreamStart(stream) } {
+                CGError::Success => Ok(Capturer {
+                    stream,
+                    queue,
+                    width,
+                    height,
+                    format,
+                    display,
+                    stopped,
+                }),
+                x => Err(x),
             }
-        })
-        .copy();
-
-        let queue = unsafe {
-            dispatch_queue_create(
-                b"quadrupleslap.scrap\0".as_ptr() as *const i8,
-                ptr::null_mut(),
-            )
-        };
-
-        let stream = unsafe {
-            let config = config.build();
-            let stream = CGDisplayStreamCreateWithDispatchQueue(
-                display.id(),
-                width,
-                height,
-                format,
-                config,
-                queue,
-                &*handler as *const Block<_, _> as *const c_void,
-            );
-            CFRelease(config);
-            stream
-        };
-
-        match unsafe { CGDisplayStreamStart(stream) } {
-            CGError::Success => Ok(Capturer {
-                stream,
-                queue,
-                width,
-                height,
-                format,
-                display,
-                stopped,
-            }),
-            x => Err(x),
         }
     }
 
@@ -96,16 +216,28 @@ impl Capturer {
 
 impl Drop for Capturer {
     fn drop(&mut self) {
-        unsafe {
-            let _ = CGDisplayStreamStop(self.stream);
-            loop {
-                if *self.stopped.lock().unwrap() {
-                    break;
-                }
-                std::thread::sleep(std::time::Duration::from_millis(30));
+        #[cfg(feature = "hwcodec")]
+        if let Some(sck) = self.sck.take() {
+            unsafe {
+                solunar_sck_stop(sck.handle);
+                drop(Box::from_raw(sck.cb_box));
             }
-            CFRelease(self.stream);
-            dispatch_release(self.queue);
+            return;
+        }
+        unsafe {
+            if !self.stream.is_null() {
+                let _ = CGDisplayStreamStop(self.stream);
+                loop {
+                    if *self.stopped.lock().unwrap() {
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(30));
+                }
+                CFRelease(self.stream);
+            }
+            if !self.queue.is_null() {
+                dispatch_release(self.queue);
+            }
         }
     }
 }
