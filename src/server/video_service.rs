@@ -1252,7 +1252,10 @@ fn get_encoder_config(
             if let Some(feature) =
                 VRamEncoder::try_get_for_display(&name, &c.device(), negotiated_codec)
             {
-                if !Encoder::prefer_i444() || feature.vendor == scrap::vram::Driver::NV {
+                if !Encoder::prefer_i444()
+                    || (feature.vendor == scrap::vram::Driver::NV
+                        && scrap::vram::is_vram_cuda_i444_supported())
+                {
                     let (target_fps, max_bitrate_kbps) = {
                         let qos = VIDEO_QOS.lock().unwrap();
                         (

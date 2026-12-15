@@ -1021,14 +1021,43 @@ impl VideoQoS {
                 max = max.max(cap_ratio);
             }
         }
+        let is_gaming = self.effective_scene_policy() == ScenePolicy::Gaming;
+        let effective_plugin_kbps = if is_gaming {
+            // Gaming mode prioritizes rock-solid frame pacing over bitrate:
+            // reserve 20% link headroom so weak Wi-Fi never saturates TX queues.
+            (plugin_target_kbps as u64 * 80 / 100).max(2_000) as u32
+        } else {
+            plugin_target_kbps
+        };
         let desired_kbps = match self.effective_max_bitrate_kbps() {
-            Some(cap) => plugin_target_kbps.min(cap),
-            None => plugin_target_kbps,
+            Some(cap) => effective_plugin_kbps.min(cap),
+            None => effective_plugin_kbps,
         };
         let Some(target_ratio) = self.ratio_for_kbps(desired_kbps) else {
             return;
         };
-        if level >= solunar_transport::CONGESTION_LEVEL_ELEVATED && target_ratio < self.ratio {
+        if is_gaming {
+            if level >= solunar_transport::CONGESTION_LEVEL_CONGESTED {
+                let shed = (target_ratio * 0.50).min(self.ratio * 0.65);
+                self.ratio = shed.clamp(min, max);
+            } else if level >= solunar_transport::CONGESTION_LEVEL_ELEVATED {
+                let shed = (target_ratio * 0.70).min(self.ratio * 0.80);
+                self.ratio = shed.clamp(min, max);
+            } else if target_ratio < self.ratio {
+                // Proactively pull bitrate down to stay inside 80% of live BBR bandwidth
+                // even before congestion triggers, preventing 60M overshoots on weak Wi-Fi.
+                self.ratio = target_ratio.clamp(min, max);
+            } else if target_ratio > self.ratio
+                && self.ratio < max
+                && self
+                    .users
+                    .values()
+                    .all(|u| u.delay.avg_delay() < DELAY_THRESHOLD_150MS)
+            {
+                let step = (self.ratio * 1.08).min(target_ratio);
+                self.ratio = step.clamp(min, max);
+            }
+        } else if level >= solunar_transport::CONGESTION_LEVEL_ELEVATED && target_ratio < self.ratio {
             self.ratio = target_ratio.clamp(min, max);
         } else if level == solunar_transport::CONGESTION_LEVEL_NORMAL
             && target_ratio > self.ratio

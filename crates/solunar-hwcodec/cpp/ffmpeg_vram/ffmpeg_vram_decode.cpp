@@ -165,10 +165,10 @@ public:
     }
     if (use_cuda_i444_) {
       AVBufferRef *cuda_ctx = nullptr;
-      ret = av_hwdevice_ctx_create_derived(&cuda_ctx, AV_HWDEVICE_TYPE_CUDA,
-                                           hw_device_ctx_, 0);
+      ret = av_hwdevice_ctx_create(&cuda_ctx, AV_HWDEVICE_TYPE_CUDA, NULL,
+                                   NULL, 0);
       if (ret < 0 || !cuda_ctx) {
-        LOG_ERROR(std::string("av_hwdevice_ctx_create_derived(CUDA) failed, ret = ") +
+        LOG_ERROR(std::string("av_hwdevice_ctx_create(CUDA) failed, ret = ") +
                   av_err2str(ret));
         return -1;
       }

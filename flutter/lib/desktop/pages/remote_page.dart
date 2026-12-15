@@ -1390,30 +1390,16 @@ class _ImagePaintState extends State<ImagePaint> {
           child: _trackCursorDisplay(
             Obx(() {
               final texId = textureId.value;
-              final canDirectMetal = isMacOS &&
-                  stateGlobal.fullscreen.value &&
-                  displays.length == 1 &&
-                  texId >= 0;
-              if (isMacOS) {
-                final vLeft = snapPx((displays[i].x - rect.left) * s + offset.dx);
-                final vTop = snapPx((displays[i].y - rect.top) * s + offset.dy);
-                final vW = snapPx(displays[i].width * sizeScale);
-                final vH = snapPx(displays[i].height * sizeScale);
+              // Keep macOS zero-copy CVPixelBuffer + 1-pass Metal FidelityFX CAS
+              // rendering through SolunarCvTexture in both fullscreen and windowed
+              // modes so Flutter's fullscreen backing surface never obscures video.
+              const canDirectMetal = false;
+              final directMetalActive = SolunarDirectMetalBridge.active.value;
+              if (directMetalActive) {
                 WidgetsBinding.instance.addPostFrameCallback((_) {
-                  if (!mounted) return;
-                  if (canDirectMetal) {
-                    SolunarDirectMetalBridge.update(
-                      enable: true,
-                      textureId: texId,
-                      rect: Rect.fromLTWH(vLeft, vTop, vW, vH),
-                      sharpness: isViewOriginal ? 0.0 : 0.35,
-                    );
-                  } else {
-                    SolunarDirectMetalBridge.disable();
-                  }
+                  if (mounted) SolunarDirectMetalBridge.disable();
                 });
               }
-              final directMetalActive = SolunarDirectMetalBridge.active.value;
               if (canDirectMetal && directMetalActive) {
                 return const ColoredBox(color: Colors.transparent);
               }

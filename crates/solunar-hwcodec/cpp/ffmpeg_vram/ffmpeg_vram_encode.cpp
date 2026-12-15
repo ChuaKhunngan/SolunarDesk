@@ -174,11 +174,18 @@ public:
     }
     if (encoder_->derived_device_type_ != AV_HWDEVICE_TYPE_NONE) {
       AVBufferRef *derived_context = nullptr;
-      ret = av_hwdevice_ctx_create_derived(
-          &derived_context, encoder_->derived_device_type_, hw_device_ctx_, 0);
-      if (ret) {
-            LOG_ERROR(std::string("av_hwdevice_ctx_create_derived failed, err = ") +
-              av_err2str(ret));
+      if (encoder_->derived_device_type_ == AV_HWDEVICE_TYPE_CUDA) {
+        // FFmpeg does not implement d3d11va -> cuda derivation; create a
+        // standalone CUDA device context and bridge via CudaD3D11Interop.
+        ret = av_hwdevice_ctx_create(&derived_context, AV_HWDEVICE_TYPE_CUDA,
+                                     NULL, NULL, 0);
+      } else {
+        ret = av_hwdevice_ctx_create_derived(
+            &derived_context, encoder_->derived_device_type_, hw_device_ctx_, 0);
+      }
+      if (ret || !derived_context) {
+        LOG_ERROR(std::string("av_hwdevice_ctx_create/derived failed, err = ") +
+                  av_err2str(ret));
         return false;
       }
       av_buffer_unref(&hw_device_ctx_);

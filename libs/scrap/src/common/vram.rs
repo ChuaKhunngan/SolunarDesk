@@ -37,6 +37,13 @@ lazy_static::lazy_static! {
     static ref FALLBACK_GDI_DISPLAYS: Arc<Mutex<HashSet<String>>> = Default::default();
 }
 
+static VRAM_CUDA_I444_UNSUPPORTED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+pub fn is_vram_cuda_i444_supported() -> bool {
+    !VRAM_CUDA_I444_UNSUPPORTED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 #[derive(Debug, Clone)]
 pub struct VRamEncoderConfig {
     pub device: AdapterDevice,
@@ -155,7 +162,13 @@ impl EncoderApi for VRamEncoder {
                             hdr10: active_hdr10,
                         })
                     }
-                    Err(_) => Err(anyhow!(format!("Failed to create encoder"))),
+                    Err(_) => {
+                        if i444 {
+                            VRAM_CUDA_I444_UNSUPPORTED
+                                .store(true, std::sync::atomic::Ordering::Relaxed);
+                        }
+                        Err(anyhow!(format!("Failed to create encoder")))
+                    }
                 }
             }
             _ => Err(anyhow!("encoder type mismatch")),
