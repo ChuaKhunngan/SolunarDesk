@@ -49,7 +49,7 @@ Download the latest desktop builds from [**GitHub Releases**](https://github.com
 2. For UAC prompt interaction and unattended access after reboot, open **Settings → General** and install the Windows background service.
 3. Optional: enable **Launch at Boot** in Settings for headless workstations.
 
-### macOS (Apple Silicon, M1–M4)
+### macOS (Apple Silicon)
 1. Download the `.zip` archive and drag **`SolunarDesk.app`** into `/Applications`.
 2. On first launch, grant **Screen Recording** and **Accessibility** permissions in **System Settings → Privacy &amp; Security**.
 3. If macOS Gatekeeper flags the initial unsigned download, run once:
@@ -133,7 +133,7 @@ First, huge thanks to the **RustDesk** team and open-source community — Soluna
 | **🌐 Transport** | • Monolithic KCP/TCP<br/>• HoL-blocked input<br/>• Coupled `hbbs/hbbr` | • Built-in **`Solunar Pulse` (`SLNP`)**: pure-Rust BBRv3 + `3×BDP` Safe Cruise + RFC 8985 TLP RTO<br/>• Loss-adaptive GF(256) RLNC 0-RTT FEC<br/>• Priority-0 `AES-256-GCM` input lane<br/>• Zero-disconnect C-ABI v4 hot-swap kernels |
 | **🕳️ NAT &amp; Proxy** | • Degrades under Clash / Mihomo TUN<br/>• Fails on symmetric NAT | • Kernel-level **Proxy TUN Bypass** (`IP_BOUND_IF` / `IP_UNICAST_IF`, toggleable for Tailscale / VPN)<br/>• Birthday-Paradox 32-socket UDP + 64-port spray<br/>• Parallel dual-leg TCP punch &amp; 443-first auto port probing<br/>• Direct IP enabled by default |
 | **🖥️ Capture &amp; Encode** | • 30 fps VRAM cap<br/>• Global GDI fallback on virtual displays<br/>• 4:2:0 chroma only | • Cross-vendor **D3D11 VRAM zero-copy** (NVENC / AMF / QSV) up to **480 Hz**<br/>• Hardware **AV1** &amp; **NVENC YUV 4:4:4**<br/>• macOS 120 Hz `IOSurface` zero-copy capture<br/>• **HDR10 Filmic Roll-Off**, **Virtual Display** &amp; **Adaptive 1:1 Resolution** |
-| **🍏 Decode &amp; Render** | • CPU frame copies<br/>• Software AV1 only | • **macOS VideoToolbox → Metal zero-copy `CVPixelBuffer`** + EDR headroom<br/>• Hardware AV1 decode on M3/M4<br/>• Seamless Win→Win 4:4:4 fallback<br/>• `FilterQuality.high` + physical-pixel snapping |
+| **🍏 Decode &amp; Render** | • CPU frame copies<br/>• Software AV1 only | • **macOS VideoToolbox → Metal zero-copy `CVPixelBuffer`** + EDR headroom<br/>• Hardware AV1 decode on M3+<br/>• Seamless Win→Win 4:4:4 fallback<br/>• `FilterQuality.high` + physical-pixel snapping |
 | **🎛️ Scene-Aware QoS** | • Single 3-second bitrate staircase | • 4 end-to-end **Scene Policies** (`Office Eco`, `Balanced`, `Editing 4:4:4`, `Gaming`)<br/>• **500 ms** Pulse congestion closed-loop<br/>• Hardware **`encode_ms`** overload protection<br/>• VFR idle text sharpening (`StaticRefresh`) |
 | **🔊 Audio &amp; Privacy** | • Muting host speakers silences remote audio | • **Windows Process Loopback** &amp; **macOS 14.2+ CoreAudio Process Tap** speaker-mute isolation<br/>• **Privacy Screen** (pure blackout or custom wallpaper)<br/>• **Lock on Disconnect** &amp; **Unattended Auto-Start** |
 | **🎨 Workspace** | • Multi-window clutter<br/>• Manual macOS quarantine commands | • **Single-window unified top-tab workspace** (Desktop, File Transfer, Terminal, Camera)<br/>• Responsive dark-glass floating toolbar &amp; **Smart Auto Mode**<br/>• Automatic Win ↔ macOS `Ctrl ↔ Command` keymaps<br/>• **In-app updater** (auto `xattr -cr` on macOS) &amp; 6 languages |
@@ -184,9 +184,9 @@ First, huge thanks to the **RustDesk** team and open-source community — Soluna
 
 | Codec | Chroma | Windows Host (Encode) | macOS Host (Encode) | macOS Viewer (Decode) | Fallback |
 | :--- | :---: | :--- | :--- | :--- | :--- |
-| **H.265 (HEVC)** *(Default)* | `4:2:0` / `4:4:4` | D3D11 VRAM Zero-Copy (`NVENC / AMF / QSV`); **NVENC HW `4:4:4`** | VideoToolbox (`IOSurface` zero-copy capture) | **VideoToolbox → Metal `CVPixelBuffer` Zero-Copy** (M1–M4) | HWRAM → VP9 |
-| **AV1** | `4:2:0` / `4:4:4` | D3D11 VRAM Zero-Copy (`av1_nvenc / av1_amf / av1_qsv`) | Software (`libaom`) | **VideoToolbox HW (M3/M4)**; `AomDecoder` (M1/M2) | Multi-threaded `libaom` |
-| **H.264 (AVC)** | `4:2:0` / `4:4:4` | D3D11 VRAM Zero-Copy (`NVENC / AMF / QSV`); **NVENC HW `4:4:4`** | VideoToolbox (`IOSurface` zero-copy capture) | **VideoToolbox → Metal `CVPixelBuffer` Zero-Copy** (M1–M4) | HWRAM → VP9 |
+| **H.265 (HEVC)** *(Default)* | `4:2:0` / `4:4:4` | D3D11 VRAM Zero-Copy (`NVENC / AMF / QSV`); **NVENC HW `4:4:4`** | VideoToolbox (`IOSurface` zero-copy capture) | **VideoToolbox → Metal `CVPixelBuffer` Zero-Copy** (Apple Silicon) | HWRAM → VP9 |
+| **AV1** | `4:2:0` / `4:4:4` | D3D11 VRAM Zero-Copy (`av1_nvenc / av1_amf / av1_qsv`) | Software (`libaom`) | **VideoToolbox HW (M3+)**; `AomDecoder` (M1/M2) | Multi-threaded `libaom` |
+| **H.264 (AVC)** | `4:2:0` / `4:4:4` | D3D11 VRAM Zero-Copy (`NVENC / AMF / QSV`); **NVENC HW `4:4:4`** | VideoToolbox (`IOSurface` zero-copy capture) | **VideoToolbox → Metal `CVPixelBuffer` Zero-Copy** (Apple Silicon) | HWRAM → VP9 |
 | **VP9** | `4:2:0` / `4:4:4` | Multi-threaded `libvpx` (`StaticRefresh` crisp idle) | Multi-threaded `libvpx` | Software (`libvpx`) | Universal fallback |
 
 ---
