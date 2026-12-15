@@ -36,10 +36,12 @@ use winapi::{
         winuser::{
             BeginPaint, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
             DrawTextW, EndPaint, EnumDisplayMonitors, FillRect, GetClientRect, GetMessageW,
-            PostMessageW, PostQuitMessage, RegisterClassW, SetWindowDisplayAffinity, ShowWindow,
-            TranslateMessage, UpdateWindow, CS_HREDRAW, CS_VREDRAW, DT_CENTER, DT_SINGLELINE,
-            DT_VCENTER, MSG, PAINTSTRUCT, SW_SHOWNOACTIVATE, WM_APP, WM_DESTROY, WM_ERASEBKGND,
-            WM_PAINT, WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+            LoadCursorW, PostMessageW, PostQuitMessage, RegisterClassW, SetLayeredWindowAttributes,
+            SetWindowDisplayAffinity, ShowWindow, TranslateMessage, UpdateWindow, CS_HREDRAW,
+            CS_VREDRAW, DT_CENTER, DT_SINGLELINE, DT_VCENTER, HTTRANSPARENT, IDC_ARROW, LWA_ALPHA,
+            MSG, PAINTSTRUCT, SW_SHOWNOACTIVATE, WM_APP, WM_DESTROY, WM_ERASEBKGND, WM_NCHITTEST,
+            WM_PAINT, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+            WS_EX_TRANSPARENT, WS_POPUP,
         },
     },
 };
@@ -115,6 +117,7 @@ unsafe extern "system" fn privacy_wnd_proc(
     lparam: LPARAM,
 ) -> LRESULT {
     match msg {
+        WM_NCHITTEST => HTTRANSPARENT as LRESULT,
         WM_ERASEBKGND => 1,
         WM_PAINT => {
             let mut ps: PAINTSTRUCT = zeroed();
@@ -173,12 +176,14 @@ unsafe extern "system" fn privacy_wnd_proc(
                         SRCCOPY,
                     );
                 } else {
-                    // Sleek minimal SolunarDesk privacy typography
+                    // Sleek minimal SolunarDesk privacy typography scaled to monitor height
                     SetBkMode(hdc, TRANSPARENT as i32);
                     let font_face = to_wide("Segoe UI");
+                    let title_px = (dst_h / 20).clamp(48, 96);
+                    let sub_px = (dst_h / 44).clamp(24, 48);
 
                     let title_font = CreateFontW(
-                        -32,
+                        -title_px,
                         0,
                         0,
                         0,
@@ -194,7 +199,7 @@ unsafe extern "system" fn privacy_wnd_proc(
                         font_face.as_ptr(),
                     );
                     let sub_font = CreateFontW(
-                        -16,
+                        -sub_px,
                         0,
                         0,
                         0,
@@ -212,15 +217,15 @@ unsafe extern "system" fn privacy_wnd_proc(
 
                     let mut title_rc = RECT {
                         left: 0,
-                        top: dst_h / 2 - 42,
+                        top: dst_h / 2 - title_px - 16,
                         right: dst_w,
                         bottom: dst_h / 2,
                     };
                     let mut sub_rc = RECT {
                         left: 0,
-                        top: dst_h / 2 + 8,
+                        top: dst_h / 2 + 12,
                         right: dst_w,
-                        bottom: dst_h / 2 + 38,
+                        bottom: dst_h / 2 + 12 + sub_px + 16,
                     };
 
                     let old_font = SelectObject(hdc, title_font as _);
@@ -289,7 +294,7 @@ fn run_overlay_thread(ready_tx: mpsc::Sender<ResultType<Vec<usize>>>, stop: Arc<
             cbWndExtra: 0,
             hInstance: hinstance,
             hIcon: null_mut(),
-            hCursor: null_mut(),
+            hCursor: LoadCursorW(null_mut(), IDC_ARROW),
             hbrBackground: null_mut(),
             lpszMenuName: null(),
             lpszClassName: class_name.as_ptr(),
@@ -314,7 +319,11 @@ fn run_overlay_thread(ready_tx: mpsc::Sender<ResultType<Vec<usize>>>, stop: Arc<
         let mut hwnds: Vec<HWND> = Vec::with_capacity(rects.len());
         for r in &rects {
             let hwnd = CreateWindowExW(
-                WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                WS_EX_TOPMOST
+                    | WS_EX_TOOLWINDOW
+                    | WS_EX_NOACTIVATE
+                    | WS_EX_LAYERED
+                    | WS_EX_TRANSPARENT,
                 class_name.as_ptr(),
                 title.as_ptr(),
                 WS_POPUP,
@@ -330,6 +339,7 @@ fn run_overlay_thread(ready_tx: mpsc::Sender<ResultType<Vec<usize>>>, stop: Arc<
             if hwnd.is_null() {
                 continue;
             }
+            SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA);
             if SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE) == 0 {
                 log::warn!("SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE) failed on monitor");
                 DestroyWindow(hwnd);
