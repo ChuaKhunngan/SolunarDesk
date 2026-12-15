@@ -1115,7 +1115,7 @@ class SolunarAppState extends ChangeNotifier {
 
   void setAllowControl(bool value) {
     allowControl = value;
-    showToast(value ? '已开启允许被控' : '已暂停本机被控');
+    showToast(st(value ? '已开启允许被控' : '已暂停本机被控'));
     backend.setAllowControl(value);
   }
 
@@ -1193,9 +1193,9 @@ class SolunarAppState extends ChangeNotifier {
     activeNetModule = normalized;
     if (autoNetworkMode && normalized != 'solunar') {
       autoNetworkMode = false;
-      showToast('已热切换至 $modName（自动模式已关闭）');
+      showToast(st('已热切换至 {name}（自动模式已关闭）', {'name': st(modName)}));
     } else {
-      showToast('已热切换网络模块：$modName');
+      showToast(st('已热切换网络模块：{name}', {'name': st(modName)}));
     }
     _pushNetworkConfig();
     if (normalized == 'plugin' && netPluginPath.isNotEmpty) {
@@ -1220,7 +1220,7 @@ class SolunarAppState extends ChangeNotifier {
     if (res.isError) {
       netKernelError = res.message ?? '加载外部插件失败';
       await _syncFromBackend();
-      showToast('插件加载失败（已回退内置内核）：$netKernelError');
+      showToast(st('插件加载失败（已回退内置内核）：{err}', {'err': netKernelError}));
       return;
     }
     netKernelError = '';
@@ -1231,7 +1231,7 @@ class SolunarAppState extends ChangeNotifier {
     _pushNetworkConfig();
     await _syncFromBackend();
     if (!silentSuccess) {
-      showToast('已加载外部内核：$kernelLabel');
+      showToast(st('已加载外部内核：{name}', {'name': kernelLabel}));
     }
   }
 
@@ -1251,7 +1251,7 @@ class SolunarAppState extends ChangeNotifier {
     }
     if (autoNetworkMode) {
       autoNetworkMode = false;
-      showToast(feedback ?? '已切换为手动网络配置（自动模式已关闭）');
+      showToast(feedback ?? st('已切换为手动网络配置（自动模式已关闭）'));
     } else if (feedback != null) {
       showToast(feedback);
     } else {
@@ -1291,7 +1291,7 @@ class SolunarAppState extends ChangeNotifier {
       proxyAddr = proxy.trim();
     }
     _pushNetworkConfig();
-    showToast(toastMessage ?? '服务器配置已保存并热重连');
+    showToast(toastMessage ?? st('服务器配置已保存并热重连'));
   }
 
   void _pushNetworkConfig() {
@@ -1470,25 +1470,25 @@ class SolunarAppState extends ChangeNotifier {
       return;
     }
     notifyListeners();
-    showToast(enable ? '正在安装并启用开机自启守护服务...' : '已停止开机自启守护服务');
+    showToast(st(enable ? '正在安装并启用开机自启守护服务...' : '已停止开机自启守护服务'));
   }
 
   Future<void> restartBackendService() async {
     final res = await backend.restartBackendService();
     if (res.isError) {
-      showToast(res.message ?? '重启后台服务失败');
+      showToast(res.message ?? st('操作执行失败'));
       return;
     }
-    showToast('已重新启动后台服务');
+    showToast(st('已重新启动后台服务'));
   }
 
   Future<void> openLocalLogDirectory() async {
     final res = await backend.openLocalLogDirectory();
     if (res.isError) {
-      showToast(res.message ?? '打开本地日志目录失败');
+      showToast(res.message ?? st('操作执行失败'));
       return;
     }
-    showToast('已打开本地日志目录');
+    showToast(st('已打开本地日志目录'));
   }
 
   void togglePwVisible() {
@@ -1506,56 +1506,56 @@ class SolunarAppState extends ChangeNotifier {
           .then((res) {
         if (res.isOk && res.data != null && res.data!.isNotEmpty) {
           _oneTimePw = res.data!;
-          showToast('已刷新一次性密码');
+          showToast(st('已刷新一次性密码'));
         } else if (res.isError) {
-          showToast(res.message ?? '刷新密码失败');
+          showToast(res.message ?? st('操作执行失败'));
         }
       });
       return;
     }
     _oneTimePw = _generateOtp();
-    showToast('已刷新一次性密码');
+    showToast(st('已刷新一次性密码'));
   }
 
   void setOtpLength(int len) {
     otpLength = len;
     if (isLiveBackend) {
       refreshOtp();
-      showToast('一次性密码长度已设为 $len 位');
+      showToast(st('一次性密码长度已设为 {len} 位', {'len': '$len'}));
       return;
     }
     _oneTimePw = _generateOtp();
-    showToast('一次性密码长度已设为 $len 位');
+    showToast(st('一次性密码长度已设为 {len} 位', {'len': '$len'}));
   }
 
   void setOtpNumericOnly(bool val) {
     otpNumericOnly = val;
     if (isLiveBackend) {
       refreshOtp();
-      showToast(val ? '已切换为纯数字一次性密码' : '已切换为字母数字组合密码');
+      showToast(st(val ? '已切换为纯数字一次性密码' : '已切换为字母数字组合密码'));
       return;
     }
     _oneTimePw = _generateOtp();
-    showToast(val ? '已切换为纯数字一次性密码' : '已切换为字母数字组合密码');
+    showToast(st(val ? '已切换为纯数字一次性密码' : '已切换为字母数字组合密码'));
   }
 
   Future<bool> savePermanentPassword(String password) async {
     if (password.length < 6) {
-      showToast('固定密码长度至少为 6 位');
+      showToast(st('固定密码长度至少为 6 位'));
       return false;
     }
     if (backend.isSupported(BackendFeature.permanentPassword)) {
       final res = await backend.setPermanentPassword(password);
       if (res.isError) {
-        showToast(res.message ?? '设置固定密码失败');
+        showToast(res.message ?? st('操作执行失败'));
         return false;
       }
       hasPermanentPassword = true;
-      showToast('固定访问密码已保存');
+      showToast(st('固定访问密码已保存'));
       return true;
     }
     hasPermanentPassword = true;
-    showToast('固定访问密码已更新');
+    showToast(st('固定访问密码已更新'));
     return true;
   }
 
@@ -1566,7 +1566,7 @@ class SolunarAppState extends ChangeNotifier {
       'enable-hwcodec',
       _encodeBoolOption(val, defaultTrue: true),
     );
-    showToast(val ? '已启用硬件编解码' : '已关闭硬件编解码');
+    showToast(st(val ? '已启用硬件编解码' : '已关闭硬件编解码'));
   }
 
   void setAutoRecord(bool val) {
@@ -1575,7 +1575,7 @@ class SolunarAppState extends ChangeNotifier {
       'allow-auto-record-outgoing',
       _encodeBoolOption(val, defaultTrue: false),
     );
-    showToast(val ? '已开启会话自动录屏' : '已关闭自动录屏');
+    showToast(st(val ? '已开启会话自动录屏' : '已关闭自动录屏'));
   }
 
   void toggleGeneralOption(String label, bool val) {
@@ -1591,7 +1591,7 @@ class SolunarAppState extends ChangeNotifier {
         _encodeBoolOption(val, defaultTrue: meta.defaultTrue),
       );
     }
-    showToast('$label：${val ? "已开启" : "已关闭"}');
+    showToast('${st(label)}: ${st(val ? "已开启" : "已关闭")}');
   }
 
   void setAcceptSessionMode(String mode) {
@@ -1602,7 +1602,7 @@ class SolunarAppState extends ChangeNotifier {
             ? 'click'
             : '';
     backend.syncSetting('approve-mode', rustVal);
-    showToast('会话接受方式：$mode');
+    showToast(st('会话接受方式：{value}', {'value': st(mode)}));
   }
 
   void setPwMode(String mode, String title) {
@@ -1613,7 +1613,7 @@ class SolunarAppState extends ChangeNotifier {
             ? 'use-permanent-password'
             : 'use-both-passwords';
     backend.syncSetting('verification-method', rustVal);
-    showToast('已切换：$title');
+    showToast(st('已切换：{value}', {'value': st(title)}));
   }
 
   void setEnable2fa(bool v) {
@@ -1624,7 +1624,7 @@ class SolunarAppState extends ChangeNotifier {
   void toggleSecurityExtra(String label, bool val) {
     final meta = _securityExtraKeys[label];
     if (meta == null) {
-      showToast('「$label」暂未生效');
+      showToast(st('「{label}」暂未生效', {'label': st(label)}));
       return;
     }
     securityExtra[label] = val;
@@ -1636,20 +1636,20 @@ class SolunarAppState extends ChangeNotifier {
       meta.key,
       _encodeBoolOption(effective, defaultTrue: meta.defaultTrue),
     );
-    showToast('$label：${val ? "已开启" : "已关闭"}');
+    showToast('${st(label)}: ${st(val ? "已开启" : "已关闭")}');
   }
 
   void setDefaultViewStyle(String v) {
     defaultViewStyle = v;
     if (v != '自适应比例') _disableAutoModeOnManualChange();
     backend.syncSetting('view_style', v == '自适应比例' ? 'adaptive' : 'original');
-    showToast('已切换：$v');
+    showToast(st('已切换：{value}', {'value': st(v)}));
   }
 
   void setDefaultScrollStyle(String v) {
     defaultScrollStyle = v;
     backend.syncSetting('scroll_style', v.toLowerCase());
-    showToast('默认滚动样式：$v');
+    showToast(st('默认滚动样式：{value}', {'value': st(v)}));
   }
 
   void setDefaultQuality(String v) {
@@ -1661,7 +1661,7 @@ class SolunarAppState extends ChangeNotifier {
             ? 'low'
             : 'balanced';
     backend.syncSetting('image_quality', rustVal);
-    showToast('已切换：$v');
+    showToast(st('已切换：{value}', {'value': st(v)}));
   }
 
   void setDefaultFpsMode(String v) {
@@ -1674,7 +1674,7 @@ class SolunarAppState extends ChangeNotifier {
             : 'auto';
     backend.syncSetting('solunar-fps-mode', rustVal);
     notifyListeners();
-    showToast('默认帧率模式：$v');
+    showToast(st('默认帧率模式：{value}', {'value': st(v)}));
   }
 
   void setDefaultFpsCap(String v) {
@@ -1683,7 +1683,7 @@ class SolunarAppState extends ChangeNotifier {
     final fps = int.tryParse(v.replaceAll(RegExp(r'[^0-9]'), '')) ?? 60;
     backend.syncSetting('custom-fps', fps.toString());
     notifyListeners();
-    showToast('默认帧率上限：$v');
+    showToast(st('默认帧率上限：{value}', {'value': st(v)}));
   }
 
   static const List<int> bitrateStopsMbps = [
@@ -1721,13 +1721,13 @@ class SolunarAppState extends ChangeNotifier {
     defaultCodec = v;
     if (v != 'Auto') _disableAutoModeOnManualChange();
     backend.syncSetting('codec-preference', v.toLowerCase());
-    showToast('默认编解码器：$v');
+    showToast(st('默认编解码器：{value}', {'value': st(v)}));
   }
 
   void setTrackpadSpeed(double v) {
     trackpadSpeed = v;
     backend.syncSetting('trackpad-speed', v.round().toString());
-    showToast('触控板速度：${v.round()}%');
+    showToast(st('触控板速度：{value}%', {'value': '${v.round()}'}));
   }
 
   void setKeyboardMode(String v) {
@@ -1738,7 +1738,7 @@ class SolunarAppState extends ChangeNotifier {
             ? 'translate'
             : 'map';
     backend.syncSetting('keyboard_mode', rustVal);
-    showToast('键盘模式：$v');
+    showToast(st('键盘模式：{value}', {'value': st(v)}));
   }
 
   void toggleDisplayOption(String label, bool val) {
@@ -1750,7 +1750,7 @@ class SolunarAppState extends ChangeNotifier {
         _encodeBoolOption(val, defaultTrue: meta.defaultTrue),
       );
     }
-    showToast('$label：${val ? "已开启" : "已关闭"}');
+    showToast('${st(label)}: ${st(val ? "已开启" : "已关闭")}');
   }
 
   Future<void> triggerSystemNoticeAction() async {
@@ -1758,18 +1758,18 @@ class SolunarAppState extends ChangeNotifier {
     if (notice == null) return;
     final res = await backend.performSystemNoticeAction(notice.kind);
     if (res.isError) {
-      showToast(res.message ?? '操作执行失败');
+      showToast(res.message ?? st('操作执行失败'));
       return;
     }
     if (notice.kind == SystemNoticeKind.macScreenRecording ||
         notice.kind == SystemNoticeKind.macAccessibility ||
         notice.kind == SystemNoticeKind.macInputMonitoring) {
-      showToast('已打开系统设置，请在列表中勾选 SolunarDesk');
+      showToast(st('已打开系统设置，请在列表中勾选 SolunarDesk'));
     } else if (notice.kind == SystemNoticeKind.winInstallPortable ||
         notice.kind == SystemNoticeKind.winUpgradeInstalled) {
-      showToast('正在启动 SolunarDesk 安装程序...');
+      showToast(st('正在启动 SolunarDesk 安装程序...'));
     } else {
-      showToast('正在安装 SolunarDesk 后台服务...');
+      showToast(st('正在安装 SolunarDesk 后台服务...'));
     }
     await _syncFromBackend();
   }
@@ -1789,7 +1789,7 @@ class SolunarAppState extends ChangeNotifier {
     checkingUpdates = false;
     if (res.isError) {
       if (manual) {
-        showToast(res.message ?? '检查更新失败');
+        showToast(res.message ?? st('检查更新失败'));
       } else {
         notifyListeners();
       }
@@ -1799,14 +1799,14 @@ class SolunarAppState extends ChangeNotifier {
       availableUpdate = res.data;
       updatePillDismissed = false;
       if (manual) {
-        showToast('发现新版本 ${res.data!.tagName}');
+        showToast(st('发现新版本 {tag}', {'tag': res.data!.tagName}));
       } else {
         notifyListeners();
       }
     } else {
       availableUpdate = null;
       if (manual) {
-        showToast('当前已是最新版本 (v$appVersion)');
+        showToast(st('当前已是最新版本 (v{ver})', {'ver': appVersion}));
       } else {
         notifyListeners();
       }
@@ -1839,7 +1839,7 @@ class SolunarAppState extends ChangeNotifier {
     }
     netKernelError = '';
     await _syncFromBackend();
-    showToast('已热重载网络内核：$kernelLabel');
+    showToast(st('已热重载网络内核：{name}', {'name': kernelLabel}));
   }
 
   String _generateOtp() {
@@ -1864,7 +1864,7 @@ class SolunarAppState extends ChangeNotifier {
           );
         }
       }
-      showToast('已切换为完全控制权限');
+      showToast(st('已切换为完全控制权限'));
     } else if (preset == 'view') {
       for (final k in securityPerms.keys) {
         securityPerms[k] = false;
@@ -1876,7 +1876,7 @@ class SolunarAppState extends ChangeNotifier {
           );
         }
       }
-      showToast('已切换为仅查看屏幕模式');
+      showToast(st('已切换为仅查看屏幕模式'));
     } else {
       notifyListeners();
     }

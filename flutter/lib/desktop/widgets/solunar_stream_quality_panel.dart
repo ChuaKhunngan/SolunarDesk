@@ -165,10 +165,10 @@ class _SolunarStreamQualityPanelState extends State<SolunarStreamQualityPanel> {
     if (_fpsMode == 'vfr' && _fpsCap == 60 && _bitrateMbps == 25 && !_i444) {
       return 'balanced';
     }
-    if (_fpsMode == 'vfr' && _fpsCap == 60 && _bitrateMbps == 40 && _i444) {
+    if (_fpsMode == 'vfr' && _fpsCap == 60 && _bitrateMbps == 60 && _i444) {
       return 'editing';
     }
-    if (_fpsMode == 'cfr' && _fpsCap == 120 && _bitrateMbps == 50 && !_i444) {
+    if (_fpsMode == 'cfr' && _fpsCap == 120 && _bitrateMbps == 80 && !_i444) {
       return 'gaming';
     }
     return null;
@@ -202,7 +202,7 @@ class _SolunarStreamQualityPanelState extends State<SolunarStreamQualityPanel> {
       case 'editing':
         fpsMode = 'vfr';
         fpsCap = 60;
-        bitrateMbps = 40;
+        bitrateMbps = 60;
         wantI444 = true;
         wantQuality = kRemoteImageQualityBest;
         wantCodec = 'auto';
@@ -210,9 +210,11 @@ class _SolunarStreamQualityPanelState extends State<SolunarStreamQualityPanel> {
       case 'gaming':
         fpsMode = 'cfr';
         fpsCap = 120;
-        bitrateMbps = 50;
+        bitrateMbps = 80;
         wantI444 = false;
-        wantQuality = kRemoteImageQualityBest;
+        // Prioritize steady high frame rate under congestion while keeping
+        // high bitrate headroom (80 Mbps) for crisp fast-motion clarity.
+        wantQuality = kRemoteImageQualityBalanced;
         if (_codecSupport['h265'] == true) {
           wantCodec = 'h265';
         } else if (_codecSupport['h264'] == true) {

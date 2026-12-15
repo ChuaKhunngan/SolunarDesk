@@ -793,8 +793,22 @@ fn run(vs: VideoService) -> ResultType<()> {
             log::info!("switch due to portable service running changed");
             bail!("SWITCH");
         }
+        let hw_444_switch_needed = matches!(codec_format, CodecFormat::H264 | CodecFormat::H265)
+            && Encoder::prefer_i444() != use_i444
+            && Encoder::supported_encoding()
+                .i444
+                .as_ref()
+                .map(|a| {
+                    if codec_format == CodecFormat::H265 {
+                        a.h265
+                    } else {
+                        a.h264
+                    }
+                })
+                .unwrap_or(false);
         if Encoder::use_i444(&encoder_cfg) != use_i444
             || (codec_format == CodecFormat::AV1 && Encoder::prefer_i444() != use_i444)
+            || hw_444_switch_needed
         {
             log::info!("switch due to i444 changed");
             bail!("SWITCH");
@@ -1205,27 +1219,31 @@ fn get_encoder_config(
     let negotiated_codec = Encoder::negotiated_codec();
     match negotiated_codec {
         CodecFormat::H264 | CodecFormat::H265 => {
+            // VRAM zero-copy encodes NV12 (4:2:0) only. When the viewer requests
+            // True Color 4:4:4 (I444), skip VRAM so NVENC HWRAM encodes native YUV 4:4:4.
             #[cfg(feature = "vram")]
-            if let Some(feature) =
-                VRamEncoder::try_get_for_display(&name, &c.device(), negotiated_codec)
-            {
-                let (target_fps, max_bitrate_kbps) = {
-                    let qos = VIDEO_QOS.lock().unwrap();
-                    (
-                        qos.target_fps_cap().clamp(30, 480),
-                        qos.effective_max_bitrate_kbps(),
-                    )
-                };
-                return EncoderCfg::VRAM(VRamEncoderConfig {
-                    device: c.device(),
-                    width: c.width,
-                    height: c.height,
-                    quality,
-                    feature,
-                    keyframe_interval,
-                    framerate: target_fps,
-                    max_bitrate_kbps,
-                });
+            if !Encoder::prefer_i444() {
+                if let Some(feature) =
+                    VRamEncoder::try_get_for_display(&name, &c.device(), negotiated_codec)
+                {
+                    let (target_fps, max_bitrate_kbps) = {
+                        let qos = VIDEO_QOS.lock().unwrap();
+                        (
+                            qos.target_fps_cap().clamp(30, 480),
+                            qos.effective_max_bitrate_kbps(),
+                        )
+                    };
+                    return EncoderCfg::VRAM(VRamEncoderConfig {
+                        device: c.device(),
+                        width: c.width,
+                        height: c.height,
+                        quality,
+                        feature,
+                        keyframe_interval,
+                        framerate: target_fps,
+                        max_bitrate_kbps,
+                    });
+                }
             }
             #[cfg(feature = "hwcodec")]
             if let Some(hw) = HwRamEncoder::try_get(negotiated_codec) {

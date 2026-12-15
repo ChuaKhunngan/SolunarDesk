@@ -312,34 +312,65 @@ impl Encoder {
             }
             PreferCodec::Auto => auto_codec,
         };
-        // If viewers explicitly requested True Color 4:4:4 (I444) while the
-        // negotiated codec is H.264/H.265 (which our VRAM/HWRAM encoders do not
-        // encode in I444), automatically switch to VP9/AV1 I444 instead of
+        // If viewers explicitly requested True Color 4:4:4 (I444), keep H.265/H.264
+        // when the host has NVENC hardware 4:4:4 and peers support decoding it;
+        // otherwise automatically switch to an I444-capable codec instead of
         // silently ignoring the I444 toggle.
         let all_prefer_i444 = !decodings.is_empty()
             && decodings
                 .iter()
                 .all(|(_, s)| s.prefer_chroma == Chroma::I444.into());
-        if all_prefer_i444 && !matches!(*format, CodecFormat::VP9 | CodecFormat::AV1) {
+        if all_prefer_i444 {
+            let host_enc = Self::supported_encoding();
+            let host_i444 = host_enc.i444.as_ref();
+            let h265_i444 = h265_useable
+                && host_i444.map(|a| a.h265).unwrap_or(false)
+                && decodings.iter().all(|(_, s)| s.i444.h265);
+            let h264_i444 = h264_useable
+                && host_i444.map(|a| a.h264).unwrap_or(false)
+                && decodings.iter().all(|(_, s)| s.i444.h264);
             let vp9_i444 = decodings.iter().all(|(_, s)| s.i444.vp9);
             let av1_i444 = av1_useable && decodings.iter().all(|(_, s)| s.i444.av1);
-            if vp9_i444 {
-                log::info!(
-                    "i444 requested: switching negotiated codec {:?} -> VP9 (I444)",
-                    *format
-                );
-                *format = CodecFormat::VP9;
-            } else if av1_i444 {
-                log::info!(
-                    "i444 requested: switching negotiated codec {:?} -> AV1 (I444)",
-                    *format
-                );
-                *format = CodecFormat::AV1;
+            let current_supports_i444 = match *format {
+                CodecFormat::H265 => h265_i444,
+                CodecFormat::H264 => h264_i444,
+                CodecFormat::VP9 => vp9_i444,
+                CodecFormat::AV1 => av1_i444,
+                CodecFormat::VP8 => false,
+            };
+            if !current_supports_i444 {
+                if h265_i444 {
+                    log::info!(
+                        "i444 requested: switching negotiated codec {:?} -> H265 (NVENC I444)",
+                        *format
+                    );
+                    *format = CodecFormat::H265;
+                } else if vp9_i444 {
+                    log::info!(
+                        "i444 requested: switching negotiated codec {:?} -> VP9 (I444)",
+                        *format
+                    );
+                    *format = CodecFormat::VP9;
+                } else if av1_i444 {
+                    log::info!(
+                        "i444 requested: switching negotiated codec {:?} -> AV1 (I444)",
+                        *format
+                    );
+                    *format = CodecFormat::AV1;
+                } else if h264_i444 {
+                    log::info!(
+                        "i444 requested: switching negotiated codec {:?} -> H264 (NVENC I444)",
+                        *format
+                    );
+                    *format = CodecFormat::H264;
+                } else {
+                    log::warn!(
+                        "i444 requested, but peers do not support H265/VP9/AV1/H264 I444; keeping {:?}",
+                        *format
+                    );
+                }
             } else {
-                log::warn!(
-                    "i444 requested, but peers do not support VP9/AV1 I444; keeping {:?}",
-                    *format
-                );
+                log::info!("i444 requested: keeping negotiated codec {:?} (I444)", *format);
             }
         }
         if decodings.len() > 0 {
