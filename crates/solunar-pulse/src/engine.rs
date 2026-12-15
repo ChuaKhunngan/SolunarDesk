@@ -24,8 +24,9 @@ use tokio::sync::{mpsc, oneshot};
 use crate::bbr::PulseBbrState;
 use crate::gf256::{FecParityPacket, RlncDecoder, RlncEncoder};
 use crate::protocol::{
-    SackPayload, SlnpHeader, LANE_INPUT, LANE_PRIMARY, PKT_ACK, PKT_DATA, PKT_FEC, PKT_HELLO,
-    PKT_HELLO_ACK, PKT_LANE_OPEN, PKT_LANE_OPEN_ACK, PKT_NACK, PKT_PING, PKT_PONG,
+    SackPayload, SlnpHeader, ACK_FLAG_EXT_SACK, HELLO_FLAGS_V15, HELLO_FLAG_AUDIO_LANE,
+    HELLO_FLAG_EXT_SACK, LANE_AUDIO, LANE_INPUT, LANE_PRIMARY, PKT_ACK, PKT_DATA, PKT_FEC,
+    PKT_HELLO, PKT_HELLO_ACK, PKT_LANE_OPEN, PKT_LANE_OPEN_ACK, PKT_NACK, PKT_PING, PKT_PONG,
     SLNP_MAX_PAYLOAD,
 };
 
@@ -210,12 +211,13 @@ impl LaneRxState {
         due
     }
 
-    fn build_sack(&self) -> SackPayload {
+    fn build_sack(&self, ext_sack: bool) -> SackPayload {
         let ack_seq = self.next_expected_seq;
-        let mut mask = [0u64; 4];
+        let max_off = if ext_sack { 1024 } else { 256 };
+        let mut mask = [0u64; 16];
         for &s in self.ooo_seqs.keys() {
             let off = s.wrapping_sub(ack_seq);
-            if off >= 1 && off <= 256 {
+            if off >= 1 && off <= max_off {
                 let bit_idx = (off - 1) as usize;
                 mask[bit_idx / 64] |= 1u64 << (bit_idx % 64);
             }
@@ -384,10 +386,14 @@ struct InputCipher {
 
 impl InputCipher {
     fn new(key_32: [u8; 32], dial: bool) -> Self {
+        Self::with_domain(key_32, dial, 0)
+    }
+
+    fn with_domain(key_32: [u8; 32], dial: bool, domain_offset: u8) -> Self {
         Self {
             cipher: Aes256Gcm::new_from_slice(&key_32).expect("32-byte AES-256 key"),
-            tx_dir: if dial { 1 } else { 2 },
-            rx_dir: if dial { 2 } else { 1 },
+            tx_dir: domain_offset + if dial { 1 } else { 2 },
+            rx_dir: domain_offset + if dial { 2 } else { 1 },
             tx_nonce: 0,
             rx_nonce: 0,
         }
@@ -420,11 +426,18 @@ pub enum EngineCmd {
         dial: bool,
         reply: oneshot::Sender<Result<PulseLaneHandle, ()>>,
     },
+    OpenAudioLane {
+        key_32: [u8; 32],
+        dial: bool,
+        reply: oneshot::Sender<Result<PulseLaneHandle, ()>>,
+    },
     SendInput(Bytes),
+    SendAudio(Bytes),
     Shutdown,
 }
 
-/// Thread-safe handle to either `LANE_PRIMARY` (bounded backpressure) or `LANE_INPUT` (unbounded priority 0).
+/// Thread-safe handle to `LANE_PRIMARY` (bounded backpressure), `LANE_INPUT` (priority 0),
+/// or `LANE_AUDIO` (priority 1, independent of video HoL).
 pub struct PulseLaneHandle {
     pub lane_id: u8,
     pub cmd_tx: mpsc::UnboundedSender<EngineCmd>,
@@ -436,6 +449,8 @@ impl PulseLaneHandle {
     pub fn send(&self, data: Bytes) -> bool {
         if self.lane_id == LANE_INPUT {
             self.cmd_tx.send(EngineCmd::SendInput(data)).is_ok()
+        } else if self.lane_id == LANE_AUDIO {
+            self.cmd_tx.send(EngineCmd::SendAudio(data)).is_ok()
         } else if let Some(ref tx) = self.primary_tx {
             tx.blocking_send(data).is_ok()
         } else {
@@ -540,15 +555,22 @@ impl PulseSession {
             let mut primary_rx = LaneRxState::new(epoch);
             let mut input_tx = LaneTxState::new();
             let mut input_rx = LaneRxState::new(epoch);
+            let mut audio_tx = LaneTxState::new();
+            let mut audio_rx = LaneRxState::new(epoch);
 
             let mut primary_out_tx: Option<mpsc::Sender<Option<Bytes>>> = None;
             let mut input_out_tx: Option<mpsc::Sender<Option<Bytes>>> = None;
             let mut input_cipher: Option<InputCipher> = None;
+            let mut audio_out_tx: Option<mpsc::Sender<Option<Bytes>>> = None;
+            let mut audio_cipher: Option<InputCipher> = None;
 
             let mut handshake_done = false;
             let mut is_server_role = false;
             let mut pending_handshake: Option<oneshot::Sender<Result<PulseLaneHandle, ()>>> = None;
             let mut peer_input_open = false;
+            let mut peer_audio_open = false;
+            let mut peer_ext_sack = false;
+            let mut peer_audio_cap = false;
 
             let mut tick = tokio::time::interval(Duration::from_millis(1));
             tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -570,11 +592,18 @@ impl PulseSession {
             let flush_primary_tx = |primary_tx: &mut LaneTxState,
                                     last_fec_flush_at: &mut Instant,
                                     now: Instant| {
-                let (fec_k, fec_m, inflight_cap, pacing_kbps) = {
+                let (fec_k, fec_m, inflight_cap, pacing_kbps, is_wired, max_sack_span) = {
                     let bbr = bbr_shared.lock().unwrap();
                     let (fk, fm) = bbr.fec_params();
                     let (pk, _mb) = bbr.pacing_params();
-                    (fk, fm, bbr.inflight_cap_bytes(), pk)
+                    (
+                        fk,
+                        fm,
+                        bbr.inflight_cap_bytes(),
+                        pk,
+                        bbr.is_wired_gigabit(),
+                        bbr.max_sack_span(true),
+                    )
                 };
                 stats_c.pacing_kbps.store(pacing_kbps, Ordering::Relaxed);
                 stats_c.inflight_pkts.store(primary_tx.inflight.len() as u32, Ordering::Relaxed);
@@ -583,13 +612,14 @@ impl PulseSession {
                 } else {
                     stats_c.sack_span.store(0, Ordering::Relaxed);
                 }
+                let max_burst = if is_wired { 512usize } else { 128usize };
                 let mut burst_sent = 0usize;
-                while primary_tx.inflight_bytes < inflight_cap && burst_sent < 128 {
-                    // HARD SACK-WINDOW INVARIANT: never let `next_seq - oldest_unacked` exceed
-                    // the 256-bit SACK bitmap (240 pkts = 320 KB = 230+ Mbps at 11ms RTT!),
-                    // eliminating 100% of SACK-blind duplicate retransmit storms!
+                while primary_tx.inflight_bytes < inflight_cap && burst_sent < max_burst {
+                    // SACK-window invariant: 240 pkts on Wi-Fi/WAN (fits 256-bit SACK bitmap
+                    // cleanly); 1024 pkts on 0%-loss Wired Gigabit LAN so 500+ Mbps @ 120Hz
+                    // never stalls waiting on cumulative ACKs.
                     if let Some(&oldest) = primary_tx.inflight.keys().next() {
-                        if primary_tx.next_seq.wrapping_sub(oldest) >= 240 {
+                        if primary_tx.next_seq.wrapping_sub(oldest) >= max_sack_span {
                             break;
                         }
                     }
@@ -599,7 +629,14 @@ impl PulseSession {
                     hdr.seq = primary_tx.next_seq;
                     hdr.ts_us = now_us(epoch);
                     let wire = hdr.encode_with_payload(&pay);
-                    if pacer_tx.try_send((wire.clone(), pacing_kbps)).is_err() {
+                    if is_wired {
+                        // Direct zero-bounce TX on clean Wired Gigabit LAN (<2ms RTT, 0% loss):
+                        // bypasses cross-thread 24-pkt pacer queue to sustain 500+ Mbps @ 120Hz!
+                        if !send_datagram(&wire) {
+                            primary_tx.pending_frags.push_front((hdr, pay));
+                            break;
+                        }
+                    } else if pacer_tx.try_send((wire.clone(), pacing_kbps)).is_err() {
                         primary_tx.pending_frags.push_front((hdr, pay));
                         break;
                     }
@@ -662,7 +699,7 @@ impl PulseSession {
                                     let hdr = SlnpHeader {
                                         pkt_type: PKT_HELLO,
                                         lane_id: LANE_PRIMARY,
-                                        flags: 0,
+                                        flags: HELLO_FLAGS_V15,
                                         seq: 0,
                                         msg_id: 0,
                                         frag_idx: 0,
@@ -695,6 +732,62 @@ impl PulseSession {
                                 primary_tx: None,
                                 rx: StdMutex::new(rx),
                             }));
+                        }
+                        Some(EngineCmd::OpenAudioLane { key_32, dial, reply }) => {
+                            if !peer_audio_cap {
+                                let _ = reply.send(Err(()));
+                            } else {
+                                // Domain offset 2 -> tx_dir/rx_dir = 3/4, strictly disjoint from LANE_INPUT (1/2).
+                                audio_cipher = Some(InputCipher::with_domain(key_32, dial, 2));
+                                let hdr = SlnpHeader {
+                                    pkt_type: if peer_audio_open { PKT_LANE_OPEN_ACK } else { PKT_LANE_OPEN },
+                                    lane_id: LANE_AUDIO,
+                                    flags: 0,
+                                    seq: 0,
+                                    msg_id: 0,
+                                    frag_idx: 0,
+                                    frag_cnt: 0,
+                                    ts_us: now_us(epoch),
+                                };
+                                let _ = send_datagram(&hdr.encode_with_payload(&[]));
+                                let (tx, rx) = mpsc::channel(256);
+                                audio_out_tx = Some(tx);
+                                let _ = reply.send(Ok(PulseLaneHandle {
+                                    lane_id: LANE_AUDIO,
+                                    cmd_tx: cmd_tx_c.clone(),
+                                    primary_tx: None,
+                                    rx: StdMutex::new(rx),
+                                }));
+                            }
+                        }
+                        Some(EngineCmd::SendAudio(data)) => {
+                            let enc = match audio_cipher.as_mut() {
+                                Some(c) => match c.encrypt(&data) {
+                                    Some(ct) => ct,
+                                    None => continue,
+                                },
+                                None => data.to_vec(),
+                            };
+                            audio_tx.enqueue_message(LANE_AUDIO, &enc);
+                            // Priority-1 immediate unpaced flush for LANE_AUDIO (zero video HoL!).
+                            let now = Instant::now();
+                            while let Some((mut hdr, pay)) = audio_tx.pending_frags.pop_front() {
+                                hdr.seq = audio_tx.next_seq;
+                                audio_tx.next_seq = audio_tx.next_seq.wrapping_add(1);
+                                hdr.ts_us = now_us(epoch);
+                                let wire = hdr.encode_with_payload(&pay);
+                                let _ = send_datagram(&wire);
+                                audio_tx.inflight_bytes += wire.len();
+                                audio_tx.inflight.insert(
+                                    hdr.seq,
+                                    InflightPkt {
+                                        wire,
+                                        sent_at: now,
+                                        retrans_count: 0,
+                                        sack_skip_count: 0,
+                                    },
+                                );
+                            }
                         }
                         Some(EngineCmd::SendInput(data)) => {
                             let enc = match input_cipher.as_mut() {
@@ -755,10 +848,12 @@ impl PulseSession {
 
                         match hdr.pkt_type {
                             PKT_HELLO => {
+                                peer_ext_sack = (hdr.flags & HELLO_FLAG_EXT_SACK) != 0;
+                                peer_audio_cap = (hdr.flags & HELLO_FLAG_AUDIO_LANE) != 0;
                                 let ack = SlnpHeader {
                                     pkt_type: PKT_HELLO_ACK,
                                     lane_id: LANE_PRIMARY,
-                                    flags: 0,
+                                    flags: hdr.flags & HELLO_FLAGS_V15,
                                     seq: 0,
                                     msg_id: 0,
                                     frag_idx: 0,
@@ -776,6 +871,8 @@ impl PulseSession {
                                 }
                             }
                             PKT_HELLO_ACK => {
+                                peer_ext_sack = (hdr.flags & HELLO_FLAG_EXT_SACK) != 0;
+                                peer_audio_cap = (hdr.flags & HELLO_FLAG_AUDIO_LANE) != 0;
                                 let rtt_us = now_us(epoch).wrapping_sub(hdr.ts_us);
                                 if let Ok(mut bbr) = bbr_shared.lock() {
                                     bbr.on_rtt_sample_us(rtt_us, now);
@@ -791,10 +888,14 @@ impl PulseSession {
                                 }
                             }
                             PKT_LANE_OPEN => {
-                                peer_input_open = true;
+                                if hdr.lane_id == LANE_AUDIO {
+                                    peer_audio_open = true;
+                                } else {
+                                    peer_input_open = true;
+                                }
                                 let ack = SlnpHeader {
                                     pkt_type: PKT_LANE_OPEN_ACK,
-                                    lane_id: LANE_INPUT,
+                                    lane_id: hdr.lane_id,
                                     flags: 0,
                                     seq: 0,
                                     msg_id: 0,
@@ -805,7 +906,11 @@ impl PulseSession {
                                 let _ = send_datagram(&ack.encode_with_payload(&[]));
                             }
                             PKT_LANE_OPEN_ACK => {
-                                peer_input_open = true;
+                                if hdr.lane_id == LANE_AUDIO {
+                                    peer_audio_open = true;
+                                } else {
+                                    peer_input_open = true;
+                                }
                             }
                             PKT_PING => {
                                 let pong = SlnpHeader {
@@ -834,10 +939,10 @@ impl PulseSession {
                                         bbr.on_nack_event(now);
                                     }
                                 }
-                                let tx_lane = if hdr.lane_id == LANE_INPUT {
-                                    &mut input_tx
-                                } else {
-                                    &mut primary_tx
+                                let tx_lane = match hdr.lane_id {
+                                    LANE_INPUT => &mut input_tx,
+                                    LANE_AUDIO => &mut audio_tx,
+                                    _ => &mut primary_tx,
                                 };
                                 let nack_cooldown = Duration::from_micros(
                                     bbr_shared
@@ -865,10 +970,10 @@ impl PulseSession {
                             PKT_ACK => {
                                 if let Some(sack) = SackPayload::decode(payload) {
                                     let rtt_us = now_us(epoch).wrapping_sub(sack.echo_ts_us);
-                                    let tx_lane = if hdr.lane_id == LANE_INPUT {
-                                        &mut input_tx
-                                    } else {
-                                        &mut primary_tx
+                                    let tx_lane = match hdr.lane_id {
+                                        LANE_INPUT => &mut input_tx,
+                                        LANE_AUDIO => &mut audio_tx,
+                                        _ => &mut primary_tx,
                                     };
                                     tx_lane.on_sack(sack);
                                     if hdr.lane_id == LANE_PRIMARY {
@@ -890,12 +995,19 @@ impl PulseSession {
                             }
                             PKT_DATA => {
                                 let is_input = hdr.lane_id == LANE_INPUT;
-                                let rx_lane = if is_input { &mut input_rx } else { &mut primary_rx };
+                                let is_audio = hdr.lane_id == LANE_AUDIO;
+                                let rx_lane = if is_input {
+                                    &mut input_rx
+                                } else if is_audio {
+                                    &mut audio_rx
+                                } else {
+                                    &mut primary_rx
+                                };
                                 let fresh = rx_lane.record_seq(hdr.seq, raw.len(), hdr.ts_us, now);
                                 let mut delivered = Vec::new();
                                 if fresh {
                                     delivered.extend(rx_lane.ingest_fragment(hdr, payload));
-                                    if !is_input {
+                                    if !is_input && !is_audio {
                                         // Feed source packet to RLNC decoder in case a parity packet arrived early!
                                         let recovered = rx_lane.fec_dec.on_source(hdr.seq, &raw);
                                         for (_r_seq, r_wire) in recovered {
@@ -908,26 +1020,40 @@ impl PulseSession {
                                         }
                                     }
                                 }
-                                // Half-duplex Wi-Fi A-MPDU friendly ACK cadence:
-                                // LANE_INPUT ACKs immediately; LANE_PRIMARY coalesces SACKs to
-                                // every 32 packets or 8ms (~125 ACKs/sec instead of 3000/sec!)
-                                // to eliminate bidirectional Wi-Fi CSMA/CA airtime collisions.
+                                // Adaptive ACK cadence partitioned by LinkClass:
+                                // - LANE_INPUT / LANE_AUDIO: immediate ACK
+                                // - Wired Gigabit (<2ms): every 16 pkts or 2ms (with 1024-bit SACK!)
+                                // - Half-duplex Wi-Fi: every 32 pkts or 8ms
+                                // - WAN: every 16 pkts or 6ms
+                                let (ack_pkts, ack_delay, use_ext_sack) = bbr_shared
+                                    .lock()
+                                    .map(|b| {
+                                        let (p, d) = b.ack_cadence();
+                                        (p, d, peer_ext_sack && b.is_wired_gigabit())
+                                    })
+                                    .unwrap_or((32, Duration::from_millis(8), false));
                                 let send_ack = is_input
-                                    || rx_lane.unacked_pkts >= 32
-                                    || now.duration_since(rx_lane.last_ack_at) >= Duration::from_millis(8);
+                                    || is_audio
+                                    || rx_lane.unacked_pkts >= ack_pkts
+                                    || now.duration_since(rx_lane.last_ack_at) >= ack_delay;
                                 if send_ack {
-                                    let sack = rx_lane.build_sack();
+                                    let ext = use_ext_sack && hdr.lane_id == LANE_PRIMARY;
+                                    let sack = rx_lane.build_sack(ext);
                                     let ack_hdr = SlnpHeader {
                                         pkt_type: PKT_ACK,
                                         lane_id: hdr.lane_id,
-                                        flags: 0,
+                                        flags: if ext { ACK_FLAG_EXT_SACK } else { 0 },
                                         seq: 0,
                                         msg_id: 0,
                                         frag_idx: 0,
                                         frag_cnt: 0,
                                         ts_us: now_us(epoch),
                                     };
-                                    let _ = send_datagram(&ack_hdr.encode_with_payload(&sack.encode()));
+                                    if ext {
+                                        let _ = send_datagram(&ack_hdr.encode_with_payload(&sack.encode_ext()));
+                                    } else {
+                                        let _ = send_datagram(&ack_hdr.encode_with_payload(&sack.encode()));
+                                    }
                                     rx_lane.unacked_pkts = 0;
                                     rx_lane.last_ack_at = now;
                                 }
@@ -935,6 +1061,19 @@ impl PulseSession {
                                     if let Some(ref tx) = input_out_tx {
                                         for msg in delivered {
                                             let plain = match input_cipher.as_mut() {
+                                                Some(c) => match c.decrypt(&msg) {
+                                                    Some(pt) => Bytes::from(pt),
+                                                    None => continue,
+                                                },
+                                                None => msg,
+                                            };
+                                            let _ = tx.try_send(Some(plain));
+                                        }
+                                    }
+                                } else if is_audio {
+                                    if let Some(ref tx) = audio_out_tx {
+                                        for msg in delivered {
+                                            let plain = match audio_cipher.as_mut() {
                                                 Some(c) => match c.decrypt(&msg) {
                                                     Some(pt) => Bytes::from(pt),
                                                     None => continue,
@@ -965,7 +1104,7 @@ impl PulseSession {
                                             }
                                         }
                                         if !delivered.is_empty() {
-                                            let sack = primary_rx.build_sack();
+                                            let sack = primary_rx.build_sack(false);
                                             let ack_hdr = SlnpHeader {
                                                 pkt_type: PKT_ACK,
                                                 lane_id: LANE_PRIMARY,
@@ -1001,7 +1140,7 @@ impl PulseSession {
                             let hdr = SlnpHeader {
                                 pkt_type: PKT_HELLO,
                                 lane_id: LANE_PRIMARY,
-                                flags: 0,
+                                flags: HELLO_FLAGS_V15,
                                 seq: 0,
                                 msg_id: 0,
                                 frag_idx: 0,
@@ -1068,21 +1207,39 @@ impl PulseSession {
                             let _ = send_datagram(&nack_hdr.encode_with_payload(&nack_pay));
                         }
 
-                        // Flush delayed ACKs (<= 6ms max ACK delay).
-                        for (lane_id, rx_lane) in [(LANE_PRIMARY, &mut primary_rx), (LANE_INPUT, &mut input_rx)] {
-                            if rx_lane.unacked_pkts > 0 && now.duration_since(rx_lane.last_ack_at) >= Duration::from_millis(6) {
-                                let sack = rx_lane.build_sack();
+                        // Flush delayed ACKs using LinkClass cadence (2ms Wired, 8ms Wi-Fi, 6ms WAN).
+                        let (max_ack_delay, use_ext_sack) = bbr_shared
+                            .lock()
+                            .map(|b| (b.ack_cadence().1, peer_ext_sack && b.is_wired_gigabit()))
+                            .unwrap_or((Duration::from_millis(6), false));
+                        for (lane_id, rx_lane) in [
+                            (LANE_PRIMARY, &mut primary_rx),
+                            (LANE_INPUT, &mut input_rx),
+                            (LANE_AUDIO, &mut audio_rx),
+                        ] {
+                            let delay_limit = if lane_id == LANE_PRIMARY {
+                                max_ack_delay
+                            } else {
+                                Duration::from_millis(2)
+                            };
+                            if rx_lane.unacked_pkts > 0 && now.duration_since(rx_lane.last_ack_at) >= delay_limit {
+                                let ext = use_ext_sack && lane_id == LANE_PRIMARY;
+                                let sack = rx_lane.build_sack(ext);
                                 let ack_hdr = SlnpHeader {
                                     pkt_type: PKT_ACK,
                                     lane_id,
-                                    flags: 0,
+                                    flags: if ext { ACK_FLAG_EXT_SACK } else { 0 },
                                     seq: 0,
                                     msg_id: 0,
                                     frag_idx: 0,
                                     frag_cnt: 0,
                                     ts_us: now_us(epoch),
                                 };
-                                let _ = send_datagram(&ack_hdr.encode_with_payload(&sack.encode()));
+                                if ext {
+                                    let _ = send_datagram(&ack_hdr.encode_with_payload(&sack.encode_ext()));
+                                } else {
+                                    let _ = send_datagram(&ack_hdr.encode_with_payload(&sack.encode()));
+                                }
                                 rx_lane.unacked_pkts = 0;
                                 rx_lane.last_ack_at = now;
                             }
@@ -1146,7 +1303,11 @@ impl PulseSession {
                             .lock()
                             .map(|b| b.pacing_params().0)
                             .unwrap_or(25_000);
-                        for (is_primary, tx_lane) in [(false, &mut input_tx), (true, &mut primary_tx)] {
+                        for (is_primary, tx_lane) in [
+                            (false, &mut input_tx),
+                            (false, &mut audio_tx),
+                            (true, &mut primary_tx),
+                        ] {
                             let mut fast_budget = 6usize;
                             let mut rto_budget = if !is_primary {
                                 6usize

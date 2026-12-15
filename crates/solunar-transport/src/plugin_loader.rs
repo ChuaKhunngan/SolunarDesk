@@ -528,6 +528,28 @@ impl PluginRuntime {
         Ok(PluginLane::from_raw(self._lib.clone(), self.vtable, lane))
     }
 
+    /// Open dedicated Priority-1 encrypted `LANE_AUDIO` (`0x80 | dial`) over C-ABI v4.
+    /// Returns `Err` cleanly on older v0.6.0 peers or plugins that do not negotiate audio lane.
+    pub fn open_audio_lane(
+        &self,
+        session: &PluginKcpSession,
+        key: &[u8; 32],
+        dial: bool,
+    ) -> ResultType<PluginLane> {
+        let mut lane = std::ptr::null_mut();
+        let rc = (self.vtable.kcp_open_input_lane)(
+            self.ptr,
+            session.ptr,
+            key.as_ptr(),
+            0x80 | u8::from(dial),
+            &mut lane,
+        );
+        if rc != ABI_OK {
+            bail!("plugin open_audio_lane unavailable (code {rc})");
+        }
+        Ok(PluginLane::from_raw(self._lib.clone(), self.vtable, lane))
+    }
+
     pub fn send_bytes(&self, lane: &PluginLane, data: &[u8]) -> ResultType<()> {
         self.send_bytes_raw_ptr(lane.raw.ptr, data)
     }

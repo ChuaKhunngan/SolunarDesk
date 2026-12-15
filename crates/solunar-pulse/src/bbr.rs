@@ -12,6 +12,19 @@ use solunar_protocol::plugin_abi::{
 const MIN_BITRATE_KBPS: u32 = 1_500;
 const LAN_FLOOR_BITRATE_KBPS: u32 = 6_000;
 const MAX_BITRATE_KBPS: u32 = 500_000;
+/// Wire pacing ceiling (allows 500 Mbps video payload + SLNP/UDP headers without self-throttling).
+const MAX_PACING_KBPS: u32 = 850_000;
+
+/// Real-time physical link regime classifier (`Solunar Pulse v1.5`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LinkClass {
+    /// `<2ms` RTprop, low jitter, `<0.2%` loss (Gigabit / 2.5G wired LAN or loopback).
+    Wired,
+    /// `2..25ms` RTprop (Wi-Fi / Dual-Wi-Fi LAN).
+    WiFi,
+    /// `>=25ms` RTprop (Metro / Cross-Border / Weak WAN).
+    Wan,
+}
 
 /// Windowed min/max filter for BBRv3 `RTprop` (min RTT) and `BtlBw` (max delivery rate).
 pub struct PulseBbrState {
@@ -33,6 +46,7 @@ pub struct PulseBbrState {
     pub congested_ceiling_kbps: Option<f64>,
     overuse_streak: u8,
     clean_streak: u8,
+    clean_recovery_ticks: u8,
     samples_seen: u64,
     probe_epoch: Instant,
     nack_boost_until: Option<Instant>,
@@ -56,10 +70,83 @@ impl PulseBbrState {
             congested_ceiling_kbps: None,
             overuse_streak: 0,
             clean_streak: 0,
+            clean_recovery_ticks: 0,
             samples_seen: 0,
             probe_epoch: Instant::now(),
             nack_boost_until: None,
             hold_until: None,
+        }
+    }
+
+    /// Classify active link regime from live `rtprop_us`, `rttvar_us`, and `loss_permille`.
+    pub fn link_class(&self) -> LinkClass {
+        if self.is_wired_gigabit() {
+            LinkClass::Wired
+        } else if self.rtprop_us < 25_000 {
+            LinkClass::WiFi
+        } else {
+            LinkClass::Wan
+        }
+    }
+
+    /// Recompute `btlbw_kbps` (85th-percentile) and `safe_bw_kbps` (median) from `bw_window`.
+    fn recompute_bw_estimates(&mut self, fallback_kbps: u32) {
+        if self.bw_window.is_empty() {
+            return;
+        }
+        let mut vals: Vec<u32> = self.bw_window.iter().map(|(_, v)| *v).collect();
+        vals.sort_unstable();
+        let idx_hi = ((vals.len().saturating_sub(1)) * 85) / 100;
+        let est_hi = vals.get(idx_hi).copied().unwrap_or(fallback_kbps);
+        self.btlbw_kbps = est_hi.clamp(MIN_BITRATE_KBPS, MAX_BITRATE_KBPS);
+        let idx_safe = ((vals.len().saturating_sub(1)) * 50) / 100;
+        let est_safe = vals.get(idx_safe).copied().unwrap_or(fallback_kbps);
+        self.safe_bw_kbps = est_safe.clamp(MIN_BITRATE_KBPS, MAX_BITRATE_KBPS);
+    }
+
+    /// Fast-forget stale valley samples older than `1.5s` once the link has been clean
+    /// (`queue < 10ms` and `0%` loss) for `>= 1.0s`, so Wi-Fi dips recover in ~1s instead of 5s.
+    pub fn fast_forget_bw_valleys(&mut self, now: Instant) {
+        if self.bw_window.len() <= 2 {
+            return;
+        }
+        let cutoff = now - Duration::from_millis(1_500);
+        let before = self.bw_window.len();
+        while self.bw_window.len() > 2
+            && self
+                .bw_window
+                .front()
+                .map(|(t, _)| *t < cutoff)
+                .unwrap_or(false)
+        {
+            self.bw_window.pop_front();
+        }
+        if self.bw_window.len() < before {
+            let fallback = self.last_rx_kbps.max(MIN_BITRATE_KBPS);
+            self.recompute_bw_estimates(fallback);
+        }
+    }
+
+    /// Dynamic max SACK window span (`next_seq - oldest_unacked`):
+    /// - `Wired` + extended 1024-bit SACK negotiated: `960` pkts (~1.3 MB flight, unlocks 500+ Mbps!).
+    /// - `WiFi` / `Wan` / v0.6.0 peer: `240` pkts (256-bit SACK bitmap).
+    pub fn max_sack_span(&self, ext_sack_negotiated: bool) -> u32 {
+        if ext_sack_negotiated && self.link_class() == LinkClass::Wired {
+            960
+        } else {
+            240
+        }
+    }
+
+    /// Dynamic ACK coalescing cadence `(max_unacked_pkts, max_delay)`:
+    /// - `Wired`: `(16 pkts, 2ms)` for rapid window advance at 500+ Mbps.
+    /// - `WiFi`: `(32 pkts, 8ms)` half-duplex A-MPDU friendly.
+    /// - `Wan`: `(16 pkts, 6ms)` responsive cross-border feedback.
+    pub fn ack_cadence(&self) -> (u32, Duration) {
+        match self.link_class() {
+            LinkClass::Wired => (16, Duration::from_millis(2)),
+            LinkClass::WiFi => (32, Duration::from_millis(8)),
+            LinkClass::Wan => (16, Duration::from_millis(6)),
         }
     }
 
@@ -115,17 +202,7 @@ impl PulseBbrState {
         {
             self.bw_window.pop_front();
         }
-        let mut vals: Vec<u32> = self.bw_window.iter().map(|(_, v)| *v).collect();
-        vals.sort_unstable();
-        // 85th percentile: peak transport pacing rate (rejects single burst-dump outliers).
-        let idx_hi = ((vals.len().saturating_sub(1)) * 85) / 100;
-        let est_hi = vals.get(idx_hi).copied().unwrap_or(rx_kbps);
-        self.btlbw_kbps = est_hi.clamp(MIN_BITRATE_KBPS, MAX_BITRATE_KBPS);
-        // 50th percentile (median): sustained safe rate for video encoder
-        // (rejects both Wi-Fi burst-dump spikes and transient AWDL pause valleys!).
-        let idx_safe = ((vals.len().saturating_sub(1)) * 50) / 100;
-        let est_safe = vals.get(idx_safe).copied().unwrap_or(rx_kbps);
-        self.safe_bw_kbps = est_safe.clamp(MIN_BITRATE_KBPS, MAX_BITRATE_KBPS);
+        self.recompute_bw_estimates(rx_kbps);
     }
 
     /// BBRv3 congestion-loss vs random-loss discriminator:
@@ -189,9 +266,23 @@ impl PulseBbrState {
         self.loss_permille >= 10 || self.rttvar_us >= 12_000 || self.rtprop_us >= 25_000
     }
 
-    /// True BBRv3 bounded inflight cap (`3 × BDP` with 64 KB floor, 512 KB cap):
-    /// prevents bufferbloat on 16 Mbps MCS-1 Wi-Fi while allowing 100-500 Mbps LAN / 4K IDR bursts!
+    /// True when the active path is a clean, ultra-low-latency Wired Gigabit / 2.5G LAN
+    /// (`rtprop < 2ms`, low jitter, 0% loss). Used to unlock 500+ Mbps direct-TX without
+    /// altering Wi-Fi half-duplex airtime protection!
+    pub fn is_wired_gigabit(&self) -> bool {
+        !self.rtt_window.is_empty()
+            && self.rtprop_us < 2_000
+            && self.rttvar_us < 1_500
+            && self.loss_permille == 0
+    }
+
+    /// True BBRv3 bounded inflight cap:
+    /// - Clean Wired Gigabit LAN (`rtprop < 2ms`, 0% loss): up to `2 MB` to sustain 500+ Mbps @ 120Hz!
+    /// - Wi-Fi / WAN: `3 × BDP` bounded to `64 KB..512 KB` to prevent router bufferbloat.
     pub fn inflight_cap_bytes(&self) -> usize {
+        if self.is_wired_gigabit() {
+            return 2 * 1024 * 1024;
+        }
         let bw_bytes_per_sec = (self.btlbw_kbps.max(12_000) as u64) * 125;
         let rtt_us = self.rtprop_us.max(10_000) as u64;
         let bdp = (bw_bytes_per_sec * rtt_us) / 1_000_000;
@@ -199,11 +290,14 @@ impl PulseBbrState {
     }
 
     /// True BBRv3 `ProbeBW` pacing rate (kbps) & burst ceiling (bytes):
-    /// - Never forces a hardcoded 52 Mbps floor onto a 16 Mbps Wi-Fi link!
-    /// - Probes up 1.40× for 250ms every 1.0s whenever queueing is low (`queue_us < 25ms`),
-    ///   even on 1–10% random-loss WAN so BtlBw never gets trapped below link capacity.
+    /// - Wired Gigabit LAN (`rtprop < 2ms`, 0% loss): 850 Mbps wire headroom (zero self-throttling at 500M!).
+    /// - Clean Wi-Fi (`rtprop <= 25ms`, low queue, <1% loss): 45 Mbps pacer floor so VBR bursts sail through.
+    /// - Probes up 1.40× for 250ms every 1.0s whenever queueing is low (`queue_us < 25ms`).
     /// - Drains at 0.88× whenever real queueing delay >= 35ms (or extreme >= 15% collapse).
     pub fn pacing_params(&self) -> (u32, u32) {
+        if self.is_wired_gigabit() {
+            return (MAX_PACING_KBPS, 64 * 1024);
+        }
         if self.bw_window.is_empty() {
             return (65_000, 16 * 1024);
         }
@@ -230,7 +324,7 @@ impl PulseBbrState {
         } else {
             8_000
         };
-        (paced.clamp(floor, MAX_BITRATE_KBPS), 16 * 1024)
+        (paced.clamp(floor, MAX_PACING_KBPS), 16 * 1024)
     }
 
     /// Host C-ABI v4 congestion sample tick → emits AoI feedback for the encoder.
@@ -254,6 +348,16 @@ impl PulseBbrState {
         let queue_delay_ms = sample
             .rtt_ms
             .saturating_sub((self.rtprop_us / 1000).max(1));
+
+        // 1-second fast-forget of stale Wi-Fi valley samples once the link is clean.
+        if queue_delay_ms < 10 && sample.loss_permille == 0 {
+            self.clean_recovery_ticks = self.clean_recovery_ticks.saturating_add(1);
+            if self.clean_recovery_ticks >= 5 {
+                self.fast_forget_bw_valleys(now);
+            }
+        } else {
+            self.clean_recovery_ticks = 0;
+        }
 
         let in_hold = self.hold_until.map(|u| now < u).unwrap_or(false);
 
@@ -495,5 +599,40 @@ mod tests {
             (35_000..=65_000).contains(&last_target),
             "link-limited 50 Mbps Wi-Fi should cruise near 40-55 Mbps without runaway, got {last_target} kbps"
         );
+    }
+
+    #[test]
+    fn link_class_and_bw_window_fast_forget() {
+        let mut bbr = PulseBbrState::new(25_000);
+        let t0 = Instant::now();
+        bbr.on_rtt_sample_us(500, t0);
+        assert_eq!(bbr.link_class(), LinkClass::Wired);
+        assert_eq!(bbr.max_sack_span(true), 960);
+        assert_eq!(bbr.max_sack_span(false), 240);
+        assert_eq!(bbr.ack_cadence(), (16, Duration::from_millis(2)));
+
+        // Wi-Fi regime + valley dip then clean recovery fast-forget (<1.5s)
+        let mut wifi = PulseBbrState::new(25_000);
+        wifi.on_rtt_sample_us(4_000, t0);
+        assert_eq!(wifi.link_class(), LinkClass::WiFi);
+        assert_eq!(wifi.ack_cadence(), (32, Duration::from_millis(8)));
+        for i in 0..4 {
+            wifi.on_delivery_rate_kbps(9_000, t0 + Duration::from_millis(i * 100));
+        }
+        let t_recover = t0 + Duration::from_millis(2_000);
+        for i in 0..3 {
+            wifi.on_delivery_rate_kbps(42_000, t_recover + Duration::from_millis(i * 100));
+        }
+        wifi.fast_forget_bw_valleys(t_recover + Duration::from_millis(300));
+        assert!(
+            wifi.safe_bw_kbps >= 40_000,
+            "fast_forget should prune stale 9M valleys, got {} kbps",
+            wifi.safe_bw_kbps
+        );
+
+        let mut wan = PulseBbrState::new(25_000);
+        wan.on_rtt_sample_us(45_000, t0);
+        assert_eq!(wan.link_class(), LinkClass::Wan);
+        assert_eq!(wan.ack_cadence(), (16, Duration::from_millis(6)));
     }
 }

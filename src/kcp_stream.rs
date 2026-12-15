@@ -91,11 +91,16 @@ impl KcpStream {
         let mut stop_rx_rx = stop_rx_tx.clone();
         let mut stop_rx_send = stop_rx_tx;
 
-        // Host UDP TX pump: forwards plugin-emitted datagrams onto the NAT-punched socket.
+        // Host UDP TX pump:
+        // - Priority-0/1 SLNP `LANE_INPUT` (1) & `LANE_AUDIO` (2) packets are sent with
+        //   per-packet WMM `AC_VO` (DSCP EF 0xB8) marking on the exact NAT-punched 5-tuple!
+        // - Bulk `LANE_PRIMARY` (0) video packets stay strictly `AC_BE` (`0x00`) and are
+        //   drained in batches of up to 32 packets via `sendmsg_x` (macOS) / `sendmmsg` (Linux).
         let udp_tx = udp_socket.clone();
         tokio::spawn(async move {
+            let mut batch: Vec<Vec<u8>> = Vec::with_capacity(32);
             loop {
-                let pkt = tokio::select! {
+                let first = tokio::select! {
                     biased;
                     _ = stop_rx_send.changed() => break,
                     p = tx_rx.recv() => match p {
@@ -103,8 +108,41 @@ impl KcpStream {
                         None => break,
                     }
                 };
-                if udp_tx.send(&pkt).await.is_err() {
-                    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                batch.clear();
+                let is_voice_pkt = |p: &[u8]| -> bool {
+                    p.len() >= 24 && &p[0..4] == b"SLNP" && (p[6] == 1 || p[6] == 2)
+                };
+                if is_voice_pkt(&first) {
+                    if solunar_transport::direct_p2p::send_udp_voice(&udp_tx, &first).is_err() {
+                        let _ = udp_tx.send(&first).await;
+                    }
+                } else {
+                    batch.push(first);
+                }
+                while batch.len() < 32 {
+                    match tx_rx.try_recv() {
+                        Ok(p) => {
+                            if is_voice_pkt(&p) {
+                                if solunar_transport::direct_p2p::send_udp_voice(&udp_tx, &p)
+                                    .is_err()
+                                {
+                                    let _ = udp_tx.send(&p).await;
+                                }
+                            } else {
+                                batch.push(p);
+                            }
+                        }
+                        Err(_) => break,
+                    }
+                }
+                if !batch.is_empty() {
+                    let sent = solunar_transport::direct_p2p::send_udp_batch(&udp_tx, &batch);
+                    for rem in &batch[sent..] {
+                        if udp_tx.send(rem).await.is_err() {
+                            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                            break;
+                        }
+                    }
                 }
             }
         });

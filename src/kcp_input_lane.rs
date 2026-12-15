@@ -22,10 +22,36 @@ pub(crate) async fn open(sibling: KcpSibling, key: Key, dial: bool) -> ResultTyp
     }
 }
 
+pub(crate) async fn open_audio(sibling: KcpSibling, key: Key, dial: bool) -> ResultType<Stream> {
+    match sibling {
+        KcpSibling::Builtin(_) => {
+            hbb_common::bail!("built-in legacy KCP does not expose independent audio lane")
+        }
+        KcpSibling::Plugin {
+            session,
+            runtime,
+            local_addr,
+        } => {
+            let rt_c = runtime.clone();
+            let key_bytes = key.0;
+            let lane = tokio::task::spawn_blocking(move || {
+                rt_c.open_audio_lane(&session, &key_bytes, dial)
+            })
+            .await??;
+            Ok(lane.into_framed_stream(runtime, local_addr))
+        }
+    }
+}
+
 pub(crate) fn is_input(msg: &base::message_proto::Message) -> bool {
     use base::message_proto::message::Union;
     matches!(
         msg.union.as_ref(),
         Some(Union::KeyEvent(_) | Union::MouseEvent(_) | Union::PointerDeviceEvent(_))
     )
+}
+
+pub(crate) fn is_audio(msg: &base::message_proto::Message) -> bool {
+    use base::message_proto::message::Union;
+    matches!(msg.union.as_ref(), Some(Union::AudioFrame(_)))
 }

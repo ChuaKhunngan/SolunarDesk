@@ -1,6 +1,6 @@
 [package]
 name = "solunar-pulse"
-version = "1.4.1"
+version = "1.5.0"
 edition = "2021"
 description = "Solunar Pulse — pure-Rust low-latency remote desktop transport kernel (BBRv3 pacing, Sliding-Window RLNC FEC, AoI congestion control, dual-lane priority)"
 license = "AGPL-3.0"

@@ -10,6 +10,15 @@ pub const SLNP_MAX_PAYLOAD: usize = 1320;
 
 pub const LANE_PRIMARY: u8 = 0;
 pub const LANE_INPUT: u8 = 1;
+pub const LANE_AUDIO: u8 = 2;
+
+/// Capability flags carried in `PKT_HELLO` / `PKT_HELLO_ACK` header `flags` byte.
+pub const HELLO_FLAG_EXT_SACK: u8 = 1 << 0;
+pub const HELLO_FLAG_AUDIO_LANE: u8 = 1 << 1;
+pub const HELLO_FLAGS_V15: u8 = HELLO_FLAG_EXT_SACK | HELLO_FLAG_AUDIO_LANE;
+
+/// Flag on `PKT_ACK` indicating 1024-bit extended SACK bitmap (140 bytes instead of 44).
+pub const ACK_FLAG_EXT_SACK: u8 = 1 << 0;
 
 pub const PKT_HELLO: u8 = 0x01;
 pub const PKT_HELLO_ACK: u8 = 0x02;
@@ -69,17 +78,19 @@ impl SlnpHeader {
     }
 }
 
-/// Selective ACK payload: cumulative `ack_seq` + 256-packet forward SACK bitmap
-/// (covers ~340KB of high-BDP cross-border inflight!) + echoed `echo_ts_us` + `rx_kbps`.
+/// Selective ACK payload: cumulative `ack_seq` + up to 1024-packet forward SACK bitmap
+/// (`[u64; 16]`). Encodes compactly as 44 bytes (256-bit) for Wi-Fi/WAN and v0.6.0 peers,
+/// or 140 bytes (1024-bit) when `ACK_FLAG_EXT_SACK` is set on Wired Gigabit links!
 #[derive(Clone, Copy, Debug)]
 pub struct SackPayload {
     pub ack_seq: u32,
-    pub sack_mask: [u64; 4],
+    pub sack_mask: [u64; 16],
     pub echo_ts_us: u32,
     pub rx_kbps: u32,
 }
 
 impl SackPayload {
+    /// Legacy 44-byte 256-bit SACK encoding (100% compatible with v0.6.0 peers).
     pub fn encode(&self) -> [u8; 44] {
         let mut out = [0u8; 44];
         out[0..4].copy_from_slice(&self.ack_seq.to_le_bytes());
@@ -92,11 +103,46 @@ impl SackPayload {
         out
     }
 
+    /// Extended 140-byte 1024-bit SACK encoding for Wired Gigabit (500+ Mbps @ 120Hz).
+    pub fn encode_ext(&self) -> [u8; 140] {
+        let mut out = [0u8; 140];
+        out[0..4].copy_from_slice(&self.ack_seq.to_le_bytes());
+        for i in 0..16 {
+            let off = 4 + i * 8;
+            out[off..off + 8].copy_from_slice(&self.sack_mask[i].to_le_bytes());
+        }
+        out[132..136].copy_from_slice(&self.echo_ts_us.to_le_bytes());
+        out[136..140].copy_from_slice(&self.rx_kbps.to_le_bytes());
+        out
+    }
+
     pub fn decode(raw: &[u8]) -> Option<Self> {
+        if raw.len() >= 140 {
+            let mut mask = [0u64; 16];
+            for i in 0..16 {
+                let off = 4 + i * 8;
+                mask[i] = u64::from_le_bytes([
+                    raw[off],
+                    raw[off + 1],
+                    raw[off + 2],
+                    raw[off + 3],
+                    raw[off + 4],
+                    raw[off + 5],
+                    raw[off + 6],
+                    raw[off + 7],
+                ]);
+            }
+            return Some(Self {
+                ack_seq: u32::from_le_bytes([raw[0], raw[1], raw[2], raw[3]]),
+                sack_mask: mask,
+                echo_ts_us: u32::from_le_bytes([raw[132], raw[133], raw[134], raw[135]]),
+                rx_kbps: u32::from_le_bytes([raw[136], raw[137], raw[138], raw[139]]),
+            });
+        }
         if raw.len() < 44 {
             return None;
         }
-        let mut mask = [0u64; 4];
+        let mut mask = [0u64; 16];
         for i in 0..4 {
             let off = 4 + i * 8;
             mask[i] = u64::from_le_bytes([
@@ -116,5 +162,36 @@ impl SackPayload {
             echo_ts_us: u32::from_le_bytes([raw[36], raw[37], raw[38], raw[39]]),
             rx_kbps: u32::from_le_bytes([raw[40], raw[41], raw[42], raw[43]]),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ext_sack_1024_bit_roundtrip_and_v060_compat() {
+        let mut mask = [0u64; 16];
+        mask[0] = 0x55AA_1234_5678_9ABC;
+        mask[15] = 1u64 << 63; // bit 1024
+        let s = SackPayload {
+            ack_seq: 42_000,
+            sack_mask: mask,
+            echo_ts_us: 999_111,
+            rx_kbps: 495_000,
+        };
+        let ext = s.encode_ext();
+        let dec_ext = SackPayload::decode(&ext).unwrap();
+        assert_eq!(dec_ext.ack_seq, 42_000);
+        assert_eq!(dec_ext.sack_mask[0], mask[0]);
+        assert_eq!(dec_ext.sack_mask[15], mask[15]);
+        assert_eq!(dec_ext.rx_kbps, 495_000);
+
+        let legacy = s.encode();
+        let dec_leg = SackPayload::decode(&legacy).unwrap();
+        assert_eq!(dec_leg.ack_seq, 42_000);
+        assert_eq!(dec_leg.sack_mask[0], mask[0]);
+        assert_eq!(dec_leg.sack_mask[15], 0);
+        assert_eq!(dec_leg.rx_kbps, 495_000);
     }
 }

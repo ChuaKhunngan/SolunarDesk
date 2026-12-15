@@ -214,7 +214,7 @@ First, huge thanks to the **RustDesk** team and open-source community — Soluna
 
 <h2 id="benchmarks">📊 Transport Benchmarks (`2560×1600 @ 120Hz`)</h2>
 
-All three C-ABI v4 kernels (**RustDesk Native KCP**, **Hybrid KCP**, and **Solunar Pulse v1.4.1**) were compiled with `--release` and tested through the identical `solunar-net-cli bench-compare` harness under `2560×1600 @ 120Hz` video + concurrent `100Hz` input probes. See [docs/TRANSPORT_BENCHMARK.md](docs/TRANSPORT_BENCHMARK.md) for full methodology and reproduction commands.
+All C-ABI v4 kernels (**RustDesk Native KCP**, **Hybrid KCP**, and **Solunar Pulse v1.4.1**) plus **Direct TCP** (RustDesk Native's default LAN transport) were benchmarked under `2560×1600 @ 120Hz` video + concurrent `100Hz` input probes across 5 controlled impairment profiles, **Gigabit Wired LAN (`200M / 500M`)**, and **real-hardware 5GHz Dual-Wi-Fi**. See [docs/TRANSPORT_BENCHMARK.md](docs/TRANSPORT_BENCHMARK.md) for full methodology, NIC-level WMM QoS data, and reproduction commands.
 
 <div align="center">
   <img src="docs/charts/benchmark-latency.svg" alt="Input Control Latency p95 Comparison" width="100%" />
@@ -226,14 +226,23 @@ All three C-ABI v4 kernels (**RustDesk Native KCP**, **Hybrid KCP**, and **Solun
   <img src="docs/charts/benchmark-overhead.svg" alt="Wire Retransmit and FEC Overhead Comparison" width="100%" />
 </div>
 
-### Real-Hardware Live Dual-Wi-Fi Verification (`MacBook Pro ↔ Windows RTX 4060`, `120Hz @ 200M Adaptive`)
+<br />
 
-| Live Dual-Wi-Fi Run | Delivered FPS | Sustained Throughput | Frame Gap (`p50 / p95`) | Retransmit Rate | FEC Waste |
-| :--- | :---: | :---: | :---: | :---: | :---: |
-| Early Unbounded Transport | `32.0 fps` | `10.8 Mbps` | `15.95 / 89.93 ms` | `7.65%` | — |
-| Pre-TLP Adaptive | `120.8 fps` | `13.8 Mbps` *(collapsed)* | `8.08 / 11.68 ms` | `1.99%` (`rto=126`) | `16.5%` |
-| **Solunar Pulse (Normal Dual-Wi-Fi)** | **`120.4 fps`** (`960/960`) | **`39.3–41.3 Mbps`** | **`7.04 / 16.95 ms`** | **`0.02%` (`rto=0`)** | **`0.00%`** |
-| **Solunar Pulse (During 306ms AWDL Scan)** | **`120.4 fps`** (`960/960`) | **`27.4 Mbps`** *(recovers to `46M`)* | **`7.71 / 12.47 ms`** | **`0.09%` (`rto=10`)** | **`0.00%`** |
+<div align="center">
+  <img src="docs/charts/benchmark-real-world.svg" alt="Solunar Pulse SLNP vs Direct TCP on Dual-Wi-Fi and Gigabit LAN" width="100%" />
+</div>
+
+### Wired Gigabit LAN & Real-Hardware Dual-Wi-Fi Summary (`120Hz`)
+
+| Environment & Workload | Transport | Delivered FPS | Sustained Throughput | Frame Gap (`p50 / p95`) | Max Stall | Retx / Stalls |
+| :--- | :--- | :---: | :---: | :---: | :---: | :---: |
+| **Wired Gigabit LAN · `500M`** | Direct TCP *(RustDesk LAN)* | `120.2 fps` | `499.2 Mbps` | `8.30 / 10.34 ms` | `20.9 ms` | `0` stalls |
+| **Wired Gigabit LAN · `500M`** | **Solunar Pulse (`SLNP`)** | **`120.3 fps`** | **`499.6 Mbps`** | **`8.32 / 8.55 ms`** | **`11.0 ms` (-48%)** | **`0.00%` / `0` stalls** |
+| **Dual-Wi-Fi (Busy RF) · `20M`** | Direct TCP *(RustDesk LAN)* | `69.5 fps` | `11.7 Mbps` | `3.18 / 58.86 ms` | `149.0 ms` | `94` stalls |
+| **Dual-Wi-Fi (Busy RF) · `20M`** | **Solunar Pulse (`SLNP`)** | **`91.2 fps` (+31%)** | **`15.4 Mbps`** | **`8.01 / 35.21 ms`** | **`76.7 ms` (-48%)** | **`0.06%` / `43` stalls** |
+| **Dual-Wi-Fi (Busy RF) · `60M`** | Direct TCP *(RustDesk LAN)* | `29.2 fps` | `14.7 Mbps` | `25.54 / 89.65 ms` | `280.3 ms` | `92` stalls |
+| **Dual-Wi-Fi (Busy RF) · `60M`** | **Solunar Pulse (`SLNP`)** | **`42.2 fps` (+45%)** | **`21.3 Mbps`** | **`22.23 / 45.12 ms`** | **`90.6 ms` (-68%)** | **`0.00%` / `66` stalls** |
+| **Dual-Wi-Fi (Clean RF) · `200M` Auto** | **Solunar Pulse (`SLNP`)** | **`120.4 fps`** | **`39.3–41.3 Mbps`** | **`7.04 / 16.95 ms`** | **`52.7 ms`** | **`0.02%` / `0%` FEC** |
 
 ---
 
@@ -246,7 +255,7 @@ All three C-ABI v4 kernels (**RustDesk Native KCP**, **Hybrid KCP**, and **Solun
 | **v0.4** | • Windows cross-vendor **D3D11 VRAM zero-copy** (NVENC / AMF / QSV) with per-display isolation<br/>• Hardware **AV1** encode (`solunar-hwcodec`) &amp; macOS VideoToolbox AV1 decode (`M3+`) with automatic fallback<br/>• Redesigned floating Display, Stream Quality, and Live Telemetry HUD panels | 🟢 Done |
 | **v0.5** | • Built-in pure-Rust **`Solunar Pulse v1.4.1` (`SLNP`)**: BBRv3 ProbeBW, `3×BDP` Safe Cruise, GF(256) RLNC 0-RTT FEC, &amp; Priority-0 `AES-256-GCM` Input<br/>• Mihomo-style **C-ABI v4 hot-swap kernels** (`solunar-pulse`, `rustdesk-native`, external plugins)<br/>• Unlocked **30–480 Hz** (VFR / CFR) &amp; **500 Mbps** ceiling + `2560×1600 @ 120 Hz` transport benchmark suite<br/>• Extreme NAT traversal: Birthday-Paradox 32-socket UDP + 64-port spray, parallel dual-leg TCP punch, `MSG_PEEK` anti-fake-SYN-ACK, 443-first auto port probing, &amp; Direct IP | 🟢 Done |
 | **v0.6.0** | • **Single-window unified top-tab workspace**: Remote Desktop, Dual-Pane File Transfer (+ live queue), Multi-Shell Remote Terminal, &amp; Camera<br/>• **macOS Zero-Copy Pipeline**: VideoToolbox → Metal `CVPixelBuffer` `FlutterTexture` decode (+ EDR), event-driven `IOSurface` 120 Hz capture, &amp; native `CGVirtualDisplay` (16:10 4K / 2.5K / MBP)<br/>• **Visuals &amp; Color**: NVENC hardware **YUV 4:4:4** negotiation (+ Win→Win fallback), **HDR10 Filmic Roll-Off**, Adaptive 1:1 Remote Resolution, &amp; `FilterQuality.high` HiDPI snapping<br/>• **End-to-End Scene QoS &amp; Dual-Wi-Fi**: 4 synced Scene Policies (`Office Eco / Balanced / Editing / Gaming`), 500 ms Pulse closed-loop, hardware `encode_ms` overload protection, RFC 8985 TLP RTO &amp; BBR link-saturation clamp<br/>• **Audio, Privacy &amp; UX**: Windows Process Loopback &amp; macOS 14.2+ CoreAudio Process Tap audio isolation, Privacy Screen + custom wallpaper, Lock on Disconnect, Proxy TUN Bypass toggle (default ON), Unattended Launch-at-Boot, automatic Win ↔ macOS `Ctrl ↔ Command` keymaps, &amp; one-click in-app updater (auto `xattr -cr` on macOS) | 🟢 Done |
-| **v0.6.x** *(Next)* | • Windows ↔ Windows CUDA–D3D11 zero-copy 4:4:4 pipeline<br/>• True 10-bit PQ wire HDR10 encoding<br/>• Low-latency Gamepad (`XInput` / `DualSense`) passthrough<br/>• Reverse local microphone redirection | 🔵 Planned |
+| **v0.6.1** *(Next)* | • **Network Overhaul (`Solunar Pulse v1.5`)**: Wired/Wireless dual-mode BBRv3 (`500+ Mbps` Wired LAN unlock + `1s` Wi-Fi `bw_window` fast-forget), 3-lane physical QoS (`LANE_PRIMARY BE` + `LANE_INPUT`/`LANE_AUDIO` `WMM AC_VO`), &amp; UDP GSO/`sendmsg_x` batching<br/>• **Desktop GPU Scaling**: 1-pass Metal / D3D11 FidelityFX CAS sharpening shader (macOS + Windows all-GPU)<br/>• Windows ↔ Windows CUDA–D3D11 zero-copy 4:4:4 &amp; true 10-bit PQ HDR10<br/>• Low-latency Gamepad (`XInput` / `DualSense`) passthrough &amp; reverse local microphone | 🔵 Planned |
 | **v0.7** | • Modern **Linux** desktop client (PipeWire / Wayland / DMA-BUF)<br/>• Modern **Android** viewer-only client | 🟣 Planned |
 | **v0.8+** | • Open network kernel plugin platform (C-ABI v4 SDK)<br/>• Public transport benchmark sandbox | ⚪ Future |
 

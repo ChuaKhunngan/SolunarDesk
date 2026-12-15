@@ -375,6 +375,10 @@ pub struct Connection<'a> {
         hbb_common::tokio::task::JoinHandle<hbb_common::ResultType<Stream>>,
     >,
     input_lane: Option<Stream>,
+    audio_pending: Option<
+        hbb_common::tokio::task::JoinHandle<hbb_common::ResultType<Stream>>,
+    >,
+    audio_lane: Option<Stream>,
     server: super::ServerPtrWeak,
     hash: Hash,
     read_jobs: Vec<fs::TransferJob>,
@@ -631,6 +635,8 @@ impl Connection<'_> {
             kcp_input,
             input_pending: None,
             input_lane: None,
+            audio_pending: None,
+            audio_lane: None,
             server,
             hash,
             read_jobs: Vec::new(),
@@ -1138,6 +1144,22 @@ impl Connection<'_> {
                         Err(error) => log::debug!("Direct input attachment task failed: {error}"),
                     }
                 },
+                result = async {
+                    match conn.audio_pending.as_mut() {
+                        Some(pending) => pending.await,
+                        None => std::future::pending().await,
+                    }
+                } => {
+                    conn.audio_pending = None;
+                    match result {
+                        Ok(Ok(stream)) => {
+                            log::info!("p2p: independent audio priority channel (LANE_AUDIO) active");
+                            conn.audio_lane = Some(stream);
+                        }
+                        Ok(Err(error)) => log::debug!("Audio lane unavailable (falling back to primary): {error}"),
+                        Err(error) => log::debug!("Audio lane task failed: {error}"),
+                    }
+                },
                 packet = async {
                     match conn.input_lane.as_mut() {
                         Some(stream) => stream.next().await,
@@ -1349,6 +1371,15 @@ impl Connection<'_> {
                     }
 
                     let msg: &Message = &msg;
+                    if crate::kcp_input_lane::is_audio(msg) {
+                        if let Some(lane) = conn.audio_lane.as_mut() {
+                            if lane.send(msg).await.is_ok() {
+                                continue;
+                            }
+                            log::debug!("p2p: audio lane send failed; falling back to primary stream");
+                            conn.audio_lane = None;
+                        }
+                    }
                     if let Err(err) = conn.stream.send(msg).await {
                         conn.on_close(&err.to_string(), false).await;
                         break;
@@ -2463,10 +2494,14 @@ impl Connection<'_> {
             && self.lr.direct_input_lane && res.has_peer_info()
         {
             if let Some(sibling) = self.kcp_input.take() {
+                let sibling_audio = sibling.clone();
                 let key = hbb_common::sodiumoxide::crypto::secretbox::gen_key();
                 res.direct_input_key = key.0.to_vec().into();
                 self.input_pending = Some(hbb_common::tokio::spawn(
-                    crate::kcp_input_lane::open(sibling, key, false),
+                    crate::kcp_input_lane::open(sibling, key.clone(), false),
+                ));
+                self.audio_pending = Some(hbb_common::tokio::spawn(
+                    crate::kcp_input_lane::open_audio(sibling_audio, key, false),
                 ));
             }
         }

@@ -418,16 +418,22 @@ extern "C" fn abi_kcp_open_input_lane(
         let runtime = unsafe { &*(rt as *const Runtime) };
         let handle = unsafe { &*(session as *const PulseSessionHandle) };
         let (tx, rx) = oneshot::channel();
-        if handle
-            .session
-            .cmd_tx
-            .send(EngineCmd::OpenInputLane {
+        let is_audio = (dial & 0x80) != 0;
+        let is_dial = (dial & 0x01) != 0;
+        let cmd = if is_audio {
+            EngineCmd::OpenAudioLane {
                 key_32: key,
-                dial: dial != 0,
+                dial: is_dial,
                 reply: tx,
-            })
-            .is_err()
-        {
+            }
+        } else {
+            EngineCmd::OpenInputLane {
+                key_32: key,
+                dial: is_dial,
+                reply: tx,
+            }
+        };
+        if handle.session.cmd_tx.send(cmd).is_err() {
             return ABI_ERR_FAILED;
         }
         match runtime.block_on(async { tokio::time::timeout(Duration::from_secs(5), rx).await }) {
