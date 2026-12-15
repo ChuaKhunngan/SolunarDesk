@@ -574,6 +574,11 @@ fn is_fake_tun_ipv4(ip: Ipv4Addr) -> bool {
 const INTERFACE_CACHE_TTL: Duration = Duration::from_secs(15);
 
 #[cfg(not(target_os = "ios"))]
+fn is_iface_active(iface: &default_net::Interface) -> bool {
+    iface.is_up()
+}
+
+#[cfg(not(target_os = "ios"))]
 fn cached_interfaces() -> Vec<default_net::Interface> {
     static IFACE_CACHE: std::sync::OnceLock<Mutex<Option<(Instant, Vec<default_net::Interface>)>>> =
         std::sync::OnceLock::new();
@@ -587,7 +592,10 @@ fn cached_interfaces() -> Vec<default_net::Interface> {
             {
                 // Stale-while-revalidate: refresh in background so P2P punch NEVER blocks!
                 std::thread::spawn(move || {
-                    let fresh = default_net::get_interfaces();
+                    let fresh: Vec<_> = default_net::get_interfaces()
+                        .into_iter()
+                        .filter(is_iface_active)
+                        .collect();
                     if let Ok(mut g) = cache.lock() {
                         *g = Some((Instant::now(), fresh));
                     }
@@ -597,7 +605,10 @@ fn cached_interfaces() -> Vec<default_net::Interface> {
             return list.clone();
         }
     }
-    let fresh = default_net::get_interfaces();
+    let fresh: Vec<_> = default_net::get_interfaces()
+        .into_iter()
+        .filter(is_iface_active)
+        .collect();
     if let Ok(mut guard) = cache.lock() {
         *guard = Some((Instant::now(), fresh.clone()));
     }
@@ -647,10 +658,14 @@ fn detect_tun_and_physical_nic() -> Option<(String, u32, String)> {
         if !has_usable_v4 {
             continue;
         }
-        // Score: prefer interface with a real gateway, and on macOS prefer en0/en1.
+        // Score: prefer active interface with a real gateway, wired Ethernet if UP,
+        // and on macOS prefer en0/en1.
         let mut score: u8 = 1;
         if iface.gateway.is_some() {
             score += 4;
+        }
+        if is_wired_ethernet_iface(iface) {
+            score += 2;
         }
         if iface.name == "en0" || iface.name == "en1" {
             score += 2;
