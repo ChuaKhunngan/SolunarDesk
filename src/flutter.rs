@@ -246,7 +246,7 @@ struct SessionHandler {
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
 enum RenderType {
     PixelBuffer,
-    #[cfg(feature = "vram")]
+    #[cfg(any(feature = "vram", target_os = "macos"))]
     Texture,
 }
 
