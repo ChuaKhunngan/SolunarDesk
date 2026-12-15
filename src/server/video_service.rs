@@ -823,11 +823,15 @@ fn run(vs: VideoService) -> ResultType<()> {
         if encoder.input_texture()
             && !use_i444
             && matches!(codec_format, CodecFormat::H265 | CodecFormat::AV1)
-            && !scrap::dxgi::hdr::HDR10_ENCODE_UNSUPPORTED.load(Ordering::Relaxed)
+            && !scrap::dxgi::hdr::HDR10_ENCODE_UNSUPPORTED
+                .load(std::sync::atomic::Ordering::Relaxed)
         {
-            let want_hdr10 = scrap::dxgi::hdr::HDR10_REQUESTED.load(Ordering::Relaxed)
-                && scrap::dxgi::hdr::HDR_DISPLAY_ACTIVE.load(Ordering::Relaxed);
-            let is_hdr10 = scrap::dxgi::hdr::HDR10_PASSTHROUGH.load(Ordering::Relaxed);
+            let want_hdr10 = scrap::dxgi::hdr::HDR10_REQUESTED
+                .load(std::sync::atomic::Ordering::Relaxed)
+                && scrap::dxgi::hdr::HDR_DISPLAY_ACTIVE
+                    .load(std::sync::atomic::Ordering::Relaxed);
+            let is_hdr10 = scrap::dxgi::hdr::HDR10_PASSTHROUGH
+                .load(std::sync::atomic::Ordering::Relaxed);
             if want_hdr10 != is_hdr10 {
                 log::info!(
                     "switch due to HDR10 state changed ({} -> {})",

@@ -4505,7 +4505,7 @@ impl Connection<'_> {
                     if self.authorized && self.keyboard && !self.disable_keyboard {
                         for (field_num, value) in msg.special_fields.unknown_fields().iter() {
                             if field_num == solunar_transport::GAMEPAD_STATE_FIELD {
-                                if let UnknownValueRef::LengthDelimited(bytes) = value {
+                                if let hbb_common::protobuf::UnknownValueRef::LengthDelimited(bytes) = value {
                                     if let Some(state) =
                                         solunar_transport::gamepad::GamepadState::decode(bytes)
                                     {

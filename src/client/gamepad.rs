@@ -111,7 +111,7 @@ fn win_xinput_loop(tx: UnboundedSender<Data>, stop: Arc<AtomicBool>) {
         return;
     };
     let Ok(xinput_get_state): Result<PfnXInputGetState, _> =
-        unsafe { lib.symbol("XInputGetState") }
+        (unsafe { lib.symbol("XInputGetState") })
     else {
         return;
     };
