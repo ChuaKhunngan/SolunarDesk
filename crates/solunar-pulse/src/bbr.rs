@@ -218,7 +218,18 @@ impl PulseBbrState {
             1.22
         };
         let paced = (measured * gain).round() as u32;
-        let floor = if self.rtprop_us <= 25_000 { 6_000 } else { 8_000 };
+        // On a clean LAN/Wi-Fi link (rtprop <= 25ms, low queue, <1% loss), keep
+        // a 45 Mbps pacer floor so VBR video/danmaku scene bursts never queue up
+        // behind a low idle-desktop `btlbw_kbps` estimate!
+        let floor = if self.rtprop_us <= 25_000 {
+            if queue_us < 25_000 && self.loss_permille < 10 {
+                45_000
+            } else {
+                12_000
+            }
+        } else {
+            8_000
+        };
         (paced.clamp(floor, MAX_BITRATE_KBPS), 16 * 1024)
     }
 
@@ -255,13 +266,16 @@ impl PulseBbrState {
             20_000.0
         };
 
-        // Pacer / link-saturation detector: when BBRv3 pacing + inflight_cap keeps router
-        // queues low (0% loss, <40ms RTT), link saturation manifests as the encoder pushing
-        // >1.25× BOTH the windowed `btlbw_kbps` AND the latest receiver delivery rate
-        // (`last_rx_kbps`). Comparing against `max(btlbw_kbps, last_rx_kbps)` ensures a
-        // clean gigabit ramp (+14%/tick) is never mistaken for link saturation!
+        // Pacer / link-saturation detector: ONLY treat `current_bitrate > peak_rx * 1.25`
+        // as true link saturation when the transport send window is ALSO genuinely full
+        // (`inflight_bytes >= 70% of inflight_cap_bytes`). Without the inflight check,
+        // a VBR video encoder (whose target cap is 40-60 Mbps while actual compressed
+        // output is only 8-12 Mbps) false-triggers saturation and gets crushed to 6 Mbps!
         let peak_rx_kbps = self.btlbw_kbps.max(self.last_rx_kbps);
+        let inflight_saturated =
+            sample.inflight_bytes >= ((self.inflight_cap_bytes() as u32) * 70) / 100;
         let link_saturated = !self.bw_window.is_empty()
+            && inflight_saturated
             && sample.current_bitrate_kbps >= 12_000
             && (sample.current_bitrate_kbps as u64) * 100 > (peak_rx_kbps as u64) * 125;
 
@@ -471,6 +485,7 @@ mod tests {
             let fb = bbr.on_host_sample(CongestionSampleV1 {
                 rtt_ms: 12,
                 loss_permille: 0,
+                inflight_bytes: bbr.inflight_cap_bytes() as u32,
                 current_bitrate_kbps: last_target,
                 ..Default::default()
             });

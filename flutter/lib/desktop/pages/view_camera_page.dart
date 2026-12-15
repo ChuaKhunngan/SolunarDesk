@@ -81,6 +81,7 @@ class _ViewCameraPageState extends State<ViewCameraPage>
   final _uniqueKey = UniqueKey();
 
   var _blockableOverlayState = BlockableOverlayState();
+  bool _ownsSharedPeerStates = false;
 
   final FocusNode _rawKeyFocusNode = FocusNode(debugLabel: "rawkeyFocusNode");
 
@@ -103,7 +104,12 @@ class _ViewCameraPageState extends State<ViewCameraPage>
   void initState() {
     super.initState();
     _ffi = FFI(widget.sessionId);
-    Get.put<FFI>(_ffi, tag: widget.id);
+    // Do not overwrite or later delete an active RemotePage's GetX FFI/shared
+    // states for the same peer ID when Camera is opened in a sibling tab.
+    if (!Get.isRegistered<FFI>(tag: widget.id)) {
+      Get.put<FFI>(_ffi, tag: widget.id);
+      _ownsSharedPeerStates = true;
+    }
     _ffi.imageModel.addCallbackOnFirstImage((String peerId) {
       showKBLayoutTypeChooserIfNeeded(
           _ffi.ffiModel.pi.platform, _ffi.dialogManager);
@@ -242,8 +248,13 @@ class _ViewCameraPageState extends State<ViewCameraPage>
           overlays: SystemUiOverlay.values);
     }
     WakelockManager.disable(_uniqueKey);
-    await Get.delete<FFI>(tag: widget.id);
-    removeSharedStates(widget.id);
+    if (_ownsSharedPeerStates) {
+      if (Get.isRegistered<FFI>(tag: widget.id) &&
+          identical(Get.find<FFI>(tag: widget.id), _ffi)) {
+        await Get.delete<FFI>(tag: widget.id);
+      }
+      removeSharedStates(widget.id);
+    }
   }
 
   Widget emptyOverlay() => BlockableOverlay(
