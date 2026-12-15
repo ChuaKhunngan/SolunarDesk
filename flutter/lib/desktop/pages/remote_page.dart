@@ -176,6 +176,24 @@ class _RemotePageState extends State<RemotePage>
             tabController: widget.tabController,
             toolbarState: widget.toolbarState);
         registerToolbarShortcuts(context, widget.id, _ffi);
+        // Auto-enable Privacy Mode if persisted in Settings -> Security -> Privacy Mode
+        // (personal preference, never overwritten by Smart Auto Mode).
+        Future<void>(() async {
+          final wantPrivacy =
+              await bind.mainGetUserDefaultOption(key: 'privacy_mode');
+          if (wantPrivacy != 'Y' || !mounted) return;
+          if (!_ffi.ffiModel.pi.features.privacyMode ||
+              _ffi.ffiModel.permissions['privacy_mode'] == false) {
+            return;
+          }
+          final privacyState = PrivacyModeState.find(widget.id);
+          if (privacyState.value.isNotEmpty) return;
+          final items =
+              toolbarPrivacyMode(privacyState, context, widget.id, _ffi);
+          if (items.isNotEmpty && items.first.onChanged != null) {
+            items.first.onChanged!(true);
+          }
+        });
       }
     });
     _ffi.canvasModel.initializeEdgeScrollFallback(this);

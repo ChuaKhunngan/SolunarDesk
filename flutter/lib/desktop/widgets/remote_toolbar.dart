@@ -2082,7 +2082,13 @@ class _SolunarControlPanelState extends State<_SolunarControlPanel> {
               label: st('隐私模式（对方黑屏）'),
               value: firstPrivacy?.value ?? false,
               onChanged: (firstPrivacy != null && firstPrivacy.onChanged != null)
-                  ? (v) => firstPrivacy.onChanged!(v)
+                  ? (v) {
+                      firstPrivacy.onChanged!(v);
+                      bind.mainSetUserDefaultOption(
+                        key: 'privacy_mode',
+                        value: v ? 'Y' : '',
+                      );
+                    }
                   : null,
             );
           }),
