@@ -369,6 +369,7 @@ pub struct VideoQoS {
     users: HashMap<i32, UserData>,
     displays: HashMap<String, DisplayData>,
     bitrate_store: u32,
+    bitrate_store_ratio: f32,
     adjust_ratio_instant: Instant,
     last_pulse_adjust_instant: Instant,
     encode_ewma_ms: f32,
@@ -388,6 +389,7 @@ impl Default for VideoQoS {
             users: Default::default(),
             displays: Default::default(),
             bitrate_store: 0,
+            bitrate_store_ratio: BR_BALANCED,
             adjust_ratio_instant: Instant::now(),
             last_pulse_adjust_instant: Instant::now(),
             encode_ewma_ms: 0.0,
@@ -438,16 +440,35 @@ impl VideoQoS {
         }
     }
 
-    // Store bitrate for later use
+    // Store bitrate for later use alongside the ratio that produced it so
+    // kbps -> ratio conversions remain strictly idempotent even when called
+    // multiple times between encoder bitrate refreshes.
     pub fn store_bitrate(&mut self, bitrate: u32) {
         let was_uninitialized = self.bitrate_store == 0;
         self.bitrate_store = bitrate;
+        if bitrate > 0 && self.ratio > 0.0 {
+            self.bitrate_store_ratio = self.ratio;
+        }
         if was_uninitialized && bitrate > 0 && self.ratio > 0.0 {
             if let Some(cap_kbps) = self.effective_max_bitrate_kbps() {
-                self.ratio = ((cap_kbps as f32 / bitrate as f32) * self.ratio)
-                    .clamp(BR_MIN_HIGH_RESOLUTION, BR_MAX);
+                if let Some(cap_ratio) = self.ratio_for_kbps(cap_kbps) {
+                    self.ratio = cap_ratio;
+                }
             }
         }
+    }
+
+    /// Idempotent conversion from target bitrate (kbps) to quality ratio using
+    /// the `(bitrate_store, bitrate_store_ratio)` pair captured at the last
+    /// encoder refresh. Never compounds when invoked repeatedly between refreshes!
+    fn ratio_for_kbps(&self, kbps: u32) -> Option<f32> {
+        if self.bitrate_store == 0 || self.bitrate_store_ratio <= 0.0 {
+            return None;
+        }
+        Some(
+            ((kbps as f32 / self.bitrate_store as f32) * self.bitrate_store_ratio)
+                .clamp(BR_MIN_HIGH_RESOLUTION, BR_MAX),
+        )
     }
 
     // Get stored bitrate
@@ -587,10 +608,7 @@ impl VideoQoS {
             user.max_bitrate_kbps = kbps.filter(|&v| v >= 400);
         }
         if let Some(cap_kbps) = self.effective_max_bitrate_kbps() {
-            let current_bitrate = self.bitrate();
-            if current_bitrate > 0 && self.ratio > 0.0 {
-                let desired_ratio = ((cap_kbps as f32 / current_bitrate as f32) * self.ratio)
-                    .clamp(BR_MIN_HIGH_RESOLUTION, BR_MAX);
+            if let Some(desired_ratio) = self.ratio_for_kbps(cap_kbps) {
                 self.ratio = desired_ratio;
             }
         } else {
@@ -1000,26 +1018,27 @@ impl VideoQoS {
         let min = self.min_ratio();
         let mut max = self.latest_quality().ratio() * MAX_BR_MULTIPLE;
         if let Some(user_cap_kbps) = self.effective_max_bitrate_kbps() {
-            let cap_ratio = ((user_cap_kbps as f32 / current_bitrate as f32) * self.ratio)
-                .clamp(BR_MIN_HIGH_RESOLUTION, BR_MAX);
-            max = max.max(cap_ratio);
+            if let Some(cap_ratio) = self.ratio_for_kbps(user_cap_kbps) {
+                max = max.max(cap_ratio);
+            }
         }
         let desired_kbps = match self.effective_max_bitrate_kbps() {
             Some(cap) => plugin_target_kbps.min(cap),
             None => plugin_target_kbps,
         };
-        if level >= solunar_transport::CONGESTION_LEVEL_ELEVATED && desired_kbps < current_bitrate {
-            let target_ratio = (desired_kbps as f32 / current_bitrate as f32) * self.ratio;
+        let Some(target_ratio) = self.ratio_for_kbps(desired_kbps) else {
+            return;
+        };
+        if level >= solunar_transport::CONGESTION_LEVEL_ELEVATED && target_ratio < self.ratio {
             self.ratio = target_ratio.clamp(min, max);
         } else if level == solunar_transport::CONGESTION_LEVEL_NORMAL
-            && desired_kbps > current_bitrate
+            && target_ratio > self.ratio
             && self.ratio < max
             && self
                 .users
                 .values()
                 .all(|u| u.delay.avg_delay() < DELAY_THRESHOLD_150MS)
         {
-            let target_ratio = (desired_kbps as f32 / current_bitrate as f32) * self.ratio;
             let stepped = target_ratio.min(self.ratio * 1.12);
             self.ratio = stepped.clamp(min, max);
         }
@@ -1100,9 +1119,8 @@ impl VideoQoS {
         }
 
         // Enforce explicit user-configured max bitrate ceiling (Mbps slider) in both VFR and CFR.
-        if current_bitrate > 0 {
-            if let Some(user_cap_kbps) = self.effective_max_bitrate_kbps() {
-                let cap_ratio = (user_cap_kbps as f32 / current_bitrate as f32) * current_ratio;
+        if let Some(user_cap_kbps) = self.effective_max_bitrate_kbps() {
+            if let Some(cap_ratio) = self.ratio_for_kbps(user_cap_kbps) {
                 if cap_ratio < v {
                     v = cap_ratio;
                 }
@@ -1112,14 +1130,11 @@ impl VideoQoS {
         // Apply active net-kernel (built-in or hot-loaded `libsolunar_net` plugin)
         // target bitrate ceiling when congestion is detected so the encoder drains
         // router queues smoothly without waiting for the 3-second legacy staircase.
-        if current_bitrate > 0 {
-            if let Some(plugin_target_kbps) = crate::net_kernel::congestion_target_bitrate_kbps() {
-                if crate::net_kernel::congestion_level()
-                    >= solunar_transport::CONGESTION_LEVEL_ELEVATED
-                    && plugin_target_kbps < current_bitrate
-                {
-                    let plugin_ratio =
-                        (plugin_target_kbps as f32 / current_bitrate as f32) * current_ratio;
+        if let Some(plugin_target_kbps) = crate::net_kernel::congestion_target_bitrate_kbps() {
+            if crate::net_kernel::congestion_level()
+                >= solunar_transport::CONGESTION_LEVEL_ELEVATED
+            {
+                if let Some(plugin_ratio) = self.ratio_for_kbps(plugin_target_kbps) {
                     if plugin_ratio < v {
                         v = plugin_ratio;
                     }
@@ -1335,6 +1350,18 @@ mod tests {
         qos.user_scene_policy(1, ScenePolicy::Editing);
         assert_eq!(qos.effective_scene_policy().video_drop_deadline_bounds_ms(), (150, 260));
         assert!(qos.min_ratio() >= BR_BALANCED * 0.75);
+
+        // Regression test: repeated kbps -> ratio conversions between encoder refreshes
+        // must be strictly idempotent and never compound down to 1 Mbps blur.
+        qos.ratio = 13.34;
+        qos.store_bitrate(44_959);
+        let first = qos.ratio_for_kbps(20_000).unwrap();
+        qos.ratio = first;
+        let second = qos.ratio_for_kbps(20_000).unwrap();
+        assert!(
+            (first - second).abs() < 0.001 && first > 5.0,
+            "ratio_for_kbps must be idempotent: first={first}, second={second}"
+        );
     }
 
     mod adaptation;

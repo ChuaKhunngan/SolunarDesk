@@ -1333,8 +1333,12 @@ class _ImagePaintState extends State<ImagePaint> {
           child: _trackCursorDisplay(
             Obx(() => Texture(
                   textureId: textureId.value,
-                  filterQuality:
-                      isViewOriginal ? FilterQuality.none : FilterQuality.high,
+                  // macOS zero-copy CVPixelBuffer (NV12/P010) blurs under Skia's
+                  // FilterQuality.high cubic shader; use hardware Metal linear
+                  // sampling (FilterQuality.low) when scaled and .none for 1:1.
+                  filterQuality: isViewOriginal
+                      ? FilterQuality.none
+                      : (isMacOS ? FilterQuality.low : FilterQuality.high),
                 )),
             displays[i],
           ),

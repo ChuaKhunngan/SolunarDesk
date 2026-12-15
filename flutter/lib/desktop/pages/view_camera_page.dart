@@ -601,8 +601,9 @@ class _ImagePaintState extends State<ImagePaint> {
           height: displays[i].height * s,
           child: Obx(() => Texture(
                 textureId: textureId.value,
-                filterQuality:
-                    isViewOriginal ? FilterQuality.none : FilterQuality.high,
+                filterQuality: isViewOriginal
+                    ? FilterQuality.none
+                    : (isMacOS ? FilterQuality.low : FilterQuality.high),
               )),
         ));
       }
