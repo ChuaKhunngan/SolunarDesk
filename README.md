@@ -10,9 +10,9 @@
 
 <p>
   <a href="https://github.com/ChuaKhunngan/SolunarDesk/releases">
-    <img src="https://img.shields.io/badge/release-v0.6.0-6B7CFF?style=flat-square" alt="Release v0.6.0" />
+    <img src="https://img.shields.io/badge/release-v0.6.1-6B7CFF?style=flat-square" alt="Release v0.6.1" />
   </a>&nbsp;
-  <img src="https://img.shields.io/badge/transport-Solunar%20Pulse%20(SLNP)-10B981?style=flat-square" alt="Solunar Pulse SLNP" />&nbsp;
+  <img src="https://img.shields.io/badge/transport-Solunar%20Pulse%20v1.5.0%20(SLNP)-10B981?style=flat-square" alt="Solunar Pulse v1.5.0 SLNP" />&nbsp;
   <img src="https://img.shields.io/badge/base-RustDesk%201.5.4-4B5563?style=flat-square" alt="Based on RustDesk 1.5.4" />&nbsp;
   <img src="https://img.shields.io/badge/UI-Flutter%203.44.9-02569B?style=flat-square" alt="Flutter 3.44.9" />&nbsp;
   <img src="https://img.shields.io/badge/platforms-Windows%20x64%20%7C%20macOS%20arm64%20%7C%20Linux%20Server-10B981?style=flat-square" alt="Platforms" />&nbsp;
@@ -201,7 +201,7 @@ First, huge thanks to the **RustDesk** team and open-source community — Soluna
 
 | Module | Path | Version | ABI / Proto | Role |
 | :--- | :--- | :---: | :---: | :--- |
-| **SolunarDesk Client** | `Cargo.toml` / `flutter/` | `0.6.0` *(base `1.5.4`)* | — | Desktop Host &amp; Viewer (Windows x64, macOS arm64) |
+| **SolunarDesk Client** | `Cargo.toml` / `flutter/` | `0.6.1` *(base `1.5.4`)* | — | Desktop Host &amp; Viewer (Windows x64, macOS arm64) |
 | **solunar-pulse** *(Default Built-in Kernel)* | `crates/solunar-pulse` | `1.5.0` | `ABI v4 / SLNP v1` | Pure-Rust 3-Lane (`PRIMARY`/`INPUT`/`AUDIO`) + `LinkClass` BBRv3 + 1024-bit SACK + `sendmsg_x` + RLNC FEC |
 | **solunar-protocol** | `crates/solunar-protocol` | `0.2.0` | `ABI v4 / Proto v1` | Shared wire constants (`OptionMessage` fields 40–44) &amp; C-ABI v4 vtable |
 | **solunar-transport** *(Host P2P &amp; Plugin Runtime)* | `crates/solunar-transport` | `0.5.0` | `ABI v4` | NAT traversal, Proxy TUN bypass, 443-first port probing, C-ABI v4 plugin loader &amp; `solunar-net-cli` |
@@ -229,7 +229,13 @@ All C-ABI v4 kernels (**RustDesk Native KCP**, **Hybrid KCP**, and **Solunar Pul
 <br />
 
 <div align="center">
-  <img src="docs/charts/benchmark-real-world.svg" alt="Solunar Pulse SLNP vs Direct TCP on Dual-Wi-Fi and Gigabit LAN" width="100%" />
+  <img src="docs/charts/benchmark-real-world.svg" alt="Solunar Pulse v1.5.0 SLNP vs Direct TCP on Dual-Wi-Fi and Gigabit LAN" width="100%" />
+</div>
+
+<br />
+
+<div align="center">
+  <img src="docs/charts/benchmark-qos-lanes.svg" alt="Solunar Pulse v1.5.0 3-Lane WMM AC_VO QoS and UDP Batch TX" width="100%" />
 </div>
 
 ### Wired Gigabit LAN & Real-Hardware Dual-Wi-Fi Summary (`120Hz`)

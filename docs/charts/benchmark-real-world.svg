@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 390" width="880" height="390" role="img" aria-label="Solunar Pulse SLNP vs Direct TCP on Dual-Wi-Fi and Gigabit LAN">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 390" width="880" height="390" role="img" aria-label="Solunar Pulse v1.5.0 SLNP vs Direct TCP on Dual-Wi-Fi and Gigabit LAN">
   <defs>
     <linearGradient id="bgGrad" x1="0" y1="0" x2="1" y2="1">
       <stop offset="0%" stop-color="#0E111C"/>
@@ -21,7 +21,7 @@
   <rect x="0.5" y="0.5" width="879" height="389" rx="16" fill="url(#bgGrad)" stroke="#232B45" stroke-width="1"/>
 
   <!-- Header -->
-  <text x="32" y="38" fill="#F1F5F9" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, sans-serif" font-size="16" font-weight="600">Solunar Pulse (SLNP) vs Direct TCP (RustDesk Native LAN Default)</text>
+  <text x="32" y="38" fill="#F1F5F9" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, sans-serif" font-size="16" font-weight="600">Solunar Pulse v1.5.0 (SLNP) vs Direct TCP (RustDesk LAN Default)</text>
   <text x="32" y="58" fill="#94A3B8" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, sans-serif" font-size="12">120Hz video streaming across real-hardware 5GHz Dual-Wi-Fi &amp; Wired Gigabit LAN · lower jitter/stall is better</text>
 
   <!-- Callout Pill -->
@@ -31,11 +31,11 @@
   <!-- Shared Legend -->
   <g transform="translate(32, 76)" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, sans-serif" font-size="11.5" fill="#CBD5E1">
     <rect x="0" y="0" width="10" height="10" rx="3" fill="url(#tcpBar)"/>
-    <text x="16" y="9">Direct TCP (RustDesk Native LAN Default)</text>
-    <rect x="274" y="0" width="10" height="10" rx="3" fill="url(#slnpBar)"/>
-    <text x="290" y="9" fill="#F8FAFC" font-weight="600">Solunar Pulse (SLNP · Dual-Wi-Fi)</text>
-    <rect x="504" y="0" width="10" height="10" rx="3" fill="url(#greenBar)"/>
-    <text x="520" y="9" fill="#F8FAFC" font-weight="600">Solunar Pulse (SLNP · Wired Gigabit)</text>
+    <text x="16" y="9">Direct TCP (RustDesk Native LAN)</text>
+    <rect x="242" y="0" width="10" height="10" rx="3" fill="url(#slnpBar)"/>
+    <text x="258" y="9" fill="#F8FAFC" font-weight="600">Solunar Pulse v1.5.0 (Dual-Wi-Fi)</text>
+    <rect x="492" y="0" width="10" height="10" rx="3" fill="url(#greenBar)"/>
+    <text x="508" y="9" fill="#F8FAFC" font-weight="600">Solunar Pulse v1.5.0 (Wired Gigabit)</text>
   </g>
 
   <!-- Divider between Left & Right panels -->

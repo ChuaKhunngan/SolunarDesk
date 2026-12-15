@@ -1,0 +1,119 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 390" width="880" height="390" role="img" aria-label="Solunar Pulse v1.5.0 3-Lane WMM AC_VO QoS and UDP Batch TX">
+  <defs>
+    <linearGradient id="bgGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0E111C"/>
+      <stop offset="100%" stop-color="#131829"/>
+    </linearGradient>
+    <linearGradient id="baseBar" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#64748B" stop-opacity="0.60"/>
+      <stop offset="100%" stop-color="#475569" stop-opacity="0.40"/>
+    </linearGradient>
+    <linearGradient id="midBar" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#818CF8" stop-opacity="0.80"/>
+      <stop offset="100%" stop-color="#6366F1" stop-opacity="0.58"/>
+    </linearGradient>
+    <linearGradient id="voBar" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#34D399"/>
+      <stop offset="100%" stop-color="#10B981"/>
+    </linearGradient>
+    <linearGradient id="amberBar" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#FBBF24"/>
+      <stop offset="100%" stop-color="#F59E0B"/>
+    </linearGradient>
+  </defs>
+
+  <rect x="0.5" y="0.5" width="879" height="389" rx="16" fill="url(#bgGrad)" stroke="#232B45" stroke-width="1"/>
+
+  <!-- Header -->
+  <text x="32" y="38" fill="#F1F5F9" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, sans-serif" font-size="16" font-weight="600">Solunar Pulse v1.5.0 — 3-Lane WMM AC_VO QoS &amp; UDP Batch TX</text>
+  <text x="32" y="58" fill="#94A3B8" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, sans-serif" font-size="12">Physical NIC audio/input isolation under 40M Dual-Wi-Fi video &amp; macOS sendmsg_x(32) batching</text>
+
+  <!-- Callout Pill -->
+  <rect x="646" y="22" width="202" height="28" rx="14" fill="#10B981" fill-opacity="0.14" stroke="#10B981" stroke-opacity="0.45" stroke-width="1"/>
+  <text x="747" y="40" text-anchor="middle" fill="#34D399" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, sans-serif" font-size="12" font-weight="600">-69% Audio Glitch · +61% TX</text>
+
+  <!-- Shared Legend -->
+  <g transform="translate(32, 76)" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, sans-serif" font-size="11.5" fill="#CBD5E1">
+    <rect x="0" y="0" width="10" height="10" rx="3" fill="url(#baseBar)"/>
+    <text x="16" y="9">Baseline (Shared Lane / Single send)</text>
+    <rect x="242" y="0" width="10" height="10" rx="3" fill="url(#midBar)"/>
+    <text x="258" y="9">LANE_AUDIO (WMM BE)</text>
+    <rect x="412" y="0" width="10" height="10" rx="3" fill="url(#voBar)"/>
+    <text x="428" y="9" fill="#F8FAFC" font-weight="600">v1.5.0 LANE_AUDIO + WMM AC_VO</text>
+    <rect x="648" y="0" width="10" height="10" rx="3" fill="url(#amberBar)"/>
+    <text x="664" y="9" fill="#F8FAFC" font-weight="600">v1.5.0 sendmsg_x(32)</text>
+  </g>
+
+  <!-- Divider -->
+  <line x1="452" y1="98" x2="452" y2="368" stroke="#232B45" stroke-width="1" stroke-dasharray="4,4"/>
+
+  <!-- LEFT PANEL: 48kHz Audio under 40M Dual-Wi-Fi Video (Max Audio Gap ms, lower is better) -->
+  <text x="32" y="116" fill="#CBD5E1" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, sans-serif" font-size="12.5" font-weight="600">A. 48kHz Audio Max Gap under 40M Video (ms)</text>
+
+  <!-- Left Grid (y=135 to 320, h=185, max=250ms -> 0.74 px/ms) -->
+  <g stroke="#1E2640" stroke-width="1" stroke-dasharray="3,4">
+    <line x1="62" y1="320" x2="430" y2="320" stroke-dasharray="none" stroke="#283252"/>
+    <line x1="62" y1="246.0" x2="430" y2="246.0"/>
+    <line x1="62" y1="172.0" x2="430" y2="172.0"/>
+  </g>
+  <g font-family="ui-monospace, monospace" font-size="10" fill="#64748B" text-anchor="end">
+    <text x="54" y="324">0</text>
+    <text x="54" y="250">100</text>
+    <text x="54" y="176">200</text>
+  </g>
+
+  <!-- Bar 1: Shared Video Lane (237.2ms, 86 glitches) -->
+  <g transform="translate(88, 0)">
+    <rect x="0" y="144.5" width="64" height="175.5" rx="6" fill="url(#baseBar)"/>
+    <text x="32" y="137" text-anchor="middle" font-family="ui-monospace, monospace" font-size="11" fill="#94A3B8">237.2ms</text>
+    <text x="32" y="344" text-anchor="middle" font-family="-apple-system, sans-serif" font-size="11.5" fill="#CBD5E1">Shared Lane</text>
+    <text x="32" y="360" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10" fill="#64748B">86 glitches</text>
+  </g>
+
+  <!-- Bar 2: LANE_AUDIO BE (170.9ms, 35 glitches) -->
+  <g transform="translate(208, 0)">
+    <rect x="0" y="193.5" width="64" height="126.5" rx="6" fill="url(#midBar)"/>
+    <text x="32" y="186" text-anchor="middle" font-family="ui-monospace, monospace" font-size="11" fill="#A5B4FC">170.9ms</text>
+    <text x="32" y="344" text-anchor="middle" font-family="-apple-system, sans-serif" font-size="11.5" fill="#CBD5E1">LANE_AUDIO BE</text>
+    <text x="32" y="360" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10" fill="#A5B4FC">35 glitches</text>
+  </g>
+
+  <!-- Bar 3: LANE_AUDIO WMM AC_VO (53.5ms, 18 glitches) -->
+  <g transform="translate(328, 0)">
+    <rect x="0" y="280.4" width="64" height="39.6" rx="6" fill="url(#voBar)"/>
+    <text x="32" y="273" text-anchor="middle" font-family="ui-monospace, monospace" font-size="11" font-weight="700" fill="#34D399">53.5ms</text>
+    <text x="32" y="344" text-anchor="middle" font-family="-apple-system, sans-serif" font-size="11.5" font-weight="600" fill="#F8FAFC">WMM AC_VO</text>
+    <text x="32" y="360" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10" fill="#34D399">18 (-69% max)</text>
+  </g>
+
+  <!-- RIGHT PANEL: Physical NIC UDP TX Throughput (Mbps, higher is better) -->
+  <text x="476" y="116" fill="#CBD5E1" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, sans-serif" font-size="12.5" font-weight="600">B. Physical NIC UDP TX (1,200B pkts, Mbps)</text>
+
+  <!-- Right Grid (y=135 to 320, h=185, max=5000Mbps -> 0.037 px/Mbps) -->
+  <g stroke="#1E2640" stroke-width="1" stroke-dasharray="3,4">
+    <line x1="514" y1="320" x2="848" y2="320" stroke-dasharray="none" stroke="#283252"/>
+    <line x1="514" y1="246.0" x2="848" y2="246.0"/>
+    <line x1="514" y1="172.0" x2="848" y2="172.0"/>
+  </g>
+  <g font-family="ui-monospace, monospace" font-size="10" fill="#64748B" text-anchor="end">
+    <text x="506" y="324">0</text>
+    <text x="506" y="250">2000</text>
+    <text x="506" y="176">4000</text>
+  </g>
+
+  <!-- Bar 1: Single send() (2684 Mbps, 6.94 us/pkt) -->
+  <g transform="translate(566, 0)">
+    <rect x="0" y="220.7" width="84" height="99.3" rx="6" fill="url(#baseBar)"/>
+    <text x="42" y="213" text-anchor="middle" font-family="ui-monospace, monospace" font-size="11.5" fill="#94A3B8">2,684 Mbps</text>
+    <text x="42" y="344" text-anchor="middle" font-family="-apple-system, sans-serif" font-size="12" fill="#CBD5E1">Single send()</text>
+    <text x="42" y="360" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10" fill="#64748B">6.94 µs / pkt</text>
+  </g>
+
+  <!-- Bar 2: sendmsg_x(32) (4315 Mbps, 4.93 us/pkt) -->
+  <g transform="translate(706, 0)">
+    <rect x="0" y="160.3" width="84" height="159.7" rx="6" fill="url(#amberBar)"/>
+    <text x="42" y="153" text-anchor="middle" font-family="ui-monospace, monospace" font-size="11.5" font-weight="700" fill="#FBBF24">4,315 Mbps</text>
+    <text x="42" y="344" text-anchor="middle" font-family="-apple-system, sans-serif" font-size="12" font-weight="600" fill="#F8FAFC">sendmsg_x(32)</text>
+    <text x="42" y="360" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10" fill="#34D399">4.93 µs (-29% CPU)</text>
+  </g>
+</svg>

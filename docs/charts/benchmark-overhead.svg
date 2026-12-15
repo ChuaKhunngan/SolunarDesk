@@ -25,8 +25,8 @@
   <text x="32" y="58" fill="#94A3B8" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, sans-serif" font-size="12">Extra wire bytes above video payload across 5 network profiles · lower is better</text>
 
   <!-- Callout Pill -->
-  <rect x="662" y="22" width="186" height="28" rx="14" fill="#F59E0B" fill-opacity="0.14" stroke="#F59E0B" stroke-opacity="0.45" stroke-width="1"/>
-  <text x="755" y="40" text-anchor="middle" fill="#FBBF24" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, sans-serif" font-size="12" font-weight="600">5.5× Less Wi-Fi Airtime</text>
+  <rect x="652" y="22" width="196" height="28" rx="14" fill="#F59E0B" fill-opacity="0.14" stroke="#F59E0B" stroke-opacity="0.45" stroke-width="1"/>
+  <text x="750" y="40" text-anchor="middle" fill="#FBBF24" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, sans-serif" font-size="12" font-weight="600">14.7× Less Wi-Fi Airtime</text>
 
   <!-- Legend -->
   <g transform="translate(32, 76)" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, sans-serif" font-size="11.5" fill="#CBD5E1">
@@ -56,62 +56,62 @@
     <text x="58" y="126">80%</text>
   </g>
 
-  <!-- Group 1: LAN 0% (2.9, 2.9, 4.5) -->
+  <!-- Group 1: LAN 0% (2.9, 2.9, 1.9) -->
   <g transform="translate(106, 0)">
     <rect x="0" y="312.8" width="24" height="7.2" rx="2" fill="url(#nativeBar)"/>
     <text x="12" y="306" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10" fill="#94A3B8">2.9</text>
     <rect x="30" y="312.8" width="24" height="7.2" rx="2" fill="url(#kcpBar)"/>
     <text x="42" y="306" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10" fill="#A5B4FC">2.9</text>
-    <rect x="60" y="308.9" width="24" height="11.1" rx="2" fill="url(#pulseBar)"/>
-    <text x="72" y="303" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10" font-weight="700" fill="#FBBF24">4.5</text>
+    <rect x="60" y="315.3" width="24" height="4.7" rx="2" fill="url(#pulseBar)"/>
+    <text x="72" y="306" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10" font-weight="700" fill="#FBBF24">1.9</text>
     <text x="42" y="344" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, sans-serif" font-size="12" fill="#CBD5E1">LAN</text>
     <text x="42" y="360" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10" fill="#64748B">2ms · 0%</text>
   </g>
 
-  <!-- Group 2: WiFi+AWDL (39.8, 40.3, 7.2) -->
+  <!-- Group 2: WiFi+AWDL (39.8, 40.3, 2.7) -->
   <g transform="translate(262, 0)">
     <rect x="0" y="221.7" width="24" height="98.3" rx="4" fill="url(#nativeBar)"/>
     <text x="12" y="215" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10" fill="#94A3B8">39.8</text>
     <rect x="30" y="220.4" width="24" height="99.6" rx="4" fill="url(#kcpBar)"/>
     <text x="42" y="214" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10" fill="#A5B4FC">40.3</text>
-    <rect x="60" y="302.2" width="24" height="17.8" rx="3" fill="url(#pulseBar)"/>
-    <text x="72" y="296" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10" font-weight="700" fill="#FBBF24">7.2</text>
+    <rect x="60" y="313.3" width="24" height="6.7" rx="2" fill="url(#pulseBar)"/>
+    <text x="72" y="307" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10" font-weight="700" fill="#FBBF24">2.7</text>
     <text x="42" y="344" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, sans-serif" font-size="12" fill="#CBD5E1">Wi-Fi + AWDL</text>
     <text x="42" y="360" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10" fill="#64748B">8ms · 0.5%</text>
   </g>
 
-  <!-- Group 3: Metro WAN (49.5, 49.9, 34.2) -->
+  <!-- Group 3: Metro WAN (49.5, 49.9, 15.5) -->
   <g transform="translate(418, 0)">
     <rect x="0" y="197.7" width="24" height="122.3" rx="4" fill="url(#nativeBar)"/>
     <text x="12" y="191" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10" fill="#94A3B8">49.5</text>
     <rect x="30" y="196.7" width="24" height="123.3" rx="4" fill="url(#kcpBar)"/>
     <text x="42" y="190" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10" fill="#A5B4FC">49.9</text>
-    <rect x="60" y="235.5" width="24" height="84.5" rx="4" fill="url(#pulseBar)"/>
-    <text x="72" y="229" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10" font-weight="700" fill="#FBBF24">34.2</text>
+    <rect x="60" y="281.7" width="24" height="38.3" rx="4" fill="url(#pulseBar)"/>
+    <text x="72" y="275" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10" font-weight="700" fill="#FBBF24">15.5</text>
     <text x="42" y="344" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, sans-serif" font-size="12" fill="#CBD5E1">Metro WAN</text>
     <text x="42" y="360" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10" fill="#64748B">40ms · 1%</text>
   </g>
 
-  <!-- Group 4: Weak WAN (58.7, 59.5, 51.6) -->
+  <!-- Group 4: Weak WAN (58.7, 59.5, 27.0) -->
   <g transform="translate(574, 0)">
     <rect x="0" y="175.0" width="24" height="145.0" rx="4" fill="url(#nativeBar)"/>
     <text x="12" y="169" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10" fill="#94A3B8">58.7</text>
     <rect x="30" y="173.0" width="24" height="147.0" rx="4" fill="url(#kcpBar)"/>
     <text x="42" y="167" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10" fill="#A5B4FC">59.5</text>
-    <rect x="60" y="192.5" width="24" height="127.5" rx="4" fill="url(#pulseBar)"/>
-    <text x="72" y="186" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10" font-weight="700" fill="#FBBF24">51.6</text>
+    <rect x="60" y="253.3" width="24" height="66.7" rx="4" fill="url(#pulseBar)"/>
+    <text x="72" y="247" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10" font-weight="700" fill="#FBBF24">27.0</text>
     <text x="42" y="344" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, sans-serif" font-size="12" fill="#CBD5E1">Weak WAN</text>
     <text x="42" y="360" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10" fill="#64748B">80ms · 5%</text>
   </g>
 
-  <!-- Group 5: Extreme WAN (77.9, 75.2, 29.1) -->
+  <!-- Group 5: Extreme WAN (77.9, 75.2, 34.4) -->
   <g transform="translate(730, 0)">
     <rect x="0" y="127.5" width="24" height="192.5" rx="4" fill="url(#nativeBar)"/>
     <text x="12" y="121" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10" fill="#94A3B8">77.9</text>
     <rect x="30" y="134.2" width="24" height="185.8" rx="4" fill="url(#kcpBar)"/>
     <text x="42" y="128" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10" fill="#A5B4FC">75.2</text>
-    <rect x="60" y="248.1" width="24" height="71.9" rx="4" fill="url(#pulseBar)"/>
-    <text x="72" y="242" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10" font-weight="700" fill="#FBBF24">29.1</text>
+    <rect x="60" y="235.0" width="24" height="85.0" rx="4" fill="url(#pulseBar)"/>
+    <text x="72" y="229" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10" font-weight="700" fill="#FBBF24">34.4</text>
     <text x="42" y="344" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, sans-serif" font-size="12" fill="#CBD5E1">Extreme WAN</text>
     <text x="42" y="360" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10" fill="#64748B">120ms · 10%</text>
   </g>
