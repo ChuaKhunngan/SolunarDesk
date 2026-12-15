@@ -4135,6 +4135,14 @@ class _RemoteSpeakerToggleButtonState
     _load();
   }
 
+  @override
+  void didUpdateWidget(covariant _RemoteMuteToggleButton oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.ffi.sessionId != widget.ffi.sessionId) {
+      _load();
+    }
+  }
+
   Future<void> _load() async {
     try {
       final raw = await bind.sessionGetOption(
@@ -4191,6 +4199,17 @@ class _LocalAudioToggleButtonState extends State<_LocalAudioToggleButton> {
       sessionId: widget.ffi.sessionId,
       arg: 'disable-audio',
     );
+  }
+
+  @override
+  void didUpdateWidget(covariant _LocalAudioToggleButton oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.ffi.sessionId != widget.ffi.sessionId) {
+      _muted = bind.sessionGetToggleOptionSync(
+        sessionId: widget.ffi.sessionId,
+        arg: 'disable-audio',
+      );
+    }
   }
 
   Future<void> _toggle() async {
@@ -4362,13 +4381,17 @@ class _RecordMenu extends StatelessWidget {
     final visible = !hideRecordingButton &&
         (recordingModel.start || ffi.permissions['recording'] != false);
     if (!visible) return Offstage();
+    final isRecording = recordingModel.start;
+    final durationText = recordingModel.formattedDuration;
     return _IconMenuButton(
-      iconData: Icons.fiber_manual_record_rounded,
+      iconData: isRecording
+          ? Icons.stop_circle_outlined
+          : Icons.fiber_manual_record_rounded,
       iconColor: const Color(0xFFEF4444),
-      label: recordingModel.start ? st('停止') : st('录屏'),
-      isDanger: recordingModel.start,
-      isActive: recordingModel.start,
-      tooltip: recordingModel.start ? st('停止') : st('录屏'),
+      label: isRecording ? durationText : st('录屏'),
+      isDanger: isRecording,
+      isActive: isRecording,
+      tooltip: isRecording ? '${st('停止')} ($durationText)' : st('录屏'),
       onPressed: () => recordingModel.toggle(),
       color: Colors.transparent,
       hoverColor: const Color(0x24EF4444),

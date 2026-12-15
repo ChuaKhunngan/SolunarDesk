@@ -194,6 +194,22 @@ class _RemotePageState extends State<RemotePage>
             items.first.onChanged!(true);
           }
         });
+        // Re-apply persisted remote-host speaker mute state on reconnect so the
+        // remote host matches the floating toolbar button state (host unmutes on disconnect).
+        Future<void>(() async {
+          if (_ffi.ffiModel.viewOnly || !mounted) return;
+          final savedMute = await bind.sessionGetOption(
+            sessionId: _ffi.sessionId,
+            arg: 'solunar-mute-remote-speakers',
+          );
+          if (savedMute == 'Y' && mounted) {
+            await bind.sessionPeerOption(
+              sessionId: _ffi.sessionId,
+              name: 'solunar-mute-remote-speakers',
+              value: 'Y',
+            );
+          }
+        });
       }
     });
     _ffi.canvasModel.initializeEdgeScrollFallback(this);

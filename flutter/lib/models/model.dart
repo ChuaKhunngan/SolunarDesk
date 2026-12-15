@@ -458,7 +458,8 @@ class FfiModel with ChangeNotifier {
           parent.target?.fileModel.sendEmptyDirs(evt);
         }
       } else if (name == "record_status") {
-        if (desktopType == DesktopType.remote ||
+        if (desktopType == DesktopType.main ||
+            desktopType == DesktopType.remote ||
             desktopType == DesktopType.viewCamera ||
             isMobile) {
           parent.target?.recordingModel.updateStatus(evt['start'] == 'true');
@@ -4017,6 +4018,17 @@ class RecordingModel with ChangeNotifier {
   RecordingModel(this.parent);
   bool _start = false;
   bool get start => _start;
+  DateTime? _startedAt;
+  Timer? _tickTimer;
+
+  String get formattedDuration {
+    final startedAt = _startedAt;
+    if (!_start || startedAt == null) return '00:00';
+    final secs = DateTime.now().difference(startedAt).inSeconds.clamp(0, 359999);
+    final mins = (secs ~/ 60).toString().padLeft(2, '0');
+    final rem = (secs % 60).toString().padLeft(2, '0');
+    return '$mins:$rem';
+  }
 
   toggle() async {
     if (isIOS) return;
@@ -4033,7 +4045,30 @@ class RecordingModel with ChangeNotifier {
 
   updateStatus(bool status) {
     _start = status;
+    if (status) {
+      _startedAt ??= DateTime.now();
+      _tickTimer?.cancel();
+      _tickTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+        if (_start) {
+          notifyListeners();
+        } else {
+          _tickTimer?.cancel();
+          _tickTimer = null;
+        }
+      });
+    } else {
+      _startedAt = null;
+      _tickTimer?.cancel();
+      _tickTimer = null;
+    }
     notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    _tickTimer?.cancel();
+    _tickTimer = null;
+    super.dispose();
   }
 }
 
