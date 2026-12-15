@@ -1707,7 +1707,13 @@ impl<T: InvokeUiSession> Remote<T> {
             return;
         };
         let mut limited_fps = if direct {
-            min_decode_fps * 9 / 10 // 30 got 27
+            if min_decode_fps >= custom_fps {
+                // Decoder already meets or exceeds requested FPS on a direct
+                // LAN/P2P link: do not shave 10% off (e.g. 125 -> 112 fps).
+                custom_fps
+            } else {
+                min_decode_fps * 9 / 10 // 30 got 27
+            }
         } else {
             min_decode_fps * 4 / 5 // 30 got 24
         };
@@ -1725,13 +1731,14 @@ impl<T: InvokeUiSession> Remote<T> {
             if ctl.inactive_counter > inactive_threshold {
                 return None;
             }
-            // Allow brief Wi-Fi/high-Hz micro-bursts (up to 6 frames at >=144fps,
-            // 4 frames at >=60fps, or 1 frame below 60fps) without sending a
-            // premature custom_fps downgrade back to the host.
-            let burst_tolerance = if custom_fps >= 144 {
-                6
+            // Allow brief Wi-Fi/high-Hz micro-bursts (~70-100ms) without sending
+            // premature custom_fps downgrades back to the host.
+            let burst_tolerance = if custom_fps >= 240 {
+                16
+            } else if custom_fps >= 120 {
+                12
             } else if custom_fps >= 60 {
-                4
+                6
             } else {
                 1
             };
@@ -3378,9 +3385,9 @@ mod tests {
         let (mut remote, mut peer, mut far) = remote_and_peer().await;
         let (video_sender, _video_receiver) = std::sync::mpsc::channel();
         let video_queue = ArrayQueue::new(client::VIDEO_QUEUE_SIZE);
-        // Simulate decode backlog exceeding the high-FPS burst tolerance (>4 frames)
+        // Simulate decode backlog exceeding the 90fps burst tolerance (>6 frames)
         // so automatic FPS limiting engages on both automatic rounds.
-        for _ in 0..5 {
+        for _ in 0..7 {
             let _ = video_queue.push(VideoFrame::new());
         }
         remote.video_threads.insert(
