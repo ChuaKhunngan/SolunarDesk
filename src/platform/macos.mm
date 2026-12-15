@@ -824,18 +824,88 @@ static void ClosePrivacyWallpaperWindowsOnMainThread() {
     }
 }
 
-static bool ShowPrivacyWallpaperWindowsOnMainThread(const char *wallpaperPath) {
-    if (!wallpaperPath || wallpaperPath[0] == '\0') {
-        return false;
+@interface SolunarPrivacyAmbientView : NSView
+@end
+
+@implementation SolunarPrivacyAmbientView
+- (void)drawRect:(NSRect)dirtyRect {
+    NSRect bounds = self.bounds;
+    CGContextRef ctx = [[NSGraphicsContext currentContext] CGContext];
+    if (!ctx) return;
+
+    // Deep Solunar obsidian base (#0A0D16)
+    CGContextSetRGBFillColor(ctx, 10.0 / 255.0, 13.0 / 255.0, 22.0 / 255.0, 1.0);
+    CGContextFillRect(ctx, bounds);
+
+    CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    if (cs) {
+        CGFloat diag = hypot(bounds.size.width, bounds.size.height);
+        CGFloat locations[3] = {0.0, 0.45, 1.0};
+
+        // Lunar Violet (#7C6CF6) subtle ambient glow at top-left (11%, 86% in AppKit coords)
+        CGFloat moonComps[12] = {
+            124.0 / 255.0, 108.0 / 255.0, 246.0 / 255.0, 0.105,
+            124.0 / 255.0, 108.0 / 255.0, 246.0 / 255.0, 0.032,
+            124.0 / 255.0, 108.0 / 255.0, 246.0 / 255.0, 0.0,
+        };
+        CGGradientRef moonGrad = CGGradientCreateWithColorComponents(cs, moonComps, locations, 3);
+        if (moonGrad) {
+            CGPoint mc = CGPointMake(bounds.size.width * 0.11, bounds.size.height * 0.86);
+            CGContextDrawRadialGradient(ctx, moonGrad, mc, 0.0, mc, diag * 0.42, 0);
+            CGGradientRelease(moonGrad);
+        }
+
+        // Solar Gold (#F5C451) subtle ambient glow at bottom-right (89%, 14% in AppKit coords)
+        CGFloat sunComps[12] = {
+            245.0 / 255.0, 196.0 / 255.0, 81.0 / 255.0, 0.085,
+            245.0 / 255.0, 196.0 / 255.0, 81.0 / 255.0, 0.025,
+            245.0 / 255.0, 196.0 / 255.0, 81.0 / 255.0, 0.0,
+        };
+        CGGradientRef sunGrad = CGGradientCreateWithColorComponents(cs, sunComps, locations, 3);
+        if (sunGrad) {
+            CGPoint sc = CGPointMake(bounds.size.width * 0.89, bounds.size.height * 0.14);
+            CGContextDrawRadialGradient(ctx, sunGrad, sc, 0.0, sc, diag * 0.38, 0);
+            CGGradientRelease(sunGrad);
+        }
+        CGColorSpaceRelease(cs);
     }
-    NSString *nsPath = [NSString stringWithUTF8String:wallpaperPath];
-    if (!nsPath) return false;
+
+    // Centered crisp SolunarDesk typography
+    CGFloat titleSize = fmin(fmax(bounds.size.height / 24.0, 32.0), 56.0);
+    CGFloat subSize = fmin(fmax(bounds.size.height / 54.0, 15.0), 26.0);
+
+    NSMutableParagraphStyle *para = [[NSMutableParagraphStyle alloc] init];
+    para.alignment = NSTextAlignmentCenter;
+
+    NSDictionary *titleAttrs = @{
+        NSFontAttributeName: [NSFont systemFontOfSize:titleSize weight:NSFontWeightSemibold],
+        NSForegroundColorAttributeName: [NSColor colorWithSRGBRed:232.0/255.0 green:236.0/255.0 blue:244.0/255.0 alpha:1.0],
+        NSParagraphStyleAttributeName: para,
+    };
+    NSDictionary *subAttrs = @{
+        NSFontAttributeName: [NSFont systemFontOfSize:subSize weight:NSFontWeightMedium],
+        NSForegroundColorAttributeName: [NSColor colorWithSRGBRed:138.0/255.0 green:148.0/255.0 blue:168.0/255.0 alpha:1.0],
+        NSParagraphStyleAttributeName: para,
+    };
+
+    CGFloat midY = bounds.size.height * 0.5;
+    [@"SolunarDesk" drawInRect:NSMakeRect(0, midY + 4, bounds.size.width, titleSize + 14) withAttributes:titleAttrs];
+    [@"Privacy Mode Active  ·  Remote Session in Progress" drawInRect:NSMakeRect(0, midY - subSize - 14, bounds.size.width, subSize + 10) withAttributes:subAttrs];
+}
+@end
+
+static bool ShowPrivacyWallpaperWindowsOnMainThread(const char *wallpaperPath) {
+    NSString *nsPath = (wallpaperPath && wallpaperPath[0] != '\0')
+        ? [NSString stringWithUTF8String:wallpaperPath]
+        : nil;
     __block bool ok = false;
     void (^showBlock)(void) = ^{
-        NSImage *img = [[NSImage alloc] initWithContentsOfFile:nsPath];
-        if (!img) {
-            NSLog(@"MacSetPrivacyMode: Failed to load custom wallpaper at %@", nsPath);
-            return;
+        NSImage *img = nil;
+        if (nsPath) {
+            img = [[NSImage alloc] initWithContentsOfFile:nsPath];
+            if (!img) {
+                NSLog(@"MacSetPrivacyMode: Failed to load custom wallpaper at %@, using Soluna ambient overlay", nsPath);
+            }
         }
         if (!g_privacyWallpaperWindows) {
             g_privacyWallpaperWindows = [[NSMutableArray alloc] init];
@@ -856,18 +926,25 @@ static bool ShowPrivacyWallpaperWindowsOnMainThread(const char *wallpaperPath) {
             [win setLevel:NSScreenSaverWindowLevel];
             [win setOpaque:YES];
             [win setBackgroundColor:bg];
-            [win setIgnoresMouseEvents:NO];
+            [win setIgnoresMouseEvents:YES];
             [win setCollectionBehavior:NSWindowCollectionBehaviorCanJoinAllSpaces |
                                        NSWindowCollectionBehaviorFullScreenAuxiliary |
                                        NSWindowCollectionBehaviorStationary];
             // Exclude from ScreenCaptureKit / CGDisplayStream capture!
             [win setSharingType:NSWindowSharingNone];
 
-            NSImageView *iv = [[NSImageView alloc] initWithFrame:NSMakeRect(0, 0, screen.frame.size.width, screen.frame.size.height)];
-            [iv setImage:img];
-            [iv setImageScaling:NSImageScaleProportionallyUpOrDown];
-            [iv setAutoresizingMask:NSViewWidthSizable | NSViewHeightSizable];
-            [win setContentView:iv];
+            NSRect contentFrame = NSMakeRect(0, 0, screen.frame.size.width, screen.frame.size.height);
+            if (img) {
+                NSImageView *iv = [[NSImageView alloc] initWithFrame:contentFrame];
+                [iv setImage:img];
+                [iv setImageScaling:NSImageScaleProportionallyUpOrDown];
+                [iv setAutoresizingMask:NSViewWidthSizable | NSViewHeightSizable];
+                [win setContentView:iv];
+            } else {
+                SolunarPrivacyAmbientView *av = [[SolunarPrivacyAmbientView alloc] initWithFrame:contentFrame];
+                [av setAutoresizingMask:NSViewWidthSizable | NSViewHeightSizable];
+                [win setContentView:av];
+            }
             [win orderFrontRegardless];
             [g_privacyWallpaperWindows addObject:win];
         }
@@ -886,7 +963,7 @@ extern "C" bool MacSetPrivacyModeWithWallpaper(bool on, const char *wallpaper_pa
         ClosePrivacyWallpaperWindowsOnMainThread();
         return MacSetPrivacyMode(false);
     }
-    if (wallpaper_path && wallpaper_path[0] != '\0') {
+    {
         std::lock_guard<std::mutex> lock(g_privacyModeMutex);
         if (g_privacyModeActive) {
             return true;
@@ -899,7 +976,6 @@ extern "C" bool MacSetPrivacyModeWithWallpaper(bool on, const char *wallpaper_pa
             return true;
         }
         TeardownEventTapOnMainThread();
-        // Fall through to pure-black gamma blackout if image could not be loaded
     }
     return MacSetPrivacyMode(true);
 }

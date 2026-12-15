@@ -28,10 +28,11 @@ use winapi::{
     um::{
         libloaderapi::GetModuleHandleW,
         wingdi::{
-            CreateFontW, CreateSolidBrush, DeleteObject, SelectObject, SetBkMode, SetTextColor,
-            StretchDIBits, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, CLEARTYPE_QUALITY,
-            CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH, DIB_RGB_COLORS, FF_SWISS,
-            FW_MEDIUM, FW_SEMIBOLD, OUT_DEFAULT_PRECIS, SRCCOPY, TRANSPARENT,
+            CreateFontW, CreateSolidBrush, DeleteObject, SelectObject, SetBkMode,
+            SetStretchBltMode, SetTextColor, StretchDIBits, BITMAPINFO, BITMAPINFOHEADER, BI_RGB,
+            CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH,
+            DIB_RGB_COLORS, FF_SWISS, FW_MEDIUM, FW_SEMIBOLD, HALFTONE, OUT_DEFAULT_PRECIS,
+            SRCCOPY, TRANSPARENT,
         },
         winuser::{
             BeginPaint, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
@@ -59,8 +60,48 @@ struct CachedWallpaper {
     bgra: Vec<u8>,
 }
 
+fn render_soluna_ambient_bg() -> CachedWallpaper {
+    const W: i32 = 256;
+    const H: i32 = 144;
+    let mut bgra = Vec::with_capacity((W * H * 4) as usize);
+    // Base deep obsidian #0A0D16
+    let (br, bg, bb) = (10.0f64, 13.0f64, 22.0f64);
+    // Lunar violet #7C6CF6 at top-left (11%, 14%) & Solar gold #F5C451 at bottom-right (89%, 86%)
+    for y in 0..H {
+        let ny = (y as f64 + 0.5) / (H as f64);
+        for x in 0..W {
+            let nx = (x as f64 + 0.5) / (W as f64);
+            let dx_m = (nx - 0.11) * 1.35;
+            let dy_m = ny - 0.14;
+            let dm = (dx_m * dx_m + dy_m * dy_m).sqrt();
+            let tm = (1.0 - dm / 0.62).clamp(0.0, 1.0);
+            let moon = tm * tm * tm * 0.105;
+
+            let dx_s = (nx - 0.89) * 1.35;
+            let dy_s = ny - 0.86;
+            let ds = (dx_s * dx_s + dy_s * dy_s).sqrt();
+            let ts = (1.0 - ds / 0.56).clamp(0.0, 1.0);
+            let sun = ts * ts * ts * 0.085;
+
+            let r = (br + (124.0 - br) * moon + (245.0 - br) * sun).clamp(0.0, 255.0) as u8;
+            let g = (bg + (108.0 - bg) * moon + (196.0 - bg) * sun).clamp(0.0, 255.0) as u8;
+            let b = (bb + (246.0 - bb) * moon + (81.0 - bb) * sun).clamp(0.0, 255.0) as u8;
+            bgra.push(b);
+            bgra.push(g);
+            bgra.push(r);
+            bgra.push(255);
+        }
+    }
+    CachedWallpaper {
+        width: W,
+        height: H,
+        bgra,
+    }
+}
+
 lazy_static::lazy_static! {
     static ref ACTIVE_WALLPAPER: Mutex<Option<Arc<CachedWallpaper>>> = Mutex::new(None);
+    static ref DEFAULT_SOLUNA_BG: CachedWallpaper = render_soluna_ambient_bg();
 }
 
 pub(super) fn is_supported() -> bool {
@@ -176,6 +217,41 @@ unsafe extern "system" fn privacy_wnd_proc(
                         SRCCOPY,
                     );
                 } else {
+                    // Subtle asymmetric Soluna (Sun & Moon) ambient corner glows over deep obsidian
+                    let bg = &*DEFAULT_SOLUNA_BG;
+                    let bmi = BITMAPINFO {
+                        bmiHeader: BITMAPINFOHEADER {
+                            biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                            biWidth: bg.width,
+                            biHeight: -bg.height,
+                            biPlanes: 1,
+                            biBitCount: 32,
+                            biCompression: BI_RGB,
+                            biSizeImage: 0,
+                            biXPelsPerMeter: 0,
+                            biYPelsPerMeter: 0,
+                            biClrUsed: 0,
+                            biClrImportant: 0,
+                        },
+                        bmiColors: [zeroed()],
+                    };
+                    SetStretchBltMode(hdc, HALFTONE as i32);
+                    StretchDIBits(
+                        hdc,
+                        0,
+                        0,
+                        dst_w,
+                        dst_h,
+                        0,
+                        0,
+                        bg.width,
+                        bg.height,
+                        bg.bgra.as_ptr() as _,
+                        &bmi,
+                        DIB_RGB_COLORS,
+                        SRCCOPY,
+                    );
+
                     // Sleek minimal SolunarDesk privacy typography scaled to monitor height
                     SetBkMode(hdc, TRANSPARENT as i32);
                     let font_face = to_wide("Segoe UI");
