@@ -571,12 +571,45 @@ fn is_fake_tun_ipv4(ip: Ipv4Addr) -> bool {
     o[0] == 198 && (o[1] == 18 || o[1] == 19)
 }
 
+const INTERFACE_CACHE_TTL: Duration = Duration::from_secs(15);
+
+#[cfg(not(target_os = "ios"))]
+fn cached_interfaces() -> Vec<default_net::Interface> {
+    static IFACE_CACHE: std::sync::OnceLock<Mutex<Option<(Instant, Vec<default_net::Interface>)>>> =
+        std::sync::OnceLock::new();
+    static REFRESHING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    let cache = IFACE_CACHE.get_or_init(|| Mutex::new(None));
+    let now = Instant::now();
+    if let Ok(guard) = cache.lock() {
+        if let Some((at, ref list)) = *guard {
+            if now.saturating_duration_since(at) >= INTERFACE_CACHE_TTL
+                && !REFRESHING.swap(true, std::sync::atomic::Ordering::AcqRel)
+            {
+                // Stale-while-revalidate: refresh in background so P2P punch NEVER blocks!
+                std::thread::spawn(move || {
+                    let fresh = default_net::get_interfaces();
+                    if let Ok(mut g) = cache.lock() {
+                        *g = Some((Instant::now(), fresh));
+                    }
+                    REFRESHING.store(false, std::sync::atomic::Ordering::Release);
+                });
+            }
+            return list.clone();
+        }
+    }
+    let fresh = default_net::get_interfaces();
+    if let Ok(mut guard) = cache.lock() {
+        *guard = Some((Instant::now(), fresh.clone()));
+    }
+    fresh
+}
+
 /// Detects whether a proxy TUN interface (e.g. FlClash / Mihomo / WinTUN / Surge)
 /// is currently active and returns the best physical NIC `(if_index, name)` to
 /// bind P2P UDP sockets to so they bypass user-space TUN NAT remapping.
 #[cfg(any(target_os = "macos", windows))]
 fn detect_tun_and_physical_nic() -> Option<(String, u32, String)> {
-    let ifaces = default_net::get_interfaces();
+    let ifaces = cached_interfaces();
     let mut active_tun: Option<String> = None;
     let mut best_phys: Option<(u8, u32, String)> = None;
 
@@ -1101,7 +1134,7 @@ fn local_lan_sockets(udp_port: u16) -> Vec<SocketAddr> {
     let mut out = Vec::new();
     let mut link_local = Vec::new();
     #[cfg(not(target_os = "ios"))]
-    for interface in default_net::get_interfaces() {
+    for interface in cached_interfaces() {
         let desc = interface.description.as_deref().unwrap_or("");
         let combined = if desc.is_empty() {
             interface.name.as_str()
@@ -1152,7 +1185,7 @@ fn outbound_lan_ip() -> Option<IpAddr> {
     // When a proxy TUN (e.g. Clash/Mihomo 198.18.0.1) owns the default route,
     // fall back to the active physical NIC's private IPv4 address.
     #[cfg(not(target_os = "ios"))]
-    for interface in default_net::get_interfaces() {
+    for interface in cached_interfaces() {
         let desc = interface.description.as_deref().unwrap_or("");
         if is_tun_or_virtual_name(&interface.name) || is_tun_or_virtual_name(desc) {
             continue;
@@ -1168,6 +1201,35 @@ fn outbound_lan_ip() -> Option<IpAddr> {
 }
 
 pub(crate) fn gateway_v4() -> Option<Ipv4Addr> {
+    static GW_CACHE: std::sync::OnceLock<Mutex<Option<(Instant, Option<Ipv4Addr>)>>> =
+        std::sync::OnceLock::new();
+    static GW_REFRESHING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    let cache = GW_CACHE.get_or_init(|| Mutex::new(None));
+    let now = Instant::now();
+    if let Ok(guard) = cache.lock() {
+        if let Some((at, gw)) = *guard {
+            if now.saturating_duration_since(at) >= INTERFACE_CACHE_TTL
+                && !GW_REFRESHING.swap(true, std::sync::atomic::Ordering::AcqRel)
+            {
+                std::thread::spawn(move || {
+                    let resolved = resolve_gateway_v4_blocking();
+                    if let Ok(mut g) = cache.lock() {
+                        *g = Some((Instant::now(), resolved));
+                    }
+                    GW_REFRESHING.store(false, std::sync::atomic::Ordering::Release);
+                });
+            }
+            return gw;
+        }
+    }
+    let resolved = resolve_gateway_v4_blocking();
+    if let Ok(mut guard) = cache.lock() {
+        *guard = Some((Instant::now(), resolved));
+    }
+    resolved
+}
+
+fn resolve_gateway_v4_blocking() -> Option<Ipv4Addr> {
     if let Ok(gw) = default_net::get_default_gateway() {
         if let IpAddr::V4(ip) = gw.ip_addr {
             if !ip.is_unspecified() && !ip.is_loopback() && !ip.is_broadcast() {
@@ -1526,6 +1588,9 @@ pub fn warm_gateway() {
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
         std::thread::spawn(|| {
+            #[cfg(not(target_os = "ios"))]
+            let _ = cached_interfaces();
+            let _ = gateway_v4();
             let found = std::panic::catch_unwind(discover).ok();
             let mut slot = discover_slot();
             *slot = found.or(Some(Discover {
