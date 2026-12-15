@@ -432,7 +432,7 @@ jobs:
         # cannot rewrite a truncated placeholder, leaving short names pointing at it.
         #
         # It still has to be unique, which is why "RustDesk" itself cannot be used:
-        # it also names payload that must never be renamed, such as librustdesk.dll
+        # it also names payload that must never be renamed, such as libsolunardesk.dll
         # and drivers\RustDeskPrinterDriver.
         #
         #
@@ -1209,7 +1209,7 @@ jobs:
             exit 1
           fi
           rm -rf /tmp/deb && dpkg-deb -R "$deb" /tmp/deb
-          if ! grep -qF /usr/lib/rustdesk/libdrmtap.so.0 /tmp/deb/usr/share/rustdesk/lib/librustdesk.so; then
+          if ! grep -qF /usr/lib/rustdesk/libdrmtap.so.0 /tmp/deb/usr/share/rustdesk/lib/libsolunardesk.so; then
             echo "::error::$deb was not built with the drm feature"
             exit 1
           fi

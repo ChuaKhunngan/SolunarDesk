@@ -1,15 +1,15 @@
 [package]
-name = "rustdesk"
+name = "solunardesk"
 version = "1.5.4"
-authors = ["rustdesk <info@rustdesk.com>"]
+authors = ["SolunarDesk Contributors"]
 edition = "2021"
 build= "build.rs"
-description = "RustDesk Remote Desktop"
-default-run = "rustdesk"
+description = "SolunarDesk Remote Desktop"
+default-run = "solunardesk"
 rust-version = "1.75"
 
 [lib]
-name = "librustdesk"
+name = "libsolunardesk"
 crate-type = ["cdylib", "staticlib", "rlib"]
 
 [[bin]]

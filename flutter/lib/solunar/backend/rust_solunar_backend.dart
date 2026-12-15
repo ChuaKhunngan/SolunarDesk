@@ -12,7 +12,7 @@ import 'backend_models.dart';
 import 'solunar_backend.dart';
 
 /// Production Rust FFI backend bridging the new SolunarDesk Flutter shell
-/// to the existing `librustdesk` + `solunar-transport` core.
+/// to the existing `libsolunardesk` + `solunar-transport` core.
 class RustSolunarBackend extends SolunarBackend {
   DateTime _lastOnlineQuery = DateTime.fromMillisecondsSinceEpoch(0);
   Set<String> _lastQueriedPeerIds = {};
