@@ -245,6 +245,7 @@ final class SolunarMetalDirectRenderer {
         self.activeTextureId = canActivate ? textureId : -1
         self.sharpness = max(0.0, min(1.0, sharpness))
         let buffered = self.lastBuffer
+            ?? SolunarCvTextureRegistryStore.shared.currentPixelBuffer(for: textureId)
         os_unfair_lock_unlock(&lock)
 
         DispatchQueue.main.async { [weak self] in
@@ -420,6 +421,13 @@ final class SolunarCvTexture: NSObject, FlutterTexture {
         }
     }
 
+    func currentPixelBuffer() -> CVPixelBuffer? {
+        os_unfair_lock_lock(&lock)
+        let buf = currentBuffer
+        os_unfair_lock_unlock(&lock)
+        return buf
+    }
+
     func copyPixelBuffer() -> Unmanaged<CVPixelBuffer>? {
         os_unfair_lock_lock(&lock)
         let buf = currentBuffer
@@ -443,6 +451,14 @@ final class SolunarCvTextureRegistryStore {
         os_unfair_lock_unlock(&lock)
         let ptr = Int(bitPattern: Unmanaged.passUnretained(tex).toOpaque())
         return (id, ptr)
+    }
+
+    func currentPixelBuffer(for textureId: Int64) -> CVPixelBuffer? {
+        guard textureId >= 0 else { return nil }
+        os_unfair_lock_lock(&lock)
+        let entry = textures[textureId]
+        os_unfair_lock_unlock(&lock)
+        return entry?.texture.currentPixelBuffer()
     }
 
     func notifyFrameAvailable(textureId: Int64) {

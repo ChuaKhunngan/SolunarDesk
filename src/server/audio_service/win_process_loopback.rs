@@ -59,6 +59,8 @@ const LOOPBACK_SAMPLE_RATE: u32 = 48_000;
 const LOOPBACK_CHANNELS: u16 = 2;
 /// 10 ms per capture packet at 48 kHz stereo = 480 frames = 960 f32 samples.
 const PACKET_SAMPLES: usize = (LOOPBACK_SAMPLE_RATE as usize / 100) * LOOPBACK_CHANNELS as usize;
+/// 5 ms ultra-low-latency Gaming mode packet at 48 kHz stereo = 240 frames = 480 f32 samples.
+const GAMING_PACKET_SAMPLES: usize = PACKET_SAMPLES / 2;
 
 static PROCESS_LOOPBACK_DISABLED: AtomicBool = AtomicBool::new(false);
 
@@ -367,9 +369,19 @@ fn run_process_loopback_thread(
                 }
                 let _ = capture.ReleaseBuffer(frames_read);
 
-                while pending.len() >= PACKET_SAMPLES {
-                    sender.submit(&pending[..PACKET_SAMPLES]);
-                    pending.drain(..PACKET_SAMPLES);
+                let chunk_samples = crate::server::video_service::VIDEO_QOS
+                    .try_lock()
+                    .map(|q| {
+                        if q.effective_scene_policy() == crate::server::video_qos::ScenePolicy::Gaming {
+                            GAMING_PACKET_SAMPLES
+                        } else {
+                            PACKET_SAMPLES
+                        }
+                    })
+                    .unwrap_or(PACKET_SAMPLES);
+                while pending.len() >= chunk_samples {
+                    sender.submit(&pending[..chunk_samples]);
+                    pending.drain(..chunk_samples);
                 }
             }
         }

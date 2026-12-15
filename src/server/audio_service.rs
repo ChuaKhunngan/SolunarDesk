@@ -734,15 +734,43 @@ fn send_f32(data: &[f32], encoder: &mut AudioEncoder, sp: &GenericService) {
     }
 
     #[cfg(not(target_os = "android"))]
-    match encoder.encoder.encode_vec_float(data, data.len() * 6) {
-        Ok(data) => {
-            let mut msg_out = Message::new();
-            msg_out.set_audio_frame(AudioFrame {
-                data: data.into(),
-                ..Default::default()
-            });
-            sp.send(msg_out);
+    {
+        // Gaming Low-Latency mode: emit 5 ms Opus LowDelay sub-frames (480 f32 stereo samples
+        // at 48 kHz) over independent Priority-1 LANE_AUDIO instead of 10-20 ms chunks.
+        const GAMING_OPUS_5MS_SAMPLES: usize = 480;
+        let is_gaming = super::video_service::VIDEO_QOS
+            .try_lock()
+            .map(|q| q.effective_scene_policy() == super::video_qos::ScenePolicy::Gaming)
+            .unwrap_or(false);
+        if is_gaming
+            && data.len() > GAMING_OPUS_5MS_SAMPLES
+            && data.len() % GAMING_OPUS_5MS_SAMPLES == 0
+        {
+            for chunk in data.chunks_exact(GAMING_OPUS_5MS_SAMPLES) {
+                match encoder.encoder.encode_vec_float(chunk, chunk.len() * 6) {
+                    Ok(encoded) => {
+                        let mut msg_out = Message::new();
+                        msg_out.set_audio_frame(AudioFrame {
+                            data: encoded.into(),
+                            ..Default::default()
+                        });
+                        sp.send(msg_out);
+                    }
+                    Err(error) => log::warn!("Failed to encode 5ms gaming audio frame: {error:?}"),
+                }
+            }
+            return;
         }
-        Err(error) => log::warn!("Failed to encode audio frame: {error:?}"),
+        match encoder.encoder.encode_vec_float(data, data.len() * 6) {
+            Ok(data) => {
+                let mut msg_out = Message::new();
+                msg_out.set_audio_frame(AudioFrame {
+                    data: data.into(),
+                    ..Default::default()
+                });
+                sp.send(msg_out);
+            }
+            Err(error) => log::warn!("Failed to encode audio frame: {error:?}"),
+        }
     }
 }
