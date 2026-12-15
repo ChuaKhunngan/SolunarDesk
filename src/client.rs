@@ -393,7 +393,7 @@ impl Client {
         debug_assert!(peer == interface.get_id());
         interface.update_direct(None);
         interface.update_received(false);
-        match Self::_start(peer, key, token, conn_type, interface.clone()).await {
+        match Self::_start(peer, key, token, conn_type, interface.clone(), true).await {
             Err(err) => {
                 let err_str = err.to_string();
                 if err_str.starts_with("Failed") {
@@ -418,6 +418,21 @@ impl Client {
         }
     }
 
+    /// Lightweight direct-only P2P probe used by the one-shot Relay -> Direct upgrade loop.
+    /// Never falls back to Relay and immediately drops the probed transport once verified.
+    pub async fn probe_direct_p2p(
+        peer: &str,
+        key: &str,
+        token: &str,
+        conn_type: ConnType,
+        interface: impl Interface,
+    ) -> bool {
+        match Self::_start(peer, key, token, conn_type, interface, false).await {
+            Ok(((_stream, direct, _pk, _kcp, _stream_type), _meta, _)) => direct,
+            Err(_) => false,
+        }
+    }
+
     /// Start a new connection.
     async fn _start(
         peer: &str,
@@ -425,6 +440,7 @@ impl Client {
         token: &str,
         conn_type: ConnType,
         interface: impl Interface,
+        allow_relay: bool,
     ) -> ResultType<(
         (
             Stream,
@@ -561,7 +577,7 @@ impl Client {
             rendezvous_server.clone(),
             servers.clone(),
             contained,
-            true,
+            allow_relay,
         );
         // The fallback request exists only to carry a TCP punch, so it is pointless once TCP
         // punch is off — it would reach `connect()` with nothing to try and just open a second

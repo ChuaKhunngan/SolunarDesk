@@ -75,6 +75,8 @@ pub struct Session<T: InvokeUiSession> {
     // Indicate whether the session is reconnected.
     // Used to auto start file transfer after reconnection.
     pub reconnect_count: Arc<AtomicUsize>,
+    // One-shot guard for post-relay background direct P2P upgrade (strictly no flapping).
+    pub relay_upgrade_done: Arc<std::sync::atomic::AtomicBool>,
     pub last_audit_note: Arc<Mutex<String>>,
     pub audit_guid: Arc<Mutex<String>>,
     // Every cursor shape as the peer sent it, compressed, by the id the UI knows it by. The

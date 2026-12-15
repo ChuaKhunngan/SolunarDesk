@@ -332,8 +332,112 @@ impl<T: InvokeUiSession> Remote<T> {
                     log::info!("p2p: input priority channel active");
                 }
 
+                // One-shot Relay -> Direct P2P upgrade:
+                // Only runs when a DEFAULT_CONN session lands on Relay (not force-relay, not direct IP),
+                // and strictly at most ONCE per Session tab (zero flapping). After a 15s settle delay,
+                // probes direct P2P every 20s for up to 4 minutes; only triggers a single silent
+                // reconnect to Direct once 4 consecutive probes pass across >= 60s of continuous stability.
+                let (relay_upgrade_tx, mut relay_upgrade_rx) =
+                    hbb_common::tokio::sync::oneshot::channel::<()>();
+                let mut relay_upgrade_tx = Some(relay_upgrade_tx);
+                let _relay_upgrade_guard = if !direct
+                    && conn_type == ConnType::DEFAULT_CONN
+                    && !self.handler.is_force_relay()
+                    && !crate::common::is_direct_ip_access(&self.handler.get_id())
+                    && !self
+                        .handler
+                        .relay_upgrade_done
+                        .swap(true, Ordering::AcqRel)
+                {
+                    let peer_id = self.handler.get_id();
+                    let probe_key = key.to_owned();
+                    let probe_token = token.to_owned();
+                    let probe_handler = self.handler.clone();
+                    let mut tx = relay_upgrade_tx.take();
+                    let handle = tokio::spawn(async move {
+                        const INITIAL_SETTLE: Duration = Duration::from_secs(15);
+                        const PROBE_INTERVAL: Duration = Duration::from_secs(20);
+                        const REQUIRED_STABLE: Duration = Duration::from_secs(60);
+                        const REQUIRED_CONSECUTIVE: u32 = 4;
+                        const MAX_WINDOW: Duration = Duration::from_secs(240);
+
+                        tokio::time::sleep(INITIAL_SETTLE).await;
+                        let window_start = Instant::now();
+                        let mut stable_since: Option<Instant> = None;
+                        let mut consecutive_ok: u32 = 0;
+
+                        while window_start.elapsed() < MAX_WINDOW {
+                            let ok = Client::probe_direct_p2p(
+                                &peer_id,
+                                &probe_key,
+                                &probe_token,
+                                ConnType::DEFAULT_CONN,
+                                probe_handler.clone(),
+                            )
+                            .await;
+                            if ok {
+                                let since = *stable_since.get_or_insert_with(Instant::now);
+                                consecutive_ok += 1;
+                                let stable_secs = since.elapsed().as_secs();
+                                log::info!(
+                                    "p2p: relay->direct probe #{consecutive_ok} succeeded (stable {stable_secs}s / 60s)"
+                                );
+                                if consecutive_ok >= REQUIRED_CONSECUTIVE
+                                    && since.elapsed() >= REQUIRED_STABLE
+                                {
+                                    log::info!(
+                                        "p2p: direct path verified stable for {stable_secs}s; triggering one-shot Relay -> Direct upgrade"
+                                    );
+                                    if let Some(tx) = tx.take() {
+                                        let _ = tx.send(());
+                                    }
+                                    return;
+                                }
+                            } else if consecutive_ok > 0 {
+                                log::info!(
+                                    "p2p: relay->direct probe failed after {consecutive_ok} success(es); resetting 60s stability window"
+                                );
+                                stable_since = None;
+                                consecutive_ok = 0;
+                            }
+                            if window_start.elapsed() + PROBE_INTERVAL >= MAX_WINDOW {
+                                break;
+                            }
+                            tokio::time::sleep(PROBE_INTERVAL).await;
+                        }
+                        log::info!(
+                            "p2p: post-relay direct probe window ended without 60s continuous stability; staying on Relay"
+                        );
+                    });
+                    Some(crate::SimpleCallOnReturn {
+                        b: true,
+                        f: Box::new(move || {
+                            handle.abort();
+                        }),
+                    })
+                } else {
+                    None
+                };
+                let mut relay_upgrade_active = _relay_upgrade_guard.is_some();
+
                 loop {
                     tokio::select! {
+                        upgrade_res = &mut relay_upgrade_rx, if relay_upgrade_active && self.is_connected && !direct => {
+                            relay_upgrade_active = false;
+                            if upgrade_res.is_ok() {
+                                log::info!("p2p: executing one-shot upgrade from Relay to Direct P2P");
+                                self.handler.lc.write().unwrap().set_direct_failure(0);
+                                #[cfg(feature = "flutter")]
+                                self.handler.msgbox(
+                                    "restarting-show",
+                                    "Connecting...",
+                                    "Connection in progress. Please wait.",
+                                    "",
+                                );
+                                self.send_close_reason(&mut peer, "").await;
+                                break;
+                            }
+                        }
                         res = peer.next() => {
                             if let Some(res) = res {
                                 match res {
