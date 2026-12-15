@@ -1497,7 +1497,7 @@ class _AboutPane extends StatelessWidget {
     return _SettingCard(
       children: [
         _SettingRow(
-          title: 'SolunarDesk v0.6.0 (Flutter Native)',
+          title: 'SolunarDesk v${SolunarAppState.appVersion} (Flutter Native)',
           hint: '面向 Win10/11 (x64) & macOS 14+ (Apple Silicon) 现代架构',
           showDivider: false,
           trailing: Row(

@@ -663,6 +663,13 @@ class SolunarI18n {
     '打开日志': ['開啟日誌', 'Open Logs', 'ログを開く', '로그 열기', 'Abrir registros'],
     '检查更新': ['檢查更新', 'Check Updates', 'アップデート確認', '업데이트 확인', 'Buscar actualizaciones'],
     '检查中...': ['檢查中...', 'Checking...', '確認中...', '확인 중...', 'Buscando...'],
+    '面向 Win10/11 (x64) & macOS 14+ (Apple Silicon) 现代架构': [
+      '面向 Win10/11 (x64) 與 macOS 14+ (Apple Silicon) 現代架構',
+      'Modern architecture for Windows 10/11 (x64) & macOS 14+ (Apple Silicon)',
+      'Windows 10/11 (x64) & macOS 14+ (Apple Silicon) 向けモダン設計',
+      'Windows 10/11 (x64) 및 macOS 14+ (Apple Silicon) 모던 아키텍처',
+      'Arquitectura moderna para Windows 10/11 (x64) y macOS 14+ (Apple Silicon)',
+    ],
 
     // Remote Toolbar HUD
     '操作': ['操作', 'Actions', '操作', '작업', 'Acciones'],
