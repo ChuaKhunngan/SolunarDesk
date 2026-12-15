@@ -911,7 +911,13 @@ class RustSolunarBackend extends SolunarBackend {
           int score = -1;
           if (Platform.isMacOS) {
             if (lower.endsWith('.dmg')) {
-              score = lower.contains('aarch64') || lower.contains('arm64') ? 100 : 80;
+              score = lower.contains('aarch64') || lower.contains('arm64') ? 100 : 85;
+            } else if (lower.endsWith('.zip') &&
+                (lower.contains('mac') ||
+                    lower.contains('darwin') ||
+                    lower.contains('aarch64') ||
+                    lower.contains('arm64'))) {
+              score = lower.contains('aarch64') || lower.contains('arm64') ? 95 : 80;
             } else if (lower.endsWith('.pkg')) {
               score = 70;
             }
@@ -920,8 +926,9 @@ class RustSolunarBackend extends SolunarBackend {
               score = lower.contains('x86_64') || lower.contains('x64') ? 100 : 85;
             } else if (lower.endsWith('.msi')) {
               score = 90;
-            } else if (lower.endsWith('.zip') && lower.contains('win')) {
-              score = 60;
+            } else if (lower.endsWith('.zip') &&
+                (lower.contains('win') || lower.contains('x64') || lower.contains('x86_64'))) {
+              score = 80;
             }
           }
           if (score > bestScore) {
@@ -1000,8 +1007,38 @@ class RustSolunarBackend extends SolunarBackend {
       }
 
       if (Platform.isMacOS) {
-        await Process.start('open', [targetPath],
-            mode: ProcessStartMode.detached);
+        if (targetPath.toLowerCase().endsWith('.zip')) {
+          final extractDir =
+              '${Directory.systemTemp.path}/SolunarDesk_update_${info.tagName}';
+          final dir = Directory(extractDir);
+          if (await dir.exists()) {
+            await dir.delete(recursive: true);
+          }
+          await dir.create(recursive: true);
+          final unzip = await Process.run('ditto', ['-xk', targetPath, extractDir]);
+          if (unzip.exitCode != 0) {
+            return BackendResult.error('解压更新包失败: ${unzip.stderr}');
+          }
+          // Automatically clear macOS quarantine extended attributes on the extracted .app
+          String? appPath;
+          await for (final entity in dir.list(recursive: true, followLinks: false)) {
+            if (entity is Directory && entity.path.toLowerCase().endsWith('.app')) {
+              appPath = entity.path;
+              break;
+            }
+          }
+          if (appPath != null) {
+            await Process.run('xattr', ['-cr', appPath]);
+            await Process.start('open', ['-R', appPath],
+                mode: ProcessStartMode.detached);
+          } else {
+            await Process.start('open', [extractDir],
+                mode: ProcessStartMode.detached);
+          }
+        } else {
+          await Process.start('open', [targetPath],
+              mode: ProcessStartMode.detached);
+        }
       } else if (Platform.isWindows) {
         if (targetPath.toLowerCase().endsWith('.exe') ||
             targetPath.toLowerCase().endsWith('.msi')) {
