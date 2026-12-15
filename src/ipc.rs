@@ -856,9 +856,16 @@ impl Drop for CheckIfRestart {
         // and restarting mediator is safe even https proxy is not used.
         let allow_insecure_tls_fallback_changed = self.allow_insecure_tls_fallback
             != Config::get_option(keys::OPTION_ALLOW_INSECURE_TLS_FALLBACK);
+        let new_net_profile = Config::get_option("solunar-net-profile");
+        // Switching between built-in `solunar` and external `plugin` keeps the exact
+        // same Signal server; only switching to/from `rustdesk-native` changes the
+        // default Signal server and requires restarting RendezvousMediator.
+        let profile_changes_signal = self.net_profile != new_net_profile
+            && (self.net_profile == crate::net_kernel::NET_PROFILE_RUSTDESK_NATIVE
+                || new_net_profile == crate::net_kernel::NET_PROFILE_RUSTDESK_NATIVE);
         let server_or_key_changed = self.rendezvous_servers != Config::get_rendezvous_servers()
             || self.custom_rendezvous_server != Config::get_option("custom-rendezvous-server")
-            || self.net_profile != Config::get_option("solunar-net-profile")
+            || profile_changes_signal
             || self.relay_server != Config::get_option("relay-server")
             || self.key != Config::get_option("key")
             || self.relay_key != Config::get_option("relay-key");
@@ -1137,6 +1144,16 @@ async fn handle(data: Data, stream: &mut Connection) {
                 if let Some(v) = value.get("privacy-mode-impl-key") {
                     crate::privacy_mode::switch(v);
                 }
+                let prev_plugin_path = Config::get_option(crate::net_kernel::OPTION_NET_PLUGIN_PATH);
+                let prev_net_profile = Config::get_option(crate::net_kernel::OPTION_NET_PROFILE);
+                let next_plugin_path = value
+                    .get(crate::net_kernel::OPTION_NET_PLUGIN_PATH)
+                    .cloned()
+                    .unwrap_or_default();
+                let next_net_profile = value
+                    .get(crate::net_kernel::OPTION_NET_PROFILE)
+                    .cloned()
+                    .unwrap_or_default();
                 #[cfg(all(target_os = "linux", feature = "drm"))]
                 let drm_capture_was_on = crate::platform::linux::drm_capture_enabled();
                 if let Err(error) = crate::trusted_devices::config::update_options(value).await {
@@ -1154,6 +1171,17 @@ async fn handle(data: Data, stream: &mut Connection) {
                     return;
                 }
                 allow_err!(stream.send(&Data::Options(None)).await);
+                // Hot-reload external net-kernel plugin inside the --server process
+                // without dropping Signal or restarting the service.
+                if prev_plugin_path != next_plugin_path || prev_net_profile != next_net_profile {
+                    if let Err(err) = crate::net_kernel::reload_net_plugin(&next_plugin_path) {
+                        log::warn!(
+                            "Server failed to hot-reload net-kernel plugin `{}`: {}",
+                            next_plugin_path,
+                            err
+                        );
+                    }
+                }
                 // Not from a UI that hosts this IPC itself: its copy of the config can be older
                 // than the service's, and the sync sends all of it.
                 #[cfg(all(target_os = "linux", feature = "drm"))]
