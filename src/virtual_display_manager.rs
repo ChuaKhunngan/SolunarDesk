@@ -934,6 +934,13 @@ pub mod amyuni_idd {
         for _i in 0..to_plug_out_count {
             let _ = plug_monitor_(false, None);
         }
+        // When no virtual displays remain active, uninstall the Amyuni IddCx
+        // adapter so Windows immediately restores hardware cursor planes (no
+        // software-cursor ghosting) and never accumulates duplicate devices.
+        if get_monitor_count() == 0 {
+            log::info!("All Amyuni virtual displays removed; uninstalling virtual display driver");
+            let _ = uninstall_driver();
+        }
         Ok(())
     }
 

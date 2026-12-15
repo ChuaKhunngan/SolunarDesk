@@ -72,6 +72,18 @@ class TerminalConnectionManager {
     }
   }
 
+  /// Force-close the terminal connection for a peer regardless of ref count
+  /// (used when the parent Terminal workspace tab is closed).
+  static void forceCloseConnection(String peerId) {
+    final ffi = _connections.remove(peerId);
+    _connectionRefCount.remove(peerId);
+    if (ffi != null) {
+      debugPrint('[TerminalConnectionManager] Force-closing connection for peer $peerId');
+      ffi.close();
+      Get.delete<FFI>(tag: 'terminal_$peerId');
+    }
+  }
+
   /// Check if a connection exists for a peer
   static bool hasConnection(String peerId) {
     final ffi = _connections[peerId];

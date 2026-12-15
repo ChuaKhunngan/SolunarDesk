@@ -125,7 +125,11 @@ class _FileManagerPageState extends State<FileManagerPage>
 
   @override
   void dispose() {
-    model.close().whenComplete(() {
+    model
+        .close()
+        .timeout(const Duration(milliseconds: 250), onTimeout: () {})
+        .catchError((_) {})
+        .whenComplete(() {
       _ffi.close();
       _ffi.dialogManager.dismissAll();
       WakelockManager.disable(_uniqueKey);

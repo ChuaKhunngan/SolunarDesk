@@ -2,6 +2,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/desktop/pages/file_manager_page.dart';
 import 'package:flutter_hbb/desktop/pages/remote_page.dart';
+import 'package:flutter_hbb/desktop/pages/terminal_connection_manager.dart';
 import 'package:flutter_hbb/desktop/pages/terminal_page.dart';
 import 'package:flutter_hbb/desktop/pages/view_camera_page.dart';
 import 'package:flutter_hbb/desktop/widgets/remote_toolbar.dart';
@@ -197,8 +198,20 @@ class _SolunarEmbeddedSessionHostState
   void _onAppStateChanged() {
     final openKeys = widget.state.openSessions.map((s) => s.key).toSet();
     final prevLen = _cachedTabWidgets.length;
+    final removedKeys =
+        _cachedTabWidgets.keys.where((k) => !openKeys.contains(k)).toList();
     _toolbarStates.removeWhere((k, _) => !openKeys.contains(k));
     _cachedTabWidgets.removeWhere((k, _) => !openKeys.contains(k));
+    for (final k in removedKeys) {
+      if (k.startsWith('terminal:')) {
+        final peerId = k.substring('terminal:'.length);
+        final stillHasTerminal = widget.state.openSessions
+            .any((s) => s.mode == 'terminal' && s.peerId == peerId);
+        if (!stillHasTerminal) {
+          TerminalConnectionManager.forceCloseConnection(peerId);
+        }
+      }
+    }
     if (_cachedTabWidgets.length < prevLen) {
       RemoteToolbar.resetOpenMenuCount();
     }
