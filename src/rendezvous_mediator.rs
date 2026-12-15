@@ -1330,7 +1330,8 @@ impl RendezvousMediator {
         peer_targets: Vec<SocketAddr>,
     ) -> ResultType<()> {
         let (socket, addr) = new_direct_udp_for(&self.host).await?;
-        solunar_transport::direct_p2p::bind_udp_to_physical_nic_for(&socket, addr);
+        let bypassed_tun =
+            solunar_transport::direct_p2p::bind_udp_to_physical_nic_for(&socket, addr).is_some();
         let mut extras = Vec::new();
         for _ in 0..2 {
             if let Ok(extra) = hbb_common::tokio::net::UdpSocket::bind("0.0.0.0:0").await {
@@ -1387,7 +1388,19 @@ impl RendezvousMediator {
         let mut msg_out = Message::new();
         msg_out.set_punch_hole_sent(msg_punch);
         let data = msg_out.write_to_bytes()?;
-        socket.send_to(&data, addr).await?;
+        if let Err(err) = socket.send_to(&data, addr).await {
+            if bypassed_tun {
+                log::debug!("p2p: physical-NIC PunchHoleSent failed ({err}); falling back to TUN route");
+                let any_addr = Config::get_any_listen_addr(addr.is_ipv4());
+                if let Ok(tun_sock) = hbb_common::tokio::net::UdpSocket::bind(any_addr).await {
+                    tun_sock.send_to(&data, addr).await?;
+                } else {
+                    return Err(err.into());
+                }
+            } else {
+                return Err(err.into());
+            }
+        }
         // The reply is out, and with it the answer and the v6 address: declined is the listen
         // alone, and the socket goes at once - a declined request is not worth one kept for its
         // resends, and the controller re-asks on its own. Its v4 attempt at a mapping that no
@@ -1407,6 +1420,18 @@ impl RendezvousMediator {
                 let tm = (hbb_common::time_based_rand() % 20 + 10) as f32 / 1000.;
                 hbb_common::sleep(tm).await;
                 socket.send_to(&data, addr).await.ok();
+            }
+            // When a proxy TUN is active and `socket` bypassed it, the ID server itself may
+            // be proxied by Clash/Mihomo (without a DIRECT rule) so the physical-NIC UDP
+            // reply could be dropped. Emit a delayed fallback PunchHoleSent over a normal
+            // TUN-routed socket carrying `socket`'s LAN + UPnP candidates so the peer always
+            // receives PunchHoleSent and can connect via LAN/UPnP/Relay.
+            if bypassed_tun {
+                hbb_common::sleep(0.15).await;
+                let any_addr = Config::get_any_listen_addr(addr.is_ipv4());
+                if let Ok(tun_sock) = hbb_common::tokio::net::UdpSocket::bind(any_addr).await {
+                    let _ = tun_sock.send_to(&data, addr).await;
+                }
             }
         });
         // The home-router side sprays. A symmetric peer (phone hotspot or multi-egress
