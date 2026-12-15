@@ -129,6 +129,12 @@ pub fn reset_all() -> ResultType<()> {
     }
 }
 
+pub fn cleanup_stale_on_connect() {
+    if IDD_IMPL == IDD_IMPL_AMYUNI {
+        amyuni_idd::cleanup_stale_on_connect();
+    }
+}
+
 pub mod rustdesk_idd {
     use super::windows;
     use hbb_common::{allow_err, bail, lazy_static, log, ResultType};
@@ -540,6 +546,42 @@ pub mod amyuni_idd {
         let _ = plug_out_monitor(super::IDD_PLUG_OUT_ALL_INDEX, true, false);
         *LAST_PLUG_IN_HEADLESS_TIME.lock().unwrap() = None;
         Ok(())
+    }
+
+    /// Reconcile leftover Amyuni virtual displays / driver instances on a fresh
+    /// remote connection (e.g. after a previous crash or abnormal exit).
+    /// Only runs when the host has at least one physical display and is not in
+    /// privacy mode, so headless machines and active privacy sessions are never
+    /// disturbed.
+    pub fn cleanup_stale_on_connect() {
+        if crate::privacy_mode::is_in_privacy_mode() {
+            return;
+        }
+        let _l = LOCK.lock().unwrap();
+        let all_count = windows::get_device_names(None).len();
+        let amyuni_count = get_monitor_count();
+        if all_count <= amyuni_count {
+            // Headless host (only virtual displays or no displays): do not touch.
+            return;
+        }
+        let has_amyuni_driver = windows::get_display_drivers()
+            .iter()
+            .any(|(s, _)| s == super::AMYUNI_IDD_DEVICE_STRING);
+        if amyuni_count == 0 && !has_amyuni_driver {
+            return;
+        }
+        log::info!(
+            "Cleaning up stale Amyuni virtual display state on connect (amyuni_count={}, all_count={}, driver_present={})",
+            amyuni_count,
+            all_count,
+            has_amyuni_driver
+        );
+        for _ in 0..amyuni_count {
+            let _ = plug_monitor_(false, None);
+        }
+        VIRTUAL_DISPLAY_COUNT.store(0, atomic::Ordering::Relaxed);
+        let _ = uninstall_driver();
+        *LAST_PLUG_IN_HEADLESS_TIME.lock().unwrap() = None;
     }
 
     #[inline]

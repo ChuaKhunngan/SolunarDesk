@@ -7554,13 +7554,25 @@ mod raii {
             let printer = conn_type == crate::server::AuthConnType::Remote
                 && crate::is_support_remote_print(&lr.version)
                 && lr.my_platform == hbb_common::whoami::Platform::Windows.to_string();
-            AUTHED_CONNS.lock().unwrap().push(AuthedConn {
-                conn_id,
-                conn_type,
-                session_key,
-                sender,
-                printer,
-            });
+            let is_first_remote = {
+                let mut conns = AUTHED_CONNS.lock().unwrap();
+                let first = conn_type == AuthConnType::Remote
+                    && conns.iter().all(|c| c.conn_type != AuthConnType::Remote);
+                conns.push(AuthedConn {
+                    conn_id,
+                    conn_type,
+                    session_key,
+                    sender,
+                    printer,
+                });
+                first
+            };
+            #[cfg(windows)]
+            if is_first_remote {
+                virtual_display_manager::cleanup_stale_on_connect();
+            }
+            #[cfg(not(windows))]
+            let _ = is_first_remote;
             Self::check_wake_lock();
             use std::sync::Once;
             static _ONCE: Once = Once::new();
