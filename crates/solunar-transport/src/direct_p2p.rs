@@ -1127,11 +1127,41 @@ pub async fn spawn_birthday_sockets(count: usize) -> Vec<std::sync::Arc<UdpSocke
     out
 }
 
+#[cfg(not(target_os = "ios"))]
+fn is_wired_ethernet_iface(iface: &default_net::Interface) -> bool {
+    let lower_name = iface.name.to_ascii_lowercase();
+    let lower_desc = iface
+        .description
+        .as_deref()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if lower_name.contains("wi-fi")
+        || lower_name.contains("wifi")
+        || lower_name.contains("wlan")
+        || lower_desc.contains("wi-fi")
+        || lower_desc.contains("wireless")
+        || lower_desc.contains("802.11")
+    {
+        return false;
+    }
+    matches!(
+        iface.if_type,
+        default_net::interface::InterfaceType::Ethernet
+            | default_net::interface::InterfaceType::GigabitEthernet
+            | default_net::interface::InterfaceType::FastEthernetT
+            | default_net::interface::InterfaceType::FastEthernetFx
+            | default_net::interface::InterfaceType::Ethernet3Megabit
+    ) || lower_name.contains("ethernet")
+        || lower_desc.contains("ethernet")
+        || lower_name.contains("以太网")
+}
+
 fn local_lan_sockets(udp_port: u16) -> Vec<SocketAddr> {
     if udp_port == 0 {
         return Vec::new();
     }
-    let mut out = Vec::new();
+    let mut wired = Vec::new();
+    let mut wireless = Vec::new();
     let mut link_local = Vec::new();
     #[cfg(not(target_os = "ios"))]
     for interface in cached_interfaces() {
@@ -1144,6 +1174,11 @@ fn local_lan_sockets(udp_port: u16) -> Vec<SocketAddr> {
         if is_tun_or_virtual_name(&interface.name) || is_tun_or_virtual_name(combined) {
             continue;
         }
+        let target_bucket = if is_wired_ethernet_iface(&interface) {
+            &mut wired
+        } else {
+            &mut wireless
+        };
         for ipv4 in &interface.ipv4 {
             if is_fake_tun_ipv4(ipv4.addr) {
                 continue;
@@ -1152,15 +1187,17 @@ fn local_lan_sockets(udp_port: u16) -> Vec<SocketAddr> {
             if ipv4.addr.is_link_local() {
                 link_local.push(SocketAddr::new(ip, udp_port));
             } else if is_lan_ip(ip) {
-                out.push(SocketAddr::new(ip, udp_port));
+                target_bucket.push(SocketAddr::new(ip, udp_port));
             }
         }
         for ipv6 in &interface.ipv6 {
             if is_lan_ip(IpAddr::V6(ipv6.addr)) {
-                out.push(SocketAddr::new(IpAddr::V6(ipv6.addr), udp_port));
+                target_bucket.push(SocketAddr::new(IpAddr::V6(ipv6.addr), udp_port));
             }
         }
     }
+    let mut out = wired;
+    out.extend(wireless);
     out.extend(link_local);
     if out.is_empty() {
         if let Some(ip) = outbound_lan_ip() {

@@ -877,7 +877,8 @@ class RustSolunarBackend extends SolunarBackend {
         return const BackendResult.ok(null);
       }
       if (res.statusCode != 200) {
-        return BackendResult.error('检查更新失败 (HTTP ${res.statusCode})');
+        return BackendResult.error(
+            st('检查更新失败 (HTTP {code})', {'code': '${res.statusCode}'}));
       }
       final body = await res.transform(utf8.decoder).join();
       final json = jsonDecode(body) as Map<String, dynamic>;
@@ -922,13 +923,21 @@ class RustSolunarBackend extends SolunarBackend {
               score = 70;
             }
           } else if (Platform.isWindows) {
-            if (lower.endsWith('.exe')) {
+            if (lower.contains('linux') ||
+                lower.contains('musl') ||
+                lower.contains('macos') ||
+                lower.contains('darwin') ||
+                lower.contains('server')) {
+              score = -1;
+            } else if (lower.endsWith('.exe')) {
               score = lower.contains('x86_64') || lower.contains('x64') ? 100 : 85;
             } else if (lower.endsWith('.msi')) {
-              score = 90;
+              score = 92;
+            } else if (lower.endsWith('.zip') && lower.contains('win')) {
+              score = lower.contains('x86_64') || lower.contains('x64') ? 95 : 85;
             } else if (lower.endsWith('.zip') &&
-                (lower.contains('win') || lower.contains('x64') || lower.contains('x86_64'))) {
-              score = 80;
+                (lower.contains('x64') || lower.contains('x86_64'))) {
+              score = 75;
             }
           }
           if (score > bestScore) {
@@ -947,7 +956,7 @@ class RustSolunarBackend extends SolunarBackend {
         UpdateReleaseInfo(
           tagName: tagName,
           version: tagName.replaceFirst(RegExp(r'^[vV]'), ''),
-          notes: notes.isEmpty ? '点击下方按钮下载并安装最新版本的 SolunarDesk。' : notes,
+          notes: notes.isEmpty ? st('点击下方按钮下载并安装最新版本的 SolunarDesk。') : notes,
           releaseUrl: safeUrl,
           publishedAt: publishedAt,
           downloadUrl: downloadUrl,
@@ -956,10 +965,27 @@ class RustSolunarBackend extends SolunarBackend {
         ),
       );
     } catch (e) {
-      return BackendResult.error('连接 GitHub Releases 失败: $e');
+      return BackendResult.error(st('连接 GitHub Releases 失败: {err}', {'err': '$e'}));
     } finally {
       client.close(force: true);
     }
+  }
+
+  static String _shQuote(String s) => "'${s.replaceAll("'", "'\\''")}'";
+
+  static String _psQuote(String s) => "'${s.replaceAll("'", "''")}'";
+
+  static String? _currentMacAppBundlePath() {
+    var dir = File(Platform.resolvedExecutable).parent;
+    for (int i = 0; i < 6; i++) {
+      if (dir.path.toLowerCase().endsWith('.app')) {
+        return dir.path;
+      }
+      final parent = dir.parent;
+      if (parent.path == dir.path) break;
+      dir = parent;
+    }
+    return null;
   }
 
   @override
@@ -968,14 +994,15 @@ class RustSolunarBackend extends SolunarBackend {
     void Function(double progress, int receivedBytes, int totalBytes)? onProgress,
   }) async {
     if (!info.hasDirectDownload) {
-      return const BackendResult.error('未找到适用于当前系统的安装包');
+      return BackendResult.error(st('未找到适用于当前系统的安装包'));
     }
     final client = HttpClient();
     client.connectionTimeout = const Duration(seconds: 15);
     try {
       final safeName = info.assetName.replaceAll(RegExp(r'[^a-zA-Z0-9._-]'), '_');
+      final safeTag = info.tagName.replaceAll(RegExp(r'[^a-zA-Z0-9._-]'), '_');
       final targetPath =
-          '${Directory.systemTemp.path}${Platform.pathSeparator}SolunarDesk_${info.tagName}_$safeName';
+          '${Directory.systemTemp.path}${Platform.pathSeparator}SolunarDesk_${safeTag}_$safeName';
       final file = File(targetPath);
       if (await file.exists()) {
         await file.delete();
@@ -984,7 +1011,8 @@ class RustSolunarBackend extends SolunarBackend {
       req.headers.set(HttpHeaders.userAgentHeader, 'SolunarDesk/updater');
       final res = await req.close().timeout(const Duration(seconds: 20));
       if (res.statusCode < 200 || res.statusCode >= 300) {
-        return BackendResult.error('下载失败 (HTTP ${res.statusCode})');
+        return BackendResult.error(
+            st('下载失败 (HTTP {code})', {'code': '${res.statusCode}'}));
       }
       final totalBytes =
           res.contentLength > 0 ? res.contentLength : info.assetSize;
@@ -1003,13 +1031,13 @@ class RustSolunarBackend extends SolunarBackend {
       final actualSize = await file.length();
       if (actualSize < 1024 * 256 ||
           (info.assetSize > 0 && actualSize != info.assetSize)) {
-        return const BackendResult.error('安装包校验失败，文件不完整');
+        return BackendResult.error(st('安装包校验失败，文件不完整'));
       }
 
       if (Platform.isMacOS) {
         if (targetPath.toLowerCase().endsWith('.zip')) {
           final extractDir =
-              '${Directory.systemTemp.path}/SolunarDesk_update_${info.tagName}';
+              '${Directory.systemTemp.path}/SolunarDesk_update_$safeTag';
           final dir = Directory(extractDir);
           if (await dir.exists()) {
             await dir.delete(recursive: true);
@@ -1017,24 +1045,72 @@ class RustSolunarBackend extends SolunarBackend {
           await dir.create(recursive: true);
           final unzip = await Process.run('ditto', ['-xk', targetPath, extractDir]);
           if (unzip.exitCode != 0) {
-            return BackendResult.error('解压更新包失败: ${unzip.stderr}');
+            return BackendResult.error(
+                st('解压更新包失败: {err}', {'err': '${unzip.stderr}'}));
           }
-          // Automatically clear macOS quarantine extended attributes on the extracted .app
-          String? appPath;
+          String? newAppPath;
           await for (final entity in dir.list(recursive: true, followLinks: false)) {
             if (entity is Directory && entity.path.toLowerCase().endsWith('.app')) {
-              appPath = entity.path;
+              newAppPath = entity.path;
               break;
             }
           }
-          if (appPath != null) {
-            await Process.run('xattr', ['-cr', appPath]);
-            await Process.start('open', ['-R', appPath],
-                mode: ProcessStartMode.detached);
-          } else {
+          if (newAppPath == null) {
             await Process.start('open', [extractDir],
                 mode: ProcessStartMode.detached);
+            return BackendResult.ok(extractDir);
           }
+          await Process.run('xattr', ['-cr', newAppPath]);
+
+          final currentAppPath = _currentMacAppBundlePath();
+          if (currentAppPath == null) {
+            // Dev / non-bundle run: reveal extracted .app cleanly without killing dev process.
+            await Process.start('open', ['-R', newAppPath],
+                mode: ProcessStartMode.detached);
+            return BackendResult.ok(newAppPath);
+          }
+
+          final scriptPath =
+              '${Directory.systemTemp.path}/SolunarDesk_apply_$safeTag.sh';
+          final targetParent = Directory(currentAppPath).parent.path;
+          final adminCmd =
+              'rm -rf ${_shQuote(currentAppPath)} && ditto ${_shQuote(newAppPath)} ${_shQuote(currentAppPath)} && xattr -cr ${_shQuote(currentAppPath)}';
+          final escapedAdminCmd =
+              adminCmd.replaceAll('\\', '\\\\').replaceAll('"', '\\"');
+          final script = '''#!/bin/sh
+OLD_PID=$pid
+TARGET_APP=${_shQuote(currentAppPath)}
+TARGET_DIR=${_shQuote(targetParent)}
+NEW_APP=${_shQuote(newAppPath)}
+EXTRACT_DIR=${_shQuote(extractDir)}
+ZIP_FILE=${_shQuote(targetPath)}
+
+i=0
+while kill -0 "\$OLD_PID" 2>/dev/null && [ "\$i" -lt 40 ]; do
+  sleep 0.5
+  i=\$((i + 1))
+done
+
+if [ -w "\$TARGET_DIR" ] && ( [ ! -e "\$TARGET_APP" ] || [ -w "\$TARGET_APP" ] ); then
+  rm -rf "\$TARGET_APP" && ditto "\$NEW_APP" "\$TARGET_APP" && xattr -cr "\$TARGET_APP"
+else
+  /usr/bin/osascript -e "do shell script \\"$escapedAdminCmd\\" with administrator privileges"
+fi
+
+if [ -d "\$TARGET_APP" ]; then
+  open -n "\$TARGET_APP"
+else
+  open -R "\$NEW_APP"
+fi
+
+rm -rf "\$EXTRACT_DIR" "\$ZIP_FILE" "\$0" 2>/dev/null || true
+''';
+          await File(scriptPath).writeAsString(script);
+          await Process.run('chmod', ['+x', scriptPath]);
+          await Process.start('/bin/sh', [scriptPath],
+              mode: ProcessStartMode.detached);
+          Future<void>.delayed(const Duration(milliseconds: 450), () => exit(0));
+          return const BackendResult.ok('restarting');
         } else {
           await Process.start('open', [targetPath],
               mode: ProcessStartMode.detached);
@@ -1043,6 +1119,133 @@ class RustSolunarBackend extends SolunarBackend {
         if (targetPath.toLowerCase().endsWith('.exe') ||
             targetPath.toLowerCase().endsWith('.msi')) {
           await Process.start(targetPath, [], mode: ProcessStartMode.detached);
+        } else if (targetPath.toLowerCase().endsWith('.zip')) {
+          final extractDir =
+              '${Directory.systemTemp.path}\\SolunarDesk_update_$safeTag';
+          final dir = Directory(extractDir);
+          if (await dir.exists()) {
+            await dir.delete(recursive: true);
+          }
+          await dir.create(recursive: true);
+          final unzip = await Process.run(
+            'powershell.exe',
+            [
+              '-NoProfile',
+              '-ExecutionPolicy',
+              'Bypass',
+              '-Command',
+              'Expand-Archive -LiteralPath ${_psQuote(targetPath)} -DestinationPath ${_psQuote(extractDir)} -Force',
+            ],
+          );
+          if (unzip.exitCode != 0) {
+            return BackendResult.error(
+                st('解压更新包失败: {err}', {'err': '${unzip.stderr}'}));
+          }
+          String? sourceDir;
+          await for (final entity in dir.list(recursive: true, followLinks: false)) {
+            if (entity is File &&
+                entity.uri.pathSegments.last.toLowerCase() == 'solunardesk.exe') {
+              sourceDir = entity.parent.path;
+              break;
+            }
+          }
+          if (sourceDir == null) {
+            await Process.start('explorer.exe', ['/select,', targetPath],
+                mode: ProcessStartMode.detached);
+            return BackendResult.ok(targetPath);
+          }
+          final targetDir = File(Platform.resolvedExecutable).parent.path;
+          final scriptPath =
+              '${Directory.systemTemp.path}\\SolunarDesk_apply_$safeTag.ps1';
+          final script = '''
+param([switch]\$Elevated)
+\$ErrorActionPreference = 'SilentlyContinue'
+\$OldPid = $pid
+\$SourceDir = ${_psQuote(sourceDir)}
+\$TargetDir = ${_psQuote(targetDir)}
+\$ExtractDir = ${_psQuote(extractDir)}
+\$ZipFile = ${_psQuote(targetPath)}
+
+# Check write permission; self-elevate via UAC if installed in Program Files.
+\$needsAdmin = \$false
+try {
+  \$probe = Join-Path \$TargetDir ".solunar_update_probe_\$PID"
+  [System.IO.File]::WriteAllText(\$probe, "ok")
+  Remove-Item -LiteralPath \$probe -Force
+} catch {
+  \$needsAdmin = \$true
+}
+if (\$needsAdmin -and -not \$Elevated) {
+  Start-Process powershell.exe -Verb RunAs -WindowStyle Hidden -ArgumentList @(
+    '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', \$PSCommandPath, '-Elevated'
+  )
+  exit 0
+}
+
+# Wait up to 20s for current SolunarDesk UI process to exit cleanly.
+for (\$i = 0; \$i -lt 40; \$i++) {
+  if (-not (Get-Process -Id \$OldPid -ErrorAction SilentlyContinue)) { break }
+  Start-Sleep -Milliseconds 500
+}
+
+# Stop SolunarDesk Windows Service if installed & running.
+\$svc = Get-Service -Name 'SolunarDesk' -ErrorAction SilentlyContinue
+\$wasRunning = (\$svc -ne \$null -and \$svc.Status -eq 'Running')
+if (\$wasRunning) {
+  Stop-Service -Name 'SolunarDesk' -Force -ErrorAction SilentlyContinue
+  for (\$i = 0; \$i -lt 20; \$i++) {
+    \$svc.Refresh()
+    if (\$svc.Status -eq 'Stopped') { break }
+    Start-Sleep -Milliseconds 500
+  }
+}
+
+# Ensure no lingering solunardesk.exe holds DLL locks in target directory.
+Get-Process -Name 'solunardesk' -ErrorAction SilentlyContinue | ForEach-Object {
+  try {
+    if (\$_.Path -and (\$_.Path.StartsWith(\$TargetDir, [System.StringComparison]::OrdinalIgnoreCase))) {
+      Stop-Process -Id \$_.Id -Force -ErrorAction SilentlyContinue
+    }
+  } catch {}
+}
+Start-Sleep -Milliseconds 400
+
+# Overwrite target directory with extracted files and clean legacy librustdesk.dll.
+Copy-Item -Path (Join-Path \$SourceDir '*') -Destination \$TargetDir -Recurse -Force
+\$legacyDll = Join-Path \$TargetDir 'librustdesk.dll'
+if (Test-Path -LiteralPath \$legacyDll) {
+  Remove-Item -LiteralPath \$legacyDll -Force -ErrorAction SilentlyContinue
+}
+
+if (\$wasRunning) {
+  Start-Service -Name 'SolunarDesk' -ErrorAction SilentlyContinue
+}
+
+\$newExe = Join-Path \$TargetDir 'solunardesk.exe'
+if (Test-Path -LiteralPath \$newExe) {
+  Start-Process -FilePath \$newExe
+}
+
+Remove-Item -LiteralPath \$ExtractDir -Recurse -Force -ErrorAction SilentlyContinue
+Remove-Item -LiteralPath \$ZipFile -Force -ErrorAction SilentlyContinue
+Remove-Item -LiteralPath \$PSCommandPath -Force -ErrorAction SilentlyContinue
+''';
+          await File(scriptPath).writeAsString(script);
+          await Process.start(
+            'powershell.exe',
+            [
+              '-NoProfile',
+              '-ExecutionPolicy',
+              'Bypass',
+              '-WindowStyle',
+              'Hidden',
+              '-File',
+              scriptPath,
+            ],
+            mode: ProcessStartMode.detached,
+          );
+          Future<void>.delayed(const Duration(milliseconds: 450), () => exit(0));
+          return const BackendResult.ok('restarting');
         } else {
           await Process.start('explorer.exe', ['/select,', targetPath],
               mode: ProcessStartMode.detached);
@@ -1050,7 +1253,7 @@ class RustSolunarBackend extends SolunarBackend {
       }
       return BackendResult.ok(targetPath);
     } catch (e) {
-      return BackendResult.error('下载或启动安装包失败: $e');
+      return BackendResult.error(st('下载或启动安装包失败: {err}', {'err': '$e'}));
     } finally {
       client.close(force: true);
     }

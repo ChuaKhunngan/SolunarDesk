@@ -1883,8 +1883,13 @@ class SolunarAppState extends ChangeNotifier {
       return false;
     }
     updateDownloadProgress = 1.0;
-    updateDownloadStatus = st('已启动安装程序');
-    showToast(st('安装包已就绪，正在启动安装程序...'));
+    if (res.data == 'restarting') {
+      updateDownloadStatus = st('正在应用更新并重启...');
+      showToast(st('更新已下载，正在原地替换并自动重启...'));
+    } else {
+      updateDownloadStatus = st('已启动安装程序');
+      showToast(st('安装包已就绪，正在启动安装程序...'));
+    }
     return true;
   }
 

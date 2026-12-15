@@ -866,6 +866,16 @@ class SolunarI18n {
     ],
     '「打开本地日志目录」暂未生效': ['「開啟本機日誌目錄」暫未生效', 'Open local logs directory is not active yet', 'ローカルログフォルダを開く機能は未実装です', '로컬 로그 폴더 열기는 아직 지원되지 않습니다', 'Abrir carpeta de registros aún no está activo'],
     '更新 {tag}': ['更新 {tag}', 'Update {tag}', '更新 {tag}', '업데이트 {tag}', 'Actualizar {tag}'],
+    '正在应用更新并重启...': ['正在套用更新並重啟...', 'Applying update & restarting...', 'アップデートを適用して再起動中...', '업데이트 적용 및 재시작 중...', 'Aplicando actualización y reiniciando...'],
+    '更新已下载，正在原地替换并自动重启...': ['更新已下載，正在原地替換並自動重啟...', 'Update downloaded, replacing app and restarting...', '更新をダウンロードしました。置き換えて再起動します...', '업데이트 다운로드 완료, 교체 후 자동 재시작합니다...', 'Actualización descargada, reemplazando y reiniciando...'],
+    '检查更新失败 (HTTP {code})': ['檢查更新失敗 (HTTP {code})', 'Update check failed (HTTP {code})', 'アップデート確認に失敗 (HTTP {code})', '업데이트 확인 실패 (HTTP {code})', 'Error al buscar actualizaciones (HTTP {code})'],
+    '点击下方按钮下载并安装最新版本的 SolunarDesk。': ['點擊下方按鈕下載並安裝最新版本的 SolunarDesk。', 'Click below to download and install the latest SolunarDesk.', '下のボタンから最新版の SolunarDesk をダウンロードしてインストールできます。', '아래 버튼을 눌러 최신 SolunarDesk를 다운로드 및 설치하세요.', 'Haz clic abajo para descargar e instalar la última versión de SolunarDesk.'],
+    '连接 GitHub Releases 失败: {err}': ['連接 GitHub Releases 失敗: {err}', 'Failed to reach GitHub Releases: {err}', 'GitHub Releases への接続に失敗: {err}', 'GitHub Releases 연결 실패: {err}', 'Error al conectar con GitHub Releases: {err}'],
+    '未找到适用于当前系统的安装包': ['未找到適用於目前系統的安裝包', 'No compatible package found for this platform', '現在の OS 向けパッケージが見つかりません', '현재 시스템에 맞는 설치 패키지를 찾을 수 없습니다', 'No se encontró un paquete compatible para este sistema'],
+    '下载失败 (HTTP {code})': ['下載失敗 (HTTP {code})', 'Download failed (HTTP {code})', 'ダウンロード失敗 (HTTP {code})', '다운로드 실패 (HTTP {code})', 'Error de descarga (HTTP {code})'],
+    '安装包校验失败，文件不完整': ['安裝包校驗失敗，檔案不完整', 'Package verification failed (incomplete file)', 'パッケージ検証に失敗しました（ファイル不完全）', '패키지 검증 실패(파일 불완전)', 'Error de verificación del paquete (archivo incompleto)'],
+    '解压更新包失败: {err}': ['解壓更新包失敗: {err}', 'Failed to extract update archive: {err}', '更新パッケージの展開に失敗: {err}', '업데이트 압축 해제 실패: {err}', 'Error al extraer el archivo de actualización: {err}'],
+    '下载或启动安装包失败: {err}': ['下載或啟動安裝包失敗: {err}', 'Failed to download or apply update: {err}', '更新のダウンロードまたは適用に失敗: {err}', '업데이트 다운로드 또는 적용 실패: {err}', 'Error al descargar o aplicar la actualización: {err}'],
 
     // RemoteView (Demo HUD & Popovers)
     '隐私模式已开启 · 对方物理屏幕已黑屏': ['隱私模式已開啟 · 對方實體螢幕已黑屏', 'Privacy Mode Active · Remote display blanked', 'プライバシーモード有効 · 相手の画面を暗転中', '프라이버시 모드 켜짐 · 원격 물리 화면 꺼짐', 'Modo privacidad activo · Pantalla remota apagada'],
