@@ -3,8 +3,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-const MAX_QUEUE_AGE: Duration = Duration::from_millis(180);
-const REFRESH_INTERVAL: Duration = Duration::from_secs(1);
+const MAX_QUEUE_AGE: Duration = Duration::from_millis(500);
+const REFRESH_INTERVAL: Duration = Duration::from_secs(2);
 
 #[derive(Default)]
 pub(super) struct VideoDeadline {
