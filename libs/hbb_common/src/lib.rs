@@ -452,7 +452,7 @@ pub fn init_log(_is_async: bool, _name: &str) -> Option<flexi_logger::LoggerHand
                 path.push(_name);
             }
             use flexi_logger::*;
-            if let Ok(x) = Logger::try_with_env_or_str("debug,reqwest=warn,hyper_util=warn,rustls=warn,webrtc-sctp=warn,webrtc=warn,webrtc_ice::agent::agent_internal=error,webrtc::peer_connection=error,smithay_client_toolkit=warn") {
+            if let Ok(x) = Logger::try_with_env_or_str("info,reqwest=warn,hyper_util=warn,rustls=warn,webrtc-sctp=warn,webrtc=warn,webrtc_ice::agent::agent_internal=error,webrtc::peer_connection=error,smithay_client_toolkit=warn") {
                 logger_holder = x
                     .log_to_file(FileSpec::default().directory(path))
                     .write_mode(if _is_async {
@@ -466,15 +466,11 @@ pub fn init_log(_is_async: bool, _name: &str) -> Option<flexi_logger::LoggerHand
                         // without limit, so whoever can drive a hot log site — a peer sending
                         // malformed packets, a socket erroring in a retry loop — decides how
                         // much disk this uses. Bounding it here covers every call site at once.
-                        Criterion::AgeOrSize(Age::Day, 16 * 1024 * 1024),
+                        Criterion::AgeOrSize(Age::Day, 8 * 1024 * 1024),
                         Naming::Timestamps,
-                        // 90 files is ~90 days for any machine that stays under the
-                        // size criterion — i.e. every ordinary install, on every platform this
-                        // ships to. Raising it to protect the flood case would have bought little
-                        // (a count cannot outrun a flood; only the rate limits at the log sites
-                        // can) at the price of multiplying steady-state retention and disk for
-                        // everyone.
-                        Cleanup::KeepLogFiles(90),
+                        // Keep at most 7 rotated files (~7 days / <= 56 MB worst-case)
+                        // so production installs never accumulate excessive log files.
+                        Cleanup::KeepLogFiles(7),
                     )
                     .start()
                     .ok();
