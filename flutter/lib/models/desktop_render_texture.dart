@@ -59,6 +59,76 @@ class _PixelbufferTexture {
   }
 }
 
+/// Bridge controlling macOS native CAMetalLayer fullscreen direct-out rendering
+/// (bypasses Flutter's compositor for <0.5ms VideoToolbox -> Metal CAS -> Display scanout).
+class SolunarDirectMetalBridge {
+  static const MethodChannel _channel = MethodChannel('solunar/cv_texture');
+  static final RxBool active = false.obs;
+  static int _lastTextureId = -1;
+  static Rect _lastRect = Rect.zero;
+  static double _lastSharpness = -1.0;
+
+  static Future<void> update({
+    required bool enable,
+    required int textureId,
+    required Rect rect,
+    double sharpness = 0.35,
+  }) async {
+    if (isWeb || !Platform.isMacOS) return;
+    if (!enable || textureId < 0 || rect.width <= 1 || rect.height <= 1) {
+      await disable();
+      return;
+    }
+    final sameRect = (rect.left - _lastRect.left).abs() < 0.5 &&
+        (rect.top - _lastRect.top).abs() < 0.5 &&
+        (rect.width - _lastRect.width).abs() < 0.5 &&
+        (rect.height - _lastRect.height).abs() < 0.5;
+    if (active.value &&
+        _lastTextureId == textureId &&
+        sameRect &&
+        (sharpness - _lastSharpness).abs() < 0.01) {
+      return;
+    }
+    _lastTextureId = textureId;
+    _lastRect = rect;
+    _lastSharpness = sharpness;
+    try {
+      final ok = await _channel.invokeMethod<bool>('setDirectMetalOverlay', {
+        'active': true,
+        'textureId': textureId,
+        'x': rect.left,
+        'y': rect.top,
+        'width': rect.width,
+        'height': rect.height,
+        'sharpness': sharpness,
+      });
+      active.value = ok == true;
+    } catch (_) {
+      active.value = false;
+    }
+  }
+
+  static Future<void> disable() async {
+    if (isWeb || !Platform.isMacOS) return;
+    if (!active.value && _lastTextureId < 0) return;
+    active.value = false;
+    _lastTextureId = -1;
+    _lastRect = Rect.zero;
+    _lastSharpness = -1.0;
+    try {
+      await _channel.invokeMethod('setDirectMetalOverlay', {
+        'active': false,
+        'textureId': -1,
+        'x': 0.0,
+        'y': 0.0,
+        'width': 0.0,
+        'height': 0.0,
+        'sharpness': 0.0,
+      });
+    } catch (_) {}
+  }
+}
+
 class _GpuTexture {
   int _textureId = -1;
   SessionID? _sessionId;

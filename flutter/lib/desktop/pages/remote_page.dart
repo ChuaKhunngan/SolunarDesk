@@ -14,6 +14,7 @@ import '../../common/widgets/remote_input.dart';
 import '../../common.dart';
 import '../../common/widgets/dialog.dart';
 import '../../common/widgets/toolbar.dart';
+import '../../models/desktop_render_texture.dart';
 import '../../models/model.dart';
 import '../../models/input_model.dart';
 import '../../models/platform_model.dart';
@@ -690,6 +691,7 @@ class _RemotePageState extends State<RemotePage>
 
     // https://github.com/flutter/flutter/issues/64935
     if (isMacOS) {
+      SolunarDirectMetalBridge.disable();
       // Tab moves release before transfer to avoid a late retained-session leave.
       if (closeSession) {
         _releaseMacOSRemoteInput();
@@ -833,8 +835,13 @@ class _RemotePageState extends State<RemotePage>
       );
     }
 
-    return Scaffold(
-      backgroundColor: Theme.of(context).colorScheme.background,
+    return Obx(() {
+      final transparentForDirectMetal =
+          isMacOS && SolunarDirectMetalBridge.active.value;
+      return Scaffold(
+      backgroundColor: transparentForDirectMetal
+          ? Colors.transparent
+          : Theme.of(context).colorScheme.background,
       body: Obx(() {
         final imageReady = _ffi.ffiModel.pi.isSet.isTrue &&
             _ffi.ffiModel.waitForFirstImage.isFalse;
@@ -862,6 +869,7 @@ class _RemotePageState extends State<RemotePage>
         }
       }),
     );
+    });
   }
 
   @override
@@ -1365,15 +1373,44 @@ class _ImagePaintState extends State<ImagePaint> {
           width: snapPx(displays[i].width * sizeScale),
           height: snapPx(displays[i].height * sizeScale),
           child: _trackCursorDisplay(
-            Obx(() => Texture(
-                  textureId: textureId.value,
-                  // macOS zero-copy CVPixelBuffer (NV12/P010) blurs under Skia's
-                  // FilterQuality.high cubic shader; use hardware Metal linear
-                  // sampling (FilterQuality.low) when scaled and .none for 1:1.
-                  filterQuality: isViewOriginal
-                      ? FilterQuality.none
-                      : (isMacOS ? FilterQuality.low : FilterQuality.high),
-                )),
+            Obx(() {
+              final texId = textureId.value;
+              final canDirectMetal = isMacOS &&
+                  stateGlobal.fullscreen.value &&
+                  displays.length == 1 &&
+                  texId >= 0;
+              if (isMacOS) {
+                final vLeft = snapPx((displays[i].x - rect.left) * s + offset.dx);
+                final vTop = snapPx((displays[i].y - rect.top) * s + offset.dy);
+                final vW = snapPx(displays[i].width * sizeScale);
+                final vH = snapPx(displays[i].height * sizeScale);
+                WidgetsBinding.instance.addPostFrameCallback((_) {
+                  if (!mounted) return;
+                  if (canDirectMetal) {
+                    SolunarDirectMetalBridge.update(
+                      enable: true,
+                      textureId: texId,
+                      rect: Rect.fromLTWH(vLeft, vTop, vW, vH),
+                      sharpness: isViewOriginal ? 0.0 : 0.35,
+                    );
+                  } else {
+                    SolunarDirectMetalBridge.disable();
+                  }
+                });
+              }
+              if (canDirectMetal && SolunarDirectMetalBridge.active.value) {
+                return const ColoredBox(color: Colors.transparent);
+              }
+              return Texture(
+                textureId: texId,
+                // macOS zero-copy CVPixelBuffer (NV12/P010) blurs under Skia's
+                // FilterQuality.high cubic shader; use hardware Metal linear
+                // sampling (FilterQuality.low) when scaled and .none for 1:1.
+                filterQuality: isViewOriginal
+                    ? FilterQuality.none
+                    : (isMacOS ? FilterQuality.low : FilterQuality.high),
+              );
+            }),
             displays[i],
           ),
         ));

@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:math';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_hbb/models/desktop_render_texture.dart';
 import 'package:window_manager/window_manager.dart';
 import '../backend/backend_models.dart';
 import '../backend/mock_solunar_backend.dart';
@@ -1034,17 +1035,30 @@ class SolunarAppState extends ChangeNotifier {
     openSessions.add(tab);
     activeSessionKey = tab.key;
     notifyListeners();
+    if (tab.mode == 'control') {
+      // Enter fullscreen by default when connecting to a Remote Desktop session
+      // (user can manually exit fullscreen at any time via toolbar or Esc).
+      if (!isRemoteFullscreen) {
+        setRemoteFullscreen(true, notifyToast: false);
+      }
+    } else {
+      SolunarDirectMetalBridge.disable();
+    }
   }
 
   void selectSessionTab(String key) {
     if (activeSessionKey == key) return;
-    final exists = openSessions.any((s) => s.key == key);
-    if (!exists) return;
+    final target = openSessions.where((s) => s.key == key).firstOrNull;
+    if (target == null) return;
+    if (target.mode != 'control') {
+      SolunarDirectMetalBridge.disable();
+    }
     activeSessionKey = key;
     notifyListeners();
   }
 
   void selectConsoleHome() {
+    SolunarDirectMetalBridge.disable();
     if (isRemoteFullscreen) {
       setRemoteFullscreen(false, notifyToast: false);
     }
@@ -1058,6 +1072,7 @@ class SolunarAppState extends ChangeNotifier {
     if (idx < 0) return;
     openSessions.removeAt(idx);
     if (activeSessionKey == key) {
+      SolunarDirectMetalBridge.disable();
       if (isRemoteFullscreen) {
         setRemoteFullscreen(false, notifyToast: false);
       }
@@ -1072,6 +1087,9 @@ class SolunarAppState extends ChangeNotifier {
   }
 
   void syncNativeFullscreenState(bool fullscreen) {
+    if (!fullscreen) {
+      SolunarDirectMetalBridge.disable();
+    }
     if (isRemoteFullscreen == fullscreen) return;
     isRemoteFullscreen = fullscreen;
     notifyListeners();
@@ -1081,6 +1099,9 @@ class SolunarAppState extends ChangeNotifier {
     bool fullscreen, {
     bool notifyToast = true,
   }) async {
+    if (!fullscreen) {
+      SolunarDirectMetalBridge.disable();
+    }
     if (isRemoteFullscreen == fullscreen) return;
     isRemoteFullscreen = fullscreen;
     if (notifyToast) {

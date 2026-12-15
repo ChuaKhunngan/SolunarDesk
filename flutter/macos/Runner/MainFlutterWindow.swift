@@ -1,6 +1,7 @@
 import Cocoa
 import AVFoundation
 import CoreVideo
+import Metal
 import QuartzCore
 import os.lock
 import FlutterMacOS
@@ -22,6 +23,378 @@ import window_manager
 import window_size
 import texture_rgba_renderer
 
+// Embedded 1-pass Metal shader: NV12/P010 BT.709 YUV->RGB & BGRA + AMD FidelityFX CAS sharpening.
+private let kSolunarMetalDirectShaderSource = """
+#include <metal_stdlib>
+using namespace metal;
+
+struct VertexOut {
+    float4 position [[position]];
+    float2 uv;
+};
+
+struct SolunarDirectUniforms {
+    float sharpness;
+    uint fullRange;
+};
+
+vertex VertexOut solunar_fullscreen_vs(uint vid [[vertex_id]]) {
+    float2 pos = float2((vid == 1) ? 3.0 : -1.0, (vid == 2) ? -3.0 : 1.0);
+    float2 uv  = float2((vid == 1) ? 2.0 :  0.0, (vid == 2) ?  2.0 : 0.0);
+    VertexOut out;
+    out.position = float4(pos, 0.0, 1.0);
+    out.uv = uv;
+    return out;
+}
+
+inline float3 sample_nv12_bt709(texture2d<float, access::sample> texY,
+                               texture2d<float, access::sample> texUV,
+                               sampler s,
+                               float2 uv,
+                               uint fullRange) {
+    float y = texY.sample(s, uv).r;
+    float2 cbcr = texUV.sample(s, uv).rg - float2(0.5, 0.5);
+    if (fullRange == 0u) {
+        y = (y - (16.0 / 255.0)) * (255.0 / 219.0);
+        cbcr *= (255.0 / 224.0);
+    }
+    float r = y + 1.5748 * cbcr.y;
+    float g = y - 0.187324 * cbcr.x - 0.468124 * cbcr.y;
+    float b = y + 1.8556 * cbcr.x;
+    return clamp(float3(r, g, b), 0.0, 1.0);
+}
+
+inline float3 apply_cas(float3 c, float3 n, float3 s, float3 w, float3 e, float sharpness) {
+    if (sharpness <= 0.001) return c;
+    float3 mn = min(c, min(min(n, s), min(w, e)));
+    float3 mx = max(c, max(max(n, s), max(w, e)));
+    float3 amp = clamp(min(mn, 1.0 - mx) / max(mx, float3(1e-4)), 0.0, 1.0);
+    amp = sqrt(amp);
+    float peak = -1.0 / mix(8.0, 5.0, clamp(sharpness, 0.0, 1.0));
+    float3 weight = amp * peak;
+    float3 denom = 1.0 + 4.0 * weight;
+    return clamp((c + (n + s + w + e) * weight) / denom, 0.0, 1.0);
+}
+
+fragment float4 solunar_nv12_cas_fs(VertexOut in [[stage_in]],
+                                    texture2d<float, access::sample> texY [[texture(0)]],
+                                    texture2d<float, access::sample> texUV [[texture(1)]],
+                                    sampler linSampler [[sampler(0)]],
+                                    constant SolunarDirectUniforms& u [[buffer(0)]]) {
+    float2 uv = in.uv;
+    float3 c = sample_nv12_bt709(texY, texUV, linSampler, uv, u.fullRange);
+    if (u.sharpness <= 0.001) {
+        return float4(c, 1.0);
+    }
+    float2 texel = float2(1.0 / float(texY.get_width()), 1.0 / float(texY.get_height()));
+    float3 n = sample_nv12_bt709(texY, texUV, linSampler, uv + float2(0.0, -texel.y), u.fullRange);
+    float3 s = sample_nv12_bt709(texY, texUV, linSampler, uv + float2(0.0,  texel.y), u.fullRange);
+    float3 w = sample_nv12_bt709(texY, texUV, linSampler, uv + float2(-texel.x, 0.0), u.fullRange);
+    float3 e = sample_nv12_bt709(texY, texUV, linSampler, uv + float2( texel.x, 0.0), u.fullRange);
+    return float4(apply_cas(c, n, s, w, e, u.sharpness), 1.0);
+}
+
+fragment float4 solunar_bgra_cas_fs(VertexOut in [[stage_in]],
+                                    texture2d<float, access::sample> texRGBA [[texture(0)]],
+                                    sampler linSampler [[sampler(0)]],
+                                    constant SolunarDirectUniforms& u [[buffer(0)]]) {
+    float2 uv = in.uv;
+    float3 c = texRGBA.sample(linSampler, uv).rgb;
+    if (u.sharpness <= 0.001) {
+        return float4(c, 1.0);
+    }
+    float2 texel = float2(1.0 / float(texRGBA.get_width()), 1.0 / float(texRGBA.get_height()));
+    float3 n = texRGBA.sample(linSampler, uv + float2(0.0, -texel.y)).rgb;
+    float3 s = texRGBA.sample(linSampler, uv + float2(0.0,  texel.y)).rgb;
+    float3 w = texRGBA.sample(linSampler, uv + float2(-texel.x, 0.0)).rgb;
+    float3 e = texRGBA.sample(linSampler, uv + float2( texel.x, 0.0)).rgb;
+    return float4(apply_cas(c, n, s, w, e, u.sharpness), 1.0);
+}
+"""
+
+private struct SolunarDirectUniformsSwift {
+    var sharpness: Float
+    var fullRange: UInt32
+}
+
+/// Native CAMetalLayer NSView mounted underneath FlutterView for zero-compositor
+/// fullscreen direct scanout. Returns nil from hitTest so all input reaches Flutter.
+final class SolunarMetalDirectView: NSView {
+    let metalLayer = CAMetalLayer()
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layer = metalLayer
+        isHidden = true
+        metalLayer.device = MTLCreateSystemDefaultDevice()
+        metalLayer.pixelFormat = .bgra8Unorm
+        metalLayer.framebufferOnly = true
+        metalLayer.displaySyncEnabled = false
+        metalLayer.allowsNextDrawableTimeout = false
+        metalLayer.wantsExtendedDynamicRangeContent = true
+        metalLayer.isOpaque = true
+        metalLayer.backgroundColor = NSColor.black.cgColor
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        return nil
+    }
+}
+
+/// Manages macOS native CAMetalLayer direct-out rendering for fullscreen Remote Desktop.
+final class SolunarMetalDirectRenderer {
+    static let shared = SolunarMetalDirectRenderer()
+
+    private let device: MTLDevice?
+    private let commandQueue: MTLCommandQueue?
+    private var textureCache: CVMetalTextureCache?
+    private let nv12Pipeline: MTLRenderPipelineState?
+    private let bgraPipeline: MTLRenderPipelineState?
+    private let sampler: MTLSamplerState?
+    private let renderQueue = DispatchQueue(label: "com.solunar.metal.direct", qos: .userInteractive)
+
+    private var lock = os_unfair_lock_s()
+    private var active: Bool = false
+    private var activeTextureId: Int64 = -1
+    private var sharpness: Float = 0.35
+    private var lastBuffer: CVPixelBuffer?
+    private var renderInFlight: Bool = false
+
+    private weak var metalView: SolunarMetalDirectView?
+    private weak var flutterVC: FlutterViewController?
+    private let opaqueBgColor = NSColor(srgbRed: 0.039, green: 0.047, blue: 0.082, alpha: 1.0)
+
+    private init() {
+        let dev = MTLCreateSystemDefaultDevice()
+        self.device = dev
+        self.commandQueue = dev?.makeCommandQueue()
+        if let dev = dev {
+            var cache: CVMetalTextureCache?
+            CVMetalTextureCacheCreate(kCFAllocatorDefault, nil, dev, nil, &cache)
+            self.textureCache = cache
+
+            let sampDesc = MTLSamplerDescriptor()
+            sampDesc.minFilter = .linear
+            sampDesc.magFilter = .linear
+            sampDesc.sAddressMode = .clampToEdge
+            sampDesc.tAddressMode = .clampToEdge
+            self.sampler = dev.makeSamplerState(descriptor: sampDesc)
+
+            if let lib = try? dev.makeLibrary(source: kSolunarMetalDirectShaderSource, options: nil),
+               let vs = lib.makeFunction(name: "solunar_fullscreen_vs"),
+               let fsNv12 = lib.makeFunction(name: "solunar_nv12_cas_fs"),
+               let fsBgra = lib.makeFunction(name: "solunar_bgra_cas_fs") {
+                let d1 = MTLRenderPipelineDescriptor()
+                d1.vertexFunction = vs
+                d1.fragmentFunction = fsNv12
+                d1.colorAttachments[0].pixelFormat = .bgra8Unorm
+                self.nv12Pipeline = try? dev.makeRenderPipelineState(descriptor: d1)
+
+                let d2 = MTLRenderPipelineDescriptor()
+                d2.vertexFunction = vs
+                d2.fragmentFunction = fsBgra
+                d2.colorAttachments[0].pixelFormat = .bgra8Unorm
+                self.bgraPipeline = try? dev.makeRenderPipelineState(descriptor: d2)
+            } else {
+                self.nv12Pipeline = nil
+                self.bgraPipeline = nil
+            }
+        } else {
+            self.sampler = nil
+            self.nv12Pipeline = nil
+            self.bgraPipeline = nil
+        }
+    }
+
+    var isReady: Bool {
+        return device != nil && commandQueue != nil && textureCache != nil
+            && nv12Pipeline != nil && bgraPipeline != nil && sampler != nil
+    }
+
+    func attach(to flutterViewController: FlutterViewController) {
+        let view = SolunarMetalDirectView(frame: flutterViewController.view.bounds)
+        view.autoresizingMask = [.width, .height]
+        flutterViewController.view.wantsLayer = true
+        flutterViewController.view.addSubview(view, positioned: .below, relativeTo: nil)
+        self.metalView = view
+        self.flutterVC = flutterViewController
+    }
+
+    func disableFromSystemEvent() {
+        _ = configure(active: false, textureId: -1, x: 0, y: 0, width: 0, height: 0, sharpness: 0)
+    }
+
+    func configure(
+        active: Bool,
+        textureId: Int64,
+        x: Double,
+        y: Double,
+        width: Double,
+        height: Double,
+        sharpness: Float
+    ) -> Bool {
+        let canActivate = active && isReady && textureId >= 0 && width > 1 && height > 1
+        os_unfair_lock_lock(&lock)
+        let prevTexId = self.activeTextureId
+        self.active = canActivate
+        self.activeTextureId = canActivate ? textureId : -1
+        self.sharpness = max(0.0, min(1.0, sharpness))
+        let buffered = self.lastBuffer
+        os_unfair_lock_unlock(&lock)
+
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self,
+                  let metalView = self.metalView,
+                  let vc = self.flutterVC else { return }
+            if canActivate {
+                let bounds = vc.view.bounds
+                let scale = vc.view.window?.backingScaleFactor
+                    ?? NSScreen.main?.backingScaleFactor ?? 2.0
+                let cocoaY = max(0.0, bounds.height - CGFloat(y) - CGFloat(height))
+                let frame = NSRect(
+                    x: CGFloat(x),
+                    y: cocoaY,
+                    width: CGFloat(width),
+                    height: CGFloat(height)
+                )
+                metalView.frame = frame
+                metalView.metalLayer.contentsScale = scale
+                metalView.metalLayer.drawableSize = CGSize(
+                    width: max(1.0, (CGFloat(width) * scale).rounded()),
+                    height: max(1.0, (CGFloat(height) * scale).rounded())
+                )
+                metalView.isHidden = false
+                vc.backgroundColor = .clear
+                if let pb = buffered {
+                    _ = self.present(pixelBuffer: pb, textureId: textureId)
+                }
+            } else {
+                metalView.isHidden = true
+                vc.backgroundColor = self.opaqueBgColor
+                if prevTexId >= 0 {
+                    SolunarCvTextureRegistryStore.shared.notifyFrameAvailable(textureId: prevTexId)
+                }
+            }
+        }
+        return canActivate
+    }
+
+    func present(pixelBuffer: CVPixelBuffer, textureId: Int64) -> Bool {
+        os_unfair_lock_lock(&lock)
+        let isActive = self.active && self.activeTextureId == textureId
+        let sharp = self.sharpness
+        if isActive {
+            self.lastBuffer = pixelBuffer
+        }
+        if !isActive || self.renderInFlight {
+            os_unfair_lock_unlock(&lock)
+            return isActive
+        }
+        let fmt = CVPixelBufferGetPixelFormatType(pixelBuffer)
+        let isNv12_8 = fmt == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+            || fmt == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
+        let isP010 = fmt == kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange
+            || fmt == kCVPixelFormatType_420YpCbCr10BiPlanarFullRange
+        let isBgra = fmt == kCVPixelFormatType_32BGRA
+        if !isNv12_8 && !isP010 && !isBgra {
+            os_unfair_lock_unlock(&lock)
+            return false
+        }
+        self.renderInFlight = true
+        os_unfair_lock_unlock(&lock)
+
+        let fullRange: UInt32 = (fmt == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
+            || fmt == kCVPixelFormatType_420YpCbCr10BiPlanarFullRange) ? 1 : 0
+
+        renderQueue.async { [weak self] in
+            guard let self = self else { return }
+            defer {
+                os_unfair_lock_lock(&self.lock)
+                self.renderInFlight = false
+                os_unfair_lock_unlock(&self.lock)
+            }
+            guard let metalView = self.metalView,
+                  let queue = self.commandQueue,
+                  let cache = self.textureCache,
+                  let sampler = self.sampler else { return }
+            let layer = metalView.metalLayer
+            guard let drawable = layer.nextDrawable(),
+                  let cmdBuf = queue.makeCommandBuffer() else { return }
+
+            let pass = MTLRenderPassDescriptor()
+            pass.colorAttachments[0].texture = drawable.texture
+            pass.colorAttachments[0].loadAction = .dontCare
+            pass.colorAttachments[0].storeAction = .store
+
+            guard let enc = cmdBuf.makeRenderCommandEncoder(descriptor: pass) else { return }
+            var uniforms = SolunarDirectUniformsSwift(sharpness: sharp, fullRange: fullRange)
+
+            if isNv12_8 || isP010 {
+                guard let pipe = self.nv12Pipeline else {
+                    enc.endEncoding()
+                    return
+                }
+                let wY = CVPixelBufferGetWidthOfPlane(pixelBuffer, 0)
+                let hY = CVPixelBufferGetHeightOfPlane(pixelBuffer, 0)
+                let wUV = CVPixelBufferGetWidthOfPlane(pixelBuffer, 1)
+                let hUV = CVPixelBufferGetHeightOfPlane(pixelBuffer, 1)
+                let fmtY: MTLPixelFormat = isP010 ? .r16Unorm : .r8Unorm
+                let fmtUV: MTLPixelFormat = isP010 ? .rg16Unorm : .rg8Unorm
+                var cvTexY: CVMetalTexture?
+                var cvTexUV: CVMetalTexture?
+                let r1 = CVMetalTextureCacheCreateTextureFromImage(
+                    kCFAllocatorDefault, cache, pixelBuffer, nil, fmtY, wY, hY, 0, &cvTexY
+                )
+                let r2 = CVMetalTextureCacheCreateTextureFromImage(
+                    kCFAllocatorDefault, cache, pixelBuffer, nil, fmtUV, wUV, hUV, 1, &cvTexUV
+                )
+                guard r1 == kCVReturnSuccess, r2 == kCVReturnSuccess,
+                      let ty = cvTexY.flatMap({ CVMetalTextureGetTexture($0) }),
+                      let tuv = cvTexUV.flatMap({ CVMetalTextureGetTexture($0) }) else {
+                    enc.endEncoding()
+                    return
+                }
+                enc.setRenderPipelineState(pipe)
+                enc.setFragmentTexture(ty, index: 0)
+                enc.setFragmentTexture(tuv, index: 1)
+                enc.setFragmentSamplerState(sampler, index: 0)
+                enc.setFragmentBytes(&uniforms, length: MemoryLayout<SolunarDirectUniformsSwift>.size, index: 0)
+                enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+            } else {
+                guard let pipe = self.bgraPipeline else {
+                    enc.endEncoding()
+                    return
+                }
+                let w = CVPixelBufferGetWidth(pixelBuffer)
+                let h = CVPixelBufferGetHeight(pixelBuffer)
+                var cvTex: CVMetalTexture?
+                let r = CVMetalTextureCacheCreateTextureFromImage(
+                    kCFAllocatorDefault, cache, pixelBuffer, nil, .bgra8Unorm, w, h, 0, &cvTex
+                )
+                guard r == kCVReturnSuccess,
+                      let t = cvTex.flatMap({ CVMetalTextureGetTexture($0) }) else {
+                    enc.endEncoding()
+                    return
+                }
+                enc.setRenderPipelineState(pipe)
+                enc.setFragmentTexture(t, index: 0)
+                enc.setFragmentSamplerState(sampler, index: 0)
+                enc.setFragmentBytes(&uniforms, length: MemoryLayout<SolunarDirectUniformsSwift>.size, index: 0)
+                enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+            }
+            enc.endEncoding()
+            cmdBuf.present(drawable)
+            cmdBuf.commit()
+        }
+        return true
+    }
+}
+
 // Zero-copy CVPixelBuffer FlutterTexture bridge for macOS VideoToolbox hardware decoding.
 final class SolunarCvTexture: NSObject, FlutterTexture {
     private let registry: FlutterTextureRegistry
@@ -40,6 +413,9 @@ final class SolunarCvTexture: NSObject, FlutterTexture {
         let id = textureId
         os_unfair_lock_unlock(&lock)
         if id >= 0 {
+            if SolunarMetalDirectRenderer.shared.present(pixelBuffer: buffer, textureId: id) {
+                return
+            }
             registry.textureFrameAvailable(id)
         }
     }
@@ -67,6 +443,13 @@ final class SolunarCvTextureRegistryStore {
         os_unfair_lock_unlock(&lock)
         let ptr = Int(bitPattern: Unmanaged.passUnretained(tex).toOpaque())
         return (id, ptr)
+    }
+
+    func notifyFrameAvailable(textureId: Int64) {
+        os_unfair_lock_lock(&lock)
+        let entry = textures[textureId]
+        os_unfair_lock_unlock(&lock)
+        entry?.registry.textureFrameAvailable(textureId)
     }
 
     func unregister(textureId: Int64) {
@@ -99,6 +482,29 @@ final class SolunarCvTextureRegistryStore {
                     SolunarCvTextureRegistryStore.shared.unregister(textureId: id)
                 }
                 result(nil)
+            case "setDirectMetalOverlay":
+                if let args = call.arguments as? [String: Any] {
+                    let active = (args["active"] as? Bool) ?? false
+                    let texId = (args["textureId"] as? NSNumber)?.int64Value ?? -1
+                    let x = (args["x"] as? NSNumber)?.doubleValue ?? 0
+                    let y = (args["y"] as? NSNumber)?.doubleValue ?? 0
+                    let w = (args["width"] as? NSNumber)?.doubleValue ?? 0
+                    let h = (args["height"] as? NSNumber)?.doubleValue ?? 0
+                    let sharp = (args["sharpness"] as? NSNumber)?.floatValue ?? 0.35
+                    let ok = SolunarMetalDirectRenderer.shared.configure(
+                        active: active,
+                        textureId: texId,
+                        x: x,
+                        y: y,
+                        width: w,
+                        height: h,
+                        sharpness: sharp
+                    )
+                    result(ok)
+                } else {
+                    SolunarMetalDirectRenderer.shared.disableFromSystemEvent()
+                    result(false)
+                }
             default:
                 result(FlutterMethodNotImplemented)
             }
@@ -160,6 +566,7 @@ class MainFlutterWindow: NSWindow {
         let windowFrame = self.frame
         self.contentViewController = flutterViewController
         self.setFrame(windowFrame, display: true)
+        SolunarMetalDirectRenderer.shared.attach(to: flutterViewController)
         // Enable macOS Metal Extended Dynamic Range (EDR) on XDR displays so
         // 10-bit / wide-gamut CVPixelBuffer frames render without clipping.
         if let rootLayer = flutterViewController.view.layer {
@@ -211,6 +618,7 @@ class MainFlutterWindow: NSWindow {
             object: self,
             queue: .main
         ) { _ in
+            SolunarMetalDirectRenderer.shared.disableFromSystemEvent()
             solunarWindowChannel.invokeMethod("onFullScreenChanged", arguments: false)
         }
 

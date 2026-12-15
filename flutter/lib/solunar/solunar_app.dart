@@ -1,6 +1,8 @@
 import 'dart:io' show exit;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_hbb/models/desktop_render_texture.dart';
+import 'package:get/get.dart';
 import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/desktop/widgets/tabbar_widget.dart';
 import 'package:flutter_hbb/utils/multi_window_manager.dart';
@@ -213,8 +215,12 @@ class _SolunarShell extends StatelessWidget {
         },
         child: Focus(
           autofocus: true,
-          child: Scaffold(
-            backgroundColor: c.bgWindow,
+          child: Obx(() {
+            final transparentForDirectMetal =
+                hideChrome && SolunarDirectMetalBridge.active.value;
+            return Scaffold(
+            backgroundColor:
+                transparentForDirectMetal ? Colors.transparent : c.bgWindow,
             body: Stack(
               children: [
                 Column(
@@ -318,7 +324,8 @@ class _SolunarShell extends StatelessWidget {
                 ),
               ],
             ),
-          ),
+          );
+          }),
         ),
       ),
     );
