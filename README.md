@@ -5,12 +5,14 @@
 <h1>SolunarDesk</h1>
 
 <p>
-  <strong>Ultra-low-latency remote desktop engineered for modern 64-bit operating systems.</strong>
+  <strong>Ultra-low-latency remote desktop built for modern 64-bit operating systems.</strong>
 </p>
 
 <p>
-  <img src="https://img.shields.io/badge/release-v0.6.0-6B7CFF?style=flat-square" alt="Release v0.6.0" />&nbsp;
-  <img src="https://img.shields.io/badge/kernel-Solunar%20Pulse%20v1.4.1%20(SLNP)-10B981?style=flat-square" alt="Solunar Pulse v1.4.1" />&nbsp;
+  <a href="https://github.com/ChuaKhunngan/SolunarDesk/releases/latest">
+    <img src="https://img.shields.io/github/v/release/ChuaKhunngan/SolunarDesk?style=flat-square&color=6B7CFF&label=release" alt="Latest Release" />
+  </a>&nbsp;
+  <img src="https://img.shields.io/badge/transport-Solunar%20Pulse%20(SLNP)-10B981?style=flat-square" alt="Solunar Pulse SLNP" />&nbsp;
   <img src="https://img.shields.io/badge/base-RustDesk%201.5.4-4B5563?style=flat-square" alt="Based on RustDesk 1.5.4" />&nbsp;
   <img src="https://img.shields.io/badge/UI-Flutter%203.44.9-02569B?style=flat-square" alt="Flutter 3.44.9" />&nbsp;
   <img src="https://img.shields.io/badge/platforms-Windows%20x64%20%7C%20macOS%20arm64%20%7C%20Linux%20Server-10B981?style=flat-square" alt="Platforms" />&nbsp;
@@ -18,8 +20,9 @@
 </p>
 
 <p>
+  <a href="#installation">Installation</a> &nbsp;·&nbsp;
   <a href="#why-solunardesk">Why SolunarDesk</a> &nbsp;·&nbsp;
-  <a href="#key-highlights">Key Highlights</a> &nbsp;·&nbsp;
+  <a href="#features">Features</a> &nbsp;·&nbsp;
   <a href="#benchmarks">Benchmarks</a> &nbsp;·&nbsp;
   <a href="#interface">Interface</a> &nbsp;·&nbsp;
   <a href="#codec--hardware-matrix">Codec Matrix</a> &nbsp;·&nbsp;
@@ -29,8 +32,7 @@
 
 </div>
 
-> [!NOTE]
-> **v0.6.0 Official Desktop Release** — Full daily-driver Host & Viewer support for **Windows 10/11 (x64)** and **macOS Apple Silicon (arm64)**, paired with decoupled **`solunar-signal`** & **`solunar-relay`** Linux servers. Legacy 32-bit Windows and Intel x86 macOS targets are intentionally dropped to focus 100% on modern GPU zero-copy and high-refresh pipelines.
+SolunarDesk is an open-source remote desktop client and server stack forked from **RustDesk 1.5.4**, rebuilt for modern 64-bit hardware (**Windows 10/11 x64** and **macOS Apple Silicon**). It combines a custom pure-Rust streaming transport (**Solunar Pulse / SLNP**), cross-vendor GPU zero-copy capture and decode up to **480 Hz / 500 Mbps**, and a unified single-window desktop workspace.
 
 <div align="center">
   <img src="docs/screenshots/home-lunar.png" alt="SolunarDesk — Lunar Dark" width="100%" />
@@ -38,38 +40,66 @@
 
 ---
 
-<h2 id="why-solunardesk">🧭 Why SolunarDesk</h2>
+<h2 id="installation">📦 Installation &amp; Quick Start</h2>
 
-First, huge thanks to the **RustDesk** team and open-source community. SolunarDesk originated from **RustDesk 1.5.4** and `rustdesk-server`, and their foundation made this project possible.
+Download the latest desktop binaries from [**GitHub Releases**](https://github.com/ChuaKhunngan/SolunarDesk/releases/latest).
 
-**SolunarDesk is not a UI reskin.** Traditional remote desktop tools accept compromises in transport latency, capture pipelines, and codec flexibility to maintain decade-old OSes and enterprise portals. SolunarDesk fuses **aggressive P2P NAT traversal**, a **purpose-built pure-Rust streaming transport**, and **Moonlight-class GPU zero-copy rendering** into a single, distraction-free desktop workspace:
+### Windows (10 / 11, x64)
+1. Download and run the installer (`.exe` / `.msi`) or portable executable.
+2. For UAC prompt interaction and unattended access after reboot, open **Settings → General** and install the Windows background service.
+3. Optional: enable **Launch at Boot** in Settings for headless workstations.
 
-| Layer | 🏛️ Upstream / Legacy-First Clients | ⚡ SolunarDesk (`v0.6.0`) |
-| :--- | :--- | :--- |
-| **🌐 Network Transport** | Monolithic KCP/TCP, HoL-blocked input, coupled `hbbs/hbbr` | **Built-in `Solunar Pulse v1.4.1` (`SLNP`)**: pure-Rust BBRv3 + `3×BDP` Safe Cruise + RFC 8985 TLP RTO + GF(256) RLNC 0-RTT FEC + **Priority-0 `AES-256-GCM` Input**, plus **zero-disconnect C-ABI v4 hot-swap kernels** |
-| **🕳️ NAT &amp; Proxy Immunity** | Breaks under Clash/Mihomo TUN or symmetric NAT | **Kernel-level Proxy TUN Bypass** (`IP_BOUND_IF` / `IP_UNICAST_IF`, toggleable for Tailscale/VPN users), Birthday-Paradox 32-socket UDP + 64-port spray, parallel dual-leg TCP punch, 443-first auto port probing, Direct IP |
-| **🖥️ Capture &amp; Encode** | 30fps VRAM cap, global GDI veto on virtual monitors, 4:2:0 only | **Windows Cross-Vendor D3D11 VRAM zero-copy** (NVENC / AMF / QSV) up to **480 Hz**, **Hardware AV1**, **NVENC Hardware YUV 4:4:4**, **macOS 120Hz `IOSurface` zero-copy capture**, **HDR10 Filmic Roll-Off**, **Virtual Display &amp; Adaptive 1:1 Resolution** |
-| **🍏 Decode &amp; Render** | CPU frame copies, software AV1 only | **macOS VideoToolbox → Metal zero-copy `CVPixelBuffer` `FlutterTexture`** + EDR headroom, **Hardware AV1 (M3/M4)**, seamless Win→Win 4:4:4 fallback, `FilterQuality.high` + physical-pixel snapping |
-| **🎛️ Scene-Aware QoS** | Single static bitrate staircase (3s reaction) | **End-to-end Scene Policies** (`Office Eco`, `Balanced`, `Editing 4:4:4`, `Gaming Low-Latency`) with **500 ms Pulse closed-loop**, **Hardware `encode_ms` overload protection**, and **VFR idle text sharpening** |
-| **🔊 Audio &amp; Privacy** | Muting host speakers silences remote audio | **Windows Process Loopback** &amp; **macOS 14.2+ CoreAudio Process Tap** (mute host speakers while streaming full audio), **Privacy Screen** (pure blackout or custom wallpaper), **Lock on Disconnect**, **Unattended Auto-Start** |
-| **🎨 Desktop Workspace** | Multi-window clutter, manual macOS quarantine fixes | **Single-window unified top-tab workspace** (Remote Desktop, Dual-Pane File Transfer, Multi-Shell Terminal, Camera), dark-glass floating toolbar, **Smart Auto Mode**, automatic Win ↔ macOS `Ctrl ↔ Command` keymaps, **in-app one-click updater** (auto `ditto` + `xattr -cr` on macOS), and 6 languages |
+### macOS (Apple Silicon, M1–M4)
+1. Download the `.zip` archive and drag **`SolunarDesk.app`** into `/Applications`.
+2. On first launch, grant **Screen Recording** and **Accessibility** permissions in **System Settings → Privacy &amp; Security**.
+3. If macOS Gatekeeper flags the initial unsigned download, run once:
+   ```bash
+   xattr -cr /Applications/SolunarDesk.app
+   ```
+   *(Subsequent updates can be installed directly inside the app — SolunarDesk extracts and clears quarantine attributes automatically.)*
+
+### Quick Setup Tips
+- **Zero-config start**: SolunarDesk ships with a built-in default signaling server and **Smart Auto Mode** enabled out of the box.
+- **Using Clash / Mihomo / Surge TUN**: P2P traffic automatically bypasses proxy TUN adapters to keep direct connections fast. If you prefer connecting over **Tailscale / WireGuard** virtual IPs, disable **Settings → Network → Bypass Proxy TUN for P2P**.
+- **Self-Hosting Signal &amp; Relay (Linux)**: Deploy your own decoupled `solunar-signal` and `solunar-relay` servers with [`deploy/install-solunar-server.sh`](deploy/install-solunar-server.sh).
+
+> [!NOTE]
+> Legacy 32-bit Windows and Intel x86 macOS are intentionally unsupported so the entire pipeline can target modern GPU zero-copy and high-refresh APIs. Modern Linux and Android viewer clients are planned for **v0.7**.
 
 ---
 
-<h2 id="key-highlights">⚡ Key Highlights (`v0.6.0`)</h2>
+<h2 id="why-solunardesk">🧭 Why SolunarDesk</h2>
 
-### 1. Purpose-Built Pure-Rust Transport (`Solunar Pulse v1.4.1` / `SLNP`)
-- **Zero-KCP, Zero-TCP, Zero-C-Dependency Data Plane**: Built from scratch in pure Rust with **BBRv3 ProbeBW**, **`3×BDP` Safe Cruise** pacing, and **BBR link-saturation detection** — saturating gigabit LAN up to **500 Mbps** while cruising smoothly at the true physical sweet spot on constrained Wi-Fi without bufferbloat.
+First, huge thanks to the **RustDesk** team and open-source community — SolunarDesk started from RustDesk 1.5.4 and `rustdesk-server`, and their foundation made this project possible.
+
+**SolunarDesk is not a UI reskin.** To keep supporting decade-old OSes and enterprise portals, legacy-first remote desktop clients accept compromises in transport latency, capture pipelines, and codec flexibility. SolunarDesk pairs **aggressive P2P NAT traversal** with **Moonlight-class GPU zero-copy streaming** in a clean, personal-first workspace:
+
+| Layer | 🏛️ Upstream / Legacy-First Clients | ⚡ SolunarDesk |
+| :--- | :--- | :--- |
+| **🌐 Transport** | Monolithic KCP/TCP, HoL-blocked input, coupled `hbbs/hbbr` | **Built-in `Solunar Pulse` (`SLNP`)**: pure-Rust BBRv3 + `3×BDP` Safe Cruise + RFC 8985 TLP RTO + GF(256) RLNC 0-RTT FEC + **Priority-0 `AES-256-GCM` Input**, plus **zero-disconnect C-ABI v4 hot-swap kernels** |
+| **🕳️ NAT &amp; Proxy** | Degrades under Clash/Mihomo TUN or symmetric NAT | **Kernel-level Proxy TUN Bypass** (`IP_BOUND_IF` / `IP_UNICAST_IF`, toggleable for Tailscale/VPN), Birthday-Paradox 32-socket UDP + 64-port spray, parallel dual-leg TCP punch, 443-first port probing, Direct IP |
+| **🖥️ Capture &amp; Encode** | 30 fps VRAM cap, global GDI veto on virtual displays, 4:2:0 only | **Windows Cross-Vendor D3D11 VRAM zero-copy** (NVENC / AMF / QSV) up to **480 Hz**, **Hardware AV1**, **NVENC Hardware YUV 4:4:4**, **macOS 120 Hz `IOSurface` zero-copy capture**, **HDR10 Filmic Roll-Off**, **Virtual Display &amp; Adaptive 1:1 Resolution** |
+| **🍏 Decode &amp; Render** | CPU frame copies, software AV1 only | **macOS VideoToolbox → Metal zero-copy `CVPixelBuffer` `FlutterTexture`** + EDR headroom, **Hardware AV1 (M3/M4)**, seamless Win→Win 4:4:4 fallback, `FilterQuality.high` + physical-pixel snapping |
+| **🎛️ Scene-Aware QoS** | Single 3-second bitrate staircase | **End-to-end Scene Policies** (`Office Eco`, `Balanced`, `Editing 4:4:4`, `Gaming Low-Latency`), **500 ms Pulse closed-loop**, **Hardware `encode_ms` overload protection**, and **VFR idle text sharpening** |
+| **🔊 Audio &amp; Privacy** | Muting host speakers silences remote audio | **Windows Process Loopback** &amp; **macOS 14.2+ CoreAudio Process Tap** (mute host speakers while streaming full audio), **Privacy Screen** (blackout or custom wallpaper), **Lock on Disconnect**, **Unattended Auto-Start** |
+| **🎨 Workspace** | Multi-window clutter, manual macOS updates | **Single-window unified top-tab workspace** (Remote Desktop, Dual-Pane File Transfer, Multi-Shell Terminal, Camera), dark-glass floating toolbar, **Smart Auto Mode**, Win ↔ macOS `Ctrl ↔ Command` linkage, **in-app updater**, and 6 languages |
+
+---
+
+<h2 id="features">⚡ Features</h2>
+
+### 1. Pure-Rust Transport Kernel (`Solunar Pulse` / `SLNP`)
+- **Zero-KCP, Zero-TCP, Zero-C-Dependency Data Plane**: Built in pure Rust with **BBRv3 ProbeBW**, **`3×BDP` Safe Cruise** pacing, and **BBR link-saturation detection** — scaling cleanly up to **500 Mbps** on wired gigabit LAN while cruising smoothly at the true physical sweet spot on constrained Wi-Fi without bufferbloat.
 - **Zero-HoL Priority-0 Input Lane**: Mouse and keyboard events bypass video bursts over an independent **`AES-256-GCM`** lane with automatic 2× packet duplication on lossy WAN links.
 - **Wi-Fi &amp; WAN Intelligence**:
-  - **On LAN / Wi-Fi (`< 25 ms` RTT)**: **RFC 8985 TLP-paced RTO** absorbs macOS AWDL channel-scan pauses with zero retransmit storms, while 1-RTT surgical NACK recovers drops in 3–6 ms with **0% wasted FEC airtime**.
-  - **On WAN (`>= 25 ms` RTT)**: **Loss-adaptive GF(256) RLNC 0-RTT FEC** recovers single and double packet drops in zero round-trips.
+  - **LAN / Wi-Fi (`< 25 ms` RTT)**: **RFC 8985 TLP-paced RTO** absorbs macOS AWDL off-channel scan pauses without retransmit storms, while 1-RTT surgical NACK recovers drops in 3–6 ms with **0% wasted FEC airtime**.
+  - **WAN (`>= 25 ms` RTT)**: **Loss-adaptive GF(256) RLNC 0-RTT FEC** recovers single and double packet drops in zero round-trips.
 - **Extreme NAT Traversal &amp; TUN Proxy Bypass**:
-  - Binds P2P UDP sockets directly to the physical NIC (`IP_BOUND_IF` on macOS, `IP_UNICAST_IF` on Windows) when Clash/Mihomo/FlClash TUN is active — preventing user-space TUN NAT from degrading P2P punching — with a **Settings toggle (default ON)** for users who prefer routing over Tailscale or WireGuard virtual networks.
-  - **Birthday-Paradox 32-socket UDP + 64-port spray**, parallel dual-leg TCP hole punching with `MSG_PEEK` anti-fake-SYN-ACK verification, and automatic **443-first port probing** for both `solunar-signal` and `solunar-relay`.
-- **Zero-Disconnect Hot-Swappable Kernels (C-ABI v4)**: Switch live between built-in **Solunar Pulse**, **RustDesk Native**, or external `.dylib`/`.dll`/`.so` transport plugins without dropping your Signal connection.
+  - Binds P2P UDP sockets directly to the physical NIC (`IP_BOUND_IF` on macOS, `IP_UNICAST_IF` on Windows) when a proxy TUN is active — preventing user-space TUN NAT from breaking P2P punching — with a **Settings toggle (default ON)** for Tailscale / WireGuard users.
+  - **Birthday-Paradox 32-socket UDP + 64-port spray**, parallel dual-leg TCP hole punching with `MSG_PEEK` anti-fake-SYN-ACK verification, and **443-first automatic port probing** for both `solunar-signal` and `solunar-relay`.
+- **Zero-Disconnect Hot-Swappable Kernels (C-ABI v4)**: Switch live between built-in **Solunar Pulse**, **RustDesk Native**, or external `.dylib`/`.dll`/`.so` transport plugins without dropping your online Signal connection.
 
-### 2. End-to-End Scene-Aware Streaming &amp; Hardware Zero-Copy Pipeline
+### 2. GPU Zero-Copy Pipeline, High-Refresh &amp; End-to-End Scene Policies
 ```mermaid
 flowchart LR
     A["Capture<br/>DXGI VRAM / macOS IOSurface"] --> B["HW Encode<br/>NVENC · AMF · QSV · VT<br/>4:2:0 · 4:4:4 · AV1 · HDR10"]
@@ -79,34 +109,34 @@ flowchart LR
     C --> D["Zero-Copy Decode & Render<br/>macOS CVPixelBuffer -> Metal<br/>Win D3D11 / Seamless 4:4:4"]
 ```
 - **4 End-to-End Scene Policies** (synced live from viewer to host):
-  - **Office Eco (`VFR · 60fps · 15 Mbps · Balanced`)**: Razor-sharp static text via `StaticRefresh`, smooth 60 Hz scrolling, near-zero idle bandwidth and heat.
-  - **Balanced (`VFR · 60fps · 30 Mbps · Balanced`)**: Everyday hybrid browsing, coding, and video.
-  - **Editing 4:4:4 (`VFR · 60fps · 60 Mbps · Best · YUV 4:4:4`)**: Zero chroma subsampling color bleed, generous `150–260 ms` AoI deadline to protect large 4:4:4 keyframes, protected quality floor.
-  - **Gaming Low-Latency (`CFR · 120fps · 60 Mbps · 4:2:0 HW`)**: Tight `50–90 ms` AoI deadline, bitrate yields first under congestion to hold locked 120 fps, strictly hardware-accelerated.
-- **Hardware Encode-Time Closed Loop**: Continuously tracks host `encode_ms` (EWMA) and caps FPS smoothly if the remote GPU is saturated (e.g., running a heavy 3A game), preventing silent encoder queue lag.
-- **True Zero-Copy on Both Ends**:
+  - **Office Eco (`VFR · 60 fps · 15 Mbps · Balanced`)**: Sharp static text via `StaticRefresh`, smooth 60 Hz scrolling, near-zero idle bandwidth.
+  - **Balanced (`VFR · 60 fps · 30 Mbps · Balanced`)**: Everyday mix of browsing, coding, and video.
+  - **Editing 4:4:4 (`VFR · 60 fps · 60 Mbps · Best · YUV 4:4:4`)**: Zero chroma subsampling color bleed, generous `150–260 ms` AoI deadline to protect large 4:4:4 keyframes, protected quality floor.
+  - **Gaming Low-Latency (`CFR · 120 fps · 60 Mbps · 4:2:0 HW`)**: Tight `50–90 ms` AoI deadline, bitrate yields first under congestion to hold 120 fps, strictly hardware-accelerated.
+- **Hardware Encode-Time Closed Loop**: Tracks host `encode_ms` (EWMA) and smoothly caps FPS if the remote GPU is saturated (e.g., running a heavy 3A game), preventing silent encoder queue lag.
+- **End-to-End Zero-Copy**:
   - **Windows Host**: Per-display D3D11 VRAM zero-copy (`NVENC / AMF / QSV`) up to **480 Hz / 500 Mbps**, hardware **AV1**, and **NVENC H.265/H.264 YUV 4:4:4** with seamless Win→Win VRAM-to-RAM fallback.
-  - **macOS Viewer &amp; Host**: VideoToolbox hardware decode straight into **Metal `CVPixelBuffer` `FlutterTexture`** (zero CPU copy) + EDR headroom; event-driven `IOSurface` 120 Hz ProMotion host capture.
+  - **macOS Viewer &amp; Host**: VideoToolbox hardware decode directly into **Metal `CVPixelBuffer` `FlutterTexture`** (zero CPU copy) + EDR headroom; event-driven `IOSurface` 120 Hz ProMotion host capture.
 - **Virtual Display, Adaptive 1:1 Resolution &amp; HDR10 Filmic Roll-Off**:
-  - Built-in Windows `IddCx` and native macOS **`CGVirtualDisplay`** with curated **16:10 (4K / 2.5K / MacBook Pro)** and **16:9** modes; **Adaptive Remote Resolution** (enabled by default in Smart Auto Mode) matches remote output 1:1 to your viewer window's physical pixels.
+  - Built-in Windows `IddCx` and native macOS **`CGVirtualDisplay`** with curated **16:10 (4K / 2.5K / MacBook Pro)** and **16:9** modes; **Adaptive Remote Resolution** matches remote output 1:1 to your viewer window's physical pixels.
   - **HDR10 Filmic Highlight Roll-Off** prevents blown-out highlights when streaming Windows HDR desktops.
 
 ### 3. Audio Isolation, Privacy &amp; Unattended Reliability
 - **True Speaker-Mute Audio Isolation**: Uses **Windows Process Loopback** (`VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK`) and **macOS 14.2+ CoreAudio Process Tap** to capture system audio *before* endpoint mute — mute physical speakers on the remote machine while still hearing full-volume audio locally.
-- **Host Privacy Screen &amp; Custom Wallpaper**: Black out the remote physical monitor with a clean Solunar obsidian curtain or your own **custom privacy wallpaper** (Windows &amp; macOS), plus optional **Lock on Disconnect**.
-- **Unattended Auto-Start**: Built-in Launch-at-Boot daemon toggle (`Windows Service` + `macOS LaunchDaemon`) for reliable headless access.
-- **Smart Auto Mode**: One switch enables Solunar Pulse, hardware zero-copy, 120 Hz auto-pacing, adaptive 1:1 HiDPI scaling, TUN bypass, and automatic **Win ↔ macOS `Ctrl ↔ Command`** keymap linkage.
+- **Host Privacy Screen &amp; Custom Wallpaper**: Black out the remote monitor with a clean obsidian curtain or your own **custom privacy wallpaper** (Windows &amp; macOS), plus optional **Lock on Disconnect**.
+- **Unattended Auto-Start**: Built-in Launch-at-Boot service/daemon toggle (`Windows Service` + `macOS LaunchDaemon`).
+- **Smart Auto Mode**: One switch enables Solunar Pulse, hardware acceleration, 120 Hz auto-pacing, adaptive 1:1 HiDPI scaling, TUN bypass, and automatic **Win ↔ macOS `Ctrl ↔ Command`** keymap linkage.
 
 ### 4. Unified Single-Window Desktop Workspace
-- **Top-Tab Multi-Session Workspace**: Remote Desktop, **Dual-Pane File Transfer** (with center arrows &amp; live bottom Transfer Queue), **Multi-Shell Remote Terminal** (with `+` sub-tabs &amp; quick command pills), and Remote Camera live in one clean window with zero-disconnect tab switching and native fullscreen.
+- **Top-Tab Multi-Session Workspace**: Remote Desktop, **Dual-Pane File Transfer** (with center arrows &amp; live bottom Transfer Queue), **Multi-Shell Remote Terminal** (with `+` sub-tabs &amp; quick command pills), and Remote Camera live in one window with zero-disconnect tab switching and native fullscreen.
 - **Responsive Dark-Glass Floating Toolbar**: Compact auto-fitting toolbar with right-pinned Disconnect / Fullscreen / Collapse, Display &amp; Virtual Monitor panel, Stream Quality panel, 2×4 Remote Actions, Keyboard/Mouse, inline Chat + Voice Call, Camera / Remote Mute / Local Mute / Screenshot / Record quick buttons, and live Telemetry HUD (`SLNP` / `TCP` badge).
-- **One-Click In-App Updater &amp; 6 Languages**: Downloads and installs updates with live progress (automatically running `ditto` extract + `xattr -cr` on macOS — zero manual quarantine commands), localized across **English, 简体中文, 繁體中文, 日本語, 한국어, and Español**.
+- **In-App Updater &amp; 6 Languages**: Download and install updates directly inside Settings, localized across **English, 简体中文, 繁體中文, 日本語, 한국어, and Español**.
 
 ---
 
 <h2 id="benchmarks">📊 Benchmarks (`2560×1600 @ 120Hz`)</h2>
 
-All three C-ABI v4 transport kernels (**RustDesk Native KCP**, **Hybrid KCP**, and **Solunar Pulse v1.4.1**) were compiled with `--release` and tested through the identical `solunar-net-cli bench-compare` harness under `2560×1600 @ 120Hz` video + concurrent `100Hz` input probes. See [docs/TRANSPORT_BENCHMARK.md](docs/TRANSPORT_BENCHMARK.md) for full methodology and reproduction commands.
+All three C-ABI v4 transport kernels (**RustDesk Native KCP**, **Hybrid KCP**, and **Solunar Pulse v1.4.1**) were compiled with `--release` and benchmarked through the identical `solunar-net-cli bench-compare` harness under `2560×1600 @ 120Hz` video + concurrent `100Hz` input probes. See [docs/TRANSPORT_BENCHMARK.md](docs/TRANSPORT_BENCHMARK.md) for full methodology and reproduction steps.
 
 ### Input Control Latency (`100Hz` Mouse/Keyboard `p95`, lower is better)
 
@@ -139,9 +169,9 @@ xychart-beta
 | Live Dual-Wi-Fi Run | Delivered FPS | Sustained Throughput | Frame Gap (`p50 / p95`) | Retransmit Rate | FEC Waste |
 | :--- | :---: | :---: | :---: | :---: | :---: |
 | Early Unbounded Transport | `32.0 fps` | `10.8 Mbps` | `15.95 / 89.93 ms` | `7.65%` | — |
-| Pre-TLP Adaptive (`c4750ca`) | `120.8 fps` | `13.8 Mbps` *(collapsed)* | `8.08 / 11.68 ms` | `1.99%` (`rto=126`) | `16.5%` |
-| **Solunar Pulse `v0.6.0` (Normal Dual-Wi-Fi)** | **`120.4 fps`** (`960/960`) | **`39.3–41.3 Mbps`** | **`7.04 / 16.95 ms`** | **`0.02%` (`rto=0`)** | **`0.00%`** |
-| **Solunar Pulse `v0.6.0` (During 306ms AWDL Scan)** | **`120.4 fps`** (`960/960`) | **`27.4 Mbps`** *(recovers to `46M`)* | **`7.71 / 12.47 ms`** | **`0.09%` (`rto=10`)** | **`0.00%`** |
+| Pre-TLP Adaptive | `120.8 fps` | `13.8 Mbps` *(collapsed)* | `8.08 / 11.68 ms` | `1.99%` (`rto=126`) | `16.5%` |
+| **Solunar Pulse (Normal Dual-Wi-Fi)** | **`120.4 fps`** (`960/960`) | **`39.3–41.3 Mbps`** | **`7.04 / 16.95 ms`** | **`0.02%` (`rto=0`)** | **`0.00%`** |
+| **Solunar Pulse (During 306ms AWDL Scan)** | **`120.4 fps`** (`960/960`) | **`27.4 Mbps`** *(recovers to `46M`)* | **`7.71 / 12.47 ms`** | **`0.09%` (`rto=10`)** | **`0.00%`** |
 
 ---
 
@@ -229,8 +259,7 @@ xychart-beta
 
 | Milestone | Scope | Status |
 | :--- | :--- | :---: |
-| **v0.1 – v0.5** | Brand &amp; runtime decoupling, modern Flutter 3.44.9 shell (Lunar/Solar/System, 6 languages), standalone `solunar-signal` / `solunar-relay`, cross-vendor GPU zero-copy, built-in **`Solunar Pulse v1.4.1`** (`SLNP`), C-ABI v4 hot-swap kernels, 480 Hz / 500 Mbps unlock, extreme NAT traversal, and `2560×1600 @ 120Hz` benchmark suite | 🟢 Done |
-| **v0.6.0** *(Current Official Release)* | **Single-window unified top-tab workspace** (Remote Desktop, Dual-Pane File Transfer, Multi-Shell Terminal, Camera), **macOS VideoToolbox → Metal `CVPixelBuffer` zero-copy decode** + EDR, **macOS 120Hz `IOSurface` capture** &amp; `CGVirtualDisplay` (16:10 4K/2.5K), **NVENC HW YUV 4:4:4** negotiation + Win→Win fallback, **HDR10 Filmic Roll-Off**, **Windows Process Loopback** &amp; **macOS 14.2+ CoreAudio Process Tap** audio isolation, **Privacy Screen + custom wallpaper**, **End-to-end Scene Policies + 500ms Pulse loop + HW `encode_ms` protection**, **Dual-Wi-Fi TLP RTO &amp; BBR saturation optimization**, **Proxy TUN Bypass toggle**, **Unattended Auto-Start**, and **one-click in-app updater** (auto `xattr -cr` on macOS) | 🟢 Done |
+| **v0.1 – v0.6** | Modern Flutter 3.44.9 single-window workspace (Remote Desktop, Dual-Pane File Transfer, Multi-Shell Terminal, Camera, 6 languages), built-in **`Solunar Pulse v1.4.1`** (`SLNP`), C-ABI v4 hot-swap kernels, Proxy TUN Bypass toggle, extreme NAT traversal, cross-vendor Windows D3D11 VRAM zero-copy (up to 480 Hz / 500 Mbps / HW AV1 / NVENC 4:4:4), macOS VideoToolbox → Metal `CVPixelBuffer` zero-copy decode &amp; `IOSurface` 120 Hz host capture, Virtual Displays &amp; Adaptive 1:1 Resolution, HDR10 Filmic Roll-Off, Process Loopback / CoreAudio Process Tap audio isolation, Privacy Screen + custom wallpaper, end-to-end Scene Policies + 500 ms Pulse loop + HW `encode_ms` protection, Unattended Auto-Start, and in-app updater | 🟢 Done |
 | **v0.6.x** *(Next)* | Windows ↔ Windows CUDA–D3D11 zero-copy 4:4:4 pipeline, true 10-bit PQ wire HDR10 encoding, low-latency Gamepad (`XInput` / `DualSense`) passthrough, and reverse local microphone redirection | 🔵 Planned |
 | **v0.7** | Modern **Linux** desktop client (PipeWire / Wayland / DMA-BUF) &amp; modern **Android** viewer-only client | 🟣 Planned |
 | **v0.8+** | Open network kernel plugin platform &amp; public C-ABI v4 benchmark sandbox | ⚪ Future |
