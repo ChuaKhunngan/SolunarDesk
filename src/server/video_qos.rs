@@ -73,6 +73,59 @@ impl FpsMode {
     }
 }
 
+/// End-to-end streaming scene policy coordinating AoI deadlines, degradation priority,
+/// and bitrate/FPS tradeoffs across hardware + network.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ScenePolicy {
+    Office,
+    #[default]
+    Balanced,
+    Editing,
+    Gaming,
+}
+
+#[allow(dead_code)]
+impl ScenePolicy {
+    pub fn from_varint(v: u64) -> Self {
+        match v {
+            1 => Self::Office,
+            3 => Self::Editing,
+            4 => Self::Gaming,
+            _ => Self::Balanced,
+        }
+    }
+
+    pub fn from_str_opt(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "office" => Self::Office,
+            "editing" => Self::Editing,
+            "gaming" => Self::Gaming,
+            _ => Self::Balanced,
+        }
+    }
+
+    pub fn to_varint(self) -> u64 {
+        match self {
+            Self::Office => 1,
+            Self::Balanced => 2,
+            Self::Editing => 3,
+            Self::Gaming => 4,
+        }
+    }
+
+    /// Scene-specific AoI video send timeout clamp `(min_ms, max_ms)`:
+    /// - Gaming: tight 50..=90ms prevents 2-frame Wi-Fi queue buildup.
+    /// - Editing: generous 150..=260ms protects large 4:4:4 I-frames from drops.
+    /// - Office / Balanced: 80..=180ms.
+    pub fn video_drop_deadline_bounds_ms(self) -> (u32, u32) {
+        match self {
+            Self::Gaming => (50, 90),
+            Self::Editing => (150, 260),
+            Self::Office | Self::Balanced => (80, 180),
+        }
+    }
+}
+
 // Bitrate ratio constants for different quality levels
 const BR_MAX: f32 = 100.0; // 2000 * 2 / 100
 const BR_MIN: f32 = 0.2;
@@ -282,6 +335,7 @@ struct UserData {
     auto_adjust_fps: Option<u32>, // reserve for compatibility
     custom_fps: Option<u32>,
     fps_mode: FpsMode,
+    scene_policy: ScenePolicy,
     max_bitrate_kbps: Option<u32>,
     quality: Option<(i64, Quality)>, // (time, quality)
     delay: UserDelay,
@@ -316,6 +370,10 @@ pub struct VideoQoS {
     displays: HashMap<String, DisplayData>,
     bitrate_store: u32,
     adjust_ratio_instant: Instant,
+    last_pulse_adjust_instant: Instant,
+    encode_ewma_ms: f32,
+    encode_overload_streak: u8,
+    hw_fps_cap: Option<u32>,
     abr_config: bool,
     first_reply_adjusts_ratio: bool, // false on Linux, where it can create vaapi twice
     #[cfg(test)]
@@ -331,6 +389,10 @@ impl Default for VideoQoS {
             displays: Default::default(),
             bitrate_store: 0,
             adjust_ratio_instant: Instant::now(),
+            last_pulse_adjust_instant: Instant::now(),
+            encode_ewma_ms: 0.0,
+            encode_overload_streak: 0,
+            hw_fps_cap: None,
             abr_config: true,
             first_reply_adjusts_ratio: !cfg!(target_os = "linux"),
             #[cfg(test)]
@@ -463,6 +525,60 @@ impl VideoQoS {
                 user.delay.fps = Some(user.fps_cap());
             }
             self.adjust_fps();
+        }
+    }
+
+    pub fn user_scene_policy(&mut self, id: i32, policy: ScenePolicy) {
+        if let Some(user) = self.users.get_mut(&id) {
+            user.scene_policy = policy;
+        }
+    }
+
+    pub fn effective_scene_policy(&self) -> ScenePolicy {
+        if self.users.values().any(|u| u.scene_policy == ScenePolicy::Gaming) {
+            ScenePolicy::Gaming
+        } else if self.users.values().any(|u| u.scene_policy == ScenePolicy::Editing) {
+            ScenePolicy::Editing
+        } else if self.users.values().any(|u| u.scene_policy == ScenePolicy::Office) {
+            ScenePolicy::Office
+        } else {
+            ScenePolicy::Balanced
+        }
+    }
+
+    /// Hardware encode-time closed-loop feedback: if the host GPU/CPU encoder
+    /// consistently takes >78% of the current frame interval (e.g., busy running a
+    /// 3A game or SW fallback), cap effective FPS to match real hardware throughput
+    /// instead of silently building 30-60ms of hidden encoder queue latency!
+    pub fn record_encode_time_ms(&mut self, encode_ms: u32) {
+        let sample = encode_ms.min(250) as f32;
+        if self.encode_ewma_ms <= 0.01 {
+            self.encode_ewma_ms = sample;
+        } else {
+            self.encode_ewma_ms = self.encode_ewma_ms * 0.8 + sample * 0.2;
+        }
+        let target_fps = self.fps().max(1);
+        let budget_ms = 1000.0 / (target_fps as f32);
+        if self.encode_ewma_ms >= 5.0 && self.encode_ewma_ms > budget_ms * 0.78 {
+            self.encode_overload_streak = self.encode_overload_streak.saturating_add(1);
+            if self.encode_overload_streak >= 6 {
+                let safe_fps = ((850.0 / self.encode_ewma_ms).floor() as u32).clamp(15, MAX_FPS);
+                if self.hw_fps_cap.map_or(true, |cur| safe_fps < cur) {
+                    self.hw_fps_cap = Some(safe_fps);
+                    self.adjust_fps();
+                }
+            }
+        } else if self.encode_ewma_ms < budget_ms * 0.55 {
+            self.encode_overload_streak = 0;
+            if let Some(cur) = self.hw_fps_cap {
+                let lifted = cur.saturating_add(15);
+                if lifted >= self.highest_fps() {
+                    self.hw_fps_cap = None;
+                } else {
+                    self.hw_fps_cap = Some(lifted);
+                }
+                self.adjust_fps();
+            }
         }
     }
 
@@ -775,6 +891,11 @@ impl VideoQoS {
         self.adjust_fps();
         let abr_enabled = self.in_vbr_state();
         if abr_enabled {
+            // Fast 500ms Pulse congestion closed-loop: track `solunar-pulse` BBRv3
+            // target bitrate in real time instead of waiting 3 full seconds!
+            if self.since(self.last_pulse_adjust_instant) >= Duration::from_millis(500) {
+                self.apply_pulse_bitrate_feedback();
+            }
             if self.since(self.adjust_ratio_instant).as_secs() >= ADJUST_RATIO_INTERVAL as u64 {
                 let dynamic_screen = self
                     .displays
@@ -817,7 +938,7 @@ impl VideoQoS {
         } else {
             None
         };
-        match self.latest_quality() {
+        let base_min = match self.latest_quality() {
             Quality::Best => {
                 let mut min = BR_BEST / 2.5;
                 if let Some(ratio_1mbps) = ratio_1mbps {
@@ -837,6 +958,12 @@ impl VideoQoS {
                 min.max(BR_MIN_HIGH_RESOLUTION)
             }
             Quality::Low | Quality::Custom(_) => BR_MIN_HIGH_RESOLUTION,
+        };
+        match self.effective_scene_policy() {
+            // Editing protects 4:4:4 sharpness floor; Gaming lets bitrate yield first to hold 120fps.
+            ScenePolicy::Editing => base_min.max(BR_BALANCED * 0.75),
+            ScenePolicy::Gaming => BR_MIN_HIGH_RESOLUTION,
+            ScenePolicy::Office | ScenePolicy::Balanced => base_min,
         }
     }
 
@@ -849,6 +976,43 @@ impl VideoQoS {
     // Every ratio adjustment starts a new window for the dynamic screen counters.
     fn reset_send_counters(&mut self) {
         self.displays.values_mut().for_each(|d| d.send_counter = 0);
+    }
+
+    /// Fast 500ms closed-loop bitrate tracker driven by `solunar-pulse` BBRv3 feedback.
+    /// Allows immediate drain on Wi-Fi congestion and smooth recovery without waiting
+    /// for the legacy 3-second staircase.
+    fn apply_pulse_bitrate_feedback(&mut self) {
+        self.last_pulse_adjust_instant = self.now();
+        let current_bitrate = self.bitrate();
+        if current_bitrate == 0 || self.ratio <= 0.0 {
+            return;
+        }
+        let Some(plugin_target_kbps) = crate::net_kernel::congestion_target_bitrate_kbps() else {
+            return;
+        };
+        let level = crate::net_kernel::congestion_level();
+        let min = self.min_ratio();
+        let mut max = self.latest_quality().ratio() * MAX_BR_MULTIPLE;
+        if let Some(user_cap_kbps) = self.effective_max_bitrate_kbps() {
+            let cap_ratio = ((user_cap_kbps as f32 / current_bitrate as f32) * self.ratio)
+                .clamp(BR_MIN_HIGH_RESOLUTION, BR_MAX);
+            max = max.max(cap_ratio);
+        }
+        let desired_kbps = match self.effective_max_bitrate_kbps() {
+            Some(cap) => plugin_target_kbps.min(cap),
+            None => plugin_target_kbps,
+        };
+        if level >= solunar_transport::CONGESTION_LEVEL_ELEVATED && desired_kbps < current_bitrate {
+            let target_ratio = (desired_kbps as f32 / current_bitrate as f32) * self.ratio;
+            self.ratio = target_ratio.clamp(min, max);
+        } else if level == solunar_transport::CONGESTION_LEVEL_NORMAL
+            && desired_kbps > current_bitrate
+            && self.ratio < max
+        {
+            let target_ratio = (desired_kbps as f32 / current_bitrate as f32) * self.ratio;
+            let stepped = target_ratio.min(self.ratio * 1.12);
+            self.ratio = stepped.clamp(min, max);
+        }
     }
 
     // Adjust quality ratio based on network delay and screen changes
@@ -993,6 +1157,11 @@ impl VideoQoS {
             fps = fps.min(INIT_FPS);
         }
 
+        // Respect hardware encode-time ceiling when the host GPU/CPU encoder is overloaded.
+        if let Some(hw_cap) = self.hw_fps_cap {
+            fps = fps.min(hw_cap);
+        }
+
         // Ensure fps stays within valid range
         self.fps = fps.clamp(MIN_FPS, highest_fps);
     }
@@ -1126,6 +1295,36 @@ mod tests {
         );
         qos.user_network_delay(1, 10);
         assert_eq!(qos.fps(), FPS, "ordinary recovery can still reach the cap");
+    }
+
+    #[test]
+    fn scene_policy_deadlines_and_hw_encode_cap() {
+        let mut qos = stable_qos();
+        qos.user_custom_fps(1, 120);
+        qos.user_fps_mode(1, FpsMode::Cfr);
+        qos.user_scene_policy(1, ScenePolicy::Gaming);
+        assert_eq!(qos.effective_scene_policy().video_drop_deadline_bounds_ms(), (50, 90));
+        assert_eq!(qos.fps(), 120);
+
+        // Simulate overloaded GPU encoder taking 12ms per frame (>78% of 8.3ms budget at 120fps).
+        for _ in 0..10 {
+            qos.record_encode_time_ms(12);
+        }
+        assert!(
+            qos.fps() < 100 && qos.fps() >= 60,
+            "overloaded 12ms encoder should cap FPS near ~70fps, got {}",
+            qos.fps()
+        );
+
+        // Once encoder recovers to 2ms, FPS cap lifts back to 120fps.
+        for _ in 0..20 {
+            qos.record_encode_time_ms(2);
+        }
+        assert_eq!(qos.fps(), 120, "recovered encoder should restore 120fps");
+
+        qos.user_scene_policy(1, ScenePolicy::Editing);
+        assert_eq!(qos.effective_scene_policy().video_drop_deadline_bounds_ms(), (150, 260));
+        assert!(qos.min_ratio() >= BR_BALANCED * 0.75);
     }
 
     mod adaptation;

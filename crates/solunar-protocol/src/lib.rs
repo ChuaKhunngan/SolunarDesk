@@ -41,6 +41,8 @@ pub mod fields {
     pub const OPTION_MUTE_REMOTE_SPEAKERS_FIELD: u32 = 42;
     /// Custom varint unknown field on `OptionMessage`: `2` = enable HDR10 / Filmic highlight roll-off, `1` = standard SDR clip.
     pub const OPTION_HDR10_FIELD: u32 = 43;
+    /// Custom varint unknown field on `OptionMessage`: scene policy (`1` = Office, `2` = Balanced, `3` = Editing, `4` = Gaming).
+    pub const OPTION_SCENE_POLICY_FIELD: u32 = 44;
 }
 
 /// Default rendezvous and relay port groups probed when no explicit port is configured.

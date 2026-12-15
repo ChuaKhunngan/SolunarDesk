@@ -22,7 +22,7 @@ pub use plugin_loader::{LoadedNetPlugin, PluginCongestionController};
 pub use solunar_protocol::{
     fields::{
         OPTION_FPS_MODE_FIELD, OPTION_HDR10_FIELD, OPTION_MAX_BITRATE_KBPS_FIELD,
-        OPTION_MUTE_REMOTE_SPEAKERS_FIELD,
+        OPTION_MUTE_REMOTE_SPEAKERS_FIELD, OPTION_SCENE_POLICY_FIELD,
     },
     plugin_abi::{
         CongestionFeedbackV1, CongestionSampleV1, KcpTuningV1, RendezvousPortProbe,

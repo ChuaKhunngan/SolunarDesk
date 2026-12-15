@@ -1254,13 +1254,17 @@ impl Connection<'_> {
                             video_service::notify_video_frame_fetched(vf.display as usize, id, Some(instant.into()));
                         }
                     }
-                    // Adaptive send timeout driven by congestion controller (80..=220ms)
-                    // instead of hardcoded 25ms, and GOP-safe recovery: if a frame times out,
-                    // skip subsequent P-frames until a fresh IDR keyframe arrives so the client
-                    // decoder never suffers broken reference chains (POC errors).
+                    // Adaptive send timeout driven by ScenePolicy + congestion controller
+                    // (Gaming: 50..=90ms, Editing: 150..=260ms, Office/Balanced: 80..=180ms),
+                    // with GOP-safe recovery: if a frame times out, skip subsequent P-frames
+                    // until a fresh IDR keyframe arrives.
+                    let (min_drop_ms, max_drop_ms) = video_service::VIDEO_QOS
+                        .lock()
+                        .map(|q| q.effective_scene_policy().video_drop_deadline_bounds_ms())
+                        .unwrap_or((80, 180));
                     let send_timeout_ms = crate::net_kernel::congestion_drop_video_after_ms()
                         .unwrap_or(120)
-                        .clamp(80, 220) as u64;
+                        .clamp(min_drop_ms, max_drop_ms) as u64;
                     match hbb_common::tokio::time::timeout(
                         std::time::Duration::from_millis(send_timeout_ms),
                         conn.stream.send(&value as &Message),
@@ -5290,6 +5294,7 @@ impl Connection<'_> {
             use hbb_common::protobuf::UnknownValueRef;
             let mut fps_mode_opt = None;
             let mut max_bitrate_opt = None;
+            let mut scene_policy_opt = None;
             let mut mute_speakers_opt = None;
             let mut hdr10_opt = None;
             for (field_num, value) in o.special_fields.unknown_fields().iter() {
@@ -5306,6 +5311,8 @@ impl Connection<'_> {
                         mute_speakers_opt = Some(v == 2);
                     } else if field_num == solunar_transport::OPTION_HDR10_FIELD {
                         hdr10_opt = Some(v == 2);
+                    } else if field_num == solunar_transport::OPTION_SCENE_POLICY_FIELD {
+                        scene_policy_opt = Some(video_qos::ScenePolicy::from_varint(v));
                     }
                 }
             }
@@ -5332,12 +5339,13 @@ impl Connection<'_> {
                     );
                 }
             }
-            if fps_mode_opt.is_some() || max_bitrate_opt.is_some() {
+            if fps_mode_opt.is_some() || max_bitrate_opt.is_some() || scene_policy_opt.is_some() {
                 log::info!(
-                    "Solunar stream option applied (conn {}): fps_mode={:?}, max_bitrate_kbps={:?}",
+                    "Solunar stream option applied (conn {}): fps_mode={:?}, max_bitrate_kbps={:?}, scene={:?}",
                     self.inner.id(),
                     fps_mode_opt,
-                    max_bitrate_opt
+                    max_bitrate_opt,
+                    scene_policy_opt
                 );
                 let mut qos = video_service::VIDEO_QOS.lock().unwrap();
                 if let Some(mode) = fps_mode_opt {
@@ -5345,6 +5353,9 @@ impl Connection<'_> {
                 }
                 if let Some(cap) = max_bitrate_opt {
                     qos.user_max_bitrate_kbps(self.inner.id(), cap);
+                }
+                if let Some(policy) = scene_policy_opt {
+                    qos.user_scene_policy(self.inner.id(), policy);
                 }
             }
         }

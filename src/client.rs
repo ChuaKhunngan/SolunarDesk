@@ -3943,6 +3943,26 @@ impl LoginConfigHandler {
                     .add_varint(solunar_transport::OPTION_MAX_BITRATE_KBPS_FIELD, kbps);
             }
         }
+        let scene_policy_opt = self
+            .options
+            .get("solunar-scene-policy")
+            .filter(|v| !v.is_empty())
+            .cloned()
+            .or_else(|| {
+                let g = Config::get_option("solunar-scene-policy");
+                (!g.is_empty()).then_some(g)
+            });
+        if let Some(scene_policy) = scene_policy_opt {
+            let val: u64 = match scene_policy.trim().to_ascii_lowercase().as_str() {
+                "office" => 1,
+                "editing" => 3,
+                "gaming" => 4,
+                _ => 2,
+            };
+            msg.special_fields
+                .mut_unknown_fields()
+                .add_varint(solunar_transport::OPTION_SCENE_POLICY_FIELD, val);
+        }
         let view_only = self.get_toggle_option("view-only");
         if view_only {
             msg.disable_keyboard = BoolOption::Yes.into();

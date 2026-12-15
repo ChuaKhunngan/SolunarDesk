@@ -25,6 +25,7 @@ class SolunarStreamQualityPanel extends StatefulWidget {
 class _SolunarStreamQualityPanelState extends State<SolunarStreamQualityPanel> {
   static const _kOptFpsMode = 'solunar-fps-mode';
   static const _kOptMaxBitrateKbps = 'solunar-max-bitrate-kbps';
+  static const _kOptScenePolicy = 'solunar-scene-policy';
   static const List<int> _kBitrateStopsMbps = [
     0, 5, 10, 15, 20, 25, 30, 40, 50, 60, 80, 100, 125, 150, 200, 250, 300,
     400, 500,
@@ -159,16 +160,16 @@ class _SolunarStreamQualityPanelState extends State<SolunarStreamQualityPanel> {
   }
 
   String? get _activePreset {
-    if (_fpsMode == 'vfr' && _fpsCap == 30 && _bitrateMbps == 10 && !_i444) {
+    if (_fpsMode == 'vfr' && _fpsCap == 60 && _bitrateMbps == 15 && !_i444) {
       return 'office';
     }
-    if (_fpsMode == 'vfr' && _fpsCap == 60 && _bitrateMbps == 25 && !_i444) {
+    if (_fpsMode == 'vfr' && _fpsCap == 60 && _bitrateMbps == 30 && !_i444) {
       return 'balanced';
     }
     if (_fpsMode == 'vfr' && _fpsCap == 60 && _bitrateMbps == 60 && _i444) {
       return 'editing';
     }
-    if (_fpsMode == 'cfr' && _fpsCap == 120 && _bitrateMbps == 80 && !_i444) {
+    if (_fpsMode == 'cfr' && _fpsCap == 120 && _bitrateMbps == 60 && !_i444) {
       return 'gaming';
     }
     return null;
@@ -184,17 +185,18 @@ class _SolunarStreamQualityPanelState extends State<SolunarStreamQualityPanel> {
 
     switch (preset) {
       case 'office':
+        // Crisp text + near-zero idle bandwidth via VFR + StaticRefresh + Balanced QP.
         fpsMode = 'vfr';
-        fpsCap = 30;
-        bitrateMbps = 10;
+        fpsCap = 60;
+        bitrateMbps = 15;
         wantI444 = false;
-        wantQuality = kRemoteImageQualityLow;
+        wantQuality = kRemoteImageQualityBalanced;
         wantCodec = 'auto';
         break;
       case 'balanced':
         fpsMode = 'vfr';
         fpsCap = 60;
-        bitrateMbps = 25;
+        bitrateMbps = 30;
         wantI444 = false;
         wantQuality = kRemoteImageQualityBalanced;
         wantCodec = 'auto';
@@ -208,12 +210,11 @@ class _SolunarStreamQualityPanelState extends State<SolunarStreamQualityPanel> {
         wantCodec = 'auto';
         break;
       case 'gaming':
+        // Lowest end-to-end MTP latency: 4:2:0 HW codec + CFR 120fps + Wi-Fi/LAN sweet-spot cap.
         fpsMode = 'cfr';
         fpsCap = 120;
-        bitrateMbps = 80;
+        bitrateMbps = 60;
         wantI444 = false;
-        // Prioritize steady high frame rate under congestion while keeping
-        // high bitrate headroom (80 Mbps) for crisp fast-motion clarity.
         wantQuality = kRemoteImageQualityBalanced;
         if (_codecSupport['h265'] == true) {
           wantCodec = 'h265';
@@ -236,6 +237,8 @@ class _SolunarStreamQualityPanelState extends State<SolunarStreamQualityPanel> {
       if (wantCodec != null) _codec = wantCodec;
     });
 
+    await bind.sessionPeerOption(
+        sessionId: _sessionId, name: _kOptScenePolicy, value: preset);
     await bind.sessionSetImageQuality(
         sessionId: _sessionId, value: wantQuality);
     await bind.sessionPeerOption(

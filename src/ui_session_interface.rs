@@ -664,6 +664,23 @@ impl<T: InvokeUiSession> Session<T> {
             let mut msg_out = Message::new();
             msg_out.set_misc(misc);
             self.send(Data::Message(msg_out));
+        } else if k == "solunar-scene-policy" {
+            let policy_val: u64 = match v.trim().to_ascii_lowercase().as_str() {
+                "office" => 1,
+                "editing" => 3,
+                "gaming" => 4,
+                _ => 2,
+            };
+            let mut option = OptionMessage::new();
+            option
+                .special_fields
+                .mut_unknown_fields()
+                .add_varint(solunar_transport::OPTION_SCENE_POLICY_FIELD, policy_val);
+            let mut misc = Misc::new();
+            misc.set_option(option);
+            let mut msg_out = Message::new();
+            msg_out.set_misc(misc);
+            self.send(Data::Message(msg_out));
         } else if k == "solunar-mute-remote-speakers" {
             let mute_val: u64 = if v == "Y" || v.eq_ignore_ascii_case("true") {
                 2

@@ -1949,32 +1949,32 @@ class SolunarAppState extends ChangeNotifier {
     switch (preset) {
       case StreamPreset.office:
         fpsMode = FpsMode.vfr;
-        targetFps = 30;
-        maxBitrateMbps = 10;
+        targetFps = 60;
+        maxBitrateMbps = 15;
         hdr10Enabled = false;
         chroma444Enabled = false;
-        showToast('已切换「办公节能」：VFR · 30fps · 10Mbps');
+        showToast(st('已切换「办公节能」：VFR · 60fps · 15Mbps'));
       case StreamPreset.balanced:
         fpsMode = FpsMode.vfr;
         targetFps = 60;
-        maxBitrateMbps = 25;
+        maxBitrateMbps = 30;
         hdr10Enabled = false;
         chroma444Enabled = false;
-        showToast('已切换「均衡」：VFR · 60fps · 25Mbps');
+        showToast(st('已切换「均衡」：VFR · 60fps · 30Mbps'));
       case StreamPreset.editing:
-        fpsMode = FpsMode.cfr;
+        fpsMode = FpsMode.vfr;
         targetFps = 60;
         maxBitrateMbps = 60;
         hdr10Enabled = true;
         chroma444Enabled = true;
-        showToast('已切换「剪辑 4:4:4」：CFR · 60fps · 60Mbps');
+        showToast(st('已切换「剪辑 4:4:4」：VFR · 60fps · 60Mbps'));
       case StreamPreset.gaming:
         fpsMode = FpsMode.cfr;
         targetFps = 120;
-        maxBitrateMbps = 40;
+        maxBitrateMbps = 60;
         hdr10Enabled = true;
         chroma444Enabled = false;
-        showToast('已切换「游戏低延迟」：CFR · 120fps · 40Mbps');
+        showToast(st('已切换「游戏低延迟」：CFR · 120fps · 60Mbps'));
     }
   }
 

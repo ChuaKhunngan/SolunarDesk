@@ -905,6 +905,7 @@ fn run(vs: VideoService) -> ResultType<()> {
 
                     let frame = frame.to(encoder.yuvfmt(), &mut yuv, &mut mid_data)?;
                     static_refresh.on_frame(&frame);
+                    let enc_begin = Instant::now();
                     let result = handle_one_frame(
                         display_idx,
                         &sp,
@@ -918,6 +919,10 @@ fn run(vs: VideoService) -> ResultType<()> {
                         capture_width,
                         capture_height,
                     )?;
+                    let enc_ms = enc_begin.elapsed().as_millis() as u32;
+                    if !result.send_conn_ids.is_empty() {
+                        VIDEO_QOS.lock().unwrap().record_encode_time_ms(enc_ms);
+                    }
                     static_refresh.on_frame_encoded(&result);
                     frame_controller.set_send(now, result.send_conn_ids);
                     send_counter += 1;
