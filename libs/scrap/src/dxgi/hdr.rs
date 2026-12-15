@@ -90,13 +90,16 @@ const PS_SRC: &str = "\
 Texture2D<float4> src : register(t0);
 cbuffer Params : register(b0) { float inv_sdr_white; float rolloff_enabled; float2 pad; };
 float3 soft_hdr_rolloff(float3 c) {
-    // Preserve exact SDR response up to 0.85, then smoothly compress HDR
-    // highlights (> 1.0 up to ~12x SDR white) into [0.85, 1.0] without clipping.
+    // Luminance-preserving perceptual HDR highlight roll-off (no hue shift):
+    // preserves exact 1:1 SDR accuracy up to 0.85, then smoothly compresses
+    // HDR specular highlights (up to 16x SDR white) into [0.85, 1.0].
+    float lum = dot(c, float3(0.2126, 0.7152, 0.0722));
     float peak = max(c.r, max(c.g, c.b));
-    if (peak <= 0.85) return c;
-    float excess = peak - 0.85;
-    float mapped = 0.85 + 0.15 * (excess / (excess + 0.35));
-    return c * (mapped / max(peak, 1e-5));
+    float ref = max(peak, lum);
+    if (ref <= 0.85) return c;
+    float excess = ref - 0.85;
+    float mapped = 0.85 + 0.15 * (excess / (excess + 0.30));
+    return c * (mapped / max(ref, 1e-5));
 }
 float4 main(float4 pos : SV_Position) : SV_Target {
     float3 raw = max(src.Load(int3(pos.xy, 0)).rgb * inv_sdr_white, 0.0);

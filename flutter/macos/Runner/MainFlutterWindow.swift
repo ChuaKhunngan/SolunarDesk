@@ -1,6 +1,7 @@
 import Cocoa
 import AVFoundation
 import CoreVideo
+import QuartzCore
 import FlutterMacOS
 import desktop_multi_window
 // import bitsdojo_window_macos
@@ -158,6 +159,17 @@ class MainFlutterWindow: NSWindow {
         let windowFrame = self.frame
         self.contentViewController = flutterViewController
         self.setFrame(windowFrame, display: true)
+        // Enable macOS Metal Extended Dynamic Range (EDR) on XDR displays so
+        // 10-bit / wide-gamut CVPixelBuffer frames render without clipping.
+        if let rootLayer = flutterViewController.view.layer {
+            func enableEdr(_ layer: CALayer) {
+                if let metalLayer = layer as? CAMetalLayer {
+                    metalLayer.wantsExtendedDynamicRangeContent = true
+                }
+                layer.sublayers?.forEach { enableEdr($0) }
+            }
+            enableEdr(rootLayer)
+        }
         // register self method handler
         let registrar = flutterViewController.registrar(forPlugin: "RustDeskPlugin")
         setMethodHandler(registrar: registrar)

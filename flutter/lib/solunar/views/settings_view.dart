@@ -613,7 +613,7 @@ class _SecurityPane extends StatelessWidget {
             for (int i = 0; i < state.securityExtra.length; i++)
               _SettingRow(
                 title: state.securityExtra.keys.elementAt(i),
-                showDivider: i != state.securityExtra.length - 1,
+                showDivider: true,
                 trailing: SolunarSwitch(
                   value: state.securityExtra.values.elementAt(i),
                   onChanged: (v) {
@@ -622,6 +622,41 @@ class _SecurityPane extends StatelessWidget {
                   },
                 ),
               ),
+            _SettingRow(
+              title: '防窥屏自定义壁纸 (Privacy screen wallpaper)',
+              hint: state.privacyWallpaperPath.isEmpty
+                  ? st('留空使用默认深色防窥屏（Windows 深曜黑 / macOS 纯黑），选择图片可自定义被控端遮罩')
+                  : state.privacyWallpaperPath,
+              showDivider: false,
+              trailing: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (state.privacyWallpaperPath.isNotEmpty) ...[
+                    SolunarButton(
+                      label: '恢复默认',
+                      small: true,
+                      variant: SolunarButtonVariant.ghost,
+                      onPressed: () => state.setPrivacyWallpaper(''),
+                    ),
+                    const SizedBox(width: 8),
+                  ],
+                  SolunarButton(
+                    label: '选择图片',
+                    small: true,
+                    onPressed: () async {
+                      final picked = await FilePicker.platform.pickFiles(
+                        type: FileType.image,
+                        allowMultiple: false,
+                      );
+                      final p = picked?.files.single.path;
+                      if (p != null && p.isNotEmpty) {
+                        state.setPrivacyWallpaper(p);
+                      }
+                    },
+                  ),
+                ],
+              ),
+            ),
           ],
         ),
       ],

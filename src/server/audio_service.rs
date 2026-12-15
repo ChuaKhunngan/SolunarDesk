@@ -197,6 +197,8 @@ mod audio_capture_error;
 mod audio_capture_queue;
 #[cfg(windows)]
 mod win_process_loopback;
+#[cfg(target_os = "macos")]
+mod macos_process_tap;
 
 #[cfg(not(any(target_os = "linux", target_os = "android")))]
 mod cpal_impl {
@@ -489,6 +491,24 @@ mod cpal_impl {
                 Err(err) => {
                     log::warn!(
                         "Windows Process Loopback unavailable ({err:#}), falling back to standard WASAPI loopback"
+                    );
+                }
+            }
+        }
+        #[cfg(target_os = "macos")]
+        if super::get_audio_input().is_empty() {
+            match super::macos_process_tap::try_start_macos_process_tap(sp) {
+                Ok((stream, sample_rate, channels, encoder_worker, errors)) => {
+                    return Ok(ActiveCaptureStream {
+                        stream: Some(stream),
+                        format: Arc::new(create_format_msg(sample_rate, channels as _)),
+                        _encoder_worker: encoder_worker,
+                        errors,
+                    });
+                }
+                Err(err) => {
+                    log::warn!(
+                        "macOS CoreAudio Process Tap unavailable ({err:#}), falling back to standard audio capture"
                     );
                 }
             }

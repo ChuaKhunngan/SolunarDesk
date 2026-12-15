@@ -892,17 +892,128 @@ class RustSolunarBackend extends SolunarBackend {
           : _githubReleasesFallbackUrl;
       final notes = (json['body'] ?? '').toString().trim();
       final publishedAt = (json['published_at'] ?? '').toString().trim();
+
+      String downloadUrl = '';
+      String assetName = '';
+      int assetSize = 0;
+      final assets = json['assets'];
+      if (assets is List) {
+        Map<String, dynamic>? bestAsset;
+        int bestScore = -1;
+        for (final item in assets) {
+          if (item is! Map) continue;
+          final name = (item['name'] ?? '').toString();
+          final lower = name.toLowerCase();
+          final url = (item['browser_download_url'] ?? '').toString();
+          if (url.isEmpty || lower.endsWith('.sha256') || lower.endsWith('.sig')) {
+            continue;
+          }
+          int score = -1;
+          if (Platform.isMacOS) {
+            if (lower.endsWith('.dmg')) {
+              score = lower.contains('aarch64') || lower.contains('arm64') ? 100 : 80;
+            } else if (lower.endsWith('.pkg')) {
+              score = 70;
+            }
+          } else if (Platform.isWindows) {
+            if (lower.endsWith('.exe')) {
+              score = lower.contains('x86_64') || lower.contains('x64') ? 100 : 85;
+            } else if (lower.endsWith('.msi')) {
+              score = 90;
+            } else if (lower.endsWith('.zip') && lower.contains('win')) {
+              score = 60;
+            }
+          }
+          if (score > bestScore) {
+            bestScore = score;
+            bestAsset = Map<String, dynamic>.from(item);
+          }
+        }
+        if (bestAsset != null) {
+          downloadUrl = (bestAsset['browser_download_url'] ?? '').toString();
+          assetName = (bestAsset['name'] ?? '').toString();
+          assetSize = (bestAsset['size'] as num?)?.toInt() ?? 0;
+        }
+      }
+
       return BackendResult.ok(
         UpdateReleaseInfo(
           tagName: tagName,
           version: tagName.replaceFirst(RegExp(r'^[vV]'), ''),
-          notes: notes.isEmpty ? '点击下方按钮前往 SolunarDesk GitHub Releases 查看完整更新说明。' : notes,
+          notes: notes.isEmpty ? '点击下方按钮下载并安装最新版本的 SolunarDesk。' : notes,
           releaseUrl: safeUrl,
           publishedAt: publishedAt,
+          downloadUrl: downloadUrl,
+          assetName: assetName,
+          assetSize: assetSize,
         ),
       );
     } catch (e) {
       return BackendResult.error('连接 GitHub Releases 失败: $e');
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+  @override
+  Future<BackendResult<String>> downloadAndInstallUpdate(
+    UpdateReleaseInfo info, {
+    void Function(double progress, int receivedBytes, int totalBytes)? onProgress,
+  }) async {
+    if (!info.hasDirectDownload) {
+      return const BackendResult.error('未找到适用于当前系统的安装包');
+    }
+    final client = HttpClient();
+    client.connectionTimeout = const Duration(seconds: 15);
+    try {
+      final safeName = info.assetName.replaceAll(RegExp(r'[^a-zA-Z0-9._-]'), '_');
+      final targetPath =
+          '${Directory.systemTemp.path}${Platform.pathSeparator}SolunarDesk_${info.tagName}_$safeName';
+      final file = File(targetPath);
+      if (await file.exists()) {
+        await file.delete();
+      }
+      final req = await client.getUrl(Uri.parse(info.downloadUrl));
+      req.headers.set(HttpHeaders.userAgentHeader, 'SolunarDesk/updater');
+      final res = await req.close().timeout(const Duration(seconds: 20));
+      if (res.statusCode < 200 || res.statusCode >= 300) {
+        return BackendResult.error('下载失败 (HTTP ${res.statusCode})');
+      }
+      final totalBytes =
+          res.contentLength > 0 ? res.contentLength : info.assetSize;
+      int received = 0;
+      final sink = file.openWrite();
+      await for (final chunk in res) {
+        sink.add(chunk);
+        received += chunk.length;
+        if (onProgress != null && totalBytes > 0) {
+          onProgress((received / totalBytes).clamp(0.0, 1.0), received, totalBytes);
+        }
+      }
+      await sink.flush();
+      await sink.close();
+
+      final actualSize = await file.length();
+      if (actualSize < 1024 * 256 ||
+          (info.assetSize > 0 && actualSize != info.assetSize)) {
+        return const BackendResult.error('安装包校验失败，文件不完整');
+      }
+
+      if (Platform.isMacOS) {
+        await Process.start('open', [targetPath],
+            mode: ProcessStartMode.detached);
+      } else if (Platform.isWindows) {
+        if (targetPath.toLowerCase().endsWith('.exe') ||
+            targetPath.toLowerCase().endsWith('.msi')) {
+          await Process.start(targetPath, [], mode: ProcessStartMode.detached);
+        } else {
+          await Process.start('explorer.exe', ['/select,', targetPath],
+              mode: ProcessStartMode.detached);
+        }
+      }
+      return BackendResult.ok(targetPath);
+    } catch (e) {
+      return BackendResult.error('下载或启动安装包失败: $e');
     } finally {
       client.close(force: true);
     }

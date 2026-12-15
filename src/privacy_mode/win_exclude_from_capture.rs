@@ -1,11 +1,492 @@
-use base::platform::windows::is_windows_version_or_greater;
+//! Native Windows 10 2004+ / Windows 11 Solunar Privacy Screen (`WDA_EXCLUDEFROMCAPTURE`).
+//!
+//! Renders a sleek dark-obsidian privacy overlay — or a user-configured custom
+//! wallpaper (`solunar-privacy-wallpaper`) — over every physical monitor while
+//! remaining completely invisible to DXGI Desktop Duplication capture.
 
-pub use super::win_topmost_window::PrivacyModeImpl;
+use super::{PrivacyMode, PrivacyModeState, INVALID_PRIVACY_MODE_CONN_ID};
+use base::platform::windows::is_windows_version_or_greater;
+use hbb_common::{allow_err, bail, config::Config, log, ResultType};
+use std::{
+    ffi::OsStr,
+    mem::{size_of, zeroed},
+    os::windows::ffi::OsStrExt,
+    path::Path,
+    ptr::{null, null_mut},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc, Arc, Mutex,
+    },
+    thread::{self, JoinHandle},
+    time::Duration,
+};
+use winapi::{
+    shared::{
+        minwindef::{BOOL, LPARAM, LRESULT, TRUE, UINT, WPARAM},
+        windef::{HBRUSH, HDC, HMONITOR, HWND, LPRECT, RECT},
+    },
+    um::{
+        libloaderapi::GetModuleHandleW,
+        wingdi::{
+            CreateFontW, CreateSolidBrush, DeleteObject, SelectObject, SetBkMode, SetTextColor,
+            StretchDIBits, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, CLEARTYPE_QUALITY,
+            CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH, DIB_RGB_COLORS, FF_SWISS,
+            FW_MEDIUM, FW_SEMIBOLD, OUT_DEFAULT_PRECIS, SRCCOPY, TRANSPARENT,
+        },
+        winuser::{
+            BeginPaint, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
+            DrawTextW, EndPaint, EnumDisplayMonitors, FillRect, GetClientRect, GetMessageW,
+            PostMessageW, PostQuitMessage, RegisterClassW, SetWindowDisplayAffinity, ShowWindow,
+            TranslateMessage, UpdateWindow, CS_HREDRAW, CS_VREDRAW, DT_CENTER, DT_SINGLELINE,
+            DT_VCENTER, MSG, PAINTSTRUCT, SW_SHOWNOACTIVATE, WM_APP, WM_DESTROY, WM_ERASEBKGND,
+            WM_PAINT, WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+        },
+    },
+};
 
 pub(super) const PRIVACY_MODE_IMPL: &str = super::PRIVACY_MODE_IMPL_WIN_EXCLUDE_FROM_CAPTURE;
 
+const WDA_EXCLUDEFROMCAPTURE: u32 = 0x0000_0011;
+const WM_SOLUNAR_PRIVACY_QUIT: u32 = WM_APP + 101;
+const CLASS_NAME: &str = "SolunarPrivacyOverlayClass";
+
+struct CachedWallpaper {
+    width: i32,
+    height: i32,
+    /// Top-down 32-bit BGRA pixels suitable for `StretchDIBits` (`biHeight = -height`).
+    bgra: Vec<u8>,
+}
+
+lazy_static::lazy_static! {
+    static ref ACTIVE_WALLPAPER: Mutex<Option<Arc<CachedWallpaper>>> = Mutex::new(None);
+}
+
 pub(super) fn is_supported() -> bool {
-    // https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setwindowdisplayaffinity
-    // https://en.wikipedia.org/wiki/Windows_10_version_history
     is_windows_version_or_greater(10, 0, 19041, 0, 0)
+}
+
+fn to_wide(s: &str) -> Vec<u16> {
+    OsStr::new(s).encode_wide().chain(Some(0)).collect()
+}
+
+fn load_custom_wallpaper() -> Option<Arc<CachedWallpaper>> {
+    let raw_path = Config::get_option("solunar-privacy-wallpaper");
+    let path = raw_path.trim();
+    if path.is_empty() || !Path::new(path).is_file() {
+        return None;
+    }
+    match image::open(path) {
+        Ok(img) => {
+            let rgba = img.to_rgba8();
+            let (w, h) = rgba.dimensions();
+            if w == 0 || h == 0 {
+                return None;
+            }
+            let mut bgra = Vec::with_capacity((w * h * 4) as usize);
+            for px in rgba.pixels() {
+                bgra.push(px[2]); // B
+                bgra.push(px[1]); // G
+                bgra.push(px[0]); // R
+                bgra.push(255); // A
+            }
+            log::info!(
+                "Loaded custom privacy wallpaper ({}x{}) from {}",
+                w,
+                h,
+                path
+            );
+            Some(Arc::new(CachedWallpaper {
+                width: w as i32,
+                height: h as i32,
+                bgra,
+            }))
+        }
+        Err(e) => {
+            log::warn!("Failed to load custom privacy wallpaper '{}': {}", path, e);
+            None
+        }
+    }
+}
+
+unsafe extern "system" fn privacy_wnd_proc(
+    hwnd: HWND,
+    msg: UINT,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    match msg {
+        WM_ERASEBKGND => 1,
+        WM_PAINT => {
+            let mut ps: PAINTSTRUCT = zeroed();
+            let hdc = BeginPaint(hwnd, &mut ps);
+            if !hdc.is_null() {
+                let mut rc: RECT = zeroed();
+                GetClientRect(hwnd, &mut rc);
+                let dst_w = (rc.right - rc.left).max(1);
+                let dst_h = (rc.bottom - rc.top).max(1);
+
+                // Deep Solunar obsidian background (#0A0D16 -> BGR 0x00160D0A)
+                let bg_brush: HBRUSH = CreateSolidBrush(0x0016_0D0A);
+                FillRect(hdc, &rc, bg_brush);
+                DeleteObject(bg_brush as _);
+
+                let wp = ACTIVE_WALLPAPER.lock().ok().and_then(|g| g.clone());
+                if let Some(wp) = wp {
+                    // Aspect-fill (cover) scaling onto the monitor rect.
+                    let scale_x = dst_w as f64 / wp.width as f64;
+                    let scale_y = dst_h as f64 / wp.height as f64;
+                    let scale = scale_x.max(scale_y);
+                    let draw_w = (wp.width as f64 * scale).round() as i32;
+                    let draw_h = (wp.height as f64 * scale).round() as i32;
+                    let draw_x = (dst_w - draw_w) / 2;
+                    let draw_y = (dst_h - draw_h) / 2;
+
+                    let bmi = BITMAPINFO {
+                        bmiHeader: BITMAPINFOHEADER {
+                            biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                            biWidth: wp.width,
+                            biHeight: -wp.height, // top-down DIB
+                            biPlanes: 1,
+                            biBitCount: 32,
+                            biCompression: BI_RGB,
+                            biSizeImage: 0,
+                            biXPelsPerMeter: 0,
+                            biYPelsPerMeter: 0,
+                            biClrUsed: 0,
+                            biClrImportant: 0,
+                        },
+                        bmiColors: [zeroed()],
+                    };
+                    StretchDIBits(
+                        hdc,
+                        draw_x,
+                        draw_y,
+                        draw_w,
+                        draw_h,
+                        0,
+                        0,
+                        wp.width,
+                        wp.height,
+                        wp.bgra.as_ptr() as _,
+                        &bmi,
+                        DIB_RGB_COLORS,
+                        SRCCOPY,
+                    );
+                } else {
+                    // Sleek minimal SolunarDesk privacy typography
+                    SetBkMode(hdc, TRANSPARENT as i32);
+                    let font_face = to_wide("Segoe UI");
+
+                    let title_font = CreateFontW(
+                        -32,
+                        0,
+                        0,
+                        0,
+                        FW_SEMIBOLD,
+                        0,
+                        0,
+                        0,
+                        DEFAULT_CHARSET,
+                        OUT_DEFAULT_PRECIS,
+                        CLIP_DEFAULT_PRECIS,
+                        CLEARTYPE_QUALITY,
+                        DEFAULT_PITCH | FF_SWISS,
+                        font_face.as_ptr(),
+                    );
+                    let sub_font = CreateFontW(
+                        -16,
+                        0,
+                        0,
+                        0,
+                        FW_MEDIUM,
+                        0,
+                        0,
+                        0,
+                        DEFAULT_CHARSET,
+                        OUT_DEFAULT_PRECIS,
+                        CLIP_DEFAULT_PRECIS,
+                        CLEARTYPE_QUALITY,
+                        DEFAULT_PITCH | FF_SWISS,
+                        font_face.as_ptr(),
+                    );
+
+                    let mut title_rc = RECT {
+                        left: 0,
+                        top: dst_h / 2 - 42,
+                        right: dst_w,
+                        bottom: dst_h / 2,
+                    };
+                    let mut sub_rc = RECT {
+                        left: 0,
+                        top: dst_h / 2 + 8,
+                        right: dst_w,
+                        bottom: dst_h / 2 + 38,
+                    };
+
+                    let old_font = SelectObject(hdc, title_font as _);
+                    // Crisp soft-white title (#E8ECF4 -> BGR 0x00F4ECE8)
+                    SetTextColor(hdc, 0x00F4_ECE8);
+                    let title_txt = to_wide("SolunarDesk");
+                    DrawTextW(
+                        hdc,
+                        title_txt.as_ptr(),
+                        -1,
+                        &mut title_rc,
+                        DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+                    );
+
+                    SelectObject(hdc, sub_font as _);
+                    // Muted slate subtitle (#8A94A8 -> BGR 0x00A8948A)
+                    SetTextColor(hdc, 0x00A8_948A);
+                    let sub_txt = to_wide("Privacy Mode Active  ·  Press Ctrl + P to exit");
+                    DrawTextW(
+                        hdc,
+                        sub_txt.as_ptr(),
+                        -1,
+                        &mut sub_rc,
+                        DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+                    );
+
+                    SelectObject(hdc, old_font);
+                    DeleteObject(title_font as _);
+                    DeleteObject(sub_font as _);
+                }
+            }
+            EndPaint(hwnd, &ps);
+            0
+        }
+        WM_SOLUNAR_PRIVACY_QUIT => {
+            DestroyWindow(hwnd);
+            PostQuitMessage(0);
+            0
+        }
+        WM_DESTROY => 0,
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+unsafe extern "system" fn enum_monitors_cb(
+    _hmon: HMONITOR,
+    _hdc: HDC,
+    rect: LPRECT,
+    lparam: LPARAM,
+) -> BOOL {
+    if !rect.is_null() && lparam != 0 {
+        let rects = &mut *(lparam as *mut Vec<RECT>);
+        rects.push(*rect);
+    }
+    TRUE
+}
+
+fn run_overlay_thread(ready_tx: mpsc::Sender<ResultType<Vec<usize>>>, stop: Arc<AtomicBool>) {
+    unsafe {
+        let hinstance = GetModuleHandleW(null());
+        let class_name = to_wide(CLASS_NAME);
+        let wc = WNDCLASSW {
+            style: CS_HREDRAW | CS_VREDRAW,
+            lpfnWndProc: Some(privacy_wnd_proc),
+            cbClsExtra: 0,
+            cbWndExtra: 0,
+            hInstance: hinstance,
+            hIcon: null_mut(),
+            hCursor: null_mut(),
+            hbrBackground: null_mut(),
+            lpszMenuName: null(),
+            lpszClassName: class_name.as_ptr(),
+        };
+        RegisterClassW(&wc);
+
+        let mut rects: Vec<RECT> = Vec::new();
+        EnumDisplayMonitors(
+            null_mut(),
+            null(),
+            Some(enum_monitors_cb),
+            (&mut rects as *mut Vec<RECT>) as LPARAM,
+        );
+        if rects.is_empty() {
+            let _ = ready_tx.send(Err(hbb_common::anyhow::anyhow!(
+                "No monitors found for privacy overlay"
+            )));
+            return;
+        }
+
+        let title = to_wide("SolunarDesk Privacy Overlay");
+        let mut hwnds: Vec<HWND> = Vec::with_capacity(rects.len());
+        for r in &rects {
+            let hwnd = CreateWindowExW(
+                WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                class_name.as_ptr(),
+                title.as_ptr(),
+                WS_POPUP,
+                r.left,
+                r.top,
+                r.right - r.left,
+                r.bottom - r.top,
+                null_mut(),
+                null_mut(),
+                hinstance,
+                null_mut(),
+            );
+            if hwnd.is_null() {
+                continue;
+            }
+            if SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE) == 0 {
+                log::warn!("SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE) failed on monitor");
+                DestroyWindow(hwnd);
+                continue;
+            }
+            ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+            UpdateWindow(hwnd);
+            hwnds.push(hwnd);
+        }
+
+        if hwnds.is_empty() {
+            let _ = ready_tx.send(Err(hbb_common::anyhow::anyhow!(
+                "Failed to create exclude-from-capture privacy overlay"
+            )));
+            return;
+        }
+
+        let raw_hwnds: Vec<usize> = hwnds.iter().map(|h| *h as usize).collect();
+        let _ = ready_tx.send(Ok(raw_hwnds));
+
+        let mut msg: MSG = zeroed();
+        while !stop.load(Ordering::Relaxed) && GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+
+        for h in hwnds {
+            DestroyWindow(h);
+        }
+    }
+}
+
+pub struct PrivacyModeImpl {
+    impl_key: String,
+    conn_id: i32,
+    hwnds: Vec<usize>,
+    stop: Arc<AtomicBool>,
+    worker: Option<JoinHandle<()>>,
+}
+
+impl PrivacyModeImpl {
+    pub fn new(impl_key: &str) -> Self {
+        Self {
+            impl_key: impl_key.to_owned(),
+            conn_id: INVALID_PRIVACY_MODE_CONN_ID,
+            hwnds: Vec::new(),
+            stop: Arc::new(AtomicBool::new(false)),
+            worker: None,
+        }
+    }
+
+    fn stop_overlay(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        for &h in &self.hwnds {
+            if h != 0 {
+                unsafe {
+                    PostMessageW(h as HWND, WM_SOLUNAR_PRIVACY_QUIT, 0, 0);
+                }
+            }
+        }
+        self.hwnds.clear();
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+        if let Ok(mut wp) = ACTIVE_WALLPAPER.lock() {
+            *wp = None;
+        }
+    }
+}
+
+impl Drop for PrivacyModeImpl {
+    fn drop(&mut self) {
+        self.clear();
+    }
+}
+
+impl PrivacyMode for PrivacyModeImpl {
+    fn is_async_privacy_mode(&self) -> bool {
+        false
+    }
+
+    fn init(&self) -> ResultType<()> {
+        Ok(())
+    }
+
+    fn clear(&mut self) {
+        allow_err!(self.turn_off_privacy(self.conn_id, None));
+    }
+
+    fn turn_on_privacy(&mut self, conn_id: i32) -> ResultType<bool> {
+        if self.check_on_conn_id(conn_id)? {
+            return Ok(true);
+        }
+
+        self.stop_overlay();
+        let wp = load_custom_wallpaper();
+        if let Ok(mut guard) = ACTIVE_WALLPAPER.lock() {
+            *guard = wp;
+        }
+
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_clone = stop.clone();
+        let (tx, rx) = mpsc::channel();
+        let worker = thread::Builder::new()
+            .name("solunar-privacy-overlay".into())
+            .spawn(move || run_overlay_thread(tx, stop_clone))?;
+
+        match rx.recv_timeout(Duration::from_secs(3)) {
+            Ok(Ok(hwnds)) => {
+                if let Err(e) = super::win_input::hook() {
+                    log::warn!("Privacy mode input hook failed: {}", e);
+                }
+                self.stop = stop;
+                self.hwnds = hwnds;
+                self.worker = Some(worker);
+                self.conn_id = conn_id;
+                Ok(true)
+            }
+            Ok(Err(e)) => {
+                stop.store(true, Ordering::SeqCst);
+                let _ = worker.join();
+                Err(e)
+            }
+            Err(_) => {
+                stop.store(true, Ordering::SeqCst);
+                bail!("Timed out starting Solunar privacy overlay")
+            }
+        }
+    }
+
+    fn turn_off_privacy(
+        &mut self,
+        conn_id: i32,
+        state: Option<PrivacyModeState>,
+    ) -> ResultType<()> {
+        self.check_off_conn_id(conn_id)?;
+        allow_err!(super::win_input::unhook());
+        self.stop_overlay();
+        if self.conn_id != INVALID_PRIVACY_MODE_CONN_ID {
+            if let Some(state) = state {
+                allow_err!(super::set_privacy_mode_state(
+                    conn_id,
+                    state,
+                    self.impl_key.clone(),
+                    1_000
+                ));
+            }
+            self.conn_id = INVALID_PRIVACY_MODE_CONN_ID;
+        }
+        Ok(())
+    }
+
+    fn pre_conn_id(&self) -> i32 {
+        self.conn_id
+    }
+
+    fn get_impl_key(&self) -> &str {
+        &self.impl_key
+    }
 }

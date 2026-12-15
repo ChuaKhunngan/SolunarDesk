@@ -250,6 +250,9 @@ class UpdateReleaseInfo {
     required this.notes,
     required this.releaseUrl,
     this.publishedAt = '',
+    this.downloadUrl = '',
+    this.assetName = '',
+    this.assetSize = 0,
   });
 
   final String tagName;
@@ -257,6 +260,11 @@ class UpdateReleaseInfo {
   final String notes;
   final String releaseUrl;
   final String publishedAt;
+  final String downloadUrl;
+  final String assetName;
+  final int assetSize;
+
+  bool get hasDirectDownload => downloadUrl.isNotEmpty;
 }
 
 @immutable

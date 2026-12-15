@@ -5,7 +5,8 @@ use super::ffi::*;
 pub struct Frame {
     surface: IOSurfaceRef,
     inner: &'static [u8],
-    bgra: Vec<u8>,
+    /// Zero-copy slice directly backed by the locked read-only IOSurface plane 0.
+    plane0: &'static [u8],
     bgra_stride: usize,
 }
 
@@ -16,16 +17,15 @@ impl Frame {
 
         IOSurfaceLock(surface, SURFACE_LOCK_READ_ONLY, ptr::null_mut());
 
-        let inner = slice::from_raw_parts(
-            IOSurfaceGetBaseAddress(surface) as *const u8,
-            IOSurfaceGetAllocSize(surface),
-        );
+        let base = IOSurfaceGetBaseAddress(surface) as *const u8;
+        let alloc_size = IOSurfaceGetAllocSize(surface);
+        let inner = slice::from_raw_parts(base, alloc_size);
 
         Frame {
             surface,
             inner,
-            bgra: Vec::new(),
-            bgra_stride: 0,
+            plane0: inner,
+            bgra_stride: IOSurfaceGetBytesPerRowOfPlane(surface, 0),
         }
     }
 
@@ -38,16 +38,19 @@ impl Frame {
         self.bgra_stride
     }
 
+    /// Zero-copy binding to plane 0 of the locked IOSurface (no heap alloc, no memcpy).
     pub fn surface_to_bgra<'a>(&'a mut self, h: usize) {
         unsafe {
-            let plane0 = IOSurfaceGetBaseAddressOfPlane(self.surface, 0);
-            self.bgra_stride = IOSurfaceGetBytesPerRowOfPlane(self.surface, 0);
-            self.bgra.resize(self.bgra_stride * h, 0);
-            std::ptr::copy_nonoverlapping(
-                plane0 as _,
-                self.bgra.as_mut_ptr(),
-                self.bgra_stride * h,
-            );
+            let plane0 = IOSurfaceGetBaseAddressOfPlane(self.surface, 0) as *const u8;
+            let stride = IOSurfaceGetBytesPerRowOfPlane(self.surface, 0);
+            let alloc_size = IOSurfaceGetAllocSize(self.surface);
+            let len = (stride * h).min(alloc_size);
+            self.bgra_stride = stride;
+            self.plane0 = if !plane0.is_null() && len > 0 {
+                slice::from_raw_parts(plane0, len)
+            } else {
+                self.inner
+            };
         }
     }
 }
@@ -55,7 +58,7 @@ impl Frame {
 impl ops::Deref for Frame {
     type Target = [u8];
     fn deref<'a>(&'a self) -> &'a [u8] {
-        &self.bgra
+        self.plane0
     }
 }
 

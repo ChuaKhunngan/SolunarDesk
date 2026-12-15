@@ -1,8 +1,10 @@
 use super::{PrivacyMode, PrivacyModeState};
-use hbb_common::{anyhow::anyhow, ResultType};
+use hbb_common::{anyhow::anyhow, config::Config, ResultType};
+use std::ffi::CString;
 
 extern "C" {
     fn MacSetPrivacyMode(on: bool) -> bool;
+    fn MacSetPrivacyModeWithWallpaper(on: bool, wallpaper_path: *const std::os::raw::c_char) -> bool;
 }
 
 pub const PRIVACY_MODE_IMPL: &str = "privacy_mode_impl_macos";
@@ -41,7 +43,14 @@ impl PrivacyMode for PrivacyModeImpl {
         if self.check_on_conn_id(conn_id)? {
             return Ok(true);
         }
-        let success = unsafe { MacSetPrivacyMode(true) };
+        let wp = Config::get_option("solunar-privacy-wallpaper");
+        let wp_cstr = CString::new(wp.trim()).ok();
+        let success = unsafe {
+            match &wp_cstr {
+                Some(c) if !wp.trim().is_empty() => MacSetPrivacyModeWithWallpaper(true, c.as_ptr()),
+                _ => MacSetPrivacyMode(true),
+            }
+        };
         if !success {
             return Err(anyhow!("Failed to turn on privacy mode"));
         }
@@ -55,7 +64,7 @@ impl PrivacyMode for PrivacyModeImpl {
         // (see win_topmost_window.rs). macOS currently has a simpler single-mode implementation
         // without the need for such cross-component state synchronization.
         self.check_off_conn_id(conn_id)?;
-        let success = unsafe { MacSetPrivacyMode(false) };
+        let success = unsafe { MacSetPrivacyModeWithWallpaper(false, std::ptr::null()) };
         if !success {
             return Err(anyhow!("Failed to turn off privacy mode"));
         }

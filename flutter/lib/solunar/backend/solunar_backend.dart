@@ -177,6 +177,12 @@ abstract class SolunarBackend {
   }) async =>
       const BackendResult.ok(null);
 
+  Future<BackendResult<String>> downloadAndInstallUpdate(
+    UpdateReleaseInfo info, {
+    void Function(double progress, int receivedBytes, int totalBytes)? onProgress,
+  }) async =>
+      const BackendResult.unimplemented();
+
   Future<void> openExternalUrl(String url) async {}
 
   Future<bool> peerHasSavedPassword(String peerId) async => false;

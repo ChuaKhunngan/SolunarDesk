@@ -149,6 +149,9 @@ class SolunarAppState extends ChangeNotifier {
   UpdateReleaseInfo? availableUpdate;
   bool updatePillDismissed = false;
   bool checkingUpdates = false;
+  bool downloadingUpdate = false;
+  double updateDownloadProgress = 0.0;
+  String updateDownloadStatus = '';
 
   SolunarAppState({SolunarBackend? backend})
       : backend = backend ?? MockSolunarBackend() {
@@ -304,6 +307,10 @@ class SolunarAppState extends ChangeNotifier {
       }
     }
 
+    final wpRaw = await backend.readSetting('solunar-privacy-wallpaper');
+    if (wpRaw != null) {
+      privacyWallpaperPath = wpRaw.trim();
+    }
     final hwRaw = await backend.readSetting('enable-hwcodec');
     if (hwRaw != null) {
       hwCodecEnabled = _decodeBoolOption(hwRaw, defaultTrue: true);
@@ -718,6 +725,7 @@ class SolunarAppState extends ChangeNotifier {
   String acceptSessionMode = '通过密码或点击接受会话';
   String pwMode = 'both'; // otp | permanent | both
   bool enable2fa = false;
+  String privacyWallpaperPath = '';
   final Map<String, bool> securityPerms = {
     '允许键盘与鼠标': true,
     '允许剪贴板': true,
@@ -1621,6 +1629,14 @@ class SolunarAppState extends ChangeNotifier {
     notifyListeners();
   }
 
+  void setPrivacyWallpaper(String path) {
+    privacyWallpaperPath = path.trim();
+    backend.syncSetting('solunar-privacy-wallpaper', privacyWallpaperPath);
+    showToast(privacyWallpaperPath.isEmpty
+        ? st('已恢复默认防窥屏样式')
+        : st('已设置自定义防窥壁纸'));
+  }
+
   void toggleSecurityExtra(String label, bool val) {
     final meta = _securityExtraKeys[label];
     if (meta == null) {
@@ -1823,6 +1839,38 @@ class SolunarAppState extends ChangeNotifier {
     final url = info?.releaseUrl ??
         'https://github.com/ChuaKhunngan/SolunarDesk/releases';
     await backend.openExternalUrl(url);
+  }
+
+  Future<bool> startInAppUpdate() async {
+    final info = availableUpdate;
+    if (info == null || !info.hasDirectDownload || downloadingUpdate) {
+      return false;
+    }
+    downloadingUpdate = true;
+    updateDownloadProgress = 0.0;
+    updateDownloadStatus = st('正在下载安装包...');
+    notifyListeners();
+
+    final res = await backend.downloadAndInstallUpdate(
+      info,
+      onProgress: (progress, received, total) {
+        updateDownloadProgress = progress;
+        final rxMb = (received / (1024 * 1024)).toStringAsFixed(1);
+        final totMb = (total / (1024 * 1024)).toStringAsFixed(1);
+        updateDownloadStatus = '$rxMb / $totMb MB (${(progress * 100).round()}%)';
+        notifyListeners();
+      },
+    );
+    downloadingUpdate = false;
+    if (res.isError) {
+      updateDownloadStatus = '';
+      showToast(res.message ?? st('下载更新失败'));
+      return false;
+    }
+    updateDownloadProgress = 1.0;
+    updateDownloadStatus = st('已启动安装程序');
+    showToast(st('安装包已就绪，正在启动安装程序...'));
+    return true;
   }
 
   Future<void> reloadNetKernel() async {

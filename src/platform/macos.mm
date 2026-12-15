@@ -792,6 +792,7 @@ static bool TurnOffPrivacyModeInternal() {
     CGDisplayRestoreColorSyncSettings();
     
     // Clean up
+    ClosePrivacyWallpaperWindowsOnMainThread();
     g_originalGammas.clear();
     g_privacyModeActive = false;
     g_privacyModeShutdownRequested = false;
@@ -799,6 +800,105 @@ static bool TurnOffPrivacyModeInternal() {
     g_blackoutReapplicationScheduled = false;
     
     return restoreSuccess;
+}
+
+static NSMutableArray<NSWindow *> *g_privacyWallpaperWindows = nil;
+
+static void ClosePrivacyWallpaperWindowsOnMainThread() {
+    void (^cleanup)(void) = ^{
+        if (g_privacyWallpaperWindows) {
+            for (NSWindow *win in g_privacyWallpaperWindows) {
+                [win orderOut:nil];
+                [win close];
+            }
+            [g_privacyWallpaperWindows removeAllObjects];
+        }
+    };
+    if ([NSThread isMainThread]) {
+        cleanup();
+    } else {
+        dispatch_sync(dispatch_get_main_queue(), cleanup);
+    }
+}
+
+static bool ShowPrivacyWallpaperWindowsOnMainThread(const char *wallpaperPath) {
+    if (!wallpaperPath || wallpaperPath[0] == '\0') {
+        return false;
+    }
+    NSString *nsPath = [NSString stringWithUTF8String:wallpaperPath];
+    if (!nsPath) return false;
+    __block bool ok = false;
+    void (^showBlock)(void) = ^{
+        NSImage *img = [[NSImage alloc] initWithContentsOfFile:nsPath];
+        if (!img) {
+            NSLog(@"MacSetPrivacyMode: Failed to load custom wallpaper at %@", nsPath);
+            return;
+        }
+        if (!g_privacyWallpaperWindows) {
+            g_privacyWallpaperWindows = [[NSMutableArray alloc] init];
+        }
+        for (NSWindow *win in g_privacyWallpaperWindows) {
+            [win orderOut:nil];
+            [win close];
+        }
+        [g_privacyWallpaperWindows removeAllObjects];
+
+        NSColor *bg = [NSColor colorWithSRGBRed:10.0/255.0 green:13.0/255.0 blue:22.0/255.0 alpha:1.0];
+        for (NSScreen *screen in [NSScreen screens]) {
+            NSWindow *win = [[NSWindow alloc]
+                initWithContentRect:screen.frame
+                          styleMask:NSWindowStyleMaskBorderless
+                            backing:NSBackingStoreBuffered
+                              defer:NO];
+            [win setLevel:NSScreenSaverWindowLevel];
+            [win setOpaque:YES];
+            [win setBackgroundColor:bg];
+            [win setIgnoresMouseEvents:NO];
+            [win setCollectionBehavior:NSWindowCollectionBehaviorCanJoinAllSpaces |
+                                       NSWindowCollectionBehaviorFullScreenAuxiliary |
+                                       NSWindowCollectionBehaviorStationary];
+            // Exclude from ScreenCaptureKit / CGDisplayStream capture!
+            [win setSharingType:NSWindowSharingNone];
+
+            NSImageView *iv = [[NSImageView alloc] initWithFrame:NSMakeRect(0, 0, screen.frame.size.width, screen.frame.size.height)];
+            [iv setImage:img];
+            [iv setImageScaling:NSImageScaleProportionallyUpOrDown];
+            [iv setAutoresizingMask:NSViewWidthSizable | NSViewHeightSizable];
+            [win setContentView:iv];
+            [win orderFrontRegardless];
+            [g_privacyWallpaperWindows addObject:win];
+        }
+        ok = ([g_privacyWallpaperWindows count] > 0);
+    };
+    if ([NSThread isMainThread]) {
+        showBlock();
+    } else {
+        dispatch_sync(dispatch_get_main_queue(), showBlock);
+    }
+    return ok;
+}
+
+extern "C" bool MacSetPrivacyModeWithWallpaper(bool on, const char *wallpaper_path) {
+    if (!on) {
+        ClosePrivacyWallpaperWindowsOnMainThread();
+        return MacSetPrivacyMode(false);
+    }
+    if (wallpaper_path && wallpaper_path[0] != '\0') {
+        std::lock_guard<std::mutex> lock(g_privacyModeMutex);
+        if (g_privacyModeActive) {
+            return true;
+        }
+        if (!SetupEventTapOnMainThread()) {
+            return false;
+        }
+        if (ShowPrivacyWallpaperWindowsOnMainThread(wallpaper_path)) {
+            g_privacyModeActive = true;
+            return true;
+        }
+        TeardownEventTapOnMainThread();
+        // Fall through to pure-black gamma blackout if image could not be loaded
+    }
+    return MacSetPrivacyMode(true);
 }
 
 extern "C" bool MacSetPrivacyMode(bool on) {
@@ -860,7 +960,8 @@ extern "C" bool MacSetPrivacyMode(bool on) {
                     // If any display failed to restore, use system reset as fallback
                     CGDisplayRestoreColorSyncSettings();
                 }
-                g_originalGammas.clear();
+                ClosePrivacyWallpaperWindowsOnMainThread();
+    g_originalGammas.clear();
                 return false;
             }
             
@@ -914,7 +1015,8 @@ extern "C" bool MacSetPrivacyMode(bool on) {
                 NSLog(@"Some displays failed to restore gamma during cleanup, using CGDisplayRestoreColorSyncSettings as fallback");
                 CGDisplayRestoreColorSyncSettings();
             }
-            g_originalGammas.clear();
+            ClosePrivacyWallpaperWindowsOnMainThread();
+    g_originalGammas.clear();
             return false;
         }
         
@@ -924,4 +1026,198 @@ extern "C" bool MacSetPrivacyMode(bool on) {
     } else {
         return TurnOffPrivacyModeInternal();
     }
+}
+
+// =============================================================================
+// macOS 14.2+ CoreAudio Process Tap (AudioHardwareCreateProcessTap)
+// Dynamically resolved so older macOS SDKs/versions compile and fall back cleanly.
+// =============================================================================
+#include <CoreAudio/CoreAudio.h>
+#include <dlfcn.h>
+
+typedef void (*SolunarTapPcmCallback)(void *ctx, const float *samples, size_t sample_count);
+typedef OSStatus (*FnAudioHardwareCreateProcessTap)(id description, AudioObjectID *outTapID);
+typedef OSStatus (*FnAudioHardwareDestroyProcessTap)(AudioObjectID tapID);
+
+struct SolunarMacAudioTapHandle {
+    AudioObjectID tapID;
+    AudioDeviceID aggregateID;
+    AudioDeviceIOProcID ioProcID;
+    SolunarTapPcmCallback cb;
+    void *ctx;
+    FnAudioHardwareDestroyProcessTap destroyTapFn;
+    std::vector<float> interleaved;
+};
+
+static OSStatus SolunarTapIOProc(
+    AudioObjectID inDevice,
+    const AudioTimeStamp *inNow,
+    const AudioBufferList *inInputData,
+    const AudioTimeStamp *inInputTime,
+    AudioBufferList *outOutputData,
+    const AudioTimeStamp *inOutputTime,
+    void *inClientData
+) {
+    (void)inDevice; (void)inNow; (void)inInputTime; (void)outOutputData; (void)inOutputTime;
+    auto *h = static_cast<SolunarMacAudioTapHandle *>(inClientData);
+    if (!h || !h->cb || !inInputData || inInputData->mNumberBuffers == 0) {
+        return noErr;
+    }
+    const AudioBuffer &b0 = inInputData->mBuffers[0];
+    if (!b0.mData || b0.mDataByteSize == 0) {
+        return noErr;
+    }
+    if (inInputData->mNumberBuffers == 1 && b0.mNumberChannels == 2) {
+        size_t samples = b0.mDataByteSize / sizeof(float);
+        h->cb(h->ctx, static_cast<const float *>(b0.mData), samples);
+    } else if (inInputData->mNumberBuffers >= 2) {
+        const AudioBuffer &b1 = inInputData->mBuffers[1];
+        size_t frames = b0.mDataByteSize / sizeof(float);
+        const float *l = static_cast<const float *>(b0.mData);
+        const float *r = static_cast<const float *>(b1.mData);
+        if (l && r && frames > 0) {
+            h->interleaved.resize(frames * 2);
+            for (size_t i = 0; i < frames; ++i) {
+                h->interleaved[i * 2] = l[i];
+                h->interleaved[i * 2 + 1] = r[i];
+            }
+            h->cb(h->ctx, h->interleaved.data(), frames * 2);
+        }
+    } else if (inInputData->mNumberBuffers == 1 && b0.mNumberChannels == 1) {
+        size_t frames = b0.mDataByteSize / sizeof(float);
+        const float *m = static_cast<const float *>(b0.mData);
+        h->interleaved.resize(frames * 2);
+        for (size_t i = 0; i < frames; ++i) {
+            h->interleaved[i * 2] = m[i];
+            h->interleaved[i * 2 + 1] = m[i];
+        }
+        h->cb(h->ctx, h->interleaved.data(), frames * 2);
+    }
+    return noErr;
+}
+
+extern "C" void *MacStartProcessAudioTap(
+    SolunarTapPcmCallback cb,
+    void *ctx,
+    uint32_t *out_sample_rate,
+    uint16_t *out_channels
+) {
+    @autoreleasepool {
+        auto createTapFn = reinterpret_cast<FnAudioHardwareCreateProcessTap>(
+            dlsym(RTLD_DEFAULT, "AudioHardwareCreateProcessTap"));
+        auto destroyTapFn = reinterpret_cast<FnAudioHardwareDestroyProcessTap>(
+            dlsym(RTLD_DEFAULT, "AudioHardwareDestroyProcessTap"));
+        Class tapDescCls = NSClassFromString(@"CATapDescription");
+        if (!createTapFn || !destroyTapFn || !tapDescCls) {
+            return nullptr;
+        }
+
+        SEL initSel = NSSelectorFromString(@"initStereoGlobalTapButExcludeProcesses:");
+        if (![tapDescCls instancesRespondToSelector:initSel]) {
+            return nullptr;
+        }
+        id tapDesc = [tapDescCls alloc];
+        typedef id (*InitFn)(id, SEL, NSArray *);
+        tapDesc = reinterpret_cast<InitFn>([tapDesc methodForSelector:initSel])(tapDesc, initSel, @[]);
+        if (!tapDesc) {
+            return nullptr;
+        }
+        NSUUID *tapUUID = [NSUUID UUID];
+        SEL setUuidSel = NSSelectorFromString(@"setUUID:");
+        if ([tapDesc respondsToSelector:setUuidSel]) {
+            typedef void (*SetUuidFn)(id, SEL, NSUUID *);
+            reinterpret_cast<SetUuidFn>([tapDesc methodForSelector:setUuidSel])(tapDesc, setUuidSel, tapUUID);
+        }
+        SEL setMuteSel = NSSelectorFromString(@"setMuteBehavior:");
+        if ([tapDesc respondsToSelector:setMuteSel]) {
+            typedef void (*SetMuteFn)(id, SEL, NSInteger);
+            // 0 = CATapUnmuted (captures audio without muting local speakers unless requested)
+            reinterpret_cast<SetMuteFn>([tapDesc methodForSelector:setMuteSel])(tapDesc, setMuteSel, 0);
+        }
+
+        AudioObjectID tapID = kAudioObjectUnknown;
+        OSStatus status = createTapFn(tapDesc, &tapID);
+        if (status != noErr || tapID == kAudioObjectUnknown) {
+            NSLog(@"MacStartProcessAudioTap: AudioHardwareCreateProcessTap failed (%d)", (int)status);
+            return nullptr;
+        }
+
+        NSString *aggUID = [NSString stringWithFormat:@"com.solunardesk.tap.%@", [tapUUID UUIDString]];
+        NSDictionary *tapEntry = @{
+            @"uid": [tapUUID UUIDString],
+            @"drift": @YES,
+        };
+        NSDictionary *aggDesc = @{
+            @kAudioAggregateDeviceNameKey: @"SolunarDesk Audio Tap",
+            @kAudioAggregateDeviceUIDKey: aggUID,
+            @kAudioAggregateDeviceIsPrivateKey: @YES,
+            @kAudioAggregateDeviceIsStackedKey: @NO,
+            @"tapautostart": @YES,
+            @"taps": @[tapEntry],
+        };
+
+        AudioDeviceID aggID = kAudioObjectUnknown;
+        status = AudioHardwareCreateAggregateDevice((__bridge CFDictionaryRef)aggDesc, &aggID);
+        if (status != noErr || aggID == kAudioObjectUnknown) {
+            NSLog(@"MacStartProcessAudioTap: AudioHardwareCreateAggregateDevice failed (%d)", (int)status);
+            destroyTapFn(tapID);
+            return nullptr;
+        }
+
+        auto *handle = new SolunarMacAudioTapHandle();
+        handle->tapID = tapID;
+        handle->aggregateID = aggID;
+        handle->ioProcID = nullptr;
+        handle->cb = cb;
+        handle->ctx = ctx;
+        handle->destroyTapFn = destroyTapFn;
+
+        status = AudioDeviceCreateIOProcID(aggID, SolunarTapIOProc, handle, &handle->ioProcID);
+        if (status != noErr || !handle->ioProcID) {
+            AudioHardwareDestroyAggregateDevice(aggID);
+            destroyTapFn(tapID);
+            delete handle;
+            return nullptr;
+        }
+
+        status = AudioDeviceStart(aggID, handle->ioProcID);
+        if (status != noErr) {
+            AudioDeviceDestroyIOProcID(aggID, handle->ioProcID);
+            AudioHardwareDestroyAggregateDevice(aggID);
+            destroyTapFn(tapID);
+            delete handle;
+            return nullptr;
+        }
+
+        Float64 sr = 48000.0;
+        UInt32 srSize = sizeof(sr);
+        AudioObjectPropertyAddress srAddr = {
+            kAudioDevicePropertyNominalSampleRate,
+            kAudioObjectPropertyScopeGlobal,
+            kAudioObjectPropertyElementMain
+        };
+        if (AudioObjectGetPropertyData(aggID, &srAddr, 0, NULL, &srSize, &sr) == noErr && sr >= 8000.0) {
+            if (out_sample_rate) *out_sample_rate = (uint32_t)sr;
+        } else if (out_sample_rate) {
+            *out_sample_rate = 48000;
+        }
+        if (out_channels) *out_channels = 2;
+        return handle;
+    }
+}
+
+extern "C" void MacStopProcessAudioTap(void *rawHandle) {
+    if (!rawHandle) return;
+    auto *h = static_cast<SolunarMacAudioTapHandle *>(rawHandle);
+    if (h->aggregateID != kAudioObjectUnknown && h->ioProcID) {
+        AudioDeviceStop(h->aggregateID, h->ioProcID);
+        AudioDeviceDestroyIOProcID(h->aggregateID, h->ioProcID);
+    }
+    if (h->aggregateID != kAudioObjectUnknown) {
+        AudioHardwareDestroyAggregateDevice(h->aggregateID);
+    }
+    if (h->tapID != kAudioObjectUnknown && h->destroyTapFn) {
+        h->destroyTapFn(h->tapID);
+    }
+    delete h;
 }

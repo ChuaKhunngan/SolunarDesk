@@ -726,61 +726,117 @@ class _UpdateModal extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final c = context.solunar;
-    final info = state.availableUpdate;
-    if (info == null) {
-      return const SizedBox.shrink();
-    }
-    return _ModalShell(
-      title: st('发现 SolunarDesk 新版本'),
-      subtitle: 'v${SolunarAppState.appVersion}  →  ${info.tagName}',
-      children: [
-        Container(
-          constraints: const BoxConstraints(maxHeight: 200),
-          width: double.infinity,
-          padding: const EdgeInsets.all(12),
-          decoration: BoxDecoration(
-            color: c.bgInput,
-            borderRadius: BorderRadius.circular(9),
-            border: Border.all(color: c.borderSubtle),
-          ),
-          child: SingleChildScrollView(
-            child: Text(
-              info.notes,
-              style: TextStyle(
-                fontSize: 12,
-                height: 1.5,
-                color: c.textSecondary,
+    return AnimatedBuilder(
+      animation: state,
+      builder: (context, _) {
+        final info = state.availableUpdate;
+        if (info == null) {
+          return const SizedBox.shrink();
+        }
+        return _ModalShell(
+          title: st('发现 SolunarDesk 新版本'),
+          subtitle: 'v${SolunarAppState.appVersion}  →  ${info.tagName}',
+          children: [
+            Container(
+              constraints: const BoxConstraints(maxHeight: 200),
+              width: double.infinity,
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: c.bgInput,
+                borderRadius: BorderRadius.circular(9),
+                border: Border.all(color: c.borderSubtle),
+              ),
+              child: SingleChildScrollView(
+                child: Text(
+                  info.notes,
+                  style: TextStyle(
+                    fontSize: 12,
+                    height: 1.5,
+                    color: c.textSecondary,
+                  ),
+                ),
               ),
             ),
-          ),
-        ),
-        const SizedBox(height: 16),
-        Row(
-          mainAxisAlignment: MainAxisAlignment.end,
-          children: [
-            SolunarButton(
-              label: st('暂不提醒'),
-              small: true,
-              variant: SolunarButtonVariant.ghost,
-              onPressed: () {
-                state.dismissUpdatePill();
-                Navigator.of(context).pop();
-              },
-            ),
-            const SizedBox(width: 8),
-            SolunarButton(
-              label: st('前往 GitHub 下载'),
-              icon: Icons.open_in_new_rounded,
-              small: true,
-              variant: SolunarButtonVariant.primary,
-              onPressed: () {
-                state.openUpdateRelease();
-                Navigator.of(context).pop();
-              },
+            if (state.downloadingUpdate || state.updateDownloadStatus.isNotEmpty) ...[
+              const SizedBox(height: 12),
+              ClipRRect(
+                borderRadius: BorderRadius.circular(4),
+                child: LinearProgressIndicator(
+                  value: state.downloadingUpdate
+                      ? (state.updateDownloadProgress > 0
+                          ? state.updateDownloadProgress
+                          : null)
+                      : 1.0,
+                  minHeight: 6,
+                  backgroundColor: c.bgInput,
+                  valueColor: AlwaysStoppedAnimation<Color>(c.accentPrimary),
+                ),
+              ),
+              const SizedBox(height: 6),
+              Text(
+                state.updateDownloadStatus,
+                style: TextStyle(
+                  fontFamily: SolunarTheme.monoFont,
+                  fontSize: 11.5,
+                  color: c.textTertiary,
+                ),
+              ),
+            ],
+            const SizedBox(height: 16),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.end,
+              children: [
+                SolunarButton(
+                  label: st('暂不提醒'),
+                  small: true,
+                  variant: SolunarButtonVariant.ghost,
+                  onPressed: () {
+                    state.dismissUpdatePill();
+                    Navigator.of(context).pop();
+                  },
+                ),
+                const SizedBox(width: 8),
+                if (info.hasDirectDownload) ...[
+                  SolunarButton(
+                    label: st('GitHub 页面'),
+                    icon: Icons.open_in_new_rounded,
+                    small: true,
+                    variant: SolunarButtonVariant.ghost,
+                    onPressed: () {
+                      state.openUpdateRelease();
+                    },
+                  ),
+                  const SizedBox(width: 8),
+                  SolunarButton(
+                    label: state.downloadingUpdate ? st('下载中...') : st('一键下载更新'),
+                    icon: Icons.download_rounded,
+                    small: true,
+                    variant: SolunarButtonVariant.primary,
+                    onPressed: state.downloadingUpdate
+                        ? () {}
+                        : () async {
+                            final ok = await state.startInAppUpdate();
+                            if (ok && context.mounted) {
+                              Navigator.of(context).pop();
+                            }
+                          },
+                  ),
+                ] else
+                  SolunarButton(
+                    label: st('前往 GitHub 下载'),
+                    icon: Icons.open_in_new_rounded,
+                    small: true,
+                    variant: SolunarButtonVariant.primary,
+                    onPressed: () {
+                      state.openUpdateRelease();
+                      Navigator.of(context).pop();
+                    },
+                  ),
+              ],
             ),
           ],
-        ),
-      ],
+        );
+      },
     );
   }
 }
