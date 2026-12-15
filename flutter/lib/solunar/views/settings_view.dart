@@ -402,10 +402,18 @@ class _GeneralPane extends StatelessWidget {
             _SettingRow(
               title: '启用硬件编解码',
               hint: 'VideoToolbox / NVENC / VAAPI',
-              showDivider: false,
               trailing: SolunarSwitch(
                 value: state.hwCodecEnabled,
                 onChanged: state.setHwCodec,
+              ),
+            ),
+            _SettingRow(
+              title: 'GPU 锐化 (FidelityFX CAS)',
+              hint: '1-Pass 硬件锐化，显著提升缩放文字与画面清晰度',
+              showDivider: false,
+              trailing: SolunarSwitch(
+                value: state.gpuSharpeningEnabled,
+                onChanged: state.setGpuSharpening,
               ),
             ),
           ],

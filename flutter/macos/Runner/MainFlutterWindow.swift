@@ -256,6 +256,11 @@ final class SolunarMetalDirectRenderer {
     private var sharpness: Float = 0.35
     private var lastBuffer: CVPixelBuffer?
     private var renderInFlight: Bool = false
+    private var windowedRing: [CVPixelBuffer] = []
+    private var windowedRingWidth: Int = 0
+    private var windowedRingHeight: Int = 0
+    private var windowedRingIndex: Int = 0
+    private var windowedLock = os_unfair_lock_s()
 
     private weak var metalView: SolunarMetalDirectView?
     private weak var flutterVC: FlutterViewController?
@@ -346,6 +351,197 @@ final class SolunarMetalDirectRenderer {
 
     func disableFromSystemEvent() {
         _ = configure(active: false, textureId: -1, x: 0, y: 0, width: 0, height: 0, sharpness: 0)
+    }
+
+    func setSharpness(_ value: Float) {
+        let clamped = max(0.0, min(1.0, value))
+        os_unfair_lock_lock(&lock)
+        self.sharpness = clamped
+        os_unfair_lock_unlock(&lock)
+    }
+
+    /// 1-pass GPU Metal FidelityFX CAS sharpener for windowed macOS rendering.
+    /// Converts NV12 / P010 / YUV444P / BGRA into a sharpened IOSurface-backed
+    /// BGRA CVPixelBuffer without any CPU readback. Returns nil to pass through
+    /// unchanged when sharpening is disabled or on 10-bit PQ HDR10 frames.
+    func sharpenForWindowed(_ pixelBuffer: CVPixelBuffer) -> CVPixelBuffer? {
+        os_unfair_lock_lock(&lock)
+        let sharp = self.sharpness
+        os_unfair_lock_unlock(&lock)
+        if sharp <= 0.001 {
+            return nil
+        }
+        guard let queue = self.commandQueue,
+              let cache = self.textureCache,
+              let sampler = self.sampler else { return nil }
+
+        let fmt = CVPixelBufferGetPixelFormatType(pixelBuffer)
+        let isNv12_8 = fmt == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+            || fmt == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
+        let isP010 = fmt == kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange
+            || fmt == kCVPixelFormatType_420YpCbCr10BiPlanarFullRange
+        let isYuv444Planar = CVPixelBufferGetPlaneCount(pixelBuffer) == 3
+            && self.yuv444Pipeline != nil
+        let isBgra = fmt == kCVPixelFormatType_32BGRA
+        if !isNv12_8 && !isP010 && !isYuv444Planar && !isBgra {
+            return nil
+        }
+        if isP010,
+           let trc = CVBufferGetAttachment(pixelBuffer, kCVImageBufferTransferFunctionKey, nil)?.takeUnretainedValue(),
+           CFEqual(trc, kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ) {
+            return nil
+        }
+
+        let width = CVPixelBufferGetWidth(pixelBuffer)
+        let height = CVPixelBufferGetHeight(pixelBuffer)
+        if width <= 1 || height <= 1 {
+            return nil
+        }
+
+        os_unfair_lock_lock(&windowedLock)
+        defer { os_unfair_lock_unlock(&windowedLock) }
+
+        if windowedRingWidth != width || windowedRingHeight != height || windowedRing.count != 2 {
+            windowedRing.removeAll()
+            let attrs: [CFString: Any] = [
+                kCVPixelBufferMetalCompatibilityKey: true,
+                kCVPixelBufferIOSurfacePropertiesKey: [:] as CFDictionary,
+            ]
+            for _ in 0..<2 {
+                var pb: CVPixelBuffer?
+                let st = CVPixelBufferCreate(
+                    kCFAllocatorDefault,
+                    width,
+                    height,
+                    kCVPixelFormatType_32BGRA,
+                    attrs as CFDictionary,
+                    &pb
+                )
+                if st == kCVReturnSuccess, let pb = pb {
+                    windowedRing.append(pb)
+                }
+            }
+            windowedRingWidth = width
+            windowedRingHeight = height
+            windowedRingIndex = 0
+        }
+        guard windowedRing.count == 2 else { return nil }
+        let outPb = windowedRing[windowedRingIndex]
+        windowedRingIndex = (windowedRingIndex + 1) & 1
+
+        var outCvTex: CVMetalTexture?
+        let outStatus = CVMetalTextureCacheCreateTextureFromImage(
+            kCFAllocatorDefault, cache, outPb, nil, .bgra8Unorm, width, height, 0, &outCvTex
+        )
+        guard outStatus == kCVReturnSuccess,
+              let outTex = outCvTex.flatMap({ CVMetalTextureGetTexture($0) }),
+              let cmdBuf = queue.makeCommandBuffer() else {
+            return nil
+        }
+
+        let pass = MTLRenderPassDescriptor()
+        pass.colorAttachments[0].texture = outTex
+        pass.colorAttachments[0].loadAction = .dontCare
+        pass.colorAttachments[0].storeAction = .store
+        guard let enc = cmdBuf.makeRenderCommandEncoder(descriptor: pass) else { return nil }
+
+        let fullRange: UInt32 = (fmt == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
+            || fmt == kCVPixelFormatType_420YpCbCr10BiPlanarFullRange) ? 1 : 0
+        var uniforms = SolunarDirectUniformsSwift(sharpness: sharp, fullRange: fullRange)
+
+        if isNv12_8 || isP010 {
+            guard let pipe = self.nv12Pipeline else {
+                enc.endEncoding()
+                return nil
+            }
+            let wY = CVPixelBufferGetWidthOfPlane(pixelBuffer, 0)
+            let hY = CVPixelBufferGetHeightOfPlane(pixelBuffer, 0)
+            let wUV = CVPixelBufferGetWidthOfPlane(pixelBuffer, 1)
+            let hUV = CVPixelBufferGetHeightOfPlane(pixelBuffer, 1)
+            let fmtY: MTLPixelFormat = isP010 ? .r16Unorm : .r8Unorm
+            let fmtUV: MTLPixelFormat = isP010 ? .rg16Unorm : .rg8Unorm
+            var cvY: CVMetalTexture?
+            var cvUV: CVMetalTexture?
+            let r1 = CVMetalTextureCacheCreateTextureFromImage(
+                kCFAllocatorDefault, cache, pixelBuffer, nil, fmtY, wY, hY, 0, &cvY
+            )
+            let r2 = CVMetalTextureCacheCreateTextureFromImage(
+                kCFAllocatorDefault, cache, pixelBuffer, nil, fmtUV, wUV, hUV, 1, &cvUV
+            )
+            guard r1 == kCVReturnSuccess, r2 == kCVReturnSuccess,
+                  let ty = cvY.flatMap({ CVMetalTextureGetTexture($0) }),
+                  let tuv = cvUV.flatMap({ CVMetalTextureGetTexture($0) }) else {
+                enc.endEncoding()
+                return nil
+            }
+            enc.setRenderPipelineState(pipe)
+            enc.setFragmentTexture(ty, index: 0)
+            enc.setFragmentTexture(tuv, index: 1)
+            enc.setFragmentSamplerState(sampler, index: 0)
+            enc.setFragmentBytes(&uniforms, length: MemoryLayout<SolunarDirectUniformsSwift>.size, index: 0)
+            enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+        } else if isYuv444Planar {
+            guard let pipe = self.yuv444Pipeline else {
+                enc.endEncoding()
+                return nil
+            }
+            let wY = CVPixelBufferGetWidthOfPlane(pixelBuffer, 0)
+            let hY = CVPixelBufferGetHeightOfPlane(pixelBuffer, 0)
+            let wU = CVPixelBufferGetWidthOfPlane(pixelBuffer, 1)
+            let hU = CVPixelBufferGetHeightOfPlane(pixelBuffer, 1)
+            let wV = CVPixelBufferGetWidthOfPlane(pixelBuffer, 2)
+            let hV = CVPixelBufferGetHeightOfPlane(pixelBuffer, 2)
+            var cvY: CVMetalTexture?
+            var cvU: CVMetalTexture?
+            var cvV: CVMetalTexture?
+            let r1 = CVMetalTextureCacheCreateTextureFromImage(
+                kCFAllocatorDefault, cache, pixelBuffer, nil, .r8Unorm, wY, hY, 0, &cvY
+            )
+            let r2 = CVMetalTextureCacheCreateTextureFromImage(
+                kCFAllocatorDefault, cache, pixelBuffer, nil, .r8Unorm, wU, hU, 1, &cvU
+            )
+            let r3 = CVMetalTextureCacheCreateTextureFromImage(
+                kCFAllocatorDefault, cache, pixelBuffer, nil, .r8Unorm, wV, hV, 2, &cvV
+            )
+            guard r1 == kCVReturnSuccess, r2 == kCVReturnSuccess, r3 == kCVReturnSuccess,
+                  let ty = cvY.flatMap({ CVMetalTextureGetTexture($0) }),
+                  let tu = cvU.flatMap({ CVMetalTextureGetTexture($0) }),
+                  let tv = cvV.flatMap({ CVMetalTextureGetTexture($0) }) else {
+                enc.endEncoding()
+                return nil
+            }
+            enc.setRenderPipelineState(pipe)
+            enc.setFragmentTexture(ty, index: 0)
+            enc.setFragmentTexture(tu, index: 1)
+            enc.setFragmentTexture(tv, index: 2)
+            enc.setFragmentSamplerState(sampler, index: 0)
+            enc.setFragmentBytes(&uniforms, length: MemoryLayout<SolunarDirectUniformsSwift>.size, index: 0)
+            enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+        } else {
+            guard let pipe = self.bgraPipeline else {
+                enc.endEncoding()
+                return nil
+            }
+            var cvTex: CVMetalTexture?
+            let r = CVMetalTextureCacheCreateTextureFromImage(
+                kCFAllocatorDefault, cache, pixelBuffer, nil, .bgra8Unorm, width, height, 0, &cvTex
+            )
+            guard r == kCVReturnSuccess,
+                  let t = cvTex.flatMap({ CVMetalTextureGetTexture($0) }) else {
+                enc.endEncoding()
+                return nil
+            }
+            enc.setRenderPipelineState(pipe)
+            enc.setFragmentTexture(t, index: 0)
+            enc.setFragmentSamplerState(sampler, index: 0)
+            enc.setFragmentBytes(&uniforms, length: MemoryLayout<SolunarDirectUniformsSwift>.size, index: 0)
+            enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+        }
+
+        enc.endEncoding()
+        cmdBuf.commit()
+        cmdBuf.waitUntilCompleted()
+        return outPb
     }
 
     func configure(
@@ -581,14 +777,24 @@ final class SolunarCvTexture: NSObject, FlutterTexture {
 
     func setPixelBuffer(_ buffer: CVPixelBuffer) {
         os_unfair_lock_lock(&lock)
-        currentBuffer = buffer
         let id = textureId
         os_unfair_lock_unlock(&lock)
         if id >= 0 {
             if SolunarMetalDirectRenderer.shared.present(pixelBuffer: buffer, textureId: id) {
+                os_unfair_lock_lock(&lock)
+                currentBuffer = buffer
+                os_unfair_lock_unlock(&lock)
                 return
             }
+            let displayBuffer = SolunarMetalDirectRenderer.shared.sharpenForWindowed(buffer) ?? buffer
+            os_unfair_lock_lock(&lock)
+            currentBuffer = displayBuffer
+            os_unfair_lock_unlock(&lock)
             registry.textureFrameAvailable(id)
+        } else {
+            os_unfair_lock_lock(&lock)
+            currentBuffer = buffer
+            os_unfair_lock_unlock(&lock)
         }
     }
 
@@ -692,6 +898,10 @@ final class SolunarCvTextureRegistryStore {
                     SolunarMetalDirectRenderer.shared.disableFromSystemEvent()
                     result(false)
                 }
+            case "setSharpness":
+                let sharp = (call.arguments as? NSNumber)?.floatValue ?? 0.35
+                SolunarMetalDirectRenderer.shared.setSharpness(sharp)
+                result(true)
             default:
                 result(FlutterMethodNotImplemented)
             }
@@ -789,6 +999,10 @@ class MainFlutterWindow: NSWindow {
                 result(target)
             case "isFullScreen":
                 result(self.styleMask.contains(.fullScreen))
+            case "setSharpness":
+                let sharp = (call.arguments as? NSNumber)?.floatValue ?? 0.35
+                SolunarMetalDirectRenderer.shared.setSharpness(sharp)
+                result(true)
             default:
                 result(FlutterMethodNotImplemented)
             }

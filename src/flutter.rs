@@ -406,22 +406,26 @@ impl Default for VideoRenderer {
         };
 
         #[cfg(all(target_os = "windows", feature = "vram"))]
-        let cas_process_func = match &*SELF_EXE_LIB {
-            Ok(lib) => {
-                match unsafe {
-                    lib.symbol::<SolunarWinProcessCasTextureFn>("SolunarWinProcessCasTexture")
-                } {
-                    Ok(sym) => {
-                        log::info!("Windows D3D11 1-pass FidelityFX CAS GPU sharpener active");
-                        Some(sym)
-                    }
-                    Err(e) => {
-                        log::debug!("SolunarWinProcessCasTexture not found in host exe: {e}");
-                        None
+        let cas_process_func = {
+            let opt = LocalConfig::get_option("solunar-gpu-sharpening");
+            set_win_cas_sharpness(if opt == "N" { 0.0 } else { 0.35 });
+            match &*SELF_EXE_LIB {
+                Ok(lib) => {
+                    match unsafe {
+                        lib.symbol::<SolunarWinProcessCasTextureFn>("SolunarWinProcessCasTexture")
+                    } {
+                        Ok(sym) => {
+                            log::info!("Windows D3D11 1-pass FidelityFX CAS GPU sharpener active");
+                            Some(sym)
+                        }
+                        Err(e) => {
+                            log::debug!("SolunarWinProcessCasTexture not found in host exe: {e}");
+                            None
+                        }
                     }
                 }
+                Err(_) => None,
             }
-            Err(_) => None,
         };
 
         Self {

@@ -316,6 +316,11 @@ class SolunarAppState extends ChangeNotifier {
     if (hwRaw != null) {
       hwCodecEnabled = _decodeBoolOption(hwRaw, defaultTrue: true);
     }
+    final sharpRaw = await backend.readSetting('solunar-gpu-sharpening');
+    if (sharpRaw != null) {
+      gpuSharpeningEnabled = _decodeBoolOption(sharpRaw, defaultTrue: true);
+    }
+    unawaited(SolunarDirectMetalBridge.setSharpness(gpuSharpeningEnabled ? 0.35 : 0.0));
     final recRaw = await backend.readSetting('allow-auto-record-outgoing');
     if (recRaw != null) {
       autoRecordSession = _decodeBoolOption(recRaw, defaultTrue: false);
@@ -691,6 +696,7 @@ class SolunarAppState extends ChangeNotifier {
   // General Settings
   String appLanguage = SolunarI18n.displayName;
   bool hwCodecEnabled = true;
+  bool gpuSharpeningEnabled = true;
   String audioOutputDevice = '系统默认输出';
   bool autoRecordSession = false;
   final Map<String, bool> generalOtherOptions = {
@@ -1611,6 +1617,17 @@ class SolunarAppState extends ChangeNotifier {
       _encodeBoolOption(val, defaultTrue: true),
     );
     showToast(st(val ? '已启用硬件编解码' : '已关闭硬件编解码'));
+  }
+
+  void setGpuSharpening(bool val) {
+    gpuSharpeningEnabled = val;
+    backend.syncSetting(
+      'solunar-gpu-sharpening',
+      _encodeBoolOption(val, defaultTrue: true),
+    );
+    unawaited(SolunarDirectMetalBridge.setSharpness(val ? 0.35 : 0.0));
+    notifyListeners();
+    showToast(st(val ? '已开启 GPU 锐化 (CAS)' : '已关闭 GPU 锐化'));
   }
 
   void setAutoRecord(bool val) {

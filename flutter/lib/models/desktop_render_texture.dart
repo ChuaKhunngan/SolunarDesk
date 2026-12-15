@@ -67,13 +67,23 @@ class SolunarDirectMetalBridge {
   static int _lastTextureId = -1;
   static Rect _lastRect = Rect.zero;
   static double _lastSharpness = -1.0;
+  static double currentSharpness = 0.35;
+
+  static Future<void> setSharpness(double sharpness) async {
+    currentSharpness = sharpness.clamp(0.0, 1.0);
+    if (isWeb || !Platform.isMacOS) return;
+    try {
+      await _channel.invokeMethod<bool>('setSharpness', currentSharpness);
+    } catch (_) {}
+  }
 
   static Future<void> update({
     required bool enable,
     required int textureId,
     required Rect rect,
-    double sharpness = 0.35,
+    double? sharpness,
   }) async {
+    final effectiveSharpness = sharpness ?? currentSharpness;
     if (isWeb || !Platform.isMacOS) return;
     if (!enable || textureId < 0 || rect.width <= 1 || rect.height <= 1) {
       await disable();
@@ -86,12 +96,12 @@ class SolunarDirectMetalBridge {
     if (active.value &&
         _lastTextureId == textureId &&
         sameRect &&
-        (sharpness - _lastSharpness).abs() < 0.01) {
+        (effectiveSharpness - _lastSharpness).abs() < 0.01) {
       return;
     }
     _lastTextureId = textureId;
     _lastRect = rect;
-    _lastSharpness = sharpness;
+    _lastSharpness = effectiveSharpness;
     try {
       final ok = await _channel.invokeMethod<bool>('setDirectMetalOverlay', {
         'active': true,
@@ -100,7 +110,7 @@ class SolunarDirectMetalBridge {
         'y': rect.top,
         'width': rect.width,
         'height': rect.height,
-        'sharpness': sharpness,
+        'sharpness': effectiveSharpness,
       });
       active.value = ok == true;
     } catch (_) {
