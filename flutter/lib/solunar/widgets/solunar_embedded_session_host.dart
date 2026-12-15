@@ -167,6 +167,7 @@ class _SolunarEmbeddedSessionHostState
   late final _SolunarEmbeddedTabController _tabController;
   final Map<String, ToolbarState> _toolbarStates = {};
   final Map<String, Widget> _cachedTabWidgets = {};
+  final Map<String, SolunarSessionTab> _cachedTabMeta = {};
   StreamSubscription<bool>? _fullscreenSub;
 
   @override
@@ -178,6 +179,9 @@ class _SolunarEmbeddedSessionHostState
     }
     Get.put<DesktopTabController>(_tabController);
     widget.state.addListener(_onAppStateChanged);
+    for (final s in widget.state.openSessions) {
+      _cachedTabMeta[s.key] = s;
+    }
     _tabController.syncFromAppState();
     _fullscreenSub = stateGlobal.fullscreen.listen((isFs) {
       widget.state.setRemoteFullscreen(isFs, notifyToast: false);
@@ -203,14 +207,17 @@ class _SolunarEmbeddedSessionHostState
     _toolbarStates.removeWhere((k, _) => !openKeys.contains(k));
     _cachedTabWidgets.removeWhere((k, _) => !openKeys.contains(k));
     for (final k in removedKeys) {
-      if (k.startsWith('terminal:')) {
-        final peerId = k.substring('terminal:'.length);
+      final meta = _cachedTabMeta.remove(k);
+      if (meta != null && meta.mode == 'terminal') {
         final stillHasTerminal = widget.state.openSessions
-            .any((s) => s.mode == 'terminal' && s.peerId == peerId);
+            .any((s) => s.mode == 'terminal' && s.peerId == meta.peerId);
         if (!stillHasTerminal) {
-          TerminalConnectionManager.forceCloseConnection(peerId);
+          TerminalConnectionManager.forceCloseConnection(meta.peerId);
         }
       }
+    }
+    for (final s in widget.state.openSessions) {
+      _cachedTabMeta[s.key] = s;
     }
     if (_cachedTabWidgets.length < prevLen) {
       RemoteToolbar.resetOpenMenuCount();
