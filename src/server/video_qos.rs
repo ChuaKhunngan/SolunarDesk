@@ -113,15 +113,15 @@ impl ScenePolicy {
         }
     }
 
-    /// Scene-specific AoI video send timeout clamp `(min_ms, max_ms)`:
-    /// - Gaming: tight 50..=90ms prevents 2-frame Wi-Fi queue buildup.
-    /// - Editing: generous 150..=260ms protects large 4:4:4 I-frames from drops.
-    /// - Office / Balanced: 80..=180ms.
+    /// Scene-specific video send stall timeout `(min_ms, max_ms)`:
+    /// Must stay safely above normal 150-250ms Wi-Fi AWDL pauses so transient
+    /// jitter NEVER triggers `conn.refresh_video_display()` -> `SWITCH` encoder
+    /// teardown (which causes a 700-1000ms freeze!).
     pub fn video_drop_deadline_bounds_ms(self) -> (u32, u32) {
         match self {
-            Self::Gaming => (50, 90),
-            Self::Editing => (150, 260),
-            Self::Office | Self::Balanced => (80, 180),
+            Self::Gaming => (300, 500),
+            Self::Editing => (600, 1000),
+            Self::Office | Self::Balanced => (400, 700),
         }
     }
 }
@@ -567,29 +567,28 @@ impl VideoQoS {
         }
     }
 
-    /// Hardware encode-time closed-loop feedback: if the host GPU/CPU encoder
-    /// consistently takes >78% of the current frame interval (e.g., busy running a
-    /// 3A game or SW fallback), cap effective FPS to match real hardware throughput
-    /// instead of silently building 30-60ms of hidden encoder queue latency!
+    /// Hardware encode-time safety guard: only engages if the host encoder is
+    /// genuinely overloaded (>=25ms sustained EWMA, e.g. slow software fallback),
+    /// never on normal 6-15ms 120Hz hardware variation.
     pub fn record_encode_time_ms(&mut self, encode_ms: u32) {
         let sample = encode_ms.min(250) as f32;
         if self.encode_ewma_ms <= 0.01 {
             self.encode_ewma_ms = sample;
         } else {
-            self.encode_ewma_ms = self.encode_ewma_ms * 0.8 + sample * 0.2;
+            self.encode_ewma_ms = self.encode_ewma_ms * 0.85 + sample * 0.15;
         }
         let target_fps = self.fps().max(1);
         let budget_ms = 1000.0 / (target_fps as f32);
-        if self.encode_ewma_ms >= 5.0 && self.encode_ewma_ms > budget_ms * 0.78 {
+        if self.encode_ewma_ms >= 25.0 && self.encode_ewma_ms > budget_ms * 0.85 {
             self.encode_overload_streak = self.encode_overload_streak.saturating_add(1);
-            if self.encode_overload_streak >= 6 {
+            if self.encode_overload_streak >= 10 {
                 let safe_fps = ((850.0 / self.encode_ewma_ms).floor() as u32).clamp(15, MAX_FPS);
                 if self.hw_fps_cap.map_or(true, |cur| safe_fps < cur) {
                     self.hw_fps_cap = Some(safe_fps);
                     self.adjust_fps();
                 }
             }
-        } else if self.encode_ewma_ms < budget_ms * 0.55 {
+        } else if self.encode_ewma_ms < 16.0 {
             self.encode_overload_streak = 0;
             if let Some(cur) = self.hw_fps_cap {
                 let lifted = cur.saturating_add(15);
@@ -1328,27 +1327,33 @@ mod tests {
         qos.user_custom_fps(1, 120);
         qos.user_fps_mode(1, FpsMode::Cfr);
         qos.user_scene_policy(1, ScenePolicy::Gaming);
-        assert_eq!(qos.effective_scene_policy().video_drop_deadline_bounds_ms(), (50, 90));
+        assert_eq!(qos.effective_scene_policy().video_drop_deadline_bounds_ms(), (300, 500));
         assert_eq!(qos.fps(), 120);
 
-        // Simulate overloaded GPU encoder taking 12ms per frame (>78% of 8.3ms budget at 120fps).
-        for _ in 0..10 {
+        // Normal 12ms hardware variation must NEVER throttle 120fps.
+        for _ in 0..15 {
             qos.record_encode_time_ms(12);
         }
+        assert_eq!(qos.fps(), 120);
+
+        // Catastrophic 30ms sustained SW-encoder overload should cap FPS near ~28fps.
+        for _ in 0..30 {
+            qos.record_encode_time_ms(30);
+        }
         assert!(
-            qos.fps() < 100 && qos.fps() >= 60,
-            "overloaded 12ms encoder should cap FPS near ~70fps, got {}",
+            qos.fps() <= 40 && qos.fps() >= 20,
+            "overloaded 30ms encoder should cap FPS near ~28fps, got {}",
             qos.fps()
         );
 
         // Once encoder recovers to 2ms, FPS cap lifts back to 120fps.
-        for _ in 0..20 {
+        for _ in 0..30 {
             qos.record_encode_time_ms(2);
         }
         assert_eq!(qos.fps(), 120, "recovered encoder should restore 120fps");
 
         qos.user_scene_policy(1, ScenePolicy::Editing);
-        assert_eq!(qos.effective_scene_policy().video_drop_deadline_bounds_ms(), (150, 260));
+        assert_eq!(qos.effective_scene_policy().video_drop_deadline_bounds_ms(), (600, 1000));
         assert!(qos.min_ratio() >= BR_BALANCED * 0.75);
 
         // Regression test: repeated kbps -> ratio conversions between encoder refreshes

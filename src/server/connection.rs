@@ -1261,9 +1261,9 @@ impl Connection<'_> {
                     let (min_drop_ms, max_drop_ms) = video_service::VIDEO_QOS
                         .lock()
                         .map(|q| q.effective_scene_policy().video_drop_deadline_bounds_ms())
-                        .unwrap_or((80, 180));
+                        .unwrap_or((400, 700));
                     let send_timeout_ms = crate::net_kernel::congestion_drop_video_after_ms()
-                        .unwrap_or(120)
+                        .unwrap_or(400)
                         .clamp(min_drop_ms, max_drop_ms) as u64;
                     match hbb_common::tokio::time::timeout(
                         std::time::Duration::from_millis(send_timeout_ms),
