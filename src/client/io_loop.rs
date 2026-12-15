@@ -1742,27 +1742,12 @@ impl<T: InvokeUiSession> Remote<T> {
         true
     }
 
-    async fn send_toggle_virtual_display_msg(&self, peer: &mut Stream) {
-        if self.handler.is_view_camera() {
-            return;
-        }
-        if !self.peer_info.is_support_virtual_display() {
-            return;
-        }
-        let lc = self.handler.lc.read().unwrap();
-        let displays = lc.get_option("virtual-display");
-        for d in displays.split(',') {
-            if let Ok(index) = d.parse::<i32>() {
-                let mut misc = Misc::new();
-                misc.set_toggle_virtual_display(ToggleVirtualDisplay {
-                    display: index,
-                    on: true,
-                    ..Default::default()
-                });
-                let mut msg_out = Message::new();
-                msg_out.set_misc(misc);
-                allow_err!(peer.send(&msg_out).await);
-            }
+    async fn send_toggle_virtual_display_msg(&self, _peer: &mut Stream) {
+        // Always connect cleanly without auto-spawning legacy persisted virtual
+        // displays; users create virtual displays on demand from the Display panel.
+        let mut lc = self.handler.lc.write().unwrap();
+        if !lc.get_option("virtual-display").is_empty() {
+            lc.set_option("virtual-display".to_owned(), String::new());
         }
     }
 
