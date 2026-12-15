@@ -110,6 +110,56 @@ fragment float4 solunar_bgra_cas_fs(VertexOut in [[stage_in]],
     float3 e = texRGBA.sample(linSampler, uv + float2( texel.x, 0.0)).rgb;
     return float4(apply_cas(c, n, s, w, e, u.sharpness), 1.0);
 }
+
+inline float3 sample_p010_bt2020(texture2d<float, access::sample> texY,
+                                 texture2d<float, access::sample> texUV,
+                                 sampler s,
+                                 float2 uv,
+                                 uint fullRange) {
+    float y = texY.sample(s, uv).r;
+    float2 cbcr = texUV.sample(s, uv).rg - float2(0.5, 0.5);
+    if (fullRange == 0u) {
+        y = (y - (64.0 / 1023.0)) * (1023.0 / 876.0);
+        cbcr *= (1023.0 / 896.0);
+    }
+    // ITU-R BT.2020 non-constant luminance matrix
+    float r = y + 1.4746 * cbcr.y;
+    float g = y - 0.164553 * cbcr.x - 0.571353 * cbcr.y;
+    float b = y + 1.8814 * cbcr.x;
+    return clamp(float3(r, g, b), 0.0, 1.0);
+}
+
+inline float3 pq_to_linear_edr(float3 pq) {
+    // SMPTE ST 2084 PQ EOTF -> linear nits / 203.0 (Apple EDR SDR reference white)
+    constexpr float m1 = 0.1593017578125;
+    constexpr float m2 = 78.84375;
+    constexpr float c1 = 0.8359375;
+    constexpr float c2 = 18.8515625;
+    constexpr float c3 = 18.6875;
+    float3 p = pow(max(pq, float3(0.0)), float3(1.0 / m2));
+    float3 num = max(p - c1, float3(0.0));
+    float3 den = max(c2 - c3 * p, float3(1e-6));
+    float3 linearNits = pow(num / den, float3(1.0 / m1)) * 10000.0;
+    return linearNits / 203.0;
+}
+
+fragment float4 solunar_p010_pq_cas_fs(VertexOut in [[stage_in]],
+                                       texture2d<float, access::sample> texY [[texture(0)]],
+                                       texture2d<float, access::sample> texUV [[texture(1)]],
+                                       sampler linSampler [[sampler(0)]],
+                                       constant SolunarDirectUniforms& u [[buffer(0)]]) {
+    float2 uv = in.uv;
+    float3 c = sample_p010_bt2020(texY, texUV, linSampler, uv, u.fullRange);
+    if (u.sharpness > 0.001) {
+        float2 texel = float2(1.0 / float(texY.get_width()), 1.0 / float(texY.get_height()));
+        float3 n = sample_p010_bt2020(texY, texUV, linSampler, uv + float2(0.0, -texel.y), u.fullRange);
+        float3 s = sample_p010_bt2020(texY, texUV, linSampler, uv + float2(0.0,  texel.y), u.fullRange);
+        float3 w = sample_p010_bt2020(texY, texUV, linSampler, uv + float2(-texel.x, 0.0), u.fullRange);
+        float3 e = sample_p010_bt2020(texY, texUV, linSampler, uv + float2( texel.x, 0.0), u.fullRange);
+        c = apply_cas(c, n, s, w, e, u.sharpness);
+    }
+    return float4(pq_to_linear_edr(c), 1.0);
+}
 """
 
 private struct SolunarDirectUniformsSwift {
@@ -155,6 +205,8 @@ final class SolunarMetalDirectRenderer {
     private var textureCache: CVMetalTextureCache?
     private let nv12Pipeline: MTLRenderPipelineState?
     private let bgraPipeline: MTLRenderPipelineState?
+    private let hdr10PqPipeline: MTLRenderPipelineState?
+    private let hdrColorSpace: CGColorSpace?
     private let sampler: MTLSamplerState?
     private let renderQueue = DispatchQueue(label: "com.solunar.metal.direct", qos: .userInteractive)
 
@@ -200,14 +252,29 @@ final class SolunarMetalDirectRenderer {
                 d2.fragmentFunction = fsBgra
                 d2.colorAttachments[0].pixelFormat = .bgra8Unorm
                 self.bgraPipeline = try? dev.makeRenderPipelineState(descriptor: d2)
+
+                if let fsHdr = lib.makeFunction(name: "solunar_p010_pq_cas_fs") {
+                    let d3 = MTLRenderPipelineDescriptor()
+                    d3.vertexFunction = vs
+                    d3.fragmentFunction = fsHdr
+                    d3.colorAttachments[0].pixelFormat = .rgba16Float
+                    self.hdr10PqPipeline = try? dev.makeRenderPipelineState(descriptor: d3)
+                } else {
+                    self.hdr10PqPipeline = nil
+                }
             } else {
                 self.nv12Pipeline = nil
                 self.bgraPipeline = nil
+                self.hdr10PqPipeline = nil
             }
+            self.hdrColorSpace = CGColorSpace(name: CGColorSpace.extendedLinearITUR_2020)
+                ?? CGColorSpace(name: CGColorSpace.extendedLinearDisplayP3)
         } else {
             self.sampler = nil
             self.nv12Pipeline = nil
             self.bgraPipeline = nil
+            self.hdr10PqPipeline = nil
+            self.hdrColorSpace = nil
         }
     }
 
@@ -311,6 +378,14 @@ final class SolunarMetalDirectRenderer {
 
         let fullRange: UInt32 = (fmt == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
             || fmt == kCVPixelFormatType_420YpCbCr10BiPlanarFullRange) ? 1 : 0
+        var isHdr10Pq = false
+        if isP010 && self.hdr10PqPipeline != nil {
+            if let trc = CVBufferGetAttachment(pixelBuffer, kCVImageBufferTransferFunctionKey, nil)?.takeUnretainedValue() {
+                if CFEqual(trc, kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ) {
+                    isHdr10Pq = true
+                }
+            }
+        }
 
         renderQueue.async { [weak self] in
             guard let self = self else { return }
@@ -324,6 +399,11 @@ final class SolunarMetalDirectRenderer {
                   let cache = self.textureCache,
                   let sampler = self.sampler else { return }
             let layer = metalView.metalLayer
+            let targetFmt: MTLPixelFormat = isHdr10Pq ? .rgba16Float : .bgra8Unorm
+            if layer.pixelFormat != targetFmt {
+                layer.pixelFormat = targetFmt
+                layer.colorspace = isHdr10Pq ? self.hdrColorSpace : nil
+            }
             guard let drawable = layer.nextDrawable(),
                   let cmdBuf = queue.makeCommandBuffer() else { return }
 
@@ -336,7 +416,7 @@ final class SolunarMetalDirectRenderer {
             var uniforms = SolunarDirectUniformsSwift(sharpness: sharp, fullRange: fullRange)
 
             if isNv12_8 || isP010 {
-                guard let pipe = self.nv12Pipeline else {
+                guard let pipe = (isHdr10Pq ? self.hdr10PqPipeline : self.nv12Pipeline) else {
                     enc.endEncoding()
                     return
                 }

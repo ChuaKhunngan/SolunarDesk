@@ -58,6 +58,17 @@ pub struct VRamEncoder {
     bitrate: u32,
     #[allow(dead_code)]
     max_bitrate_kbps: Option<u32>,
+    hdr10: bool,
+}
+
+impl Drop for VRamEncoder {
+    fn drop(&mut self) {
+        #[cfg(windows)]
+        if self.hdr10 {
+            crate::dxgi::hdr::HDR10_PASSTHROUGH
+                .store(false, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
 }
 
 impl EncoderApi for VRamEncoder {
@@ -87,14 +98,43 @@ impl EncoderApi for VRamEncoder {
                         gop,
                     },
                 };
-                match Encoder::new_with_i444(ctx.clone(), i444) {
+                #[cfg(windows)]
+                let want_hdr10 = !i444
+                    && matches!(
+                        config.feature.data_format,
+                        DataFormat::H265 | DataFormat::AV1
+                    )
+                    && crate::dxgi::hdr::HDR10_REQUESTED
+                        .load(std::sync::atomic::Ordering::Relaxed)
+                    && crate::dxgi::hdr::HDR_DISPLAY_ACTIVE
+                        .load(std::sync::atomic::Ordering::Relaxed);
+                #[cfg(not(windows))]
+                let want_hdr10 = false;
+
+                let (encoder_res, active_hdr10) = if want_hdr10 {
+                    match Encoder::new_with_flags(ctx.clone(), false, true) {
+                        Ok(enc) => (Ok(enc), true),
+                        Err(_) => {
+                            log::warn!("VRAM 10-bit HDR10 P010 encoder unavailable; falling back to 8-bit NV12");
+                            (Encoder::new_with_flags(ctx.clone(), false, false), false)
+                        }
+                    }
+                } else {
+                    (Encoder::new_with_flags(ctx.clone(), i444, false), false)
+                };
+
+                match encoder_res {
                     Ok(encoder) => {
+                        #[cfg(windows)]
+                        crate::dxgi::hdr::HDR10_PASSTHROUGH
+                            .store(active_hdr10, std::sync::atomic::Ordering::Relaxed);
                         log::info!(
-                            "VRAM zero-copy encoder active: vendor={:?}, luid={}, format={:?}, i444={}, {}x{} @ {}fps, bitrate={}kbps (cap={:?})",
+                            "VRAM zero-copy encoder active: vendor={:?}, luid={}, format={:?}, i444={}, hdr10={}, {}x{} @ {}fps, bitrate={}kbps (cap={:?})",
                             config.feature.vendor,
                             config.feature.luid,
                             config.feature.data_format,
                             i444,
+                            active_hdr10,
                             config.width,
                             config.height,
                             framerate,
@@ -107,6 +147,7 @@ impl EncoderApi for VRamEncoder {
                             format: config.feature.data_format,
                             bitrate,
                             max_bitrate_kbps: config.max_bitrate_kbps,
+                            hdr10: active_hdr10,
                         })
                     }
                     Err(_) => Err(anyhow!(format!("Failed to create encoder"))),

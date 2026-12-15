@@ -5355,8 +5355,10 @@ impl Connection<'_> {
             if let Some(hdr_rolloff) = hdr10_opt {
                 scrap::dxgi::hdr::HDR_FILMIC_ROLLOFF
                     .store(hdr_rolloff, std::sync::atomic::Ordering::Relaxed);
+                scrap::dxgi::hdr::HDR10_REQUESTED
+                    .store(hdr_rolloff, std::sync::atomic::Ordering::Relaxed);
                 log::info!(
-                    "Solunar HDR filmic tone-mapping set to {} (conn {})",
+                    "Solunar HDR10 / filmic tone-mapping set to {} (conn {})",
                     hdr_rolloff,
                     self.inner.id()
                 );

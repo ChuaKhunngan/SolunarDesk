@@ -313,8 +313,9 @@ private:
     }
     D3D11_TEXTURE2D_DESC desc2D;
     texture->GetDesc(&desc2D);
-    if (desc2D.Format != DXGI_FORMAT_NV12) {
-      LOG_ERROR(std::string("only DXGI_FORMAT_NV12 is supported"));
+    if (desc2D.Format != DXGI_FORMAT_NV12 && desc2D.Format != DXGI_FORMAT_P010) {
+      LOG_ERROR(std::string("only DXGI_FORMAT_NV12/P010 is supported, got ") +
+                std::to_string(desc2D.Format));
       return false;
     }
     if (!native_->EnsureTexture(frame->width, frame->height)) {
@@ -322,6 +323,39 @@ private:
       return false;
     }
     native_->next(); // comment out to remove picture shaking
+    if (desc2D.Format == DXGI_FORMAT_P010) {
+      D3D11_VIDEO_PROCESSOR_CONTENT_DESC contentDesc;
+      ZeroMemory(&contentDesc, sizeof(contentDesc));
+      contentDesc.InputFrameFormat = D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE;
+      contentDesc.InputFrameRate.Numerator = 60;
+      contentDesc.InputFrameRate.Denominator = 1;
+      contentDesc.InputWidth = frame->width;
+      contentDesc.InputHeight = frame->height;
+      contentDesc.OutputWidth = frame->width;
+      contentDesc.OutputHeight = frame->height;
+      contentDesc.OutputFrameRate.Numerator = 60;
+      contentDesc.OutputFrameRate.Denominator = 1;
+      DXGI_COLOR_SPACE_TYPE colorSpace_in =
+          (frame->color_trc == AVCOL_TRC_SMPTE2084)
+              ? DXGI_COLOR_SPACE_YCBCR_STUDIO_G2084_LEFT_P2020
+              : DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P709;
+      DXGI_COLOR_SPACE_TYPE colorSpace_out =
+          DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709;
+      if (!native_->Process(texture, native_->GetCurrentTexture(), frame->width,
+                            frame->height, contentDesc, colorSpace_in,
+                            colorSpace_out, (int)(intptr_t)frame->data[1])) {
+        LOG_ERROR(std::string("Failed to process P010 HDR10 frame"));
+        native_->EndQuery();
+        return false;
+      }
+      native_->context_->Flush();
+      native_->EndQuery();
+      if (!native_->Query()) {
+        LOG_ERROR(std::string("Failed to query P010 frame"));
+        return false;
+      }
+      return true;
+    }
 #ifdef USE_SHADER
     if (!native_->Nv12ToBgra(frame->width, frame->height, texture,
                              native_->GetCurrentTexture(),

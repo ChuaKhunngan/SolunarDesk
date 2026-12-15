@@ -80,6 +80,18 @@ pub fn is_permanent(err: &io::Error) -> bool {
 /// flat white on 8-bit SDR/EDR viewers.
 pub static HDR_FILMIC_ROLLOFF: AtomicBool = AtomicBool::new(true);
 
+/// Set by the host when a viewer explicitly enables HDR10 (`solunar-hdr10`).
+pub static HDR10_REQUESTED: AtomicBool = AtomicBool::new(false);
+
+/// Set dynamically by DXGI capture when the captured monitor outputs
+/// `DXGI_FORMAT_R16G16B16A16_FLOAT` (Windows HDR enabled).
+pub static HDR_DISPLAY_ACTIVE: AtomicBool = AtomicBool::new(false);
+
+/// Active while a 10-bit P010 PQ VRAM encoder is running; instructs DXGI
+/// capture to pass `DXGI_FORMAT_R16G16B16A16_FLOAT` straight into the
+/// hardware VideoProcessor without SDR tonemapping.
+pub static HDR10_PASSTHROUGH: AtomicBool = AtomicBool::new(false);
+
 const VS_SRC: &str = "\
 float4 main(uint id : SV_VertexID) : SV_Position {
     float2 uv = float2((id << 1) & 2, id & 2);

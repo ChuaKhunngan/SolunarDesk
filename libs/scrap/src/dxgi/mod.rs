@@ -633,10 +633,16 @@ impl Capturer {
 
             let mut frame_desc: D3D11_TEXTURE2D_DESC = mem::zeroed();
             (*self.texture.0).GetDesc(&mut frame_desc);
-            if frame_desc.Format == DXGI_FORMAT_R16G16B16A16_FLOAT {
-                let converted = self.tonemap(self.texture.0, &frame_desc)?;
-                (*converted).AddRef();
-                self.texture = ComPtr(converted);
+            let is_hdr_surface = frame_desc.Format == DXGI_FORMAT_R16G16B16A16_FLOAT;
+            hdr::HDR_DISPLAY_ACTIVE.store(is_hdr_surface, std::sync::atomic::Ordering::Relaxed);
+            if is_hdr_surface {
+                let passthrough = hdr::HDR10_PASSTHROUGH.load(std::sync::atomic::Ordering::Relaxed)
+                    && self.display.rotation() == DXGI_MODE_ROTATION_IDENTITY;
+                if !passthrough {
+                    let converted = self.tonemap(self.texture.0, &frame_desc)?;
+                    (*converted).AddRef();
+                    self.texture = ComPtr(converted);
+                }
             }
 
             let mut final_texture = self.texture.0 as *mut c_void;

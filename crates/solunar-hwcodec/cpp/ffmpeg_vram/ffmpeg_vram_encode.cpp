@@ -84,6 +84,7 @@ public:
   int32_t framerate_;
   int32_t gop_;
   bool i444_ = false;
+  bool hdr10_ = false;
 #ifdef _WIN32
   CudaD3D11Interop cuda_interop_;
 #endif
@@ -93,7 +94,8 @@ public:
   const bool bt709_ = false;
   FFmpegVRamEncoder(void *handle, int64_t luid, DataFormat dataFormat,
                     int32_t width, int32_t height, int32_t kbs,
-                    int32_t framerate, int32_t gop, bool i444 = false) {
+                    int32_t framerate, int32_t gop, bool i444 = false,
+                    bool hdr10 = false) {
     handle_ = handle;
     luid_ = luid;
     dataFormat_ = dataFormat;
@@ -103,6 +105,7 @@ public:
     framerate_ = framerate;
     gop_ = gop;
     i444_ = i444;
+    hdr10_ = hdr10 && !i444 && (dataFormat == H265 || dataFormat == AV1);
   }
 
   ~FFmpegVRamEncoder() {}
@@ -353,7 +356,8 @@ private:
       }
       encoder_ = std::make_unique<Encoder>(
           EncoderDriver::NVENC, name, AV_HWDEVICE_TYPE_D3D11VA,
-          AV_HWDEVICE_TYPE_NONE, AV_PIX_FMT_D3D11, AV_PIX_FMT_NV12);
+          AV_HWDEVICE_TYPE_NONE, AV_PIX_FMT_D3D11,
+          hdr10_ ? AV_PIX_FMT_P010LE : AV_PIX_FMT_NV12);
       return true;
     } else if (i444_) {
       LOG_INFO(std::string("VRAM 4:4:4 zero-copy requires NVIDIA CUDA interop"));
@@ -372,7 +376,8 @@ private:
       }
       encoder_ = std::make_unique<Encoder>(
           EncoderDriver::AMF, name, AV_HWDEVICE_TYPE_D3D11VA,
-          AV_HWDEVICE_TYPE_NONE, AV_PIX_FMT_D3D11, AV_PIX_FMT_NV12);
+          AV_HWDEVICE_TYPE_NONE, AV_PIX_FMT_D3D11,
+          hdr10_ ? AV_PIX_FMT_P010LE : AV_PIX_FMT_NV12);
       return true;
     } else if (ADAPTER_VENDOR_INTEL == vendor) {
       const char *name = nullptr;
@@ -388,7 +393,8 @@ private:
       }
       encoder_ = std::make_unique<Encoder>(
           EncoderDriver::QSV, name, AV_HWDEVICE_TYPE_D3D11VA,
-          AV_HWDEVICE_TYPE_QSV, AV_PIX_FMT_QSV, AV_PIX_FMT_NV12);
+          AV_HWDEVICE_TYPE_QSV, AV_PIX_FMT_QSV,
+          hdr10_ ? AV_PIX_FMT_P010LE : AV_PIX_FMT_NV12);
       return true;
     } else {
       LOG_ERROR(std::string("Unsupported vendor: ") + std::to_string(vendor));
@@ -433,16 +439,21 @@ private:
       ID3D11Texture2D *texture2D = (ID3D11Texture2D *)encode_texture_;
       D3D11_TEXTURE2D_DESC desc;
       texture2D->GetDesc(&desc);
-      if (desc.Format != DXGI_FORMAT_NV12) {
+      if (desc.Format != DXGI_FORMAT_NV12 && desc.Format != DXGI_FORMAT_P010) {
         LOG_ERROR(std::string("convert: texture format mismatch, ") +
-                  std::to_string(desc.Format) +
-                  " != " + std::to_string(DXGI_FORMAT_NV12));
+                  std::to_string(desc.Format));
         return false;
       }
+      D3D11_TEXTURE2D_DESC srcDesc;
+      ((ID3D11Texture2D *)texture)->GetDesc(&srcDesc);
       DXGI_COLOR_SPACE_TYPE colorSpace_in =
-          DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709;
+          (srcDesc.Format == DXGI_FORMAT_R16G16B16A16_FLOAT)
+              ? DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709
+              : DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709;
       DXGI_COLOR_SPACE_TYPE colorSpace_out;
-      if (bt709_) {
+      if (desc.Format == DXGI_FORMAT_P010) {
+        colorSpace_out = DXGI_COLOR_SPACE_YCBCR_STUDIO_G2084_LEFT_P2020;
+      } else if (bt709_) {
         if (full_range_) {
           colorSpace_out = DXGI_COLOR_SPACE_YCBCR_FULL_G22_LEFT_P709;
         } else {
@@ -538,9 +549,11 @@ FFmpegVRamEncoder *ffmpeg_vram_new_encoder(void *handle, int64_t luid,
                                            int32_t framerate, int32_t gop,
                                            int32_t i444) noexcept {
   try {
+    const bool use_i444 = (i444 & 1) != 0;
+    const bool use_hdr10 = (i444 & 2) != 0;
     std::unique_ptr<FFmpegVRamEncoder, decltype(&ffmpeg_vram_destroy_encoder)> encoder(
         new FFmpegVRamEncoder(handle, luid, dataFormat, width,
-                              height, kbs, framerate, gop, i444 != 0),
+                              height, kbs, framerate, gop, use_i444, use_hdr10),
         ffmpeg_vram_destroy_encoder);
     if (encoder) {
       if (encoder->init()) {

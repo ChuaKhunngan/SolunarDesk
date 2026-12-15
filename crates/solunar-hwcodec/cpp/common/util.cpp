@@ -50,10 +50,17 @@ void set_av_codec_ctx(AVCodecContext *c, const std::string &name, int kbs,
   c->thread_count = c->slices;
 
   // https://github.com/obsproject/obs-studio/blob/3cc7dc0e7cf8b01081dc23e432115f7efd0c8877/plugins/obs-ffmpeg/obs-ffmpeg-mux.c#L160
-  c->color_range = AVCOL_RANGE_MPEG;
-  c->colorspace = AVCOL_SPC_SMPTE170M;
-  c->color_primaries = AVCOL_PRI_SMPTE170M;
-  c->color_trc = AVCOL_TRC_SMPTE170M;
+  if (c->pix_fmt == AV_PIX_FMT_P010LE || c->sw_pix_fmt == AV_PIX_FMT_P010LE) {
+    c->color_range = AVCOL_RANGE_MPEG;
+    c->colorspace = AVCOL_SPC_BT2020_NCL;
+    c->color_primaries = AVCOL_PRI_BT2020;
+    c->color_trc = AVCOL_TRC_SMPTE2084;
+  } else {
+    c->color_range = AVCOL_RANGE_MPEG;
+    c->colorspace = AVCOL_SPC_SMPTE170M;
+    c->color_primaries = AVCOL_PRI_SMPTE170M;
+    c->color_trc = AVCOL_TRC_SMPTE170M;
+  }
 
   if (name.find("h264") != std::string::npos) {
     if (c->pix_fmt == AV_PIX_FMT_YUV444P ||
@@ -71,6 +78,13 @@ void set_av_codec_ctx(AVCodecContext *c, const std::string &name, int kbs,
         c->sw_pix_fmt == AV_PIX_FMT_YUV444P) {
 #ifdef FF_PROFILE_HEVC_REXT
       c->profile = FF_PROFILE_HEVC_REXT;
+#else
+      c->profile = FF_PROFILE_HEVC_MAIN;
+#endif
+    } else if (c->pix_fmt == AV_PIX_FMT_P010LE ||
+               c->sw_pix_fmt == AV_PIX_FMT_P010LE) {
+#ifdef FF_PROFILE_HEVC_MAIN_10
+      c->profile = FF_PROFILE_HEVC_MAIN_10;
 #else
       c->profile = FF_PROFILE_HEVC_MAIN;
 #endif
