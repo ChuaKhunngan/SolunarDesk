@@ -48,7 +48,11 @@ pub(crate) fn is_input(msg: &base::message_proto::Message) -> bool {
     matches!(
         msg.union.as_ref(),
         Some(Union::KeyEvent(_) | Union::MouseEvent(_) | Union::PointerDeviceEvent(_))
-    )
+    ) || msg
+        .special_fields
+        .unknown_fields()
+        .iter()
+        .any(|(field_num, _)| field_num == solunar_transport::GAMEPAD_STATE_FIELD)
 }
 
 pub(crate) fn is_audio(msg: &base::message_proto::Message) -> bool {

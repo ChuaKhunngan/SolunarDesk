@@ -43,6 +43,8 @@ pub mod fields {
     pub const OPTION_HDR10_FIELD: u32 = 43;
     /// Custom varint unknown field on `OptionMessage`: scene policy (`1` = Office, `2` = Balanced, `3` = Editing, `4` = Gaming).
     pub const OPTION_SCENE_POLICY_FIELD: u32 = 44;
+    /// Length-delimited 16-byte XInput/DualSense gamepad state payload on `Message` (routed on Priority-0 `LANE_INPUT`).
+    pub const GAMEPAD_STATE_FIELD: u32 = 45;
 }
 
 /// Default rendezvous and relay port groups probed when no explicit port is configured.
@@ -182,6 +184,63 @@ pub mod input_lane {
     pub const RESPONDER_PK: &[u8; 32] = b"rustdesk direct input server v1!";
 }
 
+/// Compact 16-byte little-endian wire format for XInput / DualSense gamepad passthrough
+/// carried over Priority-0 `LANE_INPUT`.
+pub mod gamepad {
+    pub const GAMEPAD_PACKET_LEN: usize = 16;
+    pub const FLAG_CONNECTED: u8 = 0x01;
+    pub const FLAG_DUALSENSE: u8 = 0x02;
+
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub struct GamepadState {
+        pub index: u8,
+        pub flags: u8,
+        pub buttons: u16,
+        pub left_trigger: u8,
+        pub right_trigger: u8,
+        pub thumb_lx: i16,
+        pub thumb_ly: i16,
+        pub thumb_rx: i16,
+        pub thumb_ry: i16,
+        pub reserved: u16,
+    }
+
+    impl GamepadState {
+        pub fn encode(&self) -> [u8; GAMEPAD_PACKET_LEN] {
+            let mut buf = [0u8; GAMEPAD_PACKET_LEN];
+            buf[0] = self.index & 0x03;
+            buf[1] = self.flags;
+            buf[2..4].copy_from_slice(&self.buttons.to_le_bytes());
+            buf[4] = self.left_trigger;
+            buf[5] = self.right_trigger;
+            buf[6..8].copy_from_slice(&self.thumb_lx.to_le_bytes());
+            buf[8..10].copy_from_slice(&self.thumb_ly.to_le_bytes());
+            buf[10..12].copy_from_slice(&self.thumb_rx.to_le_bytes());
+            buf[12..14].copy_from_slice(&self.thumb_ry.to_le_bytes());
+            buf[14..16].copy_from_slice(&self.reserved.to_le_bytes());
+            buf
+        }
+
+        pub fn decode(bytes: &[u8]) -> Option<Self> {
+            if bytes.len() != GAMEPAD_PACKET_LEN {
+                return None;
+            }
+            Some(Self {
+                index: bytes[0] & 0x03,
+                flags: bytes[1],
+                buttons: u16::from_le_bytes([bytes[2], bytes[3]]),
+                left_trigger: bytes[4],
+                right_trigger: bytes[5],
+                thumb_lx: i16::from_le_bytes([bytes[6], bytes[7]]),
+                thumb_ly: i16::from_le_bytes([bytes[8], bytes[9]]),
+                thumb_rx: i16::from_le_bytes([bytes[10], bytes[11]]),
+                thumb_ry: i16::from_le_bytes([bytes[12], bytes[13]]),
+                reserved: u16::from_le_bytes([bytes[14], bytes[15]]),
+            })
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::port_hint::*;
@@ -233,5 +292,25 @@ mod tests {
                 hbbs_src.display()
             );
         }
+    }
+
+    #[test]
+    fn gamepad_state_roundtrip() {
+        let state = super::gamepad::GamepadState {
+            index: 2,
+            flags: super::gamepad::FLAG_CONNECTED | super::gamepad::FLAG_DUALSENSE,
+            buttons: 0xF30F,
+            left_trigger: 128,
+            right_trigger: 255,
+            thumb_lx: -16384,
+            thumb_ly: 32767,
+            thumb_rx: 0,
+            thumb_ry: -32768,
+            reserved: 0,
+        };
+        let encoded = state.encode();
+        assert_eq!(encoded.len(), super::gamepad::GAMEPAD_PACKET_LEN);
+        assert_eq!(super::gamepad::GamepadState::decode(&encoded), Some(state));
+        assert_eq!(super::gamepad::GamepadState::decode(&encoded[..15]), None);
     }
 }

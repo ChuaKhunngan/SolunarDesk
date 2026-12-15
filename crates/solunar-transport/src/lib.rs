@@ -21,9 +21,11 @@ pub use kcp_stream::{KcpOptions, KcpProfile, KcpSibling, KcpStream};
 pub use plugin_loader::{LoadedNetPlugin, PluginCongestionController};
 pub use solunar_protocol::{
     fields::{
-        OPTION_FPS_MODE_FIELD, OPTION_HDR10_FIELD, OPTION_MAX_BITRATE_KBPS_FIELD,
-        OPTION_MUTE_REMOTE_SPEAKERS_FIELD, OPTION_SCENE_POLICY_FIELD,
+        GAMEPAD_STATE_FIELD, OPTION_FPS_MODE_FIELD, OPTION_HDR10_FIELD,
+        OPTION_MAX_BITRATE_KBPS_FIELD, OPTION_MUTE_REMOTE_SPEAKERS_FIELD,
+        OPTION_SCENE_POLICY_FIELD,
     },
+    gamepad,
     plugin_abi::{
         CongestionFeedbackV1, CongestionSampleV1, KcpTuningV1, RendezvousPortProbe,
         CONGESTION_LEVEL_CONGESTED, CONGESTION_LEVEL_ELEVATED, CONGESTION_LEVEL_NORMAL,

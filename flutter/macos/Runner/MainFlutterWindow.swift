@@ -1,6 +1,8 @@
 import Cocoa
 import AVFoundation
 import CoreVideo
+import Darwin
+import GameController
 import Metal
 import QuartzCore
 import os.lock
@@ -920,6 +922,110 @@ public func SolunarCvTextureSetPixelBuffer(
     tex.setPixelBuffer(pb)
 }
 
+/// Polls Apple GameController.framework (DualSense, DualShock 4, Xbox, Switch Pro)
+/// at 125Hz and pushes delta-compressed 16-byte GamepadState packets into Rust
+/// (`solunar_push_gamepad_state`) for Priority-0 `LANE_INPUT` passthrough.
+final class SolunarMacGamepadBridge {
+    static let shared = SolunarMacGamepadBridge()
+    private typealias PushFn = @convention(c) (UnsafePointer<UInt8>, Int) -> Void
+
+    private var timer: DispatchSourceTimer?
+    private var pushFn: PushFn?
+    private var lastPackets: [Int: [UInt8]] = [:]
+
+    func start() {
+        if timer != nil { return }
+        if let sym = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "solunar_push_gamepad_state") {
+            pushFn = unsafeBitCast(sym, to: PushFn.self)
+        } else {
+            return
+        }
+        let q = DispatchQueue(label: "com.solunar.gamepad", qos: .userInteractive)
+        let t = DispatchSource.makeTimerSource(queue: q)
+        t.schedule(deadline: .now() + .milliseconds(16), repeating: .milliseconds(8))
+        t.setEventHandler { [weak self] in
+            self?.pollOnce()
+        }
+        t.resume()
+        timer = t
+    }
+
+    private func pollOnce() {
+        guard let push = pushFn else { return }
+        let controllers = GCController.controllers()
+        var activeSlots = Set<Int>()
+        for (idx, ctrl) in controllers.prefix(4).enumerated() {
+            guard let gp = ctrl.extendedGamepad else { continue }
+            activeSlots.insert(idx)
+            var buttons: UInt16 = 0
+            if gp.dpad.up.isPressed { buttons |= 0x0001 }
+            if gp.dpad.down.isPressed { buttons |= 0x0002 }
+            if gp.dpad.left.isPressed { buttons |= 0x0004 }
+            if gp.dpad.right.isPressed { buttons |= 0x0008 }
+            if gp.buttonMenu.isPressed { buttons |= 0x0010 }
+            if gp.buttonOptions?.isPressed == true { buttons |= 0x0020 }
+            if gp.leftThumbstickButton?.isPressed == true { buttons |= 0x0040 }
+            if gp.rightThumbstickButton?.isPressed == true { buttons |= 0x0080 }
+            if gp.leftShoulder.isPressed { buttons |= 0x0100 }
+            if gp.rightShoulder.isPressed { buttons |= 0x0200 }
+            if gp.buttonA.isPressed { buttons |= 0x1000 }
+            if gp.buttonB.isPressed { buttons |= 0x2000 }
+            if gp.buttonX.isPressed { buttons |= 0x4000 }
+            if gp.buttonY.isPressed { buttons |= 0x8000 }
+
+            let lt = UInt8(max(0, min(255, Int((gp.leftTrigger.value * 255.0).rounded()))))
+            let rt = UInt8(max(0, min(255, Int((gp.rightTrigger.value * 255.0).rounded()))))
+            let lx = Int16(max(-32768, min(32767, Int((gp.leftThumbstick.xAxis.value * 32767.0).rounded()))))
+            let ly = Int16(max(-32768, min(32767, Int((gp.leftThumbstick.yAxis.value * 32767.0).rounded()))))
+            let rx = Int16(max(-32768, min(32767, Int((gp.rightThumbstick.xAxis.value * 32767.0).rounded()))))
+            let ry = Int16(max(-32768, min(32767, Int((gp.rightThumbstick.yAxis.value * 32767.0).rounded()))))
+
+            let isDualSense = (ctrl.productCategory.lowercased().contains("dualsense")
+                || ctrl.productCategory.lowercased().contains("dualshock"))
+            let flags: UInt8 = 0x01 | (isDualSense ? 0x02 : 0x00)
+
+            var pkt = [UInt8](repeating: 0, count: 16)
+            pkt[0] = UInt8(idx & 0x03)
+            pkt[1] = flags
+            pkt[2] = UInt8(buttons & 0xFF)
+            pkt[3] = UInt8((buttons >> 8) & 0xFF)
+            pkt[4] = lt
+            pkt[5] = rt
+            let lxBits = UInt16(bitPattern: lx)
+            let lyBits = UInt16(bitPattern: ly)
+            let rxBits = UInt16(bitPattern: rx)
+            let ryBits = UInt16(bitPattern: ry)
+            pkt[6] = UInt8(lxBits & 0xFF)
+            pkt[7] = UInt8((lxBits >> 8) & 0xFF)
+            pkt[8] = UInt8(lyBits & 0xFF)
+            pkt[9] = UInt8((lyBits >> 8) & 0xFF)
+            pkt[10] = UInt8(rxBits & 0xFF)
+            pkt[11] = UInt8((rxBits >> 8) & 0xFF)
+            pkt[12] = UInt8(ryBits & 0xFF)
+            pkt[13] = UInt8((ryBits >> 8) & 0xFF)
+
+            if lastPackets[idx] != pkt {
+                lastPackets[idx] = pkt
+                pkt.withUnsafeBufferPointer { buf in
+                    if let base = buf.baseAddress {
+                        push(base, 16)
+                    }
+                }
+            }
+        }
+        for oldSlot in Array(lastPackets.keys) where !activeSlots.contains(oldSlot) {
+            lastPackets.removeValue(forKey: oldSlot)
+            var disc = [UInt8](repeating: 0, count: 16)
+            disc[0] = UInt8(oldSlot & 0x03)
+            disc.withUnsafeBufferPointer { buf in
+                if let base = buf.baseAddress {
+                    push(base, 16)
+                }
+            }
+        }
+    }
+}
+
 // Global state for relative mouse mode
 // All properties and methods must be accessed on the main thread since they
 // interact with NSEvent monitors, CoreGraphics APIs, and Flutter channels.
@@ -979,6 +1085,7 @@ class MainFlutterWindow: NSWindow {
         let registrar = flutterViewController.registrar(forPlugin: "RustDeskPlugin")
         setMethodHandler(registrar: registrar)
         SolunarCvTextureRegistryStore.attachChannel(registrar: registrar)
+        SolunarMacGamepadBridge.shared.start()
 
         let solunarWindowChannel = FlutterMethodChannel(
             name: "solunar/window",

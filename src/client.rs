@@ -107,6 +107,7 @@ mod audio_playback_recovery;
 mod audio_state_tests;
 pub mod file_trait;
 pub mod helper;
+pub mod gamepad;
 pub mod io_loop;
 pub mod screenshot;
 

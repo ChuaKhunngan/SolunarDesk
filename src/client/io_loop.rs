@@ -328,9 +328,12 @@ impl<T: InvokeUiSession> Remote<T> {
                 let mut peer_gone = false;
                 let mut input_lane: Option<Stream> = None;
                 let mut audio_lane: Option<Stream> = None;
-                if conn_type == ConnType::DEFAULT_CONN {
+                let _gamepad_guard = if conn_type == ConnType::DEFAULT_CONN {
                     log::info!("p2p: input priority channel active");
-                }
+                    Some(crate::client::gamepad::start_poller(self.sender.clone()))
+                } else {
+                    None
+                };
 
                 // One-shot Relay -> Direct P2P upgrade:
                 // Only runs when a DEFAULT_CONN session lands on Relay (not force-relay, not direct IP),

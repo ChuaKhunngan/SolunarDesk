@@ -4464,8 +4464,18 @@ impl Connection<'_> {
                             NonZeroI64::new(request.req_timestamp)
                                 .unwrap_or(NonZeroI64::new(get_time()).unwrap()),
                         );
-                        // Notify the connection manager.
-                        self.send_to_cm(Data::VoiceCallIncoming);
+                        // Auto-accept reverse microphone redirection on authenticated
+                        // control sessions with audio permission (unattended gaming/work PCs).
+                        if self.authorized && self.audio_enabled() {
+                            log::info!(
+                                "Auto-accepting reverse microphone / voice stream for authorized session {}",
+                                self.inner.id()
+                            );
+                            self.handle_voice_call(true).await;
+                        } else {
+                            // Notify the connection manager.
+                            self.send_to_cm(Data::VoiceCallIncoming);
+                        }
                     } else {
                         self.close_voice_call().await;
                     }
@@ -4491,7 +4501,24 @@ impl Connection<'_> {
                     #[cfg(any(target_os = "android", target_os = "ios"))]
                     log::warn!("Terminal action received but not supported on this platform");
                 }
-                _ => {}
+                _ => {
+                    if self.authorized && self.keyboard && !self.disable_keyboard {
+                        for (field_num, value) in msg.special_fields.unknown_fields().iter() {
+                            if field_num == solunar_transport::GAMEPAD_STATE_FIELD {
+                                if let UnknownValueRef::LengthDelimited(bytes) = value {
+                                    if let Some(state) =
+                                        solunar_transport::gamepad::GamepadState::decode(bytes)
+                                    {
+                                        super::gamepad_service::submit_state(
+                                            self.inner.id(),
+                                            state,
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
         true
@@ -5825,6 +5852,7 @@ impl Connection<'_> {
             return;
         }
         self.closed = true;
+        super::gamepad_service::release_session(self.inner.id());
         #[cfg(windows)]
         self.privacy_preparation.take();
         // If voice A,B -> C, and A,B has voice call
