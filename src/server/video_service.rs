@@ -819,6 +819,24 @@ fn run(vs: VideoService) -> ResultType<()> {
             VRamEncoder::set_fallback_gdi(sp.name(), true);
             bail!("SWITCH");
         }
+        #[cfg(all(windows, feature = "vram"))]
+        if encoder.input_texture()
+            && !use_i444
+            && matches!(codec_format, CodecFormat::H265 | CodecFormat::AV1)
+            && !scrap::dxgi::hdr::HDR10_ENCODE_UNSUPPORTED.load(Ordering::Relaxed)
+        {
+            let want_hdr10 = scrap::dxgi::hdr::HDR10_REQUESTED.load(Ordering::Relaxed)
+                && scrap::dxgi::hdr::HDR_DISPLAY_ACTIVE.load(Ordering::Relaxed);
+            let is_hdr10 = scrap::dxgi::hdr::HDR10_PASSTHROUGH.load(Ordering::Relaxed);
+            if want_hdr10 != is_hdr10 {
+                log::info!(
+                    "switch due to HDR10 state changed ({} -> {})",
+                    is_hdr10,
+                    want_hdr10
+                );
+                bail!("SWITCH");
+            }
+        }
         if vs.source.is_monitor() {
             check_privacy_mode_changed(&sp, display_idx, &c)?;
         }

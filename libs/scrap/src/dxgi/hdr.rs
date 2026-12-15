@@ -92,6 +92,10 @@ pub static HDR_DISPLAY_ACTIVE: AtomicBool = AtomicBool::new(false);
 /// hardware VideoProcessor without SDR tonemapping.
 pub static HDR10_PASSTHROUGH: AtomicBool = AtomicBool::new(false);
 
+/// Latched true if this GPU/driver failed 10-bit P010 hardware encode init,
+/// preventing repeated encoder switch attempts.
+pub static HDR10_ENCODE_UNSUPPORTED: AtomicBool = AtomicBool::new(false);
+
 const VS_SRC: &str = "\
 float4 main(uint id : SV_VertexID) : SV_Position {
     float2 uv = float2((id << 1) & 2, id & 2);

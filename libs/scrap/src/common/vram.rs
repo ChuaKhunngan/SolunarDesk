@@ -104,6 +104,8 @@ impl EncoderApi for VRamEncoder {
                         config.feature.data_format,
                         DataFormat::H265 | DataFormat::AV1
                     )
+                    && !crate::dxgi::hdr::HDR10_ENCODE_UNSUPPORTED
+                        .load(std::sync::atomic::Ordering::Relaxed)
                     && crate::dxgi::hdr::HDR10_REQUESTED
                         .load(std::sync::atomic::Ordering::Relaxed)
                     && crate::dxgi::hdr::HDR_DISPLAY_ACTIVE
@@ -116,6 +118,9 @@ impl EncoderApi for VRamEncoder {
                         Ok(enc) => (Ok(enc), true),
                         Err(_) => {
                             log::warn!("VRAM 10-bit HDR10 P010 encoder unavailable; falling back to 8-bit NV12");
+                            #[cfg(windows)]
+                            crate::dxgi::hdr::HDR10_ENCODE_UNSUPPORTED
+                                .store(true, std::sync::atomic::Ordering::Relaxed);
                             (Encoder::new_with_flags(ctx.clone(), false, false), false)
                         }
                     }

@@ -166,6 +166,7 @@ class RustSolunarBackend extends SolunarBackend {
     'allow-ask-for-note',
     'allow-auto-record-outgoing',
     'allow-terminal-clipboard-write',
+    'solunar-gpu-sharpening',
   };
 
   /// Keys stored in Rust's `UserDefaultConfig` (`SolunarDesk_default.toml`),
