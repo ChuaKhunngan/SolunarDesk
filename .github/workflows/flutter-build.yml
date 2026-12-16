@@ -354,7 +354,17 @@ jobs:
           Copy-Item -Recurse -Force "./res/msix/Assets" "$msixDir/Assets"
 
           $msixArch = if ('${{ matrix.job.arch }}' -eq 'aarch64') { 'arm64' } else { 'x64' }
-          $verParts = ('${{ env.VERSION }}' -split '[^0-9]+') | Where-Object { $_ -ne '' }
+          $solunarVersion = '${{ env.VERSION }}'
+          $appStatePath = "./flutter/lib/solunar/state/app_state.dart"
+          if (Test-Path $appStatePath) {
+            $appStateContent = Get-Content $appStatePath -Raw -Encoding UTF8
+            if ($appStateContent -match "appVersion\s*=\s*'([^']+)'") {
+              $solunarVersion = $Matches[1]
+            }
+          }
+          Write-Host "Resolved SolunarDesk MSIX version: $solunarVersion"
+
+          $verParts = ($solunarVersion -split '[^0-9]+') | Where-Object { $_ -ne '' }
           while ($verParts.Count -lt 4) { $verParts += '0' }
           $msixVersion = ($verParts[0..3] -join '.')
 
@@ -386,7 +396,7 @@ jobs:
           }
 
           New-Item -ItemType Directory -Force -Path "./MsixOutput" | Out-Null
-          $msixOut = "./MsixOutput/solunardesk-${{ env.VERSION }}-${{ matrix.job.arch }}.msix"
+          $msixOut = "./MsixOutput/solunardesk-$solunarVersion-${{ matrix.job.arch }}.msix"
           & $makeappx.FullName pack /d $msixDir /p $msixOut /o
           if ($LASTEXITCODE -ne 0) {
             throw "makeappx pack failed with exit code $LASTEXITCODE"
@@ -397,7 +407,7 @@ jobs:
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: solunardesk-windows-${{ matrix.job.arch }}-msix
-          path: ./MsixOutput/solunardesk-${{ env.VERSION }}-${{ matrix.job.arch }}.msix
+          path: ./MsixOutput/solunardesk-*-${{ matrix.job.arch }}.msix
           if-no-files-found: error
           retention-days: 7
 
