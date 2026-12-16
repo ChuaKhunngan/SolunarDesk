@@ -794,9 +794,12 @@ impl Decoder {
                         _texture,
                         _pixelbuffer,
                         &mut self.i420,
+                        chroma,
                     ) {
                         Ok(res) => {
-                            *chroma = Some(Chroma::I420);
+                            if chroma.is_none() {
+                                *chroma = Some(Chroma::I420);
+                            }
                             return Ok(res);
                         }
                         Err(e) => {
@@ -841,15 +844,40 @@ impl Decoder {
                     }
                 }
                 #[cfg(feature = "hwcodec")]
-                if let Some(decoder) = &mut self.h264_ram {
-                    return Decoder::handle_hwram_video_frame(
-                        decoder,
+                if self.h264_ram.is_some() {
+                    let was_hw = self.h264_ram.as_ref().map(|d| d.is_hw()).unwrap_or(false);
+                    let res = Decoder::handle_hwram_video_frame(
+                        self.h264_ram.as_mut().unwrap(),
                         h264s,
                         rgb,
                         _texture,
                         _pixelbuffer,
                         &mut self.i420,
+                        chroma,
                     );
+                    match res {
+                        Ok(v) => return Ok(v),
+                        Err(e) if was_hw => {
+                            log::warn!(
+                                "H264 hardware RAM decode failed ({}), seamlessly falling back to software FFmpeg decoder",
+                                e
+                            );
+                            if let Ok(soft) = HwRamDecoder::new_soft(CodecFormat::H264) {
+                                self.h264_ram = Some(soft);
+                                return Decoder::handle_hwram_video_frame(
+                                    self.h264_ram.as_mut().unwrap(),
+                                    h264s,
+                                    rgb,
+                                    _texture,
+                                    _pixelbuffer,
+                                    &mut self.i420,
+                                    chroma,
+                                );
+                            }
+                            return Err(e);
+                        }
+                        Err(e) => return Err(e),
+                    }
                 }
                 Err(anyhow!("don't support h264!"))
             }
@@ -880,15 +908,40 @@ impl Decoder {
                     }
                 }
                 #[cfg(feature = "hwcodec")]
-                if let Some(decoder) = &mut self.h265_ram {
-                    return Decoder::handle_hwram_video_frame(
-                        decoder,
+                if self.h265_ram.is_some() {
+                    let was_hw = self.h265_ram.as_ref().map(|d| d.is_hw()).unwrap_or(false);
+                    let res = Decoder::handle_hwram_video_frame(
+                        self.h265_ram.as_mut().unwrap(),
                         h265s,
                         rgb,
                         _texture,
                         _pixelbuffer,
                         &mut self.i420,
+                        chroma,
                     );
+                    match res {
+                        Ok(v) => return Ok(v),
+                        Err(e) if was_hw => {
+                            log::warn!(
+                                "H265 hardware RAM decode failed ({}), seamlessly falling back to software FFmpeg decoder",
+                                e
+                            );
+                            if let Ok(soft) = HwRamDecoder::new_soft(CodecFormat::H265) {
+                                self.h265_ram = Some(soft);
+                                return Decoder::handle_hwram_video_frame(
+                                    self.h265_ram.as_mut().unwrap(),
+                                    h265s,
+                                    rgb,
+                                    _texture,
+                                    _pixelbuffer,
+                                    &mut self.i420,
+                                    chroma,
+                                );
+                            }
+                            return Err(e);
+                        }
+                        Err(e) => return Err(e),
+                    }
                 }
                 Err(anyhow!("don't support h265!"))
             }
@@ -977,10 +1030,14 @@ impl Decoder {
         texture: &mut ImageTexture,
         pixelbuffer: &mut bool,
         i420: &mut Vec<u8>,
+        chroma: &mut Option<Chroma>,
     ) -> ResultType<bool> {
         let mut ret = false;
         for h264 in frames.frames.iter() {
             for image in decoder.decode(&h264.data)? {
+                if image.pixfmt() == hwcodec::ffmpeg::AVPixelFormat::AV_PIX_FMT_YUV444P {
+                    *chroma = Some(Chroma::I444);
+                }
                 #[cfg(target_os = "macos")]
                 if !image.cv_pixel_buffer().is_null() {
                     *texture = ImageTexture {

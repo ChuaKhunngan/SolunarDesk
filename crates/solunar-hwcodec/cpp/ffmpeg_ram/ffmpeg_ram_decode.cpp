@@ -212,21 +212,31 @@ private:
         }
 #endif
         if (!frame_->hw_frames_ctx) {
-          LOG_ERROR(std::string("hw_frames_ctx is NULL"));
-          goto _exit;
-        }
-        if ((sw_frame_->width != 0 || sw_frame_->height != 0) &&
-            (sw_frame_->width != frame_->width ||
-             sw_frame_->height != frame_->height)) {
-          av_frame_unref(sw_frame_);
-        }
-        if ((ret = av_hwframe_transfer_data(sw_frame_, frame_, 0)) < 0) {
-          LOG_ERROR(std::string("av_hwframe_transfer_data failed, ret = ") +
-                    av_err2str(ret));
-          goto _exit;
-        }
+          if (frame_->format == AV_PIX_FMT_YUV420P ||
+              frame_->format == AV_PIX_FMT_YUV444P ||
+              frame_->format == AV_PIX_FMT_NV12) {
+            // FFmpeg fell back internally to software decoding (e.g. HEVC RExt 4:4:4
+            // on VideoToolbox/D3D11VA without HW 4:4:4 support). Deliver directly.
+            tmp_frame = frame_;
+          } else {
+            LOG_ERROR(std::string("hw_frames_ctx is NULL, pixfmt = ") +
+                      std::to_string(frame_->format));
+            goto _exit;
+          }
+        } else {
+          if ((sw_frame_->width != 0 || sw_frame_->height != 0) &&
+              (sw_frame_->width != frame_->width ||
+               sw_frame_->height != frame_->height)) {
+            av_frame_unref(sw_frame_);
+          }
+          if ((ret = av_hwframe_transfer_data(sw_frame_, frame_, 0)) < 0) {
+            LOG_ERROR(std::string("av_hwframe_transfer_data failed, ret = ") +
+                      av_err2str(ret));
+            goto _exit;
+          }
 
-        tmp_frame = sw_frame_;
+          tmp_frame = sw_frame_;
+        }
       } else {
         tmp_frame = frame_;
       }

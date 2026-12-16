@@ -114,7 +114,7 @@ class SolunarAppState extends ChangeNotifier {
   StreamSubscription<TelemetrySnapshot>? _telemetrySub;
   Timer? _livePollTimer;
 
-  static const String appVersion = '0.6.3';
+  static const String appVersion = '0.6.4';
 
   /// Real backend runtime status (-1 connecting, 0 offline, 1 ready).
   int serverConnectStatus = 0;
@@ -1910,9 +1910,13 @@ class SolunarAppState extends ChangeNotifier {
       info,
       onProgress: (progress, received, total) {
         updateDownloadProgress = progress;
-        final rxMb = (received / (1024 * 1024)).toStringAsFixed(1);
-        final totMb = (total / (1024 * 1024)).toStringAsFixed(1);
-        updateDownloadStatus = '$rxMb / $totMb MB (${(progress * 100).round()}%)';
+        if (progress >= 1.0) {
+          updateDownloadStatus = st('正在解压并准备安装...');
+        } else {
+          final rxMb = (received / (1024 * 1024)).toStringAsFixed(1);
+          final totMb = (total / (1024 * 1024)).toStringAsFixed(1);
+          updateDownloadStatus = '$rxMb / $totMb MB (${(progress * 100).round()}%)';
+        }
         notifyListeners();
       },
     );
