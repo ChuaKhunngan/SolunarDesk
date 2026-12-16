@@ -49,5 +49,5 @@ jobs:
       build-linux: ${{ inputs.build_linux }}
       fast-build: ${{ inputs.fast_build }}
       build-msix: true
-      msix-identity-name: "PurslaneTech.SolunarDesk"
-      msix-publisher: "CN=Purslane Tech Pte. Ltd."
+      msix-identity-name: "ChuaKhunngan.SolunarDesk"
+      msix-publisher: "CN=3BEF06A8-24CF-403F-ADA3-8724D257F17C"

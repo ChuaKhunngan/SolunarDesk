@@ -39,10 +39,10 @@ on:
         default: false
       msix-identity-name:
         type: string
-        default: "PurslaneTech.SolunarDesk"
+        default: "ChuaKhunngan.SolunarDesk"
       msix-publisher:
         type: string
-        default: "CN=Purslane Tech Pte. Ltd."
+        default: "CN=3BEF06A8-24CF-403F-ADA3-8724D257F17C"
 
 env:
   RUST_VERSION: "1.81"
@@ -359,9 +359,9 @@ jobs:
           $msixVersion = ($verParts[0..3] -join '.')
 
           $identityName = '${{ inputs.msix-identity-name }}'
-          if ([string]::IsNullOrWhiteSpace($identityName)) { $identityName = 'PurslaneTech.SolunarDesk' }
+          if ([string]::IsNullOrWhiteSpace($identityName)) { $identityName = 'ChuaKhunngan.SolunarDesk' }
           $publisher = '${{ inputs.msix-publisher }}'
-          if ([string]::IsNullOrWhiteSpace($publisher)) { $publisher = 'CN=Purslane Tech Pte. Ltd.' }
+          if ([string]::IsNullOrWhiteSpace($publisher)) { $publisher = 'CN=3BEF06A8-24CF-403F-ADA3-8724D257F17C' }
 
           $manifest = Get-Content "./res/msix/AppxManifest.xml" -Raw -Encoding UTF8
           $manifest = $manifest.Replace('__MSIX_IDENTITY_NAME__', $identityName)
