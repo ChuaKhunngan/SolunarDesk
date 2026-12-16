@@ -660,6 +660,74 @@ extern "system" {
     fn BlockInput(v: BOOL) -> BOOL;
 }
 
+fn is_msix_package_still_registered() -> Option<bool> {
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.to_path_buf()));
+    if let Some(dir) = &exe_dir {
+        if !dir.join("AppxManifest.xml").is_file() {
+            return Some(false);
+        }
+    }
+    let hklm = RegKey::predef(HKEY_LOCAL_MACHINE);
+    let data_key = match hklm.open_subkey_with_flags(
+        "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\AppModel\\StateRepository\\Cache\\Package\\Data",
+        KEY_READ,
+    ) {
+        Ok(k) => k,
+        Err(err) => {
+            log::warn!(
+                "MSIX uninstall check: failed to open StateRepository Package\\Data key: {}",
+                err
+            );
+            return None;
+        }
+    };
+    let exe_dir_str = exe_dir
+        .as_ref()
+        .map(|d| d.to_string_lossy().to_string())
+        .unwrap_or_default();
+    for subkey_name in data_key.enum_keys().flatten() {
+        let Ok(pkg_key) = data_key.open_subkey_with_flags(&subkey_name, KEY_READ) else {
+            continue;
+        };
+        if let Ok(full_name) = pkg_key.get_value::<String, _>("PackageFullName") {
+            if full_name
+                .to_ascii_lowercase()
+                .starts_with("chuakhunngan.solunardesk_")
+            {
+                return Some(true);
+            }
+        }
+        if !exe_dir_str.is_empty() {
+            if let Ok(installed_loc) = pkg_key.get_value::<String, _>("InstalledLocation") {
+                if paths_equal_windows(&installed_loc, &exe_dir_str) {
+                    return Some(true);
+                }
+            }
+        }
+    }
+    Some(false)
+}
+
+fn delete_self_service() {
+    let service_name = crate::get_app_name();
+    match ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT)
+        .and_then(|manager| manager.open_service(&service_name, ServiceAccess::DELETE))
+        .and_then(|svc| svc.delete())
+    {
+        Ok(()) => log::info!(
+            "MSIX package uninstalled; marked Windows service '{}' for deletion",
+            service_name
+        ),
+        Err(err) => log::warn!(
+            "MSIX package uninstalled; failed to delete Windows service '{}': {:?}",
+            service_name,
+            err
+        ),
+    }
+}
+
 #[tokio::main(flavor = "current_thread")]
 async fn run_service(_arguments: Vec<OsString>) -> ResultType<()> {
     let event_handler = move |control_event| -> ServiceControlHandlerResult {
@@ -701,6 +769,9 @@ async fn run_service(_arguments: Vec<OsString>) -> ResultType<()> {
     let mut h_process = launch_server(session_id, true).await.unwrap_or(NULL);
     let mut incoming = ipc::new_listener(crate::POSTFIX_SERVICE).await?;
     let mut stored_usid = None;
+    let msix_packaged = is_msix_packaged();
+    let mut last_msix_check = Instant::now();
+    let mut msix_missing_count: u8 = 0;
     loop {
         let sids: Vec<_> = get_available_sessions(false)
             .iter()
@@ -763,6 +834,36 @@ async fn run_service(_arguments: Vec<OsString>) -> ResultType<()> {
             },
             Err(_) => {
                 // timeout
+                if msix_packaged && last_msix_check.elapsed() >= Duration::from_secs(15) {
+                    last_msix_check = Instant::now();
+                    match is_msix_package_still_registered() {
+                        Some(false) => {
+                            msix_missing_count = msix_missing_count.saturating_add(1);
+                            log::info!(
+                                "MSIX package registration missing ({}/2)",
+                                msix_missing_count
+                            );
+                            if msix_missing_count >= 2 {
+                                log::info!(
+                                    "MSIX package confirmed uninstalled; stopping and deleting service"
+                                );
+                                let app_exe_name = format!("{}.exe", crate::get_app_name());
+                                let tray_pids = crate::platform::get_pids_of_process_with_args(
+                                    &app_exe_name,
+                                    &["--tray"],
+                                );
+                                if !tray_pids.is_empty() {
+                                    allow_err!(kill_process_by_pids(&app_exe_name, tray_pids));
+                                }
+                                delete_self_service();
+                                break;
+                            }
+                        }
+                        Some(true) | None => {
+                            msix_missing_count = 0;
+                        }
+                    }
+                }
                 unsafe {
                     let tmp = get_current_session(share_rdp());
                     if tmp == 0xFFFFFFFF {
@@ -3551,29 +3652,39 @@ fn get_install_service_commands(path: &str, exe: &str) -> ResultType<InstallComm
             .to_str()
             .ok_or_else(|| anyhow!("Configuration path is not valid Unicode"))?,
     )?;
-    let shortcut_icon_location = get_custom_icon(path, exe);
-    if let Some(icon) = shortcut_icon_location.as_deref() {
-        validate_install_value(icon)?;
-    }
-    let (tray_shortcut_commands, tray_shortcut_file) =
-        staged_tray_shortcut_commands(&app_name, exe, shortcut_icon_location.as_deref())?;
     let filter = format!(" /FI \"PID ne {}\"", get_current_pid());
+    // MSIX packages declare a native desktop:StartupTask in AppxManifest.xml,
+    // so avoid dropping a legacy Start Menu Startup shortcut that Windows
+    // cannot remove upon MSIX uninstall.
+    let (tray_shortcut_section, files) = if is_msix_packaged() {
+        (String::new(), vec![])
+    } else {
+        let shortcut_icon_location = get_custom_icon(path, exe);
+        if let Some(icon) = shortcut_icon_location.as_deref() {
+            validate_install_value(icon)?;
+        }
+        let (tray_shortcut_commands, tray_shortcut_file) =
+            staged_tray_shortcut_commands(&app_name, exe, shortcut_icon_location.as_deref())?;
+        (
+            format!(
+                "{tray_shortcut_commands}
+copy /Y \"%RUSTDESK_OUTPUT_DIR%\\{app_name} Tray.lnk\" \"%PROGRAMDATA%\\Microsoft\\Windows\\Start Menu\\Programs\\Startup\\\""
+            ),
+            vec![tray_shortcut_file],
+        )
+    };
     let script = format!(
         "
 chcp 65001
 taskkill /F /IM {app_name}.exe{filter}
-{tray_shortcut_commands}
-copy /Y \"%RUSTDESK_OUTPUT_DIR%\\{app_name} Tray.lnk\" \"%PROGRAMDATA%\\Microsoft\\Windows\\Start Menu\\Programs\\Startup\\\"
+{tray_shortcut_section}
 {import_config}
 {create_service}
     ",
         import_config = get_import_config(exe),
         create_service = service_control_command("create-service-with-rollback", exe, false)?,
     );
-    Ok(InstallCommands {
-        script,
-        files: vec![tray_shortcut_file],
-    })
+    Ok(InstallCommands { script, files })
 }
 
 pub fn install_service() -> bool {

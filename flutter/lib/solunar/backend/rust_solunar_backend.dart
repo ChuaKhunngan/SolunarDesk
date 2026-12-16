@@ -862,13 +862,16 @@ class RustSolunarBackend extends SolunarBackend {
     return false;
   }
 
-  static bool get isMsixPackaged {
+  static bool _detectMsixPackaged() {
     if (!Platform.isWindows) return false;
     final exe = Platform.resolvedExecutable;
     if (exe.toLowerCase().contains('\\windowsapps\\')) return true;
     final dir = File(exe).parent.path;
     return File('$dir\\AppxManifest.xml').existsSync();
   }
+
+  @override
+  bool get isMsixPackaged => _detectMsixPackaged();
 
   @override
   Future<BackendResult<UpdateReleaseInfo?>> checkForUpdates({

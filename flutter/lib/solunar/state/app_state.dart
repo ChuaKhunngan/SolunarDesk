@@ -146,6 +146,8 @@ class SolunarAppState extends ChangeNotifier {
     return n;
   }
 
+  bool get isMsixPackaged => backend.isMsixPackaged;
+
   /// GitHub Releases update state (strictly ChuaKhunngan/SolunarDesk).
   UpdateReleaseInfo? availableUpdate;
   bool updatePillDismissed = false;
@@ -188,7 +190,7 @@ class SolunarAppState extends ChangeNotifier {
     await _syncFromBackend();
     if (isLiveBackend) {
       await _loadPersistedSettings();
-      if (generalOtherOptions['启动时检查软件更新'] ?? true) {
+      if (!isMsixPackaged && (generalOtherOptions['启动时检查软件更新'] ?? true)) {
         unawaited(checkForUpdates(manual: false));
       }
       _livePollTimer = Timer.periodic(

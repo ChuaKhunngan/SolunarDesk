@@ -2,8 +2,10 @@
 <Package
   xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
   xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
+  xmlns:uap10="http://schemas.microsoft.com/appx/manifest/uap/windows10/10"
+  xmlns:desktop="http://schemas.microsoft.com/appx/manifest/desktop/windows10"
   xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
-  IgnorableNamespaces="uap rescap">
+  IgnorableNamespaces="uap uap10 desktop rescap">
 
   <Identity
     Name="__MSIX_IDENTITY_NAME__"
@@ -38,6 +40,18 @@
         Square44x44Logo="Assets\Square44x44Logo.png">
         <uap:DefaultTile Wide310x150Logo="Assets\Wide310x150Logo.png" />
       </uap:VisualElements>
+      <Extensions>
+        <desktop:Extension
+          Category="windows.startupTask"
+          Executable="solunardesk.exe"
+          EntryPoint="Windows.FullTrustApplication"
+          uap10:Parameters="--tray">
+          <desktop:StartupTask
+            TaskId="SolunarDeskTray"
+            Enabled="true"
+            DisplayName="SolunarDesk" />
+        </desktop:Extension>
+      </Extensions>
     </Application>
   </Applications>
 

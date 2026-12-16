@@ -172,6 +172,8 @@ abstract class SolunarBackend {
   ) async =>
       const BackendResult.unimplemented('系统权限与安装引导');
 
+  bool get isMsixPackaged => false;
+
   Future<BackendResult<UpdateReleaseInfo?>> checkForUpdates({
     required String currentVersion,
   }) async =>

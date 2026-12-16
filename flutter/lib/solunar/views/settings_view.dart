@@ -438,7 +438,12 @@ class _GeneralPane extends StatelessWidget {
         _SettingCard(
           children: [
             _ToggleGrid(
-              items: state.generalOtherOptions,
+              items: state.isMsixPackaged
+                  ? Map.fromEntries(
+                      state.generalOtherOptions.entries
+                          .where((e) => e.key != '启动时检查软件更新'),
+                    )
+                  : state.generalOtherOptions,
               onToggle: state.toggleGeneralOption,
             ),
           ],
@@ -1516,22 +1521,24 @@ class _AboutPane extends StatelessWidget {
                 small: true,
                 onPressed: state.openLocalLogDirectory,
               ),
-              const SizedBox(width: 8),
-              if (state.availableUpdate != null)
-                SolunarButton(
-                  label: st('更新 {tag}', {'tag': state.availableUpdate!.tagName}),
-                  small: true,
-                  variant: SolunarButtonVariant.primary,
-                  onPressed: () => showUpdateModal(context, state),
-                )
-              else
-                SolunarButton(
-                  label: state.checkingUpdates ? '检查中...' : '检查更新',
-                  small: true,
-                  onPressed: state.checkingUpdates
-                      ? () {}
-                      : () => state.checkForUpdates(manual: true),
-                ),
+              if (!state.isMsixPackaged) ...[
+                const SizedBox(width: 8),
+                if (state.availableUpdate != null)
+                  SolunarButton(
+                    label: st('更新 {tag}', {'tag': state.availableUpdate!.tagName}),
+                    small: true,
+                    variant: SolunarButtonVariant.primary,
+                    onPressed: () => showUpdateModal(context, state),
+                  )
+                else
+                  SolunarButton(
+                    label: state.checkingUpdates ? '检查中...' : '检查更新',
+                    small: true,
+                    onPressed: state.checkingUpdates
+                        ? () {}
+                        : () => state.checkForUpdates(manual: true),
+                  ),
+              ],
             ],
           ),
         ),
