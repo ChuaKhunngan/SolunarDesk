@@ -23,6 +23,18 @@ on:
         description: "Fast CI build (thin LTO + 4 codegen-units; disable for final release)"
         type: boolean
         default: true
+      build_msix:
+        description: "Package Windows build as MSIX for Microsoft Store"
+        type: boolean
+        default: true
+      msix_identity_name:
+        description: "Microsoft Store Package/Identity/Name"
+        type: string
+        default: "PurslaneTech.SolunarDesk"
+      msix_publisher:
+        description: "Microsoft Store Package/Identity/Publisher (CN=...)"
+        type: string
+        default: "CN=Purslane Tech Pte. Ltd."
 
 concurrency:
   group: solunardesk-desktop-${{ github.ref }}
@@ -48,3 +60,6 @@ jobs:
       build-macos: ${{ inputs.build_macos }}
       build-linux: ${{ inputs.build_linux }}
       fast-build: ${{ inputs.fast_build }}
+      build-msix: ${{ inputs.build_msix }}
+      msix-identity-name: ${{ inputs.msix_identity_name }}
+      msix-publisher: ${{ inputs.msix_publisher }}
