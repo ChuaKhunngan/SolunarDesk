@@ -550,12 +550,32 @@ pub fn our_direct_info(udp_port: u16) -> DirectInfo {
 fn is_tun_or_virtual_name(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
     const PATTERNS: &[&str] = &[
-        "utun", "wintun", "clash", "mihomo", "flclash", "surge", "tun", "tap",
-        "tailscale", "wireguard", "zerotier", "awdl", "llw", "bridge", "anpi",
-        "vmnet", "vmware", "virtualbox", "vbox", "vethernet", "hyper-v", "docker",
-        "loopback", "lo0", "gif", "stf", "feth", "ap1",
+        "utun", "wintun", "clash", "mihomo", "flclash", "surge", "sing-box", "singbox",
+        "sing-tun", "nekoray", "v2ray", "xray", "shadowsocks", "openclash", "tun", "tap",
+        "tailscale", "wireguard", "zerotier", "vpn", "awdl", "llw", "bridge", "anpi",
+        "vmnet", "vmware", "virtualbox", "vbox", "vethernet", "hyper-v", "docker", "wsl",
+        "virtual", "bluetooth", "npcap", "wi-fi direct", "miniport", "teredo", "isatap",
+        "6to4", "km-test", "loopback", "lo0", "gif", "stf", "feth", "ap1",
     ];
     PATTERNS.iter().any(|p| lower.contains(p))
+}
+
+fn is_proxy_tun_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    const PROXY_TUN_PATTERNS: &[&str] = &[
+        "wintun", "clash", "mihomo", "flclash", "surge", "sing-box", "singbox",
+        "sing-tun", "nekoray", "openclash", "meta",
+    ];
+    PROXY_TUN_PATTERNS.iter().any(|p| lower.contains(p))
+}
+
+fn is_tun_subnet_ipv4(ip: Ipv4Addr, prefix_len: u8) -> bool {
+    if is_fake_tun_ipv4(ip) {
+        return true;
+    }
+    // Sing-box / Clash Meta / FlClash default TUN subnets (172.18.0.x/30, 172.19.0.x/30).
+    let o = ip.octets();
+    prefix_len >= 30 && o[0] == 172 && (o[1] == 18 || o[1] == 19) && o[2] == 0
 }
 
 pub fn is_fake_tun_ip(ip: IpAddr) -> bool {
@@ -574,14 +594,71 @@ fn is_fake_tun_ipv4(ip: Ipv4Addr) -> bool {
 const INTERFACE_CACHE_TTL: Duration = Duration::from_secs(15);
 
 #[cfg(not(target_os = "ios"))]
+static IFACE_CACHE: std::sync::OnceLock<Mutex<Option<(Instant, Vec<default_net::Interface>)>>> =
+    std::sync::OnceLock::new();
+static GW_CACHE: std::sync::OnceLock<Mutex<Option<(Instant, Option<Ipv4Addr>)>>> =
+    std::sync::OnceLock::new();
+
+/// Clear cached interface list and default gateway (call when network or TUN state changes).
+pub fn invalidate_network_cache() {
+    #[cfg(not(target_os = "ios"))]
+    if let Some(cache) = IFACE_CACHE.get() {
+        if let Ok(mut guard) = cache.lock() {
+            *guard = None;
+        }
+    }
+    if let Some(cache) = GW_CACHE.get() {
+        if let Ok(mut guard) = cache.lock() {
+            *guard = None;
+        }
+    }
+}
+
+#[cfg(not(target_os = "ios"))]
+fn iface_display_label(iface: &default_net::Interface) -> String {
+    let mut parts: Vec<&str> = Vec::new();
+    if let Some(friendly) = iface.friendly_name.as_deref() {
+        if !friendly.is_empty() {
+            parts.push(friendly);
+        }
+    }
+    if !iface.name.is_empty() && !parts.contains(&iface.name.as_str()) {
+        parts.push(&iface.name);
+    }
+    if let Some(desc) = iface.description.as_deref() {
+        if !desc.is_empty() && !parts.contains(&desc) {
+            parts.push(desc);
+        }
+    }
+    parts.join(" | ")
+}
+
+#[cfg(not(target_os = "ios"))]
+fn is_iface_tun_or_virtual(iface: &default_net::Interface) -> bool {
+    if matches!(
+        iface.if_type,
+        default_net::interface::InterfaceType::Tunnel
+            | default_net::interface::InterfaceType::Ppp
+    ) {
+        return true;
+    }
+    let label = iface_display_label(iface);
+    if is_tun_or_virtual_name(&label) {
+        return true;
+    }
+    iface
+        .ipv4
+        .iter()
+        .any(|n| is_tun_subnet_ipv4(n.addr, n.prefix_len))
+}
+
+#[cfg(not(target_os = "ios"))]
 fn is_iface_active(iface: &default_net::Interface) -> bool {
     iface.is_up()
 }
 
 #[cfg(not(target_os = "ios"))]
 fn cached_interfaces() -> Vec<default_net::Interface> {
-    static IFACE_CACHE: std::sync::OnceLock<Mutex<Option<(Instant, Vec<default_net::Interface>)>>> =
-        std::sync::OnceLock::new();
     static REFRESHING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     let cache = IFACE_CACHE.get_or_init(|| Mutex::new(None));
     let now = Instant::now();
@@ -615,8 +692,21 @@ fn cached_interfaces() -> Vec<default_net::Interface> {
     fresh
 }
 
-/// Detects whether a proxy TUN interface (e.g. FlClash / Mihomo / WinTUN / Surge)
-/// is currently active and returns the best physical NIC `(if_index, name)` to
+/// Returns true when a proxy TUN interface (Clash/Mihomo/FlClash/Sing-box/Surge/WinTUN)
+/// is currently active alongside a physical NIC.
+pub fn is_tun_active() -> bool {
+    #[cfg(any(target_os = "macos", windows))]
+    {
+        detect_tun_and_physical_nic().is_some()
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
+    {
+        false
+    }
+}
+
+/// Detects whether a proxy TUN interface (e.g. FlClash / Mihomo / WinTUN / Sing-box / Surge)
+/// is currently active and returns the best physical NIC `(tun_name, if_index, nic_name)` to
 /// bind P2P UDP sockets to so they bypass user-space TUN NAT remapping.
 #[cfg(any(target_os = "macos", windows))]
 fn detect_tun_and_physical_nic() -> Option<(String, u32, String)> {
@@ -625,27 +715,22 @@ fn detect_tun_and_physical_nic() -> Option<(String, u32, String)> {
     let mut best_phys: Option<(u8, u32, String)> = None;
 
     for iface in &ifaces {
-        let desc = iface.description.as_deref().unwrap_or("");
-        let combined = if desc.is_empty() {
-            iface.name.clone()
-        } else {
-            format!("{} ({})", iface.name, desc)
-        };
-        let has_fake_tun_ip = iface.ipv4.iter().any(|n| is_fake_tun_ipv4(n.addr));
-        let lower_combined = combined.to_ascii_lowercase();
-        if has_fake_tun_ip
-            || lower_combined.contains("wintun")
-            || lower_combined.contains("clash")
-            || lower_combined.contains("mihomo")
-            || lower_combined.contains("flclash")
-            || lower_combined.contains("surge")
-        {
+        let label = iface_display_label(iface);
+        let has_tun_ip = iface
+            .ipv4
+            .iter()
+            .any(|n| is_tun_subnet_ipv4(n.addr, n.prefix_len));
+        let is_tunnel_type = matches!(
+            iface.if_type,
+            default_net::interface::InterfaceType::Tunnel
+        );
+        if has_tun_ip || is_proxy_tun_name(&label) || (is_tunnel_type && !iface.ipv4.is_empty()) {
             if active_tun.is_none() {
-                active_tun = Some(combined.clone());
+                active_tun = Some(label.clone());
             }
             continue;
         }
-        if iface.index == 0 || is_tun_or_virtual_name(&combined) {
+        if iface.index == 0 || is_iface_tun_or_virtual(iface) {
             continue;
         }
         let has_usable_v4 = iface.ipv4.iter().any(|n| {
@@ -653,16 +738,18 @@ fn detect_tun_and_physical_nic() -> Option<(String, u32, String)> {
             !ip.is_loopback()
                 && !ip.is_link_local()
                 && !ip.is_unspecified()
-                && !is_fake_tun_ipv4(ip)
+                && !is_tun_subnet_ipv4(ip, n.prefix_len)
         });
         if !has_usable_v4 {
             continue;
         }
-        // Score: prefer active interface with a real gateway, wired Ethernet if UP,
+        // Score: prefer active interface with a real non-TUN gateway, wired Ethernet if UP,
         // and on macOS prefer en0/en1.
         let mut score: u8 = 1;
-        if iface.gateway.is_some() {
-            score += 4;
+        if let Some(gw) = iface.gateway.as_ref() {
+            if !is_fake_tun_ip(gw.ip_addr) && !gw.ip_addr.is_unspecified() {
+                score += 4;
+            }
         }
         if is_wired_ethernet_iface(iface) {
             score += 2;
@@ -670,8 +757,13 @@ fn detect_tun_and_physical_nic() -> Option<(String, u32, String)> {
         if iface.name == "en0" || iface.name == "en1" {
             score += 2;
         }
+        let nic_display = iface
+            .friendly_name
+            .clone()
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| iface.name.clone());
         if best_phys.as_ref().map_or(true, |(s, _, _)| score > *s) {
-            best_phys = Some((score, iface.index, iface.name.clone()));
+            best_phys = Some((score, iface.index, nic_display));
         }
     }
 
@@ -732,7 +824,7 @@ pub fn bind_udp_to_physical_nic(socket: &UdpSocket) -> Option<String> {
             }
         };
         if rc == 0 {
-            log::debug!(
+            log::info!(
                 "p2p: TUN ({tun_name}) active -> bound UDP socket to physical NIC {nic_name} (if_index={if_index})"
             );
             return Some(nic_name);
@@ -746,6 +838,7 @@ pub fn bind_udp_to_physical_nic(socket: &UdpSocket) -> Option<String> {
         extern "system" {
             fn setsockopt(s: usize, level: i32, optname: i32, optval: *const u8, optlen: i32)
                 -> i32;
+            fn WSAGetLastError() -> i32;
         }
         let (tun_name, if_index, nic_name) = detect_tun_and_physical_nic()?;
         let raw = socket.as_raw_socket() as usize;
@@ -757,13 +850,23 @@ pub fn bind_udp_to_physical_nic(socket: &UdpSocket) -> Option<String> {
         let rc = unsafe {
             if is_v6 {
                 let idx_host = if_index;
-                setsockopt(
+                let r6 = setsockopt(
                     raw,
                     IPPROTO_IPV6,
                     IPV6_UNICAST_IF,
                     (&idx_host as *const u32) as *const u8,
                     std::mem::size_of::<u32>() as i32,
-                )
+                );
+                // Also bind IPv4-mapped sends on dual-stack sockets (best-effort).
+                let idx_be = if_index.to_be();
+                let _ = setsockopt(
+                    raw,
+                    IPPROTO_IP,
+                    IP_UNICAST_IF,
+                    (&idx_be as *const u32) as *const u8,
+                    std::mem::size_of::<u32>() as i32,
+                );
+                r6
             } else {
                 // Per Microsoft Docs, IP_UNICAST_IF takes the interface index in network byte order.
                 let idx_be = if_index.to_be();
@@ -777,11 +880,15 @@ pub fn bind_udp_to_physical_nic(socket: &UdpSocket) -> Option<String> {
             }
         };
         if rc == 0 {
-            log::debug!(
+            log::info!(
                 "p2p: TUN ({tun_name}) active -> bound UDP socket to physical NIC {nic_name} (if_index={if_index})"
             );
             return Some(nic_name);
         }
+        let err = unsafe { WSAGetLastError() };
+        log::warn!(
+            "p2p: TUN ({tun_name}) active -> failed to bind UDP socket to physical NIC {nic_name} (if_index={if_index}, wsa_err={err})"
+        );
         None
     }
     #[cfg(not(any(target_os = "macos", windows)))]
@@ -1144,18 +1251,12 @@ pub async fn spawn_birthday_sockets(count: usize) -> Vec<std::sync::Arc<UdpSocke
 
 #[cfg(not(target_os = "ios"))]
 fn is_wired_ethernet_iface(iface: &default_net::Interface) -> bool {
-    let lower_name = iface.name.to_ascii_lowercase();
-    let lower_desc = iface
-        .description
-        .as_deref()
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    if lower_name.contains("wi-fi")
-        || lower_name.contains("wifi")
-        || lower_name.contains("wlan")
-        || lower_desc.contains("wi-fi")
-        || lower_desc.contains("wireless")
-        || lower_desc.contains("802.11")
+    let lower_label = iface_display_label(iface).to_ascii_lowercase();
+    if lower_label.contains("wi-fi")
+        || lower_label.contains("wifi")
+        || lower_label.contains("wlan")
+        || lower_label.contains("wireless")
+        || lower_label.contains("802.11")
     {
         return false;
     }
@@ -1166,9 +1267,8 @@ fn is_wired_ethernet_iface(iface: &default_net::Interface) -> bool {
             | default_net::interface::InterfaceType::FastEthernetT
             | default_net::interface::InterfaceType::FastEthernetFx
             | default_net::interface::InterfaceType::Ethernet3Megabit
-    ) || lower_name.contains("ethernet")
-        || lower_desc.contains("ethernet")
-        || lower_name.contains("以太网")
+    ) || lower_label.contains("ethernet")
+        || lower_label.contains("以太网")
 }
 
 fn local_lan_sockets(udp_port: u16) -> Vec<SocketAddr> {
@@ -1180,13 +1280,7 @@ fn local_lan_sockets(udp_port: u16) -> Vec<SocketAddr> {
     let mut link_local = Vec::new();
     #[cfg(not(target_os = "ios"))]
     for interface in cached_interfaces() {
-        let desc = interface.description.as_deref().unwrap_or("");
-        let combined = if desc.is_empty() {
-            interface.name.as_str()
-        } else {
-            desc
-        };
-        if is_tun_or_virtual_name(&interface.name) || is_tun_or_virtual_name(combined) {
+        if is_iface_tun_or_virtual(&interface) {
             continue;
         }
         let target_bucket = if is_wired_ethernet_iface(&interface) {
@@ -1195,7 +1289,7 @@ fn local_lan_sockets(udp_port: u16) -> Vec<SocketAddr> {
             &mut wireless
         };
         for ipv4 in &interface.ipv4 {
-            if is_fake_tun_ipv4(ipv4.addr) {
+            if is_tun_subnet_ipv4(ipv4.addr, ipv4.prefix_len) {
                 continue;
             }
             let ip = IpAddr::V4(ipv4.addr);
@@ -1225,6 +1319,34 @@ fn local_lan_sockets(udp_port: u16) -> Vec<SocketAddr> {
 }
 
 fn outbound_lan_ip() -> Option<IpAddr> {
+    // Prefer an active physical NIC's private IPv4 address first so a proxy TUN
+    // (198.18.0.1 or 172.19.0.1/30) owning the default route never shadows the LAN IP.
+    #[cfg(not(target_os = "ios"))]
+    {
+        let mut fallback = None;
+        for interface in cached_interfaces() {
+            if is_iface_tun_or_virtual(&interface) {
+                continue;
+            }
+            for ipv4 in &interface.ipv4 {
+                if is_tun_subnet_ipv4(ipv4.addr, ipv4.prefix_len) || ipv4.addr.is_link_local() {
+                    continue;
+                }
+                let ip = IpAddr::V4(ipv4.addr);
+                if is_lan_ip(ip) {
+                    if interface.gateway.is_some() {
+                        return Some(ip);
+                    }
+                    if fallback.is_none() {
+                        fallback = Some(ip);
+                    }
+                }
+            }
+        }
+        if fallback.is_some() {
+            return fallback;
+        }
+    }
     if let Ok(socket) = std::net::UdpSocket::bind("0.0.0.0:0") {
         if socket.connect("1.1.1.1:80").is_ok() {
             if let Ok(addr) = socket.local_addr() {
@@ -1234,27 +1356,10 @@ fn outbound_lan_ip() -> Option<IpAddr> {
             }
         }
     }
-    // When a proxy TUN (e.g. Clash/Mihomo 198.18.0.1) owns the default route,
-    // fall back to the active physical NIC's private IPv4 address.
-    #[cfg(not(target_os = "ios"))]
-    for interface in cached_interfaces() {
-        let desc = interface.description.as_deref().unwrap_or("");
-        if is_tun_or_virtual_name(&interface.name) || is_tun_or_virtual_name(desc) {
-            continue;
-        }
-        for ipv4 in &interface.ipv4 {
-            let ip = IpAddr::V4(ipv4.addr);
-            if is_lan_ip(ip) && !ipv4.addr.is_link_local() && !is_fake_tun_ipv4(ipv4.addr) {
-                return Some(ip);
-            }
-        }
-    }
     None
 }
 
 pub(crate) fn gateway_v4() -> Option<Ipv4Addr> {
-    static GW_CACHE: std::sync::OnceLock<Mutex<Option<(Instant, Option<Ipv4Addr>)>>> =
-        std::sync::OnceLock::new();
     static GW_REFRESHING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     let cache = GW_CACHE.get_or_init(|| Mutex::new(None));
     let now = Instant::now();
@@ -1284,15 +1389,36 @@ pub(crate) fn gateway_v4() -> Option<Ipv4Addr> {
 fn resolve_gateway_v4_blocking() -> Option<Ipv4Addr> {
     if let Ok(gw) = default_net::get_default_gateway() {
         if let IpAddr::V4(ip) = gw.ip_addr {
-            if !ip.is_unspecified() && !ip.is_loopback() && !ip.is_broadcast() {
+            if !ip.is_unspecified()
+                && !ip.is_loopback()
+                && !ip.is_broadcast()
+                && !is_fake_tun_ipv4(ip)
+                && !is_tun_subnet_ipv4(ip, 30)
+            {
                 return Some(ip);
             }
         }
     }
-    routing_table_gateway(&routing_table_text())
-}
-
-fn gateway_fallback() -> Option<Ipv4Addr> {
+    // When a proxy TUN owns the OS default route (e.g. 198.18.0.2 or 172.19.0.2),
+    // recover the real physical router's IPv4 gateway so UPnP/NAT-PMP and network_key work.
+    #[cfg(not(target_os = "ios"))]
+    for iface in cached_interfaces() {
+        if is_iface_tun_or_virtual(&iface) {
+            continue;
+        }
+        if let Some(gw) = iface.gateway.as_ref() {
+            if let IpAddr::V4(ip) = gw.ip_addr {
+                if !ip.is_unspecified()
+                    && !ip.is_loopback()
+                    && !ip.is_broadcast()
+                    && !is_fake_tun_ipv4(ip)
+                    && !is_tun_subnet_ipv4(ip, 30)
+                {
+                    return Some(ip);
+                }
+            }
+        }
+    }
     routing_table_gateway(&routing_table_text())
 }
 
@@ -1658,24 +1784,12 @@ pub fn warm_gateway() {
 }
 
 fn discover() -> Discover {
-    let gateway = match default_net::get_default_gateway() {
-        Ok(gw) => match gw.ip_addr {
-            IpAddr::V4(ip) if !ip.is_unspecified() && !ip.is_loopback() && !ip.is_broadcast() => {
-                Some(ip)
-            }
-            other => {
-                log::info!("p2p: default gateway {other} is not a usable IPv4");
-                None
-            }
-        },
-        Err(err) => {
-            log::info!("p2p: no default gateway: {err}");
-            gateway_fallback().map(|ip| {
-                log::info!("p2p: default gateway {ip} from the routing table");
-                ip
-            })
-        }
-    };
+    let gateway = resolve_gateway_v4_blocking();
+    if let Some(gw) = gateway {
+        log::info!("p2p: physical default gateway {gw}");
+    } else {
+        log::info!("p2p: no usable IPv4 default gateway found");
+    }
     let mut found = Discover {
         done: true,
         gateway,
@@ -2204,5 +2318,25 @@ mod tests {
             Some(Ipv4Addr::new(10, 1, 1, 1))
         );
         assert_eq!(routing_table_gateway("gateway: 0.0.0.0\n"), None);
+    }
+
+    #[test]
+    fn tun_and_virtual_detection_covers_windows_proxy_clients() {
+        assert!(is_proxy_tun_name("Mihomo | {GUID} | Wintun Userspace Tunnel"));
+        assert!(is_proxy_tun_name("FlClash | {GUID}"));
+        assert!(is_proxy_tun_name("sing-tun | sing-box"));
+        assert!(is_proxy_tun_name("Meta | Wintun"));
+        assert!(!is_proxy_tun_name("以太网 | Realtek PCIe GbE Family Controller"));
+        assert!(!is_proxy_tun_name("WLAN | Intel(R) Wi-Fi 6E AX211 160MHz"));
+
+        assert!(is_tun_or_virtual_name("vEthernet (WSL)"));
+        assert!(is_tun_or_virtual_name("Microsoft Wi-Fi Direct Virtual Adapter"));
+        assert!(is_tun_or_virtual_name("Bluetooth Device (Personal Area Network)"));
+        assert!(!is_tun_or_virtual_name("以太网 | Realtek PCIe GbE Family Controller"));
+
+        assert!(is_tun_subnet_ipv4(Ipv4Addr::new(198, 18, 0, 1), 16));
+        assert!(is_tun_subnet_ipv4(Ipv4Addr::new(172, 19, 0, 1), 30));
+        assert!(!is_tun_subnet_ipv4(Ipv4Addr::new(172, 19, 10, 5), 24));
+        assert!(!is_tun_subnet_ipv4(Ipv4Addr::new(192, 168, 0, 175), 24));
     }
 }

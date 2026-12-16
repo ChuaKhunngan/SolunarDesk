@@ -1019,17 +1019,33 @@ impl Client {
         }
         // Stop UDP NAT test task if still running
         stop_udp_tx.map(|tx| tx.send(()));
+        // If `test_udp_uat` skipped physical NIC bind because the rendezvous server resolved
+        // to a TUN Fake-IP (198.18.x.x), bind the P2P UDP socket to the physical NIC now
+        // that signaling is over so direct LAN/UPnP/WAN punching and KCP bypass the TUN.
+        if let Some(sock) = udp.0.as_ref() {
+            let _ = solunar_transport::direct_p2p::bind_udp_to_physical_nic(sock);
+        }
         let mut msg_out = RendezvousMessage::new();
         let mut ipv6 = ipv6
             .take()
             .map(|(socket, addr)| (Some(socket), Some(addr)))
             .unwrap_or((None, None));
+        let lan_port = udp
+            .0
+            .as_ref()
+            .and_then(|socket| socket.local_addr().ok())
+            .map(|addr| addr.port())
+            .unwrap_or(0);
+        let tun_or_tcp_only = solunar_transport::direct_p2p::is_tun_active()
+            || crate::rendezvous_ports::is_tcp_only(&rendezvous_server);
         let udp_nat_port = udp.1.map(|x| *x.lock().unwrap()).unwrap_or(0);
         let mut udp_port_field = udp_nat_port as i32;
         let mut our_upnp_port = 0i32;
         let mut local_symmetric = false;
         if let Some(sock) = udp.0.as_ref() {
-            if udp_nat_port > 0 && crate::net_kernel::use_gateway_mapping() {
+            if (udp_nat_port > 0 || (tun_or_tcp_only && lan_port > 0))
+                && crate::net_kernel::use_gateway_mapping()
+            {
                 let adv = crate::direct_p2p::advertise_udp(
                     sock,
                     udp_nat_port,
@@ -1041,6 +1057,13 @@ impl Client {
                 }
                 our_upnp_port = adv.upnp_port;
                 local_symmetric = adv.local_symmetric;
+            }
+            if udp_port_field == 0 && tun_or_tcp_only && lan_port > 0 {
+                // Under proxy TUN / TCP-only rendezvous, UDP NAT test to the ID server
+                // may be dropped by the proxy while physical-NIC LAN/UPnP UDP still works.
+                // Advertise our local UDP port so the peer enters UDP punch and exchanges
+                // its LAN/UPnP candidates (with TCP Relay as fallback).
+                udp_port_field = lan_port as i32;
             }
         }
         let webrtc_sdp_offer = webrtc_offerer
@@ -1089,12 +1112,6 @@ impl Client {
             webrtc_sdp_offer,
             ..Default::default()
         };
-        let lan_port = udp
-            .0
-            .as_ref()
-            .and_then(|socket| socket.local_addr().ok())
-            .map(|addr| addr.port())
-            .unwrap_or(0);
         let mut punch_extras = Vec::new();
         let use_spray = crate::net_kernel::use_spray_candidates();
         if use_spray {
@@ -1105,15 +1122,17 @@ impl Client {
                         punch_extras.push(Arc::new(extra));
                     }
                 }
-                let mut stun = vec![sock];
-                stun.extend(punch_extras.iter().cloned());
-                crate::direct_p2p::learn_egress(
-                    &stun,
-                    &crate::rendezvous_ports::host_of(&rendezvous_server),
-                    &crate::rendezvous_ports::probe_ports(),
-                    &Config::get_id(),
-                )
-                .await;
+                if udp_nat_port > 0 && !crate::rendezvous_ports::is_tcp_only(&rendezvous_server) {
+                    let mut stun = vec![sock];
+                    stun.extend(punch_extras.iter().cloned());
+                    crate::direct_p2p::learn_egress(
+                        &stun,
+                        &crate::rendezvous_ports::host_of(&rendezvous_server),
+                        &crate::rendezvous_ports::probe_ports(),
+                        &Config::get_id(),
+                    )
+                    .await;
+                }
             }
         }
         if use_spray && udp_port_field > 0 {
@@ -1222,7 +1241,9 @@ impl Client {
                             // Leave the NAT-test socket unconnected. Connecting it would pin
                             // send/recv to one peer port and drop the symmetric-NAT spray.
                             let s = udp.0.take();
-                            if udp_port_field > 0 && ph.is_udp {
+                            if udp_port_field > 0
+                                && (ph.is_udp || !peer_targets.is_empty() || peer_upnp_port > 0)
+                            {
                                 if let Some(s) = s {
                                     udp.0 = Some(s);
                                 }

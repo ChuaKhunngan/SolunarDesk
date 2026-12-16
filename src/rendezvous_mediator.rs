@@ -544,6 +544,14 @@ impl RendezvousMediator {
                                 crate::rendezvous_ports::invalidate();
                                 Config::update_latency(&host, -1);
                                 old_latency = 0;
+                                if crate::rendezvous_ports::probe_tcp_reachable(&rz.host).await {
+                                    log::warn!(
+                                        "UDP rendezvous to {} timed out {} times while TCP is reachable; switching to TCP signaling",
+                                        rz.host,
+                                        fails
+                                    );
+                                    bail!("UDP rendezvous unreachable; switching to TCP");
+                                }
                             } else if fails >= MAX_FAILS1 {
                                 Config::update_latency(&host, 0);
                                 old_latency = 0;
@@ -736,11 +744,19 @@ impl RendezvousMediator {
         let explicit = crate::rendezvous_ports::has_explicit_port(&host);
         let host = crate::rendezvous_ports::resolve_one(host).await;
         crate::rendezvous_ports::ensure_probed(&host).await;
+        let tcp_only = crate::rendezvous_ports::is_tcp_only(&host);
+        if tcp_only {
+            log::info!(
+                "Rendezvous UDP unreachable for {}; using TCP signaling",
+                host
+            );
+        }
         //If the investment agent type is http or https, then tcp forwarding is enabled.
         let res = if (cfg!(debug_assertions) && option_env!("TEST_TCP").is_some())
             || Config::is_proxy()
             || use_ws()
             || crate::is_udp_disabled()
+            || tcp_only
         {
             Self::start_tcp(server, host).await
         } else {
@@ -1330,8 +1346,14 @@ impl RendezvousMediator {
         peer_targets: Vec<SocketAddr>,
     ) -> ResultType<()> {
         let (socket, addr) = new_direct_udp_for(&self.host).await?;
+        let is_fake_ip = solunar_transport::direct_p2p::is_fake_tun_ip(addr.ip());
+        let tcp_only = crate::rendezvous_ports::is_tcp_only(&self.host);
+        // Always bind the P2P UDP socket to the physical NIC when a TUN is active,
+        // even if the rendezvous host resolved to a Fake-IP (198.18.x.x): this socket
+        // performs direct LAN/UPnP/WAN P2P punching & KCP, while PunchHoleSent signaling
+        // to a Fake-IP or TCP-only rendezvous server goes over a separate TUN/TCP socket.
         let bypassed_tun =
-            solunar_transport::direct_p2p::bind_udp_to_physical_nic_for(&socket, addr).is_some();
+            solunar_transport::direct_p2p::bind_udp_to_physical_nic(&socket).is_some();
         let mut extras = Vec::new();
         for _ in 0..2 {
             if let Ok(extra) = hbb_common::tokio::net::UdpSocket::bind("0.0.0.0:0").await {
@@ -1339,15 +1361,17 @@ impl RendezvousMediator {
                 extras.push(Arc::new(extra));
             }
         }
-        let mut stun = vec![socket.clone()];
-        stun.extend(extras.iter().cloned());
-        crate::direct_p2p::learn_egress(
-            &stun,
-            &crate::rendezvous_ports::host_of(&self.host),
-            &crate::rendezvous_ports::probe_ports(),
-            &Config::get_id(),
-        )
-        .await;
+        if !is_fake_ip && !tcp_only {
+            let mut stun = vec![socket.clone()];
+            stun.extend(extras.iter().cloned());
+            crate::direct_p2p::learn_egress(
+                &stun,
+                &crate::rendezvous_ports::host_of(&self.host),
+                &crate::rendezvous_ports::probe_ports(),
+                &Config::get_id(),
+            )
+            .await;
+        }
         let won = Arc::new(AtomicBool::new(false));
         if let Ok(local) = socket.local_addr() {
             if let Some(mapped) =
@@ -1388,14 +1412,34 @@ impl RendezvousMediator {
         let mut msg_out = Message::new();
         msg_out.set_punch_hole_sent(msg_punch);
         let data = msg_out.write_to_bytes()?;
-        if let Err(err) = socket.send_to(&data, addr).await {
+        if tcp_only {
+            log::info!("p2p: sending PunchHoleSent over TCP (UDP rendezvous unreachable)");
+            let mut tcp_sock = connect_tcp(&*self.host, CONNECT_TIMEOUT).await?;
+            tcp_sock.send_raw(data.clone()).await?;
+        } else if is_fake_ip {
+            // `socket` is bound to the physical NIC and cannot route to a TUN Fake-IP.
+            // Deliver PunchHoleSent via an unbound TUN-routed UDP socket, falling back to TCP.
+            let any_addr = Config::get_any_listen_addr(addr.is_ipv4());
+            let udp_ok = match hbb_common::tokio::net::UdpSocket::bind(any_addr).await {
+                Ok(tun_sock) => tun_sock.send_to(&data, addr).await.is_ok(),
+                Err(_) => false,
+            };
+            if !udp_ok {
+                log::info!("p2p: Fake-IP UDP PunchHoleSent failed; falling back to TCP");
+                let mut tcp_sock = connect_tcp(&*self.host, CONNECT_TIMEOUT).await?;
+                tcp_sock.send_raw(data.clone()).await?;
+            }
+        } else if let Err(err) = socket.send_to(&data, addr).await {
             if bypassed_tun {
-                log::debug!("p2p: physical-NIC PunchHoleSent failed ({err}); falling back to TUN route");
+                log::info!("p2p: physical-NIC PunchHoleSent failed ({err}); falling back to TUN/TCP");
                 let any_addr = Config::get_any_listen_addr(addr.is_ipv4());
-                if let Ok(tun_sock) = hbb_common::tokio::net::UdpSocket::bind(any_addr).await {
-                    tun_sock.send_to(&data, addr).await?;
-                } else {
-                    return Err(err.into());
+                let udp_ok = match hbb_common::tokio::net::UdpSocket::bind(any_addr).await {
+                    Ok(tun_sock) => tun_sock.send_to(&data, addr).await.is_ok(),
+                    Err(_) => false,
+                };
+                if !udp_ok {
+                    let mut tcp_sock = connect_tcp(&*self.host, CONNECT_TIMEOUT).await?;
+                    tcp_sock.send_raw(data.clone()).await?;
                 }
             } else {
                 return Err(err.into());
@@ -1415,25 +1459,44 @@ impl RendezvousMediator {
             return Ok(());
         };
         let socket_cloned = socket.clone();
-        tokio::spawn(async move {
-            for _ in 0..2 {
-                let tm = (hbb_common::time_based_rand() % 20 + 10) as f32 / 1000.;
-                hbb_common::sleep(tm).await;
-                socket.send_to(&data, addr).await.ok();
-            }
-            // When a proxy TUN is active and `socket` bypassed it, the ID server itself may
-            // be proxied by Clash/Mihomo (without a DIRECT rule) so the physical-NIC UDP
-            // reply could be dropped. Emit a delayed fallback PunchHoleSent over a normal
-            // TUN-routed socket carrying `socket`'s LAN + UPnP candidates so the peer always
-            // receives PunchHoleSent and can connect via LAN/UPnP/Relay.
-            if bypassed_tun {
-                hbb_common::sleep(0.15).await;
-                let any_addr = Config::get_any_listen_addr(addr.is_ipv4());
-                if let Ok(tun_sock) = hbb_common::tokio::net::UdpSocket::bind(any_addr).await {
-                    let _ = tun_sock.send_to(&data, addr).await;
+        if !tcp_only {
+            let host_for_tcp = self.host.clone();
+            let won_resend = won.clone();
+            tokio::spawn(async move {
+                if !is_fake_ip {
+                    for _ in 0..2 {
+                        let tm = (hbb_common::time_based_rand() % 20 + 10) as f32 / 1000.;
+                        hbb_common::sleep(tm).await;
+                        socket.send_to(&data, addr).await.ok();
+                    }
                 }
-            }
-        });
+                // When a proxy TUN is active and `socket` bypassed it, the ID server itself may
+                // be proxied by Clash/Mihomo (without a DIRECT rule) so UDP signaling could be
+                // silently dropped by the proxy. Emit a delayed TUN-routed UDP / TCP fallback
+                // carrying `socket`'s LAN + UPnP candidates so the peer always receives
+                // PunchHoleSent and can connect via direct LAN/UPnP or Relay.
+                if bypassed_tun && !won_resend.load(Ordering::Acquire) {
+                    hbb_common::sleep(0.15).await;
+                    if !is_fake_ip && !won_resend.load(Ordering::Acquire) {
+                        let any_addr = Config::get_any_listen_addr(addr.is_ipv4());
+                        if let Ok(tun_sock) = hbb_common::tokio::net::UdpSocket::bind(any_addr).await
+                        {
+                            let _ = tun_sock.send_to(&data, addr).await;
+                        }
+                    }
+                    if is_fake_ip && !won_resend.load(Ordering::Acquire) {
+                        hbb_common::sleep(0.15).await;
+                        if !won_resend.load(Ordering::Acquire) {
+                            if let Ok(mut tcp_sock) =
+                                connect_tcp(&*host_for_tcp, CONNECT_TIMEOUT).await
+                            {
+                                let _ = tcp_sock.send_raw(data).await;
+                            }
+                        }
+                    }
+                }
+            });
+        }
         // The home-router side sprays. A symmetric peer (phone hotspot or multi-egress
         // office NAT) sends from a Birthday-Paradox fan-out of local sockets; spraying
         // 64 pseudo-random high ports across its egress IP pool maximizes collision odds.

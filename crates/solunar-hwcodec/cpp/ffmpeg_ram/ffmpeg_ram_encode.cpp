@@ -151,8 +151,12 @@ public:
       hw_pixfmt_ = AV_PIX_FMT_VAAPI;
     } else if (name_.find("nvenc") != std::string::npos) {
 #ifdef _WIN32
-      hw_device_type_ = AV_HWDEVICE_TYPE_D3D11VA;
-      hw_pixfmt_ = AV_PIX_FMT_D3D11;
+      // D3D11VA hardware frames only support NV12/P010, not YUV444P.
+      // For YUV444P, let NVENC accept planar YUV444P frames directly via CUDA.
+      if (pixfmt_ != AV_PIX_FMT_YUV444P) {
+        hw_device_type_ = AV_HWDEVICE_TYPE_D3D11VA;
+        hw_pixfmt_ = AV_PIX_FMT_D3D11;
+      }
 #endif
     }
   }

@@ -66,6 +66,7 @@ pub struct VRamEncoder {
     #[allow(dead_code)]
     max_bitrate_kbps: Option<u32>,
     hdr10: bool,
+    i444: bool,
 }
 
 impl Drop for VRamEncoder {
@@ -160,6 +161,7 @@ impl EncoderApi for VRamEncoder {
                             bitrate,
                             max_bitrate_kbps: config.max_bitrate_kbps,
                             hdr10: active_hdr10,
+                            i444,
                         })
                     }
                     Err(_) => {
@@ -287,6 +289,12 @@ impl EncoderApi for VRamEncoder {
     }
 
     fn disable(&self) {
+        if self.i444 {
+            // Do not wipe working 4:2:0 VRAM codec config if only 4:4:4 CUDA interop failed.
+            VRAM_CUDA_I444_UNSUPPORTED.store(true, std::sync::atomic::Ordering::Relaxed);
+            log::warn!("Disabling VRAM 4:4:4 CUDA interop for this session while preserving 4:2:0 VRAM config");
+            return;
+        }
         HwCodecConfig::clear(true, true);
     }
 }

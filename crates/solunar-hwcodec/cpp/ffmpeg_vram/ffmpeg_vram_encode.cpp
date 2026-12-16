@@ -244,7 +244,7 @@ public:
       auto *cuda_hwctx =
           reinterpret_cast<SolunarAvCudaDeviceContext *>(cuda_dev_ctx->hwctx);
       if (!cuda_hwctx || !cuda_hwctx->cuda_ctx ||
-          !cuda_interop_.Init(cuda_hwctx->cuda_ctx, cuda_hwctx->stream,
+          !cuda_interop_.Init(cuda_hwctx->cuda_ctx, nullptr,
                               d3d11Device_, width_, height_)) {
         LOG_ERROR(std::string("CUDA-D3D11 4:4:4 interop init failed"));
         return false;

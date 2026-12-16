@@ -29,6 +29,7 @@ struct Cache {
     key: String,
     host: String,
     port: u16,
+    udp_ok: bool,
     relays: Vec<u16>,
     reachable: String,
 }
@@ -72,6 +73,33 @@ pub fn invalidate() {
     *CACHE.lock().unwrap() = None;
     *RELAY_CACHE.lock().unwrap() = None;
     crate::direct_p2p::invalidate_egress();
+    crate::direct_p2p::invalidate_network_cache();
+}
+
+/// Returns true if the cached port probe for `addr` confirmed TCP works while UDP did not
+/// (e.g. Clash/Mihomo/Sing-box TUN or firewall dropping UDP to the rendezvous server).
+pub fn is_tcp_only(addr: &str) -> bool {
+    let Some((host, explicit_port)) = split_host_port(addr) else {
+        return false;
+    };
+    let cache = CACHE.lock().unwrap();
+    let Some(cache) = cache.as_ref() else {
+        return false;
+    };
+    if !cache.host.eq_ignore_ascii_case(&host) {
+        return false;
+    }
+    if let Some(p) = explicit_port {
+        if cache.port != p {
+            return false;
+        }
+    }
+    !cache.udp_ok
+}
+
+/// Probe whether the rendezvous server at `addr` answers Solunar/RustDesk signaling over TCP.
+pub async fn probe_tcp_reachable(addr: &str) -> bool {
+    probe_tcp(addr.to_owned()).await
 }
 
 /// `host` is either `ip` or `ip:port`. A bare address is probed.
@@ -202,11 +230,45 @@ pub async fn ensure_probed(addr: &str) {
     if is_rustdesk_native_profile() {
         return;
     }
-    let Some((host, _)) = split_host_port(addr) else {
+    let Some((host, explicit_port)) = split_host_port(addr) else {
         return;
     };
     let key = network_key();
-    if cached(&key, &host).is_some() {
+    if let Some(p) = explicit_port {
+        let already = {
+            let cache = CACHE.lock().unwrap();
+            cache.as_ref().is_some_and(|c| {
+                c.host.eq_ignore_ascii_case(&host)
+                    && c.port == p
+                    && (c.key == key || c.key == "global" || key == "global")
+            })
+        };
+        if already {
+            return;
+        }
+        let target = format!("{host}:{p}");
+        let (udp_ok, tcp_ok, relays) = tokio::join!(
+            probe_udp(target.clone()),
+            probe_tcp(target),
+            probe_relays(host.clone())
+        );
+        if udp_ok || tcp_ok {
+            let reachable = reachable_list(&[(p, udp_ok, tcp_ok)]);
+            log::info!(
+                "p2p: explicit rendezvous port {p} answered {}",
+                if udp_ok { "UDP" } else { "TCP" }
+            );
+            *CACHE.lock().unwrap() = Some(Cache {
+                key,
+                host,
+                port: p,
+                udp_ok,
+                relays,
+                reachable,
+            });
+            return;
+        }
+    } else if cached(&key, &host).is_some() {
         return;
     }
     probe_and_store(&key, &host).await;
@@ -387,6 +449,7 @@ async fn probe_and_store(key: &str, host: &str) -> Option<u16> {
         key: key.to_owned(),
         host: host.to_owned(),
         port,
+        udp_ok: via_udp,
         relays,
         reachable,
     });
@@ -584,5 +647,25 @@ mod tests {
             align_relay("10.0.0.2:21117", "82.108.73.185:31116"),
             "10.0.0.2:21117"
         );
+    }
+
+    #[test]
+    fn tcp_only_cache_flag_tracks_udp_reachability() {
+        invalidate();
+        assert!(!is_tcp_only("example.com:8443"));
+        *CACHE.lock().unwrap() = Some(Cache {
+            key: "global".to_owned(),
+            host: "example.com".to_owned(),
+            port: 8443,
+            udp_ok: false,
+            relays: vec![443],
+            reachable: "8443/tcp".to_owned(),
+        });
+        assert!(is_tcp_only("example.com:8443"));
+        assert!(is_tcp_only("example.com"));
+        assert!(!is_tcp_only("example.com:21116"));
+        assert!(!is_tcp_only("other.com:8443"));
+        invalidate();
+        assert!(!is_tcp_only("example.com:8443"));
     }
 }

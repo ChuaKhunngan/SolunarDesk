@@ -528,23 +528,47 @@ bool CudaD3D11Interop::BgraTextureToCudaYuv444(
     ID3D11DeviceContext *d3d_ctx, ID3D11Texture2D *src_bgra, uint8_t *dst_y,
     int y_pitch, uint8_t *dst_u, int u_pitch, uint8_t *dst_v, int v_pitch) {
   if (!initialized_ || !d3d_ctx || !src_bgra || !dst_y || !dst_u || !dst_v) {
+    LOG_ERROR(std::string("BgraTextureToCudaYuv444 invalid arguments"));
     return false;
   }
   const CudaApi *api = GetCudaApi();
   if (!api) {
+    LOG_ERROR(std::string("BgraTextureToCudaYuv444 nvcuda.dll unavailable"));
     return false;
   }
 
-  d3d_ctx->CopyResource(interop_tex_.Get(), src_bgra);
+  D3D11_TEXTURE2D_DESC src_desc{};
+  src_bgra->GetDesc(&src_desc);
+  if (src_desc.Width == static_cast<UINT>(width_) &&
+      src_desc.Height == static_cast<UINT>(height_)) {
+    d3d_ctx->CopyResource(interop_tex_.Get(), src_bgra);
+  } else {
+    D3D11_BOX box{};
+    box.left = 0;
+    box.top = 0;
+    box.front = 0;
+    box.right = (src_desc.Width < static_cast<UINT>(width_))
+                    ? src_desc.Width
+                    : static_cast<UINT>(width_);
+    box.bottom = (src_desc.Height < static_cast<UINT>(height_))
+                     ? src_desc.Height
+                     : static_cast<UINT>(height_);
+    box.back = 1;
+    d3d_ctx->CopySubresourceRegion(interop_tex_.Get(), 0, 0, 0, 0, src_bgra, 0,
+                                   &box);
+  }
   d3d_ctx->Flush();
 
   ScopedCudaContext guard(api, cu_ctx_);
   if (!guard.pushed) {
+    LOG_ERROR(std::string("BgraTextureToCudaYuv444 cuCtxPushCurrent failed"));
     return false;
   }
 
   CUresult rc = api->cuGraphicsMapResources(1, &cu_graphics_res_, cu_stream_);
   if (rc != CUDA_SUCCESS) {
+    LOG_ERROR(std::string("BgraTextureToCudaYuv444 cuGraphicsMapResources failed, rc=") +
+              std::to_string(rc));
     return false;
   }
 
@@ -552,6 +576,8 @@ bool CudaD3D11Interop::BgraTextureToCudaYuv444(
   rc = api->cuGraphicsSubResourceGetMappedArray(&cu_arr, cu_graphics_res_, 0, 0);
   if (rc != CUDA_SUCCESS || !cu_arr) {
     api->cuGraphicsUnmapResources(1, &cu_graphics_res_, cu_stream_);
+    LOG_ERROR(std::string("BgraTextureToCudaYuv444 cuGraphicsSubResourceGetMappedArray failed, rc=") +
+              std::to_string(rc));
     return false;
   }
 
@@ -567,6 +593,8 @@ bool CudaD3D11Interop::BgraTextureToCudaYuv444(
   rc = api->cuMemcpy2DAsync(&copy, cu_stream_);
   api->cuGraphicsUnmapResources(1, &cu_graphics_res_, cu_stream_);
   if (rc != CUDA_SUCCESS) {
+    LOG_ERROR(std::string("BgraTextureToCudaYuv444 cuMemcpy2DAsync failed, rc=") +
+              std::to_string(rc));
     return false;
   }
 
@@ -592,10 +620,18 @@ bool CudaD3D11Interop::BgraTextureToCudaYuv444(
   rc = api->cuLaunchKernel(fn_bgra_to_yuv444_, gx, gy, 1, bx, by, 1, 0,
                            cu_stream_, params, nullptr);
   if (rc != CUDA_SUCCESS) {
+    LOG_ERROR(std::string("BgraTextureToCudaYuv444 cuLaunchKernel failed, rc=") +
+              std::to_string(rc));
     return false;
   }
 
-  return api->cuStreamSynchronize(cu_stream_) == CUDA_SUCCESS;
+  rc = api->cuStreamSynchronize(cu_stream_);
+  if (rc != CUDA_SUCCESS) {
+    LOG_ERROR(std::string("BgraTextureToCudaYuv444 cuStreamSynchronize failed, rc=") +
+              std::to_string(rc));
+    return false;
+  }
+  return true;
 }
 
 bool CudaD3D11Interop::CudaYuv444ToBgraTexture(
@@ -603,15 +639,18 @@ bool CudaD3D11Interop::CudaYuv444ToBgraTexture(
     const uint8_t *src_u, int u_pitch, const uint8_t *src_v, int v_pitch,
     ID3D11Texture2D *dst_bgra) {
   if (!initialized_ || !d3d_ctx || !src_y || !src_u || !src_v || !dst_bgra) {
+    LOG_ERROR(std::string("CudaYuv444ToBgraTexture invalid arguments"));
     return false;
   }
   const CudaApi *api = GetCudaApi();
   if (!api) {
+    LOG_ERROR(std::string("CudaYuv444ToBgraTexture nvcuda.dll unavailable"));
     return false;
   }
 
   ScopedCudaContext guard(api, cu_ctx_);
   if (!guard.pushed) {
+    LOG_ERROR(std::string("CudaYuv444ToBgraTexture cuCtxPushCurrent failed"));
     return false;
   }
 
@@ -637,11 +676,15 @@ bool CudaD3D11Interop::CudaYuv444ToBgraTexture(
   CUresult rc = api->cuLaunchKernel(fn_yuv444_to_bgra_, gx, gy, 1, bx, by, 1, 0,
                                     cu_stream_, params, nullptr);
   if (rc != CUDA_SUCCESS) {
+    LOG_ERROR(std::string("CudaYuv444ToBgraTexture cuLaunchKernel failed, rc=") +
+              std::to_string(rc));
     return false;
   }
 
   rc = api->cuGraphicsMapResources(1, &cu_graphics_res_, cu_stream_);
   if (rc != CUDA_SUCCESS) {
+    LOG_ERROR(std::string("CudaYuv444ToBgraTexture cuGraphicsMapResources failed, rc=") +
+              std::to_string(rc));
     return false;
   }
 
@@ -649,6 +692,8 @@ bool CudaD3D11Interop::CudaYuv444ToBgraTexture(
   rc = api->cuGraphicsSubResourceGetMappedArray(&cu_arr, cu_graphics_res_, 0, 0);
   if (rc != CUDA_SUCCESS || !cu_arr) {
     api->cuGraphicsUnmapResources(1, &cu_graphics_res_, cu_stream_);
+    LOG_ERROR(std::string("CudaYuv444ToBgraTexture cuGraphicsSubResourceGetMappedArray failed, rc=") +
+              std::to_string(rc));
     return false;
   }
 
@@ -664,14 +709,38 @@ bool CudaD3D11Interop::CudaYuv444ToBgraTexture(
   rc = api->cuMemcpy2DAsync(&copy, cu_stream_);
   api->cuGraphicsUnmapResources(1, &cu_graphics_res_, cu_stream_);
   if (rc != CUDA_SUCCESS) {
+    LOG_ERROR(std::string("CudaYuv444ToBgraTexture cuMemcpy2DAsync failed, rc=") +
+              std::to_string(rc));
     return false;
   }
 
-  if (api->cuStreamSynchronize(cu_stream_) != CUDA_SUCCESS) {
+  rc = api->cuStreamSynchronize(cu_stream_);
+  if (rc != CUDA_SUCCESS) {
+    LOG_ERROR(std::string("CudaYuv444ToBgraTexture cuStreamSynchronize failed, rc=") +
+              std::to_string(rc));
     return false;
   }
 
-  d3d_ctx->CopyResource(dst_bgra, interop_tex_.Get());
+  D3D11_TEXTURE2D_DESC dst_desc{};
+  dst_bgra->GetDesc(&dst_desc);
+  if (dst_desc.Width == static_cast<UINT>(width_) &&
+      dst_desc.Height == static_cast<UINT>(height_)) {
+    d3d_ctx->CopyResource(dst_bgra, interop_tex_.Get());
+  } else {
+    D3D11_BOX box{};
+    box.left = 0;
+    box.top = 0;
+    box.front = 0;
+    box.right = (dst_desc.Width < static_cast<UINT>(width_))
+                    ? dst_desc.Width
+                    : static_cast<UINT>(width_);
+    box.bottom = (dst_desc.Height < static_cast<UINT>(height_))
+                     ? dst_desc.Height
+                     : static_cast<UINT>(height_);
+    box.back = 1;
+    d3d_ctx->CopySubresourceRegion(dst_bgra, 0, 0, 0, 0, interop_tex_.Get(), 0,
+                                   &box);
+  }
   d3d_ctx->Flush();
   return true;
 }

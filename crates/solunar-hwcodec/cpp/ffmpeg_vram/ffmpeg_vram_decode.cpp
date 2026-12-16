@@ -287,7 +287,7 @@ private:
         auto *cuda_hwctx =
             reinterpret_cast<SolunarAvCudaDeviceContext *>(cuda_dev_ctx->hwctx);
         if (!cuda_hwctx || !cuda_hwctx->cuda_ctx ||
-            !cuda_interop_.Init(cuda_hwctx->cuda_ctx, cuda_hwctx->stream,
+            !cuda_interop_.Init(cuda_hwctx->cuda_ctx, nullptr,
                                 d3d11Device_, frame->width, frame->height)) {
           LOG_ERROR(std::string("CUDA-D3D11 decode interop init failed"));
           return false;

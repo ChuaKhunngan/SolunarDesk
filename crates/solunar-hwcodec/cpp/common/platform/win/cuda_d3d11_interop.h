@@ -12,8 +12,8 @@
 // so we do not require the CUDA Toolkit SDK headers at compile time.
 struct SolunarAvCudaDeviceContext {
   void *cuda_ctx;
-  void *internal;
   void *stream;
+  void *internal;
 };
 
 class CudaD3D11Interop {
