@@ -1430,24 +1430,49 @@ fn get_reg_of_hkcr(subkey: &str, name: &str) -> Option<String> {
 
 pub fn is_msix_packaged() -> bool {
     static IS_MSIX: OnceLock<bool> = OnceLock::new();
-    *IS_MSIX.get_or_init(|| unsafe {
-        let module = LoadLibraryExW(
-            wide_string("Kernel32.dll").as_ptr(),
-            std::ptr::null_mut(),
-            LOAD_LIBRARY_SEARCH_SYSTEM32,
-        );
-        if module.is_null() {
-            return false;
+    *IS_MSIX.get_or_init(|| {
+        let has_pkg_identity = unsafe {
+            let module = LoadLibraryExW(
+                wide_string("Kernel32.dll").as_ptr(),
+                std::ptr::null_mut(),
+                LOAD_LIBRARY_SEARCH_SYSTEM32,
+            );
+            if module.is_null() {
+                false
+            } else {
+                let proc = GetProcAddress(module, b"GetCurrentPackageFullName\0".as_ptr() as _);
+                if proc.is_null() {
+                    false
+                } else {
+                    type GetCurrentPackageFullName =
+                        unsafe extern "system" fn(*mut u32, *mut u16) -> i32;
+                    let func: GetCurrentPackageFullName = std::mem::transmute(proc);
+                    let mut len: u32 = 0;
+                    let rc = func(&mut len, std::ptr::null_mut());
+                    rc == ERROR_INSUFFICIENT_BUFFER as i32 || rc == ERROR_SUCCESS as i32
+                }
+            }
+        };
+        if has_pkg_identity {
+            return true;
         }
-        let proc = GetProcAddress(module, b"GetCurrentPackageFullName\0".as_ptr() as _);
-        if proc.is_null() {
-            return false;
+        // Processes relaunched directly by path (e.g. after `install_service()`,
+        // from `--tray`, or running as the `--service`/`--server` SYSTEM process)
+        // do not inherit MSIX package identity even though they execute out of
+        // the MSIX package directory. Fall back to checking the executable path
+        // and sibling `AppxManifest.xml`.
+        if let Ok(exe) = std::env::current_exe() {
+            let exe_lower = exe.to_string_lossy().to_ascii_lowercase();
+            if exe_lower.contains("\\windowsapps\\") {
+                return true;
+            }
+            if let Some(dir) = exe.parent() {
+                if dir.join("AppxManifest.xml").is_file() {
+                    return true;
+                }
+            }
         }
-        type GetCurrentPackageFullName = unsafe extern "system" fn(*mut u32, *mut u16) -> i32;
-        let func: GetCurrentPackageFullName = std::mem::transmute(proc);
-        let mut len: u32 = 0;
-        let rc = func(&mut len, std::ptr::null_mut());
-        rc == ERROR_INSUFFICIENT_BUFFER as i32 || rc == ERROR_SUCCESS as i32
+        false
     })
 }
 

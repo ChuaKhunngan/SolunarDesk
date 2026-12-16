@@ -99,6 +99,11 @@ pub fn get_id() -> String {
 
 #[inline]
 pub fn goto_install() {
+    #[cfg(windows)]
+    if crate::platform::windows::is_msix_packaged() {
+        log::info!("Ignoring goto_install in MSIX packaged mode");
+        return;
+    }
     allow_err!(crate::run_me(vec!["--install"]));
     std::process::exit(0);
 }
