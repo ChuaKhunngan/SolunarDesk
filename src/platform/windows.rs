@@ -28,12 +28,12 @@ use std::{
     },
     path::*,
     ptr::null_mut,
-    sync::{atomic::Ordering, Arc, Mutex},
+    sync::{atomic::Ordering, Arc, Mutex, OnceLock},
     time::{Duration, Instant},
 };
 use wallpaper;
 #[cfg(not(debug_assertions))]
-use winapi::um::libloaderapi::{LoadLibraryExW, LOAD_LIBRARY_SEARCH_USER_DIRS};
+use winapi::um::libloaderapi::LOAD_LIBRARY_SEARCH_USER_DIRS;
 use winapi::{
     ctypes::c_void,
     shared::{minwindef::*, ntdef::NULL, windef::*, winerror::*},
@@ -41,7 +41,8 @@ use winapi::{
         errhandlingapi::GetLastError,
         handleapi::{CloseHandle, INVALID_HANDLE_VALUE},
         libloaderapi::{
-            GetProcAddress, LoadLibraryA, LoadLibraryExA, LOAD_LIBRARY_SEARCH_SYSTEM32,
+            GetProcAddress, LoadLibraryA, LoadLibraryExA, LoadLibraryExW,
+            LOAD_LIBRARY_SEARCH_SYSTEM32,
         },
         minwinbase::STILL_ACTIVE,
         processthreadsapi::{
@@ -1427,7 +1428,44 @@ fn get_reg_of_hkcr(subkey: &str, name: &str) -> Option<String> {
     None
 }
 
+pub fn is_msix_packaged() -> bool {
+    static IS_MSIX: OnceLock<bool> = OnceLock::new();
+    *IS_MSIX.get_or_init(|| unsafe {
+        let module = LoadLibraryExW(
+            wide_string("Kernel32.dll").as_ptr(),
+            std::ptr::null_mut(),
+            LOAD_LIBRARY_SEARCH_SYSTEM32,
+        );
+        if module.is_null() {
+            return false;
+        }
+        let proc = GetProcAddress(module, b"GetCurrentPackageFullName\0".as_ptr() as _);
+        if proc.is_null() {
+            return false;
+        }
+        type GetCurrentPackageFullName = unsafe extern "system" fn(*mut u32, *mut u16) -> i32;
+        let func: GetCurrentPackageFullName = std::mem::transmute(proc);
+        let mut len: u32 = 0;
+        let rc = func(&mut len, std::ptr::null_mut());
+        rc == ERROR_INSUFFICIENT_BUFFER as i32 || rc == ERROR_SUCCESS as i32
+    })
+}
+
 pub fn get_install_info() -> (String, String, String, String) {
+    if is_msix_packaged() {
+        if let Ok(cur_exe) = std::env::current_exe() {
+            let exe = cur_exe.to_string_lossy().to_string();
+            let path = cur_exe
+                .parent()
+                .map(|p| p.to_string_lossy().trim_end_matches('\\').to_owned())
+                .unwrap_or_default();
+            let start_menu = format!(
+                "%ProgramData%\\Microsoft\\Windows\\Start Menu\\Programs\\{}",
+                crate::get_app_name()
+            );
+            return (get_valid_subkey(), path, start_menu, exe);
+        }
+    }
     get_install_info_with_subkey(get_valid_subkey())
 }
 
@@ -1682,6 +1720,9 @@ fn get_after_install(
 }
 
 pub fn install_me(options: &str, path: String, silent: bool, debug: bool) -> ResultType<()> {
+    if is_msix_packaged() {
+        bail!("MSIX package installations are managed by Windows / Microsoft Store");
+    }
     // MSI and EXE installations use different registry layouts, so MSI-to-EXE upgrades are not supported.
     let (installed_subkey, _, _, _) = get_install_info();
     if get_windows_installer_state(&installed_subkey)? == Some(true) {
@@ -3577,6 +3618,9 @@ fn get_directory_size_kb(path: &str) -> u64 {
 }
 
 pub fn update_me(debug: bool) -> ResultType<()> {
+    if is_msix_packaged() {
+        bail!("MSIX package updates are managed by Windows / Microsoft Store");
+    }
     let app_name = crate::get_app_name();
     let src_exe = std::env::current_exe()?.to_string_lossy().to_string();
     let (subkey, path, _, exe) = get_install_info();
@@ -4410,10 +4454,32 @@ pub fn is_service_running(service_name: &str) -> bool {
 pub fn is_installed_daemon() -> bool {
     const SERVICE_QUERY_LOG_INTERVAL: std::time::Duration = std::time::Duration::from_secs(30);
     let service_name = crate::get_app_name();
+    let msix = is_msix_packaged();
+    let access = if msix {
+        ServiceAccess::QUERY_STATUS | ServiceAccess::QUERY_CONFIG
+    } else {
+        ServiceAccess::QUERY_STATUS
+    };
     let service = ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT)
-        .and_then(|manager| manager.open_service(&service_name, ServiceAccess::QUERY_STATUS));
+        .and_then(|manager| manager.open_service(&service_name, access));
     match service {
-        Ok(_) => true,
+        Ok(svc) => {
+            if msix {
+                if let (Ok(cfg), Ok(cur_exe)) = (svc.query_config(), std::env::current_exe()) {
+                    let raw_bin = cfg.executable_path.to_string_lossy();
+                    let trimmed = raw_bin.trim();
+                    let svc_exe = if let Some(rest) = trimmed.strip_prefix('"') {
+                        rest.split('"').next().unwrap_or(rest)
+                    } else if let Some(idx) = trimmed.to_ascii_lowercase().find(".exe") {
+                        &trimmed[..idx + 4]
+                    } else {
+                        trimmed.split_whitespace().next().unwrap_or(trimmed)
+                    };
+                    return paths_equal_windows(svc_exe, &cur_exe.to_string_lossy());
+                }
+            }
+            true
+        }
         Err(windows_service::Error::Winapi(error))
             if error.raw_os_error() == Some(ERROR_SERVICE_DOES_NOT_EXIST.0 as i32) =>
         {

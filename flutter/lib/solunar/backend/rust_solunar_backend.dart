@@ -862,10 +862,21 @@ class RustSolunarBackend extends SolunarBackend {
     return false;
   }
 
+  static bool get isMsixPackaged {
+    if (!Platform.isWindows) return false;
+    final exe = Platform.resolvedExecutable;
+    if (exe.toLowerCase().contains('\\windowsapps\\')) return true;
+    final dir = File(exe).parent.path;
+    return File('$dir\\AppxManifest.xml').existsSync();
+  }
+
   @override
   Future<BackendResult<UpdateReleaseInfo?>> checkForUpdates({
     required String currentVersion,
   }) async {
+    if (isMsixPackaged) {
+      return const BackendResult.ok(null);
+    }
     final client = HttpClient();
     client.connectionTimeout = const Duration(seconds: 8);
     try {
@@ -994,6 +1005,10 @@ class RustSolunarBackend extends SolunarBackend {
     UpdateReleaseInfo info, {
     void Function(double progress, int receivedBytes, int totalBytes)? onProgress,
   }) async {
+    if (isMsixPackaged) {
+      return BackendResult.error(
+          st('当前为 Microsoft Store 版本，请通过 Microsoft Store 更新'));
+    }
     if (!info.hasDirectDownload) {
       return BackendResult.error(st('未找到适用于当前系统的安装包'));
     }
