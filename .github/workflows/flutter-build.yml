@@ -358,9 +358,14 @@ jobs:
           while ($verParts.Count -lt 4) { $verParts += '0' }
           $msixVersion = ($verParts[0..3] -join '.')
 
+          $identityName = '${{ inputs.msix-identity-name }}'
+          if ([string]::IsNullOrWhiteSpace($identityName)) { $identityName = 'PurslaneTech.SolunarDesk' }
+          $publisher = '${{ inputs.msix-publisher }}'
+          if ([string]::IsNullOrWhiteSpace($publisher)) { $publisher = 'CN=Purslane Tech Pte. Ltd.' }
+
           $manifest = Get-Content "./res/msix/AppxManifest.xml" -Raw -Encoding UTF8
-          $manifest = $manifest.Replace('__MSIX_IDENTITY_NAME__', '${{ inputs.msix-identity-name }}')
-          $manifest = $manifest.Replace('__MSIX_PUBLISHER__', '${{ inputs.msix-publisher }}')
+          $manifest = $manifest.Replace('__MSIX_IDENTITY_NAME__', $identityName)
+          $manifest = $manifest.Replace('__MSIX_PUBLISHER__', $publisher)
           $manifest = $manifest.Replace('__MSIX_VERSION__', $msixVersion)
           $manifest = $manifest.Replace('__MSIX_ARCH__', $msixArch)
           [System.IO.File]::WriteAllText("$PWD/msix-staging/AppxManifest.xml", $manifest, [System.Text.UTF8Encoding]::new($false))
@@ -371,7 +376,13 @@ jobs:
             Sort-Object FullName -Descending |
             Select-Object -First 1
           if (-not $makeappx) {
-            throw "makeappx.exe for $msixArch not found under $sdkRoot"
+            $makeappx = Get-ChildItem -Path $sdkRoot -Filter "makeappx.exe" -Recurse -ErrorAction SilentlyContinue |
+              Where-Object { $_.FullName -match "\\x64\\makeappx\.exe$" } |
+              Sort-Object FullName -Descending |
+              Select-Object -First 1
+          }
+          if (-not $makeappx) {
+            throw "makeappx.exe not found under $sdkRoot"
           }
 
           New-Item -ItemType Directory -Force -Path "./MsixOutput" | Out-Null
