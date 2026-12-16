@@ -713,7 +713,7 @@ impl HwCodecConfig {
                     log::info!("try load cached hwcodec config");
                     let c = hbb_common::config::common_load::<HwCodecConfig2>("_hwcodec");
                     let c: HwCodecConfig = serde_json::from_str(&c.config).unwrap_or_default();
-                    let new_signature = hwcodec::common::get_gpu_signature() ^ 0x534F_4C55_0002;
+                    let new_signature = hwcodec::common::get_gpu_signature() ^ 0x534F_4C55_0003;
                     if c.signature == new_signature {
                         log::debug!("load cached hwcodec config: {c:?}");
                         *CONFIG.lock().unwrap() = Some(c.clone());
@@ -813,7 +813,7 @@ pub fn check_available_hwcodec() -> String {
         vram_encode: vram.0,
         #[cfg(feature = "vram")]
         vram_decode: vram.1,
-        signature: hwcodec::common::get_gpu_signature() ^ 0x534F_4C55_0002,
+        signature: hwcodec::common::get_gpu_signature() ^ 0x534F_4C55_0003,
     };
     log::debug!("{c:?}");
     serde_json::to_string(&c).unwrap_or_default()

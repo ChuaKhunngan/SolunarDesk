@@ -290,16 +290,15 @@ impl Encoder {
 
         #[cfg(target_os = "macos")]
         {
-            let (_h264, h265, _, _) = crate::common::get_video_toolbox_codec_support();
-            // h264 encode failed too often, not AV_CODEC_CAP_HARDWARE
-            // if h264 {
-            //     codecs.push(CodecInfo {
-            //         name: "h264_videotoolbox".to_owned(),
-            //         format: H264,
-            //         priority: Priority::Best as _,
-            //         ..Default::default()
-            //     });
-            // }
+            let (h264, h265, _, _) = crate::common::get_video_toolbox_codec_support();
+            if h264 {
+                codecs.push(CodecInfo {
+                    name: "h264_videotoolbox".to_owned(),
+                    format: H264,
+                    priority: Priority::Best as _,
+                    ..Default::default()
+                });
+            }
             if h265 {
                 codecs.push(CodecInfo {
                     name: "hevc_videotoolbox".to_owned(),
@@ -345,8 +344,10 @@ impl Encoder {
                         let mut passed = false;
                         let mut last_err: Option<i32> = None;
 
-                        let max_attempts = if cfg!(all(target_os = "macos", target_arch = "x86_64")) {
-                            3
+                        // VideoToolbox is asynchronous (not latency-free) on both Apple Silicon and Intel;
+                        // allow multiple frames for the encoder pipeline to warm up and emit its first keyframe.
+                        let max_attempts = if cfg!(target_os = "macos") {
+                            5
                         } else {
                             1
                         };
