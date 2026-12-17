@@ -10,7 +10,7 @@
 
 <p>
   <a href="https://github.com/ChuaKhunngan/SolunarDesk/releases">
-    <img src="https://img.shields.io/badge/release-v0.6.3-6B7CFF?style=flat-square" alt="Release v0.6.3" />
+    <img src="https://img.shields.io/badge/release-v0.6.4-6B7CFF?style=flat-square" alt="Release v0.6.4" />
   </a>&nbsp;
   <img src="https://img.shields.io/badge/transport-Solunar%20Pulse%20v1.5.0%20(SLNP)-10B981?style=flat-square" alt="Solunar Pulse v1.5.0 SLNP" />&nbsp;
   <img src="https://img.shields.io/badge/base-RustDesk%201.5.4-4B5563?style=flat-square" alt="Based on RustDesk 1.5.4" />&nbsp;
@@ -45,9 +45,9 @@ SolunarDesk is an open-source remote desktop client and server stack forked from
 Download the latest desktop builds from [**GitHub Releases**](https://github.com/ChuaKhunngan/SolunarDesk/releases).
 
 ### Windows (10 / 11, x64)
-1. Download and run the installer (`.exe` / `.msi`) or portable executable.
-2. For UAC prompt interaction and unattended access after reboot, open **Settings → General** and install the Windows background service.
-3. Optional: enable **Launch at Boot** in Settings for headless workstations.
+1. Download either the **Portable** archive (`.zip`) or the **MSIX** package (`.msix` / Microsoft Store).
+2. **Portable**: Extract and run `SolunarDesk.exe`. For UAC prompt interaction and unattended access after reboot, open **Settings → General** to install the Windows background service and optionally enable **Launch at Boot**. In-app updates replace the app in-place automatically (requesting UAC elevation when the background service is active).
+3. **MSIX**: Install the `.msix` package directly. Startup is managed via Windows `StartupTask`, uninstalling automatically cleans up the background service, and updates are delivered through the system / Microsoft Store channel.
 
 ### macOS (Apple Silicon)
 1. Download the `.zip` archive and drag **`SolunarDesk.app`** into `/Applications`.
@@ -56,12 +56,12 @@ Download the latest desktop builds from [**GitHub Releases**](https://github.com
    ```bash
    xattr -cr /Applications/SolunarDesk.app
    ```
-   *(Subsequent updates install **in-place** directly inside the app — SolunarDesk extracts, clears quarantine attributes, replaces the bundle, and relaunches automatically.)*
+   *(Subsequent updates install **in-place** directly inside the app — SolunarDesk extracts, clears quarantine attributes, atomically replaces the bundle, and relaunches automatically.)*
 
 ### Quick Setup Tips
 - **Zero-config start**: Ships with a built-in default signaling server and **Smart Auto Mode** enabled out of the box.
 - **Using Clash / Mihomo / Surge TUN**: P2P traffic automatically bypasses proxy TUN adapters to keep direct connections fast. If you connect over **Tailscale / WireGuard** virtual IPs, disable **Settings → Network → Bypass Proxy TUN for P2P**.
-- **Self-Hosting Signal &amp; Relay (Linux)**: Deploy your own decoupled `solunar-signal` and `solunar-relay` servers with [`deploy/install-solunar-server.sh`](deploy/install-solunar-server.sh).
+- **Self-Hosting Your Own Server (Linux)**: Want full control over signaling and relay traffic? Follow the step-by-step [**Self-Hosting Server Guide (`deploy/README.md`)**](deploy/README.md) to deploy `solunar-signal` and `solunar-relay` in minutes with the interactive one-click script.
 
 > [!NOTE]
 > Legacy 32-bit Windows and Intel x86 macOS are intentionally unsupported so the entire pipeline can target modern GPU zero-copy and high-refresh APIs. Modern Linux and Android viewer clients are planned for **v0.7**.
@@ -188,9 +188,9 @@ First, huge thanks to the **RustDesk** team and open-source community — Soluna
 
 | Codec | Chroma | Windows Host (Encode) | macOS Host (Encode) | macOS Viewer (Decode) | Fallback |
 | :--- | :---: | :--- | :--- | :--- | :--- |
-| **H.265 (HEVC)** *(Default)* | `4:2:0` / `4:4:4` / `10-bit PQ` | D3D11 VRAM Zero-Copy (`NVENC / AMF / QSV`); **CUDA–D3D11 HW `4:4:4`**; **`P010` Main10 HDR10** | VideoToolbox (`ScreenCaptureKit` 120 Hz `IOSurface`) | **VideoToolbox → Metal `CAMetalLayer` Direct-Out + CAS + `.rgba16Float` EDR** | HWRAM → VP9 |
+| **H.265 (HEVC)** *(Default)* | `4:2:0` / `4:4:4` / `10-bit PQ` | D3D11 VRAM Zero-Copy (`NVENC / AMF / QSV`); **CUDA–D3D11 HW `4:4:4`**; **`P010` Main10 HDR10** | VideoToolbox (`hevc_videotoolbox`, `ScreenCaptureKit` 120 Hz `IOSurface`) | **VideoToolbox → Metal `CAMetalLayer` Direct-Out + CAS + `.rgba16Float` EDR**; seamless FFmpeg SW decode for `4:4:4` | HWRAM → SW → VP9 |
 | **AV1** | `4:2:0` / `4:4:4` / `10-bit PQ` | D3D11 VRAM Zero-Copy (`av1_nvenc / av1_amf / av1_qsv`) + `P010` HDR10 | Software (`libaom`) | **VideoToolbox HW (M3+)**; `AomDecoder` (M1/M2) | Multi-threaded `libaom` |
-| **H.264 (AVC)** | `4:2:0` / `4:4:4` | D3D11 VRAM Zero-Copy (`NVENC / AMF / QSV`); **CUDA–D3D11 HW `4:4:4`** | VideoToolbox (`ScreenCaptureKit` 120 Hz `IOSurface`) | **VideoToolbox → Metal `CAMetalLayer` Direct-Out + CAS** | HWRAM → VP9 |
+| **H.264 (AVC)** | `4:2:0` / `4:4:4` | D3D11 VRAM Zero-Copy (`NVENC / AMF / QSV`); **CUDA–D3D11 HW `4:4:4`** | VideoToolbox (`h264_videotoolbox`, `ScreenCaptureKit` 120 Hz `IOSurface`) | **VideoToolbox → Metal `CAMetalLayer` Direct-Out + CAS**; seamless FFmpeg SW decode for `4:4:4` | HWRAM → SW → VP9 |
 | **VP9** | `4:2:0` / `4:4:4` | Multi-threaded `libvpx` (`StaticRefresh` crisp idle) | Multi-threaded `libvpx` | Software (`libvpx`) | Universal fallback |
 
 ---
@@ -205,7 +205,7 @@ First, huge thanks to the **RustDesk** team and open-source community — Soluna
 
 | Module | Path | Version | ABI / Proto | Role |
 | :--- | :--- | :---: | :---: | :--- |
-| **SolunarDesk Client** | `Cargo.toml` (`solunardesk` / `libsolunardesk`) | `0.6.3` *(base `1.5.4`)* | — | Desktop Host &amp; Viewer (Windows x64, macOS arm64) |
+| **SolunarDesk Client** | `Cargo.toml` (`solunardesk` / `libsolunardesk`) | `0.6.4` *(base `1.5.4`)* | — | Desktop Host &amp; Viewer (Windows x64 Portable/MSIX, macOS arm64) |
 | **solunar-pulse** *(Default Built-in Kernel)* | `crates/solunar-pulse` | `1.5.0` | `ABI v4 / SLNP v1` | Pure-Rust 3-Lane (`PRIMARY`/`INPUT`/`AUDIO`) + `LinkClass` BBRv3 + 1024-bit SACK + `sendmsg_x` + RLNC FEC |
 | **solunar-protocol** | `crates/solunar-protocol` | `0.2.0` | `ABI v4 / Proto v1` | Shared wire constants (`OptionMessage` fields 40–44, 16-byte `GamepadState` field 45) &amp; C-ABI v4 vtable |
 | **solunar-transport** *(Host P2P &amp; Plugin Runtime)* | `crates/solunar-transport` | `0.5.0` | `ABI v4` | NAT traversal, Proxy TUN bypass, Ethernet-first LAN, 443-first port probing, C-ABI v4 plugin loader &amp; `solunar-net-cli` |
@@ -268,15 +268,16 @@ All C-ABI v4 kernels (**RustDesk Native KCP**, **Hybrid KCP**, and **Solunar Pul
 | **v0.6.1** | • **Network Overhaul (`Solunar Pulse v1.5.0`)**: Real-time `LinkClass` (`Wired` / `WiFi` / `Wan`) BBRv3 with `1024-bit` extended SACK (`499.6 Mbps @ 120.3 fps` Wired LAN) &amp; `1s` Wi-Fi `bw_window` fast-forget<br/>• **3-Lane Physical NIC QoS**: Independent encrypted Priority-1 **`LANE_AUDIO`** + per-packet **`WMM AC_VO` / DSCP EF (`0xB8`)** + UDP Batch TX (`sendmsg_x` / `sendmmsg`)<br/>• **One-Shot Relay → Direct Upgrade** (60 s verified stability), Clash/Mihomo TUN Fake-IP &amp; proxied ID-server fixes, 15 s interface cache, &amp; live recording timer | 🟢 Done |
 | **v0.6.2** | • **Native Rendering &amp; GPU Sharpening**: macOS fullscreen **`CAMetalLayer` Direct-Out** (auto-fullscreen on connect) + **1-pass FidelityFX CAS** on macOS (Metal fullscreen &amp; windowed) &amp; Windows (D3D11 HLSL) with Settings toggle; pixel-accurate windowed cursor alignment fix<br/>• **Zero-Copy 4:4:4 &amp; True 10-Bit HDR10**: Windows **CUDA–D3D11 Interop 4:4:4** zero-copy (`nvcuda.dll` + PTX 6.0), end-to-end **10-bit PQ HDR10** (Windows `RGBA16F → P010` Main10/AV1 + macOS Metal `.rgba16Float` EDR), &amp; macOS 12.3+ **`ScreenCaptureKit` 120 Hz** + Metal `YUV444P`<br/>• **Gaming Peripherals, Audio &amp; Core Packaging**: **5 ms Gaming Opus**, 125 Hz **XInput / DualSense Gamepad Passthrough** (`LANE_INPUT` → ViGEmBus), unattended **Local Microphone Redirection**, `solunardesk` / `libsolunardesk` native rename, &amp; **true in-place auto-updater + auto-relaunch** | 🟢 Done |
 | **v0.6.3** | • **Windows 4:4:4 &amp; TUN Fixes**: Fixed Windows **CUDA–D3D11 Interop `4:4:4`** and **HWRAM `4:4:4`** encode/decode paths, plus **Windows Proxy TUN** P2P connectivity &amp; rendezvous port probing | 🟢 Done |
+| **v0.6.4** | • **Windows MSIX &amp; Store Packaging**: Added Windows **MSIX** build workflow, official Microsoft Store identity, `StartupTask` auto-start, uninstall service cleanup, &amp; MSIX runtime adaptation<br/>• **Updater, macOS Tray &amp; Codec Fixes**: Fixed in-place auto-updater on macOS (DMG/App Translocation) &amp; Windows Portable (UAC service stop + `robocopy`), fixed blank macOS menu bar icon, added seamless FFmpeg software fallback for NVENC **HEVC/H.264 `4:4:4`** on Apple Silicon, &amp; restored Apple Silicon **VideoToolbox H.265/H.264** hardware encoding | 🟢 Done |
 | **v0.6.x** *(Next)* | • Windows **DirectComposition / `DXGI` Flip Model (`ALLOW_TEARING`)** fullscreen bypass &amp; raw fullscreen `CGEvent` / `WM_INPUT` direct-to-Rust input<br/>• Gamepad haptic **rumble &amp; gyro** reverse feedback<br/>• Signed / notarized macOS **`.dmg`** installer | 🔵 Planned |
 | **v0.7** | • Modern **Linux** desktop client (PipeWire / Wayland / DMA-BUF)<br/>• Modern **Android** viewer-only client | 🟣 Planned |
 | **v0.8+** | • Open network kernel plugin platform (C-ABI v4 SDK)<br/>• Public transport benchmark sandbox | ⚪ Future |
 
 ---
 
-<h2 id="license">📄 License</h2>
+<h2 id="license">📄 License &amp; Privacy</h2>
 
-SolunarDesk is licensed under the **GNU Affero General Public License v3.0 (AGPL-3.0)**, inherited from upstream RustDesk.
+SolunarDesk is licensed under the **GNU Affero General Public License v3.0 (AGPL-3.0)**, inherited from upstream RustDesk. See [`PRIVACY.md`](PRIVACY.md) for the Privacy Policy.
 
 <div align="center">
   <sub>🌙 Built from RustDesk 1.5.4 — engineered for modern desktops.</sub>
