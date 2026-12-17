@@ -333,7 +333,18 @@ public:
   int set_framerate(int framerate) {
     if (framerate <= 0)
       return -1;
+    framerate_ = framerate;
     c_->framerate = av_make_q(framerate, 1);
+    if (encoder_ && encoder_->driver_ == EncoderDriver::NVENC && c_->bit_rate > 0) {
+      // Recompute 1.5-frame VBV so FFmpeg nvenc.c triggers nvEncReconfigureEncoder
+      // with the updated frameRateNum and tight per-frame burst budget.
+      int64_t safe_fps = framerate > 15 ? framerate : 15;
+      int64_t vbv = (c_->bit_rate * 3) / (safe_fps * 2);
+      if (vbv < 160000) vbv = 160000;
+      if (vbv > std::numeric_limits<int>::max())
+        vbv = std::numeric_limits<int>::max();
+      c_->rc_buffer_size = (int)vbv;
+    }
     return 0;
   }
 

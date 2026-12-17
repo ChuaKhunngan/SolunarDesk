@@ -2013,11 +2013,11 @@ class SolunarAppState extends ChangeNotifier {
     switch (preset) {
       case StreamPreset.office:
         fpsMode = FpsMode.vfr;
-        targetFps = 60;
+        targetFps = 30;
         maxBitrateMbps = 15;
         hdr10Enabled = false;
         chroma444Enabled = false;
-        showToast(st('已切换「办公节能」：VFR · 60fps · 15Mbps'));
+        showToast(st('已切换「办公节能」：VFR · 30fps · 15Mbps'));
       case StreamPreset.balanced:
         fpsMode = FpsMode.vfr;
         targetFps = 60;

@@ -160,7 +160,7 @@ class _SolunarStreamQualityPanelState extends State<SolunarStreamQualityPanel> {
   }
 
   String? get _activePreset {
-    if (_fpsMode == 'vfr' && _fpsCap == 60 && _bitrateMbps == 15 && !_i444) {
+    if (_fpsMode == 'vfr' && _fpsCap == 30 && _bitrateMbps == 15 && !_i444) {
       return 'office';
     }
     if (_fpsMode == 'vfr' && _fpsCap == 60 && _bitrateMbps == 30 && !_i444) {
@@ -187,7 +187,7 @@ class _SolunarStreamQualityPanelState extends State<SolunarStreamQualityPanel> {
       case 'office':
         // Crisp text + near-zero idle bandwidth via VFR + StaticRefresh + Balanced QP.
         fpsMode = 'vfr';
-        fpsCap = 60;
+        fpsCap = 30;
         bitrateMbps = 15;
         wantI444 = false;
         wantQuality = kRemoteImageQualityBalanced;

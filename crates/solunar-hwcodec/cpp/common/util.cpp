@@ -34,10 +34,20 @@ void set_av_codec_ctx(AVCodecContext *c, const std::string &name, int kbs,
   /* put sample parameters */
   // https://github.com/FFmpeg/FFmpeg/blob/415f012359364a77e8394436f222b74a8641a3ee/libavcodec/encode.c#L581
   if (kbs > 0) {
-    c->bit_rate = kbs * 1000;
+    c->bit_rate = (int64_t)kbs * 1000;
     if (name.find("qsv") != std::string::npos) {
       c->rc_max_rate = c->bit_rate;
       c->bit_rate--; // cbr with vbr
+    } else if (name.find("nvenc") != std::string::npos) {
+      // Tight low-latency VBV (~1.5 frames) prevents single 30/60Hz P-frames from
+      // bursting to 60-120 KB and overflowing Wi-Fi's bounded inflight window.
+      c->rc_max_rate = c->bit_rate;
+      int64_t safe_fps = fps > 15 ? fps : 15;
+      int64_t vbv = (c->bit_rate * 3) / (safe_fps * 2);
+      if (vbv < 160000) vbv = 160000;
+      if (vbv > std::numeric_limits<int>::max())
+        vbv = std::numeric_limits<int>::max();
+      c->rc_buffer_size = (int)vbv;
     }
   }
   /* frames per second */
@@ -326,9 +336,20 @@ bool set_others(void *priv_data, const std::string &name) {
 
 bool change_bit_rate(AVCodecContext *c, const std::string &name, int kbs) {
   if (kbs > 0) {
-    c->bit_rate = kbs * 1000;
+    c->bit_rate = (int64_t)kbs * 1000;
     if (name.find("qsv") != std::string::npos) {
       c->rc_max_rate = c->bit_rate;
+    } else if (name.find("nvenc") != std::string::npos) {
+      c->rc_max_rate = c->bit_rate;
+      int64_t safe_fps = (c->framerate.num > 0 && c->framerate.den > 0)
+                             ? (c->framerate.num / c->framerate.den)
+                             : 60;
+      if (safe_fps < 15) safe_fps = 15;
+      int64_t vbv = (c->bit_rate * 3) / (safe_fps * 2);
+      if (vbv < 160000) vbv = 160000;
+      if (vbv > std::numeric_limits<int>::max())
+        vbv = std::numeric_limits<int>::max();
+      c->rc_buffer_size = (int)vbv;
     }
   }
   return true;

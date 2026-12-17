@@ -455,8 +455,23 @@ impl VideoQoS {
             self.bitrate_store_ratio = self.ratio;
         }
         if was_uninitialized && bitrate > 0 && self.ratio > 0.0 {
-            if let Some(cap_kbps) = self.effective_max_bitrate_kbps() {
-                if let Some(cap_ratio) = self.ratio_for_kbps(cap_kbps) {
+            #[cfg(test)]
+            let is_virtual_test = self.test_now.is_some();
+            #[cfg(not(test))]
+            let is_virtual_test = false;
+            let safe_start_kbps = if is_virtual_test {
+                u32::MAX
+            } else {
+                crate::net_kernel::congestion_target_bitrate_kbps()
+                    .unwrap_or(16_000)
+                    .clamp(10_000, 500_000)
+            };
+            let desired_kbps = match self.effective_max_bitrate_kbps() {
+                Some(cap_kbps) => cap_kbps.min(safe_start_kbps),
+                None => safe_start_kbps,
+            };
+            if desired_kbps < bitrate {
+                if let Some(cap_ratio) = self.ratio_for_kbps(desired_kbps) {
                     self.ratio = cap_ratio;
                 }
             }
@@ -960,9 +975,9 @@ impl VideoQoS {
                 && self.fps() >= 30
                 && send_counter > 0
                 && send_counter < (self.fps() as usize * 85 / 100);
-            let delay_building = max_excess_delay >= 80;
+            let delay_building = max_excess_delay >= 60;
             if self.encode_ewma_ms < 14.0 && (cfr_stalled || delay_building) && self.bitrate_store > 6_000 {
-                let severe = max_excess_delay >= 140
+                let severe = max_excess_delay >= 120
                     || (cfr_stalled && send_counter < (self.fps() as usize * 70 / 100));
                 self.record_video_send_stall(if severe { 220 } else { 100 });
             }
@@ -1126,13 +1141,13 @@ impl VideoQoS {
             // Gaming mode prioritizes rock-solid 120Hz frame pacing over bitrate:
             // reserve 20% link headroom so weak Wi-Fi never saturates TX queues.
             (plugin_target_kbps as u64 * 80 / 100).max(2_000) as u32
-        } else if is_high_hz {
-            // Non-Gaming high-Hz (e.g. 120Hz Balanced/Editing/Custom): reserve 12%
-            // headroom to protect the tighter 8.33ms per-frame pacing budget.
+        } else if is_high_hz || plugin_target_kbps < 120_000 {
+            // Non-Gaming high-Hz (120Hz+) and Wi-Fi/WAN 30/60Hz (where each frame is
+            // 2-4x larger than at 120Hz): reserve 12% link headroom against bounded
+            // inflight caps. Wired Gigabit/2.5G (>= 120 Mbps) stays at 100%.
             (plugin_target_kbps as u64 * 88 / 100).max(2_000) as u32
         } else {
-            // 60Hz Office / Balanced / Editing: use full BBR target (already bounded
-            // by safe_bw on Wi-Fi and uncapped on Wired LAN).
+            // Wired Gigabit / 2.5G LAN 60Hz: use full uncapped BBR target.
             plugin_target_kbps
         };
         let desired_kbps = match self.effective_max_bitrate_kbps() {

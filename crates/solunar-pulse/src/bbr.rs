@@ -500,8 +500,9 @@ impl PulseBbrState {
                 }
             } else if self.clean_streak >= 2 && queue_delay_ms < 18 && effective_loss < 5 {
                 let next = if self.congested_ceiling_kbps.is_some() {
-                    // Brisk re-probe after hold expires so VFR desktop never gets stuck at 6M.
-                    self.target_bitrate_kbps * 1.08 + 1_200.0
+                    // Gentle re-probe after hold expires so weak Wi-Fi never leaps past
+                    // its real ceiling and slams the 80 KB inflight cap again.
+                    self.target_bitrate_kbps * 1.04 + 500.0
                 } else if link_class == LinkClass::Wired {
                     // Uncongested wired gigabit ramp (+14%/tick -> 25M to 500M in ~4s).
                     self.target_bitrate_kbps * 1.14 + 2_000.0
@@ -518,21 +519,38 @@ impl PulseBbrState {
 
         // On Wi-Fi, cap probe headroom tightly against filtered `btlbw_kbps` (never raw
         // `last_rx_kbps` bursts) so competing traffic on weak Dual-Wi-Fi never overshoots
-        // the shared pipe (e.g. 22M shared link jumping to 33-45M) and a manual 500 Mbps
-        // slider never blind-ramps during static scenes:
-        // - Pipe-loaded (`inflight >= 55%` of cap): cap at `1.05 × btlbw_kbps` (already full!).
-        // - App-limited (`inflight < 55%` of cap): allow `max(1.18 × btlbw_kbps, 20 Mbps)`
-        //   so VFR desktop recovers smoothly from idle valleys.
+        // the shared pipe and a manual 500 Mbps slider never blind-ramps:
+        // - Pipe-loaded (`inflight >= 55%` or `queue >= 15ms`): cap at `1.02 × btlbw_kbps`
+        //   (and `1.05 × safe_bw_kbps` when queue >= 20ms).
+        // - App-limited (`inflight < 55%` and `queue < 15ms`): cap at `1.12 × btlbw_kbps`;
+        //   only apply a 15 Mbps VFR idle-recovery floor when no congestion ceiling is active
+        //   and the link is completely clean (`queue < 10ms, 0% loss`).
         if link_class == LinkClass::WiFi && !self.bw_window.is_empty() {
-            let pipe_loaded = effective_inflight * 100 >= inflight_cap * 55;
+            let pipe_loaded = effective_inflight * 100 >= inflight_cap * 55 || queue_delay_ms >= 15;
             let base_headroom = if pipe_loaded {
-                ((self.btlbw_kbps as f64) * 1.05).max(floor_kbps)
+                let factor = if queue_delay_ms >= 15 { 1.02 } else { 1.05 };
+                let cap = (self.btlbw_kbps as f64) * factor;
+                let cap = if queue_delay_ms >= 20 {
+                    cap.min((self.safe_bw_kbps as f64) * 1.05)
+                } else {
+                    cap
+                };
+                cap.max(floor_kbps)
             } else {
-                let peak_rx = self.btlbw_kbps.max(self.last_rx_kbps) as f64;
-                (peak_rx * 1.18).max(20_000.0)
+                let clean_idle_floor = if self.congested_ceiling_kbps.is_none()
+                    && queue_delay_ms < 10
+                    && effective_loss == 0
+                {
+                    15_000.0
+                } else {
+                    floor_kbps
+                };
+                ((self.btlbw_kbps as f64) * 1.12).max(clean_idle_floor)
             };
             let probe_headroom = if in_hold {
                 self.congested_ceiling_kbps.unwrap_or(base_headroom)
+            } else if let Some(ceil) = self.congested_ceiling_kbps {
+                base_headroom.min(ceil * 1.08)
             } else {
                 base_headroom
             };
@@ -797,5 +815,45 @@ mod tests {
             last_target <= 23_500,
             "pipe-loaded 22M shared Wi-Fi must not overshoot to 33-45M, got {last_target} kbps"
         );
+    }
+
+    #[test]
+    fn weak_wifi_after_hold_does_not_bounce_to_20m() {
+        let mut bbr = PulseBbrState::new(60_000);
+        let t0 = Instant::now();
+        bbr.on_rtt_sample_us(4_000, t0);
+        assert_eq!(bbr.link_class(), LinkClass::WiFi);
+        // Weak Dual-Wi-Fi with ~12M btlbw / ~10M safe_bw experiences congestion,
+        // latches a ceiling, and then drains inflight below 55% after hold expires.
+        for i in 0..6 {
+            let t = t0 + Duration::from_millis(i * 200);
+            bbr.on_delivery_rate_kbps(11_500, t);
+        }
+        let fb_cong = bbr.on_host_sample(CongestionSampleV1 {
+            rtt_ms: 45,
+            min_rtt_ms: 4,
+            loss_permille: 25,
+            inflight_bytes: bbr.inflight_cap_bytes() as u32,
+            current_bitrate_kbps: 18_000,
+            ..Default::default()
+        });
+        assert!(fb_cong.target_bitrate_kbps <= 12_000);
+        // Simulate hold expiring with low inflight (< 55%): must NOT snap back to 20M!
+        bbr.hold_until = None;
+        for _ in 0..4 {
+            let fb = bbr.on_host_sample(CongestionSampleV1 {
+                rtt_ms: 10,
+                min_rtt_ms: 4,
+                loss_permille: 0,
+                inflight_bytes: (bbr.inflight_cap_bytes() * 30 / 100) as u32,
+                current_bitrate_kbps: fb_cong.target_bitrate_kbps,
+                ..Default::default()
+            });
+            assert!(
+                fb.target_bitrate_kbps <= 14_500,
+                "post-hold weak 12M Wi-Fi must not bounce to 20M, got {} kbps",
+                fb.target_bitrate_kbps
+            );
+        }
     }
 }

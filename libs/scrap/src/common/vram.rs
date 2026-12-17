@@ -63,6 +63,7 @@ pub struct VRamEncoder {
     pub format: DataFormat,
     ctx: EncodeContext,
     bitrate: u32,
+    framerate: u32,
     #[allow(dead_code)]
     max_bitrate_kbps: Option<u32>,
     hdr10: bool,
@@ -86,13 +87,16 @@ impl EncoderApi for VRamEncoder {
     {
         match cfg {
             EncoderCfg::VRAM(config) => {
-                let bitrate = Self::bitrate(
+                let mut bitrate = Self::bitrate(
                     config.feature.data_format,
                     config.width,
                     config.height,
                     config.quality,
                 )
                 .clamp(400, 500_000);
+                if let Some(cap) = config.max_bitrate_kbps {
+                    bitrate = bitrate.min(cap.clamp(400, 500_000));
+                }
                 let framerate = config.framerate.clamp(15, 480);
                 let gop = config.keyframe_interval.unwrap_or(MAX_GOP as _) as i32;
                 let ctx = EncodeContext {
@@ -159,6 +163,7 @@ impl EncoderApi for VRamEncoder {
                             ctx,
                             format: config.feature.data_format,
                             bitrate,
+                            framerate,
                             max_bitrate_kbps: config.max_bitrate_kbps,
                             hdr10: active_hdr10,
                             i444,
@@ -267,6 +272,22 @@ impl EncoderApi for VRamEncoder {
                     );
                 }
                 self.bitrate = bitrate;
+            }
+        }
+        Ok(())
+    }
+
+    fn set_framerate(&mut self, fps: u32) -> ResultType<()> {
+        let fps = fps.clamp(15, 480);
+        let threshold = (self.framerate / 10).max(5);
+        if self.framerate.abs_diff(fps) >= threshold {
+            if self.encoder.set_framerate(fps as i32).is_ok() {
+                log::info!(
+                    "VRAM encoder framerate updated: {} -> {} fps",
+                    self.framerate,
+                    fps
+                );
+                self.framerate = fps;
             }
         }
         Ok(())
