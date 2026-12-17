@@ -1,4 +1,3 @@
-import 'dart:ui' show ImageFilter;
 import 'package:auto_size_text/auto_size_text.dart';
 import 'package:debounce_throttle/debounce_throttle.dart';
 import 'package:flutter/material.dart';
@@ -582,6 +581,26 @@ class QualityMonitor extends StatelessWidget {
     );
   }
 
+  String _fmtBitrateShort(String? raw) {
+    if (raw == null || raw.trim().isEmpty) return '';
+    final trimmed = raw.trim();
+    final kbps = double.tryParse(trimmed.replaceAll(RegExp(r'[^0-9.]'), ''));
+    if (kbps != null && !trimmed.toLowerCase().contains('m')) {
+      if (kbps >= 1000) return '${(kbps / 1000).toStringAsFixed(1)}M';
+      return '${kbps.round()}k';
+    }
+    return trimmed;
+  }
+
+  String _fmtCodecShort(String? raw) {
+    final c = (raw ?? '').trim().toUpperCase();
+    if (c == 'H265' || c == 'HEVC') return 'H.265';
+    if (c == 'H264' || c == 'AVC') return 'H.264';
+    return c;
+  }
+
+  String _fmtMsShort(double? ms) => ms == null ? '-' : ms.toStringAsFixed(1);
+
   @override
   Widget build(BuildContext context) => ChangeNotifierProvider.value(
       value: qualityMonitorModel,
@@ -590,60 +609,116 @@ class QualityMonitor extends StatelessWidget {
             if (!qualityMonitorModel.show) return const SizedBox.shrink();
             final d = qualityMonitorModel.data;
             final fpsStr = (d.fps ?? '-').trim();
-            final delayVal = d.delay == null
+            final rttStr = d.delay == null
                 ? '-'
                 : (fpsStr.replaceAll(' ', '').replaceAll('0', '').isEmpty
                     ? '0'
                     : '${d.delay}');
-            final parts = <String>[
+            final codec = _fmtCodecShort(d.codecFormat);
+            final chroma = (d.chroma ?? '').trim();
+            final res = qualityMonitorModel.resolutionLabel;
+            final speed = (d.speed ?? '').trim();
+            final tgt = _fmtBitrateShort(d.targetBitrate);
+            final transport = qualityMonitorModel.webrtcTransport ??
+                qualityMonitorModel.transportLabel;
+
+            final row1Parts = <String>[
               '${fpsStr}fps',
-              '${delayVal}ms',
-              if ((d.codecFormat ?? '').isNotEmpty) d.codecFormat!,
-              if ((d.chroma ?? '').isNotEmpty) d.chroma!,
-              if ((d.speed ?? '').isNotEmpty) d.speed!,
-              if (qualityMonitorModel.webrtcTransport != null)
-                qualityMonitorModel.webrtcTransport!,
+              if (codec.isNotEmpty)
+                (chroma.isNotEmpty && chroma != '-' ? '$codec $chroma' : codec),
+              if (res != null && res.isNotEmpty) res,
+              if (speed.isNotEmpty)
+                (tgt.isNotEmpty ? '$speed / $tgt' : speed)
+              else if (tgt.isNotEmpty)
+                tgt,
+              if (transport != null && transport.isNotEmpty) transport,
             ];
+
+            final e2e = d.totalPipelineMs;
+            final proc = d.processingMs;
+            final net1w = d.netOneWayMs;
+            final hasStages = d.captureMs != null ||
+                d.encodeMs != null ||
+                d.decodeMs != null ||
+                d.renderMs != null;
+
+            final row2Parts = <String>[
+              if (e2e != null)
+                'E2E ~${e2e.toStringAsFixed(1)}ms'
+              else
+                'RTT ${rttStr}ms',
+              if (proc != null) '处理 ${proc.toStringAsFixed(1)}ms',
+              if (hasStages) ...[
+                '采 ${_fmtMsShort(d.captureMs)}',
+                '编 ${_fmtMsShort(d.encodeMs)}',
+                '网 ${_fmtMsShort(net1w)}(RTT $rttStr)',
+                '解 ${_fmtMsShort(d.decodeMs)}',
+                '渲 ${_fmtMsShort(d.renderMs)}ms',
+              ] else
+                'RTT ${rttStr}ms',
+            ];
+
+            final statusMetric = e2e ?? d.netRttMs;
+            final dotColor = statusMetric == null
+                ? const Color(0xFF34D399)
+                : (statusMetric < 30
+                    ? const Color(0xFF34D399)
+                    : (statusMetric < 60
+                        ? const Color(0xFFFBBF24)
+                        : const Color(0xFFF87171)));
+
+            // Translucent solid container (no per-frame BackdropFilter GPU blur)
+            // so 120fps video compositing incurs zero extra blur overhead.
             return Padding(
-              padding: const EdgeInsets.only(top: 10, left: 12),
-              child: ClipRRect(
-                borderRadius: BorderRadius.circular(99),
-                child: BackdropFilter(
-                  filter: ImageFilter.blur(sigmaX: 12, sigmaY: 12),
-                  child: Container(
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                    decoration: BoxDecoration(
-                      color: const Color(0xC8080A10),
-                      borderRadius: BorderRadius.circular(99),
-                      border: Border.all(
-                        color: Colors.white.withOpacity(0.14),
-                      ),
-                    ),
-                    child: Row(
+              padding: const EdgeInsets.only(top: 6, right: 6),
+              child: Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
+                decoration: BoxDecoration(
+                  color: const Color(0xD8090D16),
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(
+                    color: Colors.white.withOpacity(0.14),
+                  ),
+                ),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.end,
+                  children: [
+                    Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
                         Container(
                           width: 6,
                           height: 6,
-                          decoration: const BoxDecoration(
+                          decoration: BoxDecoration(
                             shape: BoxShape.circle,
-                            color: Color(0xFF34D399),
+                            color: dotColor,
                           ),
                         ),
-                        const SizedBox(width: 8),
+                        const SizedBox(width: 7),
                         Text(
-                          parts.join(' · '),
+                          row1Parts.join(' · '),
                           style: const TextStyle(
                             fontFamily: 'monospace',
-                            fontSize: 11.5,
-                            fontWeight: FontWeight.w500,
-                            color: Color(0xE6EEF1F8),
+                            fontSize: 11,
+                            fontWeight: FontWeight.w600,
+                            color: Color(0xF0F1F4FD),
                           ),
                         ),
                       ],
                     ),
-                  ),
+                    const SizedBox(height: 3),
+                    Text(
+                      row2Parts.join(' · '),
+                      style: const TextStyle(
+                        fontFamily: 'monospace',
+                        fontSize: 10.5,
+                        fontWeight: FontWeight.w500,
+                        color: Color(0xCCB8C2DC),
+                      ),
+                    ),
+                  ],
                 ),
               ),
             );

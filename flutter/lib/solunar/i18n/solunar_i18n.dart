@@ -1099,6 +1099,15 @@ class SolunarI18n {
     '视频编码 / 色度': ['視訊編碼 / 色度', 'Codec / Chroma', 'コーデック / 色度', '코덱 / 크로마', 'Códec / Croma'],
     '动态范围 (HDR)': ['動態範圍 (HDR)', 'Dynamic Range (HDR)', 'ダイナミックレンジ (HDR)', '다이내믹 레인지 (HDR)', 'Rango dinámico (HDR)'],
     '分辨率 / 码率上限': ['解析度 / 碼率上限', 'Resolution / Cap', '解像度 / 帯域上限', '해상도 / 비트레이트 상한', 'Resolución / Límite'],
+    '端到端延迟': ['端到端延遲', 'E2E Pipeline', 'エンドツーエンド遅延', '종단간 지연', 'Latencia E2E'],
+    '两端处理 (去网络)': ['兩端處理 (去網路)', 'Host+Client (No Net)', '処理遅延 (網除外)', '양단 처리 (망 제외)', 'Proceso (sin red)'],
+    '采集': ['擷取', 'Cap', '取得', '캡처', 'Cap'],
+    '编码': ['編碼', 'Enc', '符号化', '인코딩', 'Cod'],
+    '单程网': ['單程網', 'Net 1W', '片道網', '편도망', 'Red'],
+    '解码': ['解碼', 'Dec', '復号', '디코딩', 'Dec'],
+    '渲染': ['渲染', 'Ren', '描画', '렌더', 'Ren'],
+    '外部插件 {name}': ['外部外掛 {name}', 'External plugin {name}', '外部プラグイン {name}', '외부 플러그인 {name}', 'Plugin externo {name}'],
+    '内置内核 {name}': ['內建核心 {name}', 'Built-in {name}', '内蔵コア {name}', '내장 커널 {name}', 'Núcleo integrado {name}'],
 
     // Display Panel
     '远程显示器': ['遠端顯示器', 'Remote Displays', 'リモートディスプレイ', '원격 디스플레이', 'Pantallas remotas'],

@@ -79,6 +79,10 @@ pub struct Session<T: InvokeUiSession> {
     pub relay_upgrade_done: Arc<std::sync::atomic::AtomicBool>,
     pub last_audit_note: Arc<Mutex<String>>,
     pub audit_guid: Arc<Mutex<String>>,
+    /// Lock-free EMA of client video decode latency in microseconds.
+    pub pipeline_decode_us: Arc<std::sync::atomic::AtomicU32>,
+    /// Lock-free EMA of client texture upload / render submit latency in microseconds.
+    pub pipeline_render_us: Arc<std::sync::atomic::AtomicU32>,
     // Every cursor shape as the peer sent it, compressed, by the id the UI knows it by. The
     // peer sends a shape once, and a window asks for it whenever it has to draw it again.
     #[cfg(feature = "flutter")]
@@ -2011,9 +2015,30 @@ impl<T: InvokeUiSession> Interface for Session<T> {
 
     async fn handle_test_delay(&self, t: TestDelay, peer: &mut Stream) {
         if !t.from_client {
+            let mut capture_us = None;
+            let mut encode_us = None;
+            for (field_num, val) in t.special_fields.unknown_fields().iter() {
+                if let hbb_common::protobuf::UnknownValueRef::Varint(v) = val {
+                    if field_num == solunar_transport::TEST_DELAY_CAPTURE_US_FIELD && v > 0 {
+                        capture_us = Some(v.min(u32::MAX as u64) as u32);
+                    } else if field_num == solunar_transport::TEST_DELAY_ENCODE_US_FIELD && v > 0 {
+                        encode_us = Some(v.min(u32::MAX as u64) as u32);
+                    }
+                }
+            }
+            let dec_us = self
+                .pipeline_decode_us
+                .load(std::sync::atomic::Ordering::Relaxed);
+            let ren_us = self
+                .pipeline_render_us
+                .load(std::sync::atomic::Ordering::Relaxed);
             self.update_quality_status(QualityStatus {
                 delay: Some(t.last_delay as _),
                 target_bitrate: Some(t.target_bitrate as _),
+                capture_us,
+                encode_us,
+                decode_us: (dec_us > 0).then_some(dec_us),
+                render_us: (ren_us > 0).then_some(ren_us),
                 ..Default::default()
             });
             handle_test_delay(t, peer).await;

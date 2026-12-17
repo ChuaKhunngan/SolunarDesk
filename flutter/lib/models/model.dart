@@ -3957,6 +3957,39 @@ class QualityMonitorData {
   String? targetBitrate;
   String? codecFormat;
   String? chroma;
+  double? captureMs;
+  double? encodeMs;
+  double? decodeMs;
+  double? renderMs;
+
+  double? get netRttMs => double.tryParse((delay ?? '').trim());
+
+  double? get netOneWayMs {
+    final rtt = netRttMs;
+    return rtt == null ? null : rtt / 2.0;
+  }
+
+  /// Sum of non-network host+client processing stages (capture + encode + decode + render).
+  double? get processingMs {
+    if (captureMs == null &&
+        encodeMs == null &&
+        decodeMs == null &&
+        renderMs == null) {
+      return null;
+    }
+    return (captureMs ?? 0) +
+        (encodeMs ?? 0) +
+        (decodeMs ?? 0) +
+        (renderMs ?? 0);
+  }
+
+  /// Estimated end-to-end photon pipeline latency (processing + one-way network).
+  double? get totalPipelineMs {
+    final proc = processingMs;
+    final net = netOneWayMs;
+    if (proc == null && net == null) return null;
+    return (proc ?? 0) + (net ?? 0);
+  }
 }
 
 class QualityMonitorModel with ChangeNotifier {
@@ -3968,6 +4001,32 @@ class QualityMonitorModel with ChangeNotifier {
 
   bool get show => _show;
   QualityMonitorData get data => _data;
+
+  String? get resolutionLabel {
+    try {
+      final pi = parent.target?.ffiModel.pi;
+      if (pi != null && pi.displays.isNotEmpty) {
+        final idx = (pi.currentDisplay >= 0 &&
+                pi.currentDisplay < pi.displays.length)
+            ? pi.currentDisplay
+            : 0;
+        final d = pi.displays[idx];
+        if (d.width > 0 && d.height > 0) {
+          return '${d.width}×${d.height}';
+        }
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  String? get transportLabel {
+    final fm = parent.target?.ffiModel;
+    if (fm == null) return null;
+    final direct = fm.direct;
+    if (direct == true) return 'Direct';
+    if (direct == false) return 'Relay';
+    return null;
+  }
 
   // Only a WebRTC session on the web names its transport here: web has no
   // session tab to show it on (the desktop tab's tooltip already does), and
@@ -4030,6 +4089,22 @@ class QualityMonitorModel with ChangeNotifier {
       }
       if (evt.containsKey('chroma') && (evt['chroma'] as String).isNotEmpty) {
         _data.chroma = evt['chroma'];
+      }
+      if (evt.containsKey('capture_ms') &&
+          (evt['capture_ms'] as String).isNotEmpty) {
+        _data.captureMs = double.tryParse(evt['capture_ms']);
+      }
+      if (evt.containsKey('encode_ms') &&
+          (evt['encode_ms'] as String).isNotEmpty) {
+        _data.encodeMs = double.tryParse(evt['encode_ms']);
+      }
+      if (evt.containsKey('decode_ms') &&
+          (evt['decode_ms'] as String).isNotEmpty) {
+        _data.decodeMs = double.tryParse(evt['decode_ms']);
+      }
+      if (evt.containsKey('render_ms') &&
+          (evt['render_ms'] as String).isNotEmpty) {
+        _data.renderMs = double.tryParse(evt['render_ms']);
       }
       notifyListeners();
     } catch (e) {

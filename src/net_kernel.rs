@@ -92,7 +92,7 @@ pub const BUILTIN_KERNEL_NAME: &str = "solunar-pulse";
 pub const BUILTIN_KERNEL_VERSION: &str = solunar_pulse::MODULE_VERSION;
 
 lazy_static::lazy_static! {
-    /// Statically embedded default Solunar Pulse v1.4.1 kernel (zero `dlopen`, exact C-ABI v4 vtable).
+    /// Statically embedded built-in Solunar Pulse kernel (zero `dlopen`, exact C-ABI v4 vtable).
     static ref BUILTIN_PULSE: Option<(Arc<LoadedNetPlugin>, Arc<PluginRuntime>)> = {
         match LoadedNetPlugin::from_builtin(unsafe { solunar_pulse::solunar_net_plugin_v1() }) {
             Ok(plugin) => match plugin.create_runtime() {

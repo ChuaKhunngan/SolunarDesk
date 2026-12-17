@@ -4656,14 +4656,47 @@ pub fn start_video_thread<F, T>(
                             let mut pixelbuffer = true;
                             let mut tmp_chroma = None;
                             let format_changed = handler.decoder.format() != format;
+                            let dec_begin = std::time::Instant::now();
                             match handler.handle_frame(vf, &mut pixelbuffer, &mut tmp_chroma) {
                                 Ok(true) => {
+                                    let dec_us = dec_begin
+                                        .elapsed()
+                                        .as_micros()
+                                        .min(250_000) as u32;
+                                    let ren_begin = std::time::Instant::now();
                                     video_callback(
                                         display,
                                         &mut handler.rgb,
                                         handler.texture.texture,
                                         pixelbuffer,
                                     );
+                                    let ren_us = ren_begin
+                                        .elapsed()
+                                        .as_micros()
+                                        .min(250_000) as u32;
+                                    // Lock-free 1/8 EMA update (zero allocations, zero mutexes).
+                                    let prev_dec = session
+                                        .pipeline_decode_us
+                                        .load(std::sync::atomic::Ordering::Relaxed);
+                                    let next_dec = if prev_dec == 0 {
+                                        dec_us.max(1)
+                                    } else {
+                                        (prev_dec.saturating_mul(7).saturating_add(dec_us.max(1))) / 8
+                                    };
+                                    session
+                                        .pipeline_decode_us
+                                        .store(next_dec, std::sync::atomic::Ordering::Relaxed);
+                                    let prev_ren = session
+                                        .pipeline_render_us
+                                        .load(std::sync::atomic::Ordering::Relaxed);
+                                    let next_ren = if prev_ren == 0 {
+                                        ren_us.max(1)
+                                    } else {
+                                        (prev_ren.saturating_mul(7).saturating_add(ren_us.max(1))) / 8
+                                    };
+                                    session
+                                        .pipeline_render_us
+                                        .store(next_ren, std::sync::atomic::Ordering::Relaxed);
 
                                     // chroma
                                     if tmp_chroma.is_some() && last_chroma != tmp_chroma {

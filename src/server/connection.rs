@@ -1456,11 +1456,26 @@ impl Connection<'_> {
                     if conn.last_test_delay.is_none() && !(conn.port_forward_socket.is_some() && conn.authorized) {
                         conn.last_test_delay = Some(Instant::now());
                         let mut msg_out = Message::new();
-                        msg_out.set_test_delay(TestDelay{
+                        let mut td = TestDelay {
                             last_delay: conn.network_delay,
                             target_bitrate: video_service::VIDEO_QOS.lock().unwrap().bitrate(),
                             ..Default::default()
-                        });
+                        };
+                        let cap_us = video_service::last_capture_us();
+                        if cap_us > 0 {
+                            td.special_fields.mut_unknown_fields().add_varint(
+                                solunar_transport::TEST_DELAY_CAPTURE_US_FIELD,
+                                cap_us as u64,
+                            );
+                        }
+                        let enc_us = video_service::last_encode_us();
+                        if enc_us > 0 {
+                            td.special_fields.mut_unknown_fields().add_varint(
+                                solunar_transport::TEST_DELAY_ENCODE_US_FIELD,
+                                enc_us as u64,
+                            );
+                        }
+                        msg_out.set_test_delay(td);
                         // Decouple TestDelay RTT probes from the video stream onto the
                         // dedicated sibling input_lane whenever active (P0-3) so video
                         // burst queueing never pollutes RTT / congestion measurements.

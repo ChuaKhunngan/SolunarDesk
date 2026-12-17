@@ -118,7 +118,7 @@ class SolunarAppState extends ChangeNotifier {
 
   /// Real backend runtime status (-1 connecting, 0 offline, 1 ready).
   int serverConnectStatus = 0;
-  String kernelLabel = '内置内核 solunar-pulse v1.4.1';
+  String kernelLabel = '内置内核 solunar-pulse';
   bool isLiveBackend = false;
 
   /// Unified single-window embedded session tabs (live backend).

@@ -319,7 +319,17 @@ class _SolunarTelemetryPanelState extends State<SolunarTelemetryPanel> {
                     ),
                   ],
                 ),
-                const SizedBox(height: 12),
+                const SizedBox(height: 10),
+
+                // True per-stage photon pipeline latency breakdown
+                _pipelineLatencyCard(
+                  qm.data,
+                  green: green,
+                  accent: accent,
+                  mutedText: mutedText,
+                  primaryText: primaryText,
+                ),
+                const SizedBox(height: 10),
 
                 // Detail rows
                 _infoRow(
@@ -435,6 +445,117 @@ class _SolunarTelemetryPanelState extends State<SolunarTelemetryPanel> {
     if (_lossPermille >= 30 || _videoDropCount > 0) return const Color(0xFFF87171);
     if (_lossPermille >= 10) return const Color(0xFFFBBF24);
     return green;
+  }
+
+  String _fmtStageMs(double? ms) {
+    if (ms == null) return '—';
+    return '${ms.toStringAsFixed(1)}ms';
+  }
+
+  Color _pipelineLatencyColor(double? ms, Color green, Color primaryText) {
+    if (ms == null) return primaryText;
+    if (ms < 25) return green;
+    if (ms < 50) return const Color(0xFFFBBF24);
+    return const Color(0xFFF87171);
+  }
+
+  Widget _pipelineLatencyCard(
+    QualityMonitorData d, {
+    required Color green,
+    required Color accent,
+    required Color mutedText,
+    required Color primaryText,
+  }) {
+    final e2e = d.totalPipelineMs;
+    final proc = d.processingMs;
+    final net1w = d.netOneWayMs;
+    final e2eColor = _pipelineLatencyColor(e2e, green, primaryText);
+    final procColor = _pipelineLatencyColor(proc, accent, primaryText);
+
+    return Container(
+      padding: const EdgeInsets.fromLTRB(10, 8, 10, 8),
+      decoration: BoxDecoration(
+        color: const Color(0xFF0C101B),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: Colors.white.withOpacity(0.07)),
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Row(
+            children: [
+              Text(
+                st('端到端延迟'),
+                style: TextStyle(fontSize: 11, color: mutedText),
+              ),
+              const SizedBox(width: 6),
+              Text(
+                e2e != null ? '~${e2e.toStringAsFixed(1)} ms' : '—',
+                style: TextStyle(
+                  fontFamily: 'monospace',
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w600,
+                  color: e2eColor,
+                ),
+              ),
+              const Spacer(),
+              Text(
+                st('两端处理 (去网络)'),
+                style: TextStyle(fontSize: 10.5, color: mutedText),
+              ),
+              const SizedBox(width: 5),
+              Text(
+                proc != null ? '${proc.toStringAsFixed(1)} ms' : '—',
+                style: TextStyle(
+                  fontFamily: 'monospace',
+                  fontSize: 11,
+                  fontWeight: FontWeight.w600,
+                  color: procColor,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 7),
+          Row(
+            children: [
+              _stageCell(st('采集'), _fmtStageMs(d.captureMs), primaryText, mutedText),
+              _stageCell(st('编码'), _fmtStageMs(d.encodeMs), primaryText, mutedText),
+              _stageCell(st('单程网'), _fmtStageMs(net1w), green, mutedText),
+              _stageCell(st('解码'), _fmtStageMs(d.decodeMs), primaryText, mutedText),
+              _stageCell(st('渲染'), _fmtStageMs(d.renderMs), primaryText, mutedText),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _stageCell(String label, String value, Color valueColor, Color mutedText) {
+    return Expanded(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(
+            label,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(fontSize: 9.5, color: mutedText),
+          ),
+          const SizedBox(height: 2),
+          Text(
+            value,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              fontFamily: 'monospace',
+              fontSize: 10.5,
+              fontWeight: FontWeight.w600,
+              color: valueColor,
+            ),
+          ),
+        ],
+      ),
+    );
   }
 
   Widget _metricTile({

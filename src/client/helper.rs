@@ -11,6 +11,14 @@ pub struct QualityStatus {
     pub target_bitrate: Option<i32>,
     pub codec_format: Option<CodecFormat>,
     pub chroma: Option<String>,
+    /// Host screen capture + color prep EMA latency in microseconds.
+    pub capture_us: Option<u32>,
+    /// Host video encode + packetize EMA latency in microseconds.
+    pub encode_us: Option<u32>,
+    /// Client video decode EMA latency in microseconds.
+    pub decode_us: Option<u32>,
+    /// Client texture upload / render submit EMA latency in microseconds.
+    pub render_us: Option<u32>,
 }
 
 #[inline]
