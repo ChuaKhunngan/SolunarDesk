@@ -18,9 +18,12 @@ const MAX_PACING_KBPS: u32 = 850_000;
 /// Real-time physical link regime classifier (`Solunar Pulse v1.5`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LinkClass {
-    /// `<2ms` RTprop, low jitter, `<0.2%` loss (Gigabit / 2.5G wired LAN or loopback).
+    /// `<1.5ms` RTprop, low jitter, `0%` loss (Gigabit / 2.5G wired LAN or loopback).
     Wired,
-    /// `2..25ms` RTprop (Wi-Fi / Dual-Wi-Fi LAN).
+    /// `<=6ms` RTprop, low median RTT (`<=16ms`), `<0.5%` loss, uncongested
+    /// (Strong Wi-Fi 6/6E or Wired Host + Strong Wi-Fi Client).
+    WiFiStrong,
+    /// `2..25ms` RTprop conservative wireless regime (Weak / congested / jittery Dual-Wi-Fi).
     WiFi,
     /// `>=25ms` RTprop (Metro / Cross-Border / Weak WAN).
     Wan,
@@ -81,15 +84,27 @@ impl PulseBbrState {
         }
     }
 
-    /// Classify active link regime from live `rtprop_us`, `rttvar_us`, and `loss_permille`.
+    /// Classify active link regime from live `rtprop_us`, median RTT, `rttvar_us`, and `loss_permille`.
     pub fn link_class(&self) -> LinkClass {
         if self.is_wired_gigabit() {
             LinkClass::Wired
+        } else if self.is_strong_wifi() {
+            LinkClass::WiFiStrong
         } else if self.rtprop_us < 25_000 {
             LinkClass::WiFi
         } else {
             LinkClass::Wan
         }
+    }
+
+    /// True for either wireless tier (`WiFiStrong` or conservative `WiFi`).
+    pub fn is_wifi(&self) -> bool {
+        matches!(self.link_class(), LinkClass::WiFiStrong | LinkClass::WiFi)
+    }
+
+    /// True when the active regime benefits from 1024-bit Extended SACK (`Wired` or `WiFiStrong`).
+    pub fn supports_ext_sack(&self) -> bool {
+        matches!(self.link_class(), LinkClass::Wired | LinkClass::WiFiStrong)
     }
 
     /// Recompute `btlbw_kbps` (85th-percentile) and `safe_bw_kbps` (median) from `bw_window`.
@@ -132,22 +147,28 @@ impl PulseBbrState {
 
     /// Dynamic max SACK window span (`next_seq - oldest_unacked`):
     /// - `Wired` + extended 1024-bit SACK negotiated: `960` pkts (~1.3 MB flight, unlocks 500+ Mbps!).
+    /// - `WiFiStrong` + extended 1024-bit SACK negotiated: `512` pkts (~700 KB flight, unlocks 80-200+ Mbps!).
     /// - `WiFi` / `Wan` / v0.6.0 peer: `240` pkts (256-bit SACK bitmap).
     pub fn max_sack_span(&self, ext_sack_negotiated: bool) -> u32 {
-        if ext_sack_negotiated && self.link_class() == LinkClass::Wired {
-            960
-        } else {
-            240
+        if !ext_sack_negotiated {
+            return 240;
+        }
+        match self.link_class() {
+            LinkClass::Wired => 960,
+            LinkClass::WiFiStrong => 512,
+            LinkClass::WiFi | LinkClass::Wan => 240,
         }
     }
 
     /// Dynamic ACK coalescing cadence `(max_unacked_pkts, max_delay)`:
     /// - `Wired`: `(16 pkts, 2ms)` for rapid window advance at 500+ Mbps.
-    /// - `WiFi`: `(16 pkts, 5ms)` A-MPDU friendly while keeping bounded Wi-Fi inflight fed.
+    /// - `WiFiStrong`: `(16 pkts, 3ms)` cuts delayed-ACK RTT inflation on clean strong Wi-Fi.
+    /// - `WiFi`: `(16 pkts, 5ms)` A-MPDU friendly while keeping bounded weak Wi-Fi inflight fed.
     /// - `Wan`: `(16 pkts, 6ms)` responsive cross-border feedback.
     pub fn ack_cadence(&self) -> (u32, Duration) {
         match self.link_class() {
             LinkClass::Wired => (16, Duration::from_millis(2)),
+            LinkClass::WiFiStrong => (16, Duration::from_millis(3)),
             LinkClass::WiFi => (16, Duration::from_millis(5)),
             LinkClass::Wan => (16, Duration::from_millis(6)),
         }
@@ -234,7 +255,7 @@ impl PulseBbrState {
             .srtt_us
             .saturating_add(self.rttvar_us.saturating_mul(4))
             .max(self.srtt_us.saturating_mul(2));
-        let min_rto = if self.link_class() == LinkClass::WiFi {
+        let min_rto = if self.is_wifi() {
             260_000
         } else {
             180_000
@@ -290,15 +311,43 @@ impl PulseBbrState {
         max_rtt_us < 3_000
     }
 
+    /// True when the active wireless path is a clean Strong Wi-Fi / Wired+Wi-Fi LAN:
+    /// - `>= 8` RTT samples (warmup parity with `is_wired_gigabit`)
+    /// - `rtprop_us <= 6ms`, `loss_permille < 5` (< 0.5%)
+    /// - 50th-percentile (median) window RTT `<= 16ms` (immune to transient 1-in-20 macOS AWDL spikes!)
+    /// - No low congestion ceiling (`< 30 Mbps`) latched — automatically falls back to conservative
+    ///   `LinkClass::WiFi` if sustained congestion proves the wireless pipe is narrow.
+    pub fn is_strong_wifi(&self) -> bool {
+        if self.rtt_window.len() < 8 || self.rtprop_us > 6_000 || self.loss_permille >= 5 {
+            return false;
+        }
+        if let Some(ceil) = self.congested_ceiling_kbps {
+            if ceil < 30_000.0 {
+                return false;
+            }
+        }
+        let mut rtts: Vec<u32> = self.rtt_window.iter().map(|(_, r)| *r).collect();
+        rtts.sort_unstable();
+        let median_rtt = rtts[rtts.len() / 2];
+        median_rtt <= 16_000
+    }
+
     /// True BBRv3 bounded inflight cap partitioned by physical LinkClass:
     /// - `Wired` Gigabit / 2.5G LAN (`rtprop < 1.5ms`, 0% loss): `2 MB` to sustain 500+ Mbps @ 120Hz.
-    /// - `WiFi` / Dual-Wi-Fi: `2.25 × BDP` bounded to `80 KB..320 KB` so half-duplex Wi-Fi sustains
-    ///   full physical throughput (~30-35 Mbps on 108M PHY) while capping router queueing at ~15-20ms
-    ///   (half of unthrottled 40ms bufferbloat) and absorbing 15M Office IDR bursts cleanly.
+    /// - `WiFiStrong` (Strong Wi-Fi / Wired+Wi-Fi): `2.5 × BDP` bounded to `160 KB..768 KB`,
+    ///   unlocking 80-200+ Mbps 120Hz 4:4:4 without bufferbloat.
+    /// - `WiFi` (Weak / congested Dual-Wi-Fi): `2.25 × BDP` bounded to `80 KB..320 KB` so half-duplex
+    ///   weak Wi-Fi sustains full physical throughput while capping router queueing at ~15-20ms.
     /// - `Wan`: `2.5 × BDP` bounded to `64 KB..512 KB`.
     pub fn inflight_cap_bytes(&self) -> usize {
         match self.link_class() {
             LinkClass::Wired => 2 * 1024 * 1024,
+            LinkClass::WiFiStrong => {
+                let bw_bytes_per_sec = (self.btlbw_kbps.max(25_000) as u64) * 125;
+                let rtt_us = self.rtprop_us.clamp(8_000, 14_000) as u64;
+                let bdp = (bw_bytes_per_sec * rtt_us) / 1_000_000;
+                ((bdp * 5) / 2).clamp(160 * 1024, 768 * 1024) as usize
+            }
             LinkClass::WiFi => {
                 let bw_bytes_per_sec = (self.btlbw_kbps.max(10_000) as u64) * 125;
                 let rtt_us = self.rtprop_us.clamp(10_000, 18_000) as u64;
@@ -316,13 +365,31 @@ impl PulseBbrState {
 
     /// True BBRv3 `ProbeBW` pacing rate (kbps) & burst ceiling (bytes):
     /// - `Wired`: 850 Mbps wire headroom (zero self-throttling at 500 Mbps!).
-    /// - `WiFi` / Dual-Wi-Fi: paces on `btlbw_kbps` (avoiding `safe_bw` downward spirals) with a
-    ///   modest 20 Mbps clean floor (no oversized 45 Mbps burst floor). Drains at 0.88× once queueing
-    ///   hits >= 28ms; probes 1.20× (jittery/congested) or 1.28× (clean) for 200ms every 1s.
+    /// - `WiFiStrong`: 40 Mbps clean floor, 24 KB burst, 1.25× cruise / 1.38× probe so strong
+    ///   Wi-Fi / Wired+Wi-Fi feeds 2.5K 120Hz 4:4:4 IDR bursts effortlessly.
+    /// - `WiFi` (Weak Dual-Wi-Fi): 22 Mbps clean floor, 16 KB burst, 1.18× cruise / 1.30× probe.
     /// - `Wan`: 1.20× probe / 1.10× cruise / 0.85× drain.
     pub fn pacing_params(&self) -> (u32, u32) {
         match self.link_class() {
             LinkClass::Wired => (MAX_PACING_KBPS, 64 * 1024),
+            LinkClass::WiFiStrong => {
+                if self.bw_window.is_empty() {
+                    return (55_000, 24 * 1024);
+                }
+                let queue_us = self.srtt_us.saturating_sub(self.rtprop_us);
+                let cycle_ms = self.probe_epoch.elapsed().as_millis() % 1_000;
+                let base_bw = self.btlbw_kbps.max(25_000) as f64;
+                let gain = if queue_us >= 35_000 || self.loss_permille >= 25 {
+                    0.90
+                } else if cycle_ms < 200 && queue_us < 18_000 && self.loss_permille < 5 {
+                    1.38
+                } else {
+                    1.25
+                };
+                let paced = (base_bw * gain).round() as u32;
+                let floor = if self.loss_permille < 20 { 40_000 } else { 20_000 };
+                (paced.clamp(floor, MAX_PACING_KBPS), 24 * 1024)
+            }
             LinkClass::WiFi => {
                 if self.bw_window.is_empty() {
                     return (35_000, 16 * 1024);
@@ -446,7 +513,9 @@ impl PulseBbrState {
         //   A-MPDU queueing while still clamping before 35-40ms bufferbloat).
         // - `Wired`: mild at 40ms, severe at 150ms.
         // - `Wan`: mild at 25ms, severe at 150ms.
+        let is_wifi = matches!(link_class, LinkClass::WiFi | LinkClass::WiFiStrong);
         let (mild_queue_ms, severe_queue_ms) = match link_class {
+            LinkClass::WiFiStrong => (30, 110),
             LinkClass::WiFi => (28, 100),
             LinkClass::Wired => (40, 150),
             LinkClass::Wan => (25, 150),
@@ -454,7 +523,7 @@ impl PulseBbrState {
         // On VFR desktop streams, an idle screen sends ~1.5-5 Mbps; a macOS AWDL scan
         // can spike RTT to 100-160ms with 0% loss while inflight is tiny. Do NOT mistake
         // an idle AWDL pause for a 6 Mbps physical link ceiling!
-        let wifi_idle_awdl = link_class == LinkClass::WiFi
+        let wifi_idle_awdl = is_wifi
             && effective_loss < 20
             && effective_inflight * 100 < inflight_cap * 50;
         if effective_loss >= 40 || queue_delay_ms >= severe_queue_ms {
@@ -512,8 +581,11 @@ impl PulseBbrState {
                 } else if link_class == LinkClass::Wired {
                     // Uncongested wired gigabit ramp (+14%/tick -> 25M to 500M in ~4s).
                     self.target_bitrate_kbps * 1.14 + 2_000.0
+                } else if link_class == LinkClass::WiFiStrong {
+                    // Clean Strong Wi-Fi / Wired+Wi-Fi ramp (+14%/tick + 2.5M).
+                    self.target_bitrate_kbps * 1.14 + 2_500.0
                 } else {
-                    // Clean Wi-Fi / WAN ramp (+10%/tick + 1.2M).
+                    // Clean Weak Wi-Fi / WAN ramp (+10%/tick + 1.2M).
                     self.target_bitrate_kbps * 1.10 + 1_200.0
                 };
                 self.target_bitrate_kbps = next.clamp(floor_kbps, MAX_BITRATE_KBPS as f64);
@@ -523,15 +595,14 @@ impl PulseBbrState {
             }
         }
 
-        // On Wi-Fi, cap probe headroom tightly against filtered `btlbw_kbps` (never raw
-        // `last_rx_kbps` bursts) so competing traffic on weak Dual-Wi-Fi never overshoots
-        // the shared pipe and a manual 500 Mbps slider never blind-ramps:
-        // - Pipe-loaded (`inflight >= 55%` or `queue >= 15ms`): cap at `1.02 × btlbw_kbps`
-        //   (and `1.05 × safe_bw_kbps` when queue >= 20ms).
-        // - App-limited (`inflight < 55%` and `queue < 15ms`): cap at `1.12 × btlbw_kbps`;
-        //   only apply a 15 Mbps VFR idle-recovery floor when no congestion ceiling is active
-        //   and the link is completely clean (`queue < 10ms, 0% loss`).
-        if link_class == LinkClass::WiFi && !self.bw_window.is_empty() {
+        // On Wi-Fi, cap probe headroom against filtered `btlbw_kbps` (never raw `last_rx_kbps`
+        // bursts) so competing traffic never overshoots and a manual 500M slider never blind-ramps:
+        // - Pipe-loaded (`inflight >= 55%` or `queue >= 15ms`): tight `1.02–1.05 × btlbw_kbps`.
+        // - App-limited on `WiFiStrong`: `1.45 × btlbw_kbps` with a `25 Mbps` clean idle floor,
+        //   breaking the NVENC 83% × 1.12 = 0.93 < 1.0 self-locking deadlock at 15 Mbps while
+        //   keeping static scenes cleanly bounded.
+        // - App-limited on conservative `WiFi`: `1.12 × btlbw_kbps` with a `15 Mbps` clean floor.
+        if is_wifi && !self.bw_window.is_empty() {
             let inflight_loaded = effective_inflight * 100 >= inflight_cap * 55;
             let pipe_loaded = inflight_loaded || (queue_delay_ms >= 15 && !wifi_idle_awdl);
             let base_headroom = if pipe_loaded {
@@ -543,6 +614,16 @@ impl PulseBbrState {
                     cap
                 };
                 cap.max(floor_kbps)
+            } else if link_class == LinkClass::WiFiStrong {
+                let clean_idle_floor = if self.congested_ceiling_kbps.is_none()
+                    && queue_delay_ms < 12
+                    && effective_loss == 0
+                {
+                    25_000.0
+                } else {
+                    floor_kbps
+                };
+                ((self.btlbw_kbps as f64) * 1.45).max(clean_idle_floor)
             } else {
                 let clean_idle_floor = if self.congested_ceiling_kbps.is_none()
                     && queue_delay_ms < 10
@@ -908,6 +989,69 @@ mod tests {
             fb.target_bitrate_kbps >= 15_000,
             "low-inflight AWDL pause must not crash target to idle safe_bw, got {} kbps",
             fb.target_bitrate_kbps
+        );
+    }
+
+    #[test]
+    fn strong_wifi_auto_detects_breaks_15m_deadlock_and_downgrades_on_congestion() {
+        let mut bbr = PulseBbrState::new(15_000);
+        let t0 = Instant::now();
+        // 10 clean Strong Wi-Fi / Wired+Wi-Fi RTT samples (3.3-9ms, 0% loss).
+        for i in 0..10 {
+            let rtt_us = if i % 3 == 0 { 3_300 } else { 8_500 };
+            bbr.on_rtt_sample_us(rtt_us, t0 + Duration::from_millis(i * 100));
+        }
+        assert_eq!(bbr.link_class(), LinkClass::WiFiStrong);
+        assert_eq!(bbr.max_sack_span(true), 512);
+        assert_eq!(bbr.ack_cadence(), (16, Duration::from_millis(3)));
+        assert!(bbr.rto_us() >= 260_000);
+
+        // Single transient macOS AWDL spike must not flap WiFiStrong back to weak WiFi.
+        bbr.on_rtt_sample_us(140_000, t0 + Duration::from_millis(1_050));
+        assert_eq!(bbr.link_class(), LinkClass::WiFiStrong);
+        // Next normal RTT brings srtt/q back down.
+        for i in 0..6 {
+            bbr.on_rtt_sample_us(8_000, t0 + Duration::from_millis(1_150 + i * 100));
+        }
+
+        // Simulate NVENC producing ~83% of target_bitrate_kbps (the exact 15 Mbps deadlock).
+        let mut last_target = 15_000u32;
+        for i in 0..20 {
+            let t = t0 + Duration::from_millis(2_000 + i * 200);
+            let enc_out = (last_target * 83) / 100;
+            bbr.on_delivery_rate_kbps(enc_out, t);
+            let fb = bbr.on_host_sample(CongestionSampleV1 {
+                rtt_ms: 8,
+                min_rtt_ms: 3,
+                loss_permille: 0,
+                inflight_bytes: 20_000,
+                current_bitrate_kbps: last_target,
+                ..Default::default()
+            });
+            last_target = fb.target_bitrate_kbps;
+        }
+        assert!(
+            last_target >= 60_000,
+            "WiFiStrong must break the 15 Mbps NVENC 83% deadlock and climb >= 60 Mbps, got {last_target} kbps"
+        );
+
+        // Sustained congestion on a narrow link (< 30 Mbps ceiling) must auto-downgrade to WiFi.
+        let t_cong = t0 + Duration::from_secs(10);
+        for i in 0..6 {
+            bbr.on_delivery_rate_kbps(18_000, t_cong + Duration::from_millis(i * 100));
+        }
+        let _ = bbr.on_host_sample(CongestionSampleV1 {
+            rtt_ms: 55,
+            min_rtt_ms: 4,
+            loss_permille: 25,
+            inflight_bytes: bbr.inflight_cap_bytes() as u32,
+            current_bitrate_kbps: 25_000,
+            ..Default::default()
+        });
+        assert_eq!(
+            bbr.link_class(),
+            LinkClass::WiFi,
+            "congested ceiling < 30 Mbps must auto-downgrade WiFiStrong to conservative WiFi"
         );
     }
 }

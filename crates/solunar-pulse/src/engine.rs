@@ -1045,13 +1045,14 @@ impl PulseSession {
                                 // - LANE_INPUT: immediate ACK (low-rate cursor/key events)
                                 // - LANE_AUDIO: coalesced every 4 pkts or 20ms (avoids 50/s Wi-Fi ACK collisions)
                                 // - Wired Gigabit (<1.5ms sustained): every 16 pkts or 2ms (with 1024-bit SACK!)
-                                // - Half-duplex Wi-Fi: every 32 pkts or 8ms
+                                // - Strong Wi-Fi / Wired+Wi-Fi (<=6ms RTprop): every 16 pkts or 3ms (with 1024-bit SACK!)
+                                // - Weak Wi-Fi: every 16 pkts or 5ms
                                 // - WAN: every 16 pkts or 6ms
                                 let (ack_pkts, ack_delay, use_ext_sack) = bbr_shared
                                     .lock()
                                     .map(|b| {
                                         let (p, d) = b.ack_cadence();
-                                        (p, d, peer_ext_sack && b.is_wired_gigabit())
+                                        (p, d, peer_ext_sack && b.supports_ext_sack())
                                     })
                                     .unwrap_or((32, Duration::from_millis(8), false));
                                 let send_ack = if is_input {
@@ -1292,10 +1293,10 @@ impl PulseSession {
                             let _ = send_datagram(&nack_hdr.encode_with_payload(&nack_pay));
                         }
 
-                        // Flush delayed ACKs using LinkClass cadence (2ms Wired, 8ms Wi-Fi, 6ms WAN).
+                        // Flush delayed ACKs using LinkClass cadence (2ms Wired, 3ms WiFiStrong, 5ms WiFi, 6ms WAN).
                         let (max_ack_delay, use_ext_sack) = bbr_shared
                             .lock()
-                            .map(|b| (b.ack_cadence().1, peer_ext_sack && b.is_wired_gigabit()))
+                            .map(|b| (b.ack_cadence().1, peer_ext_sack && b.supports_ext_sack()))
                             .unwrap_or((Duration::from_millis(6), false));
                         for (lane_id, rx_lane) in [
                             (LANE_PRIMARY, &mut primary_rx),
