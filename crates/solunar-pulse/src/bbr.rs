@@ -425,15 +425,15 @@ impl PulseBbrState {
 
         // Pacer / link-saturation detector using live `PulseEngine` inflight bytes
         // (even when host C-ABI passes `inflight_bytes: 0`).
-        let peak_rx_kbps = self.btlbw_kbps.max(self.last_rx_kbps);
         let effective_inflight = (sample.inflight_bytes as usize).max(self.live_inflight_bytes);
         let inflight_cap = self.inflight_cap_bytes().max(1);
-        let inflight_saturated = effective_inflight * 100 >= inflight_cap * 85;
+        let inflight_saturated = effective_inflight * 100 >= inflight_cap * 75;
         let link_saturated = !self.bw_window.is_empty()
             && inflight_saturated
             && (queue_delay_ms >= 20
-                || (sample.current_bitrate_kbps > 16_000
-                    && (sample.current_bitrate_kbps as u64) * 100 > (peak_rx_kbps as u64) * 112));
+                || (sample.current_bitrate_kbps > 10_000
+                    && (sample.current_bitrate_kbps as u64) * 100
+                        > (self.btlbw_kbps as u64) * 105));
 
         // Regime-specific congestion thresholds:
         // - `WiFi`: mild at 28ms queue, severe at 100ms (absorbs normal 12-20ms half-duplex
@@ -516,16 +516,25 @@ impl PulseBbrState {
             }
         }
 
-        // On Wi-Fi, cap app-limited probe headroom relative to proven delivery rate so a
-        // manual 500 Mbps slider NEVER blind-ramps to 200-500 Mbps during static scenes on
-        // weak Dual-Wi-Fi. Only pin to `ceil` during `in_hold`; once hold expires, allow
-        // probing up to `1.40 × peak_rx` (min 24 Mbps) so VFR desktop can always recover!
+        // On Wi-Fi, cap probe headroom tightly against filtered `btlbw_kbps` (never raw
+        // `last_rx_kbps` bursts) so competing traffic on weak Dual-Wi-Fi never overshoots
+        // the shared pipe (e.g. 22M shared link jumping to 33-45M) and a manual 500 Mbps
+        // slider never blind-ramps during static scenes:
+        // - Pipe-loaded (`inflight >= 55%` of cap): cap at `1.05 × btlbw_kbps` (already full!).
+        // - App-limited (`inflight < 55%` of cap): allow `max(1.18 × btlbw_kbps, 20 Mbps)`
+        //   so VFR desktop recovers smoothly from idle valleys.
         if link_class == LinkClass::WiFi && !self.bw_window.is_empty() {
-            let probe_headroom = if in_hold {
-                self.congested_ceiling_kbps
-                    .unwrap_or(((peak_rx_kbps as f64) * 1.40).max(24_000.0))
+            let pipe_loaded = effective_inflight * 100 >= inflight_cap * 55;
+            let base_headroom = if pipe_loaded {
+                ((self.btlbw_kbps as f64) * 1.05).max(floor_kbps)
             } else {
-                ((peak_rx_kbps as f64) * 1.40).max(24_000.0)
+                let peak_rx = self.btlbw_kbps.max(self.last_rx_kbps) as f64;
+                (peak_rx * 1.18).max(20_000.0)
+            };
+            let probe_headroom = if in_hold {
+                self.congested_ceiling_kbps.unwrap_or(base_headroom)
+            } else {
+                base_headroom
             };
             if self.target_bitrate_kbps > probe_headroom {
                 self.target_bitrate_kbps = probe_headroom.clamp(floor_kbps, MAX_BITRATE_KBPS as f64);
@@ -616,7 +625,10 @@ mod tests {
     fn clean_gigabit_link_ramps_to_500_mbps() {
         let mut bbr = PulseBbrState::new(20_000);
         let now = Instant::now();
-        bbr.on_rtt_sample_us(1_000, now);
+        for i in 0..8 {
+            bbr.on_rtt_sample_us(1_000, now + Duration::from_millis(i * 10));
+        }
+        assert_eq!(bbr.link_class(), LinkClass::Wired);
         // Simulate an app-limited sender whose measured delivery matches its current target
         // on a zero-loss, 1ms wired LAN link.
         let mut last_target = 20_000u32;
@@ -755,6 +767,35 @@ mod tests {
         assert!(
             last_target <= 26_000,
             "app-limited 15M Wi-Fi with 500M cap must not blind-ramp, got {last_target} kbps"
+        );
+    }
+
+    #[test]
+    fn wifi_competing_traffic_does_not_overshoot_btlbw() {
+        let mut bbr = PulseBbrState::new(60_000);
+        let t0 = Instant::now();
+        bbr.on_rtt_sample_us(3_500, t0);
+        assert_eq!(bbr.link_class(), LinkClass::WiFi);
+        // Simulate competing traffic cutting shared Dual-Wi-Fi delivery to 22 Mbps while
+        // the encoder keeps inflight at 80% of cap (low wire queue ~18ms, 0% loss).
+        let mut last_target = 25_000u32;
+        for i in 0..25 {
+            let t = t0 + Duration::from_millis(i * 200);
+            bbr.on_delivery_rate_kbps(22_000, t);
+            let inflight = (bbr.inflight_cap_bytes() * 80 / 100) as u32;
+            let fb = bbr.on_host_sample(CongestionSampleV1 {
+                rtt_ms: 21,
+                min_rtt_ms: 4,
+                loss_permille: 0,
+                inflight_bytes: inflight,
+                current_bitrate_kbps: last_target,
+                ..Default::default()
+            });
+            last_target = fb.target_bitrate_kbps;
+        }
+        assert!(
+            last_target <= 23_500,
+            "pipe-loaded 22M shared Wi-Fi must not overshoot to 33-45M, got {last_target} kbps"
         );
     }
 }

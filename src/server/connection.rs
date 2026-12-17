@@ -1283,23 +1283,34 @@ impl Connection<'_> {
                     let (min_drop_ms, max_drop_ms) = video_service::VIDEO_QOS
                         .lock()
                         .map(|q| q.effective_scene_policy().video_drop_deadline_bounds_ms())
-                        .unwrap_or((400, 700));
+                        .unwrap_or((1500, 2200));
                     let send_timeout_ms = crate::net_kernel::congestion_drop_video_after_ms()
-                        .unwrap_or(400)
+                        .unwrap_or(1500)
                         .clamp(min_drop_ms, max_drop_ms) as u64;
+                    let send_begin = std::time::Instant::now();
                     match hbb_common::tokio::time::timeout(
                         std::time::Duration::from_millis(send_timeout_ms),
                         conn.stream.send(&value as &Message),
                     )
                     .await
                     {
-                        Ok(Ok(())) => {}
+                        Ok(Ok(())) => {
+                            let send_ms = send_begin.elapsed().as_millis() as u32;
+                            if send_ms >= 80 && video_meta.is_some() {
+                                if let Ok(mut qos) = video_service::VIDEO_QOS.lock() {
+                                    qos.record_video_send_stall(send_ms);
+                                }
+                            }
+                        }
                         Ok(Err(err)) => {
                             conn.on_close(&err.to_string(), false).await;
                             break;
                         }
                         Err(_) => {
                             crate::net_kernel::record_video_drop();
+                            if let Ok(mut qos) = video_service::VIDEO_QOS.lock() {
+                                qos.record_video_send_stall(send_timeout_ms as u32);
+                            }
                             if let Some((display, _)) = video_meta {
                                 skip_until_keyframe.insert(display, true);
                                 conn.refresh_video_display(Some(display));
