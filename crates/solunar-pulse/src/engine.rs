@@ -612,7 +612,8 @@ impl PulseSession {
                                     peer_ext_sack: bool,
                                     now: Instant| {
                 let (fec_k, fec_m, inflight_cap, pacing_kbps, is_wired, max_sack_span) = {
-                    let bbr = bbr_shared.lock().unwrap();
+                    let mut bbr = bbr_shared.lock().unwrap();
+                    bbr.live_inflight_bytes = primary_tx.inflight_bytes;
                     let (fk, fm) = bbr.fec_params();
                     let (pk, _mb) = bbr.pacing_params();
                     (
@@ -998,6 +999,7 @@ impl PulseSession {
                                     if hdr.lane_id == LANE_PRIMARY {
                                         stats_c.rx_sacks.fetch_add(1, Ordering::Relaxed);
                                         if let Ok(mut bbr) = bbr_shared.lock() {
+                                            bbr.live_inflight_bytes = tx_lane.inflight_bytes;
                                             if sack.echo_ts_us != 0 {
                                                 bbr.on_rtt_sample_us(rtt_us, now);
                                             }

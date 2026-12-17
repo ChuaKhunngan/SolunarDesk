@@ -1061,12 +1061,20 @@ impl VideoQoS {
                 max = max.max(cap_ratio);
             }
         }
-        let is_gaming = self.effective_scene_policy() == ScenePolicy::Gaming;
+        let policy = self.effective_scene_policy();
+        let is_gaming = policy == ScenePolicy::Gaming;
+        let is_high_hz = self.fps() >= 90;
         let effective_plugin_kbps = if is_gaming {
-            // Gaming mode prioritizes rock-solid frame pacing over bitrate:
+            // Gaming mode prioritizes rock-solid 120Hz frame pacing over bitrate:
             // reserve 20% link headroom so weak Wi-Fi never saturates TX queues.
             (plugin_target_kbps as u64 * 80 / 100).max(2_000) as u32
+        } else if is_high_hz {
+            // Non-Gaming high-Hz (e.g. 120Hz Balanced/Editing/Custom): reserve 12%
+            // headroom to protect the tighter 8.33ms per-frame pacing budget.
+            (plugin_target_kbps as u64 * 88 / 100).max(2_000) as u32
         } else {
+            // 60Hz Office / Balanced / Editing: use full BBR target (already bounded
+            // by safe_bw on Wi-Fi and uncapped on Wired LAN).
             plugin_target_kbps
         };
         let desired_kbps = match self.effective_max_bitrate_kbps() {
@@ -1085,7 +1093,7 @@ impl VideoQoS {
                 self.ratio = shed.clamp(min, max);
             } else if target_ratio < self.ratio {
                 // Proactively pull bitrate down to stay inside 80% of live BBR bandwidth
-                // even before congestion triggers, preventing 60M overshoots on weak Wi-Fi.
+                // even before congestion triggers, preventing 60M/500M overshoots on weak Wi-Fi.
                 self.ratio = target_ratio.clamp(min, max);
             } else if target_ratio > self.ratio
                 && self.ratio < max
@@ -1099,6 +1107,10 @@ impl VideoQoS {
             }
         } else if level >= solunar_transport::CONGESTION_LEVEL_ELEVATED && target_ratio < self.ratio {
             self.ratio = target_ratio.clamp(min, max);
+        } else if target_ratio < self.ratio {
+            // Proactively converge toward BBR's live Wi-Fi ceiling before queue buildup.
+            let stepped = (self.ratio * 0.90).max(target_ratio);
+            self.ratio = stepped.clamp(min, max);
         } else if level == solunar_transport::CONGESTION_LEVEL_NORMAL
             && target_ratio > self.ratio
             && self.ratio < max
