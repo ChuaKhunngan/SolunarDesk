@@ -225,15 +225,21 @@ impl PulseBbrState {
         }
     }
 
-    /// Adaptive RTO in microseconds: >= 180ms floor absorbs macOS AWDL / dual-Wi-Fi
-    /// channel-scan pauses without triggering spurious retransmit storms (real non-tail
-    /// drops are already recovered in 1 RTT by surgical PKT_NACK + SACK fast-retransmit).
+    /// Adaptive RTO in microseconds: >= 260ms floor on Wi-Fi absorbs 200-250ms macOS AWDL
+    /// off-channel scan pauses without triggering spurious TLP/RTO retransmit storms
+    /// (real drops on Wi-Fi are already recovered in 3-8ms by surgical PKT_NACK + SACK
+    /// fast-retransmit); Wired/WAN keep the 180ms floor.
     pub fn rto_us(&self) -> u32 {
         let base = self
             .srtt_us
             .saturating_add(self.rttvar_us.saturating_mul(4))
             .max(self.srtt_us.saturating_mul(2));
-        base.clamp(180_000, 600_000)
+        let min_rto = if self.link_class() == LinkClass::WiFi {
+            260_000
+        } else {
+            180_000
+        };
+        base.clamp(min_rto, 600_000)
     }
 
     /// Loss-adaptive RLNC FEC coding parameters `(group_k, parity_m)`:
@@ -526,11 +532,12 @@ impl PulseBbrState {
         //   only apply a 15 Mbps VFR idle-recovery floor when no congestion ceiling is active
         //   and the link is completely clean (`queue < 10ms, 0% loss`).
         if link_class == LinkClass::WiFi && !self.bw_window.is_empty() {
-            let pipe_loaded = effective_inflight * 100 >= inflight_cap * 55 || queue_delay_ms >= 15;
+            let inflight_loaded = effective_inflight * 100 >= inflight_cap * 55;
+            let pipe_loaded = inflight_loaded || (queue_delay_ms >= 15 && !wifi_idle_awdl);
             let base_headroom = if pipe_loaded {
                 let factor = if queue_delay_ms >= 15 { 1.02 } else { 1.05 };
                 let cap = (self.btlbw_kbps as f64) * factor;
-                let cap = if queue_delay_ms >= 20 {
+                let cap = if inflight_loaded && queue_delay_ms >= 20 {
                     cap.min((self.safe_bw_kbps as f64) * 1.05)
                 } else {
                     cap
@@ -855,5 +862,52 @@ mod tests {
                 fb.target_bitrate_kbps
             );
         }
+    }
+
+    #[test]
+    fn wifi_idle_awdl_pause_does_not_crash_target_to_idle_safe_bw() {
+        let mut bbr = PulseBbrState::new(23_000);
+        let t0 = Instant::now();
+        bbr.on_rtt_sample_us(3_500, t0);
+        assert_eq!(bbr.link_class(), LinkClass::WiFi);
+        // Wi-Fi RTO floor must absorb 200-250ms macOS AWDL off-channel scans.
+        assert!(
+            bbr.rto_us() >= 260_000,
+            "Wi-Fi RTO floor should be >= 260ms, got {} us",
+            bbr.rto_us()
+        );
+
+        // Wired link keeps the 180ms RTO floor untouched.
+        let mut wired = PulseBbrState::new(25_000);
+        for i in 0..8 {
+            wired.on_rtt_sample_us(800, t0 + Duration::from_millis(i * 10));
+        }
+        assert_eq!(wired.link_class(), LinkClass::Wired);
+        assert_eq!(wired.rto_us(), 180_000);
+
+        // Reproduce VFR idle/low-motion window (safe_bw=2.9M, btlbw=16.5M) hitting a
+        // transient macOS AWDL pause (q=25ms, 0% loss, tiny inflight=256B).
+        for i in 0..4 {
+            bbr.on_delivery_rate_kbps(2_900, t0 + Duration::from_millis(i * 100));
+        }
+        for i in 4..6 {
+            bbr.on_delivery_rate_kbps(16_500, t0 + Duration::from_millis(i * 100));
+        }
+        assert!(bbr.btlbw_kbps >= 16_000);
+        assert!(bbr.safe_bw_kbps <= 3_500);
+        bbr.srtt_us = 28_500; // queue_delay_ms = 25ms
+        let fb = bbr.on_host_sample(CongestionSampleV1 {
+            rtt_ms: 28,
+            min_rtt_ms: 4,
+            loss_permille: 0,
+            inflight_bytes: 256,
+            current_bitrate_kbps: 23_000,
+            ..Default::default()
+        });
+        assert!(
+            fb.target_bitrate_kbps >= 15_000,
+            "low-inflight AWDL pause must not crash target to idle safe_bw, got {} kbps",
+            fb.target_bitrate_kbps
+        );
     }
 }
