@@ -143,12 +143,12 @@ impl PulseBbrState {
 
     /// Dynamic ACK coalescing cadence `(max_unacked_pkts, max_delay)`:
     /// - `Wired`: `(16 pkts, 2ms)` for rapid window advance at 500+ Mbps.
-    /// - `WiFi`: `(32 pkts, 8ms)` half-duplex A-MPDU friendly.
+    /// - `WiFi`: `(16 pkts, 5ms)` A-MPDU friendly while keeping bounded Wi-Fi inflight fed.
     /// - `Wan`: `(16 pkts, 6ms)` responsive cross-border feedback.
     pub fn ack_cadence(&self) -> (u32, Duration) {
         match self.link_class() {
             LinkClass::Wired => (16, Duration::from_millis(2)),
-            LinkClass::WiFi => (32, Duration::from_millis(8)),
+            LinkClass::WiFi => (16, Duration::from_millis(5)),
             LinkClass::Wan => (16, Duration::from_millis(6)),
         }
     }
@@ -286,17 +286,18 @@ impl PulseBbrState {
 
     /// True BBRv3 bounded inflight cap partitioned by physical LinkClass:
     /// - `Wired` Gigabit / 2.5G LAN (`rtprop < 1.5ms`, 0% loss): `2 MB` to sustain 500+ Mbps @ 120Hz.
-    /// - `WiFi` / Dual-Wi-Fi: `1.75 × BDP` bounded to `48 KB..256 KB` so half-duplex Wi-Fi queues
-    ///   stay below ~15ms instead of building 40ms of router bufferbloat.
+    /// - `WiFi` / Dual-Wi-Fi: `2.25 × BDP` bounded to `80 KB..320 KB` so half-duplex Wi-Fi sustains
+    ///   full physical throughput (~30-35 Mbps on 108M PHY) while capping router queueing at ~15-20ms
+    ///   (half of unthrottled 40ms bufferbloat) and absorbing 15M Office IDR bursts cleanly.
     /// - `Wan`: `2.5 × BDP` bounded to `64 KB..512 KB`.
     pub fn inflight_cap_bytes(&self) -> usize {
         match self.link_class() {
             LinkClass::Wired => 2 * 1024 * 1024,
             LinkClass::WiFi => {
                 let bw_bytes_per_sec = (self.btlbw_kbps.max(10_000) as u64) * 125;
-                let rtt_us = self.rtprop_us.clamp(8_000, 16_000) as u64;
+                let rtt_us = self.rtprop_us.clamp(10_000, 18_000) as u64;
                 let bdp = (bw_bytes_per_sec * rtt_us) / 1_000_000;
-                ((bdp * 7) / 4).clamp(48 * 1024, 256 * 1024) as usize
+                ((bdp * 9) / 4).clamp(80 * 1024, 320 * 1024) as usize
             }
             LinkClass::Wan => {
                 let bw_bytes_per_sec = (self.btlbw_kbps.max(10_000) as u64) * 125;
@@ -309,45 +310,39 @@ impl PulseBbrState {
 
     /// True BBRv3 `ProbeBW` pacing rate (kbps) & burst ceiling (bytes):
     /// - `Wired`: 850 Mbps wire headroom (zero self-throttling at 500 Mbps!).
-    /// - `WiFi` / Dual-Wi-Fi: paces closely to measured `safe_bw` / `btlbw` with NO oversized
-    ///   45 Mbps floor so weak 108 Mbps PHY Dual-Wi-Fi never dumps bursts into half-duplex queues.
-    ///   Drains at 0.85× once queueing hits >= 22ms; gently probes 1.15× (jittery/congested) or
-    ///   1.25× (clean 5GHz/6GHz) for 200ms every 1s.
+    /// - `WiFi` / Dual-Wi-Fi: paces on `btlbw_kbps` (avoiding `safe_bw` downward spirals) with a
+    ///   modest 20 Mbps clean floor (no oversized 45 Mbps burst floor). Drains at 0.88× once queueing
+    ///   hits >= 28ms; probes 1.20× (jittery/congested) or 1.28× (clean) for 200ms every 1s.
     /// - `Wan`: 1.20× probe / 1.10× cruise / 0.85× drain.
     pub fn pacing_params(&self) -> (u32, u32) {
         match self.link_class() {
             LinkClass::Wired => (MAX_PACING_KBPS, 64 * 1024),
             LinkClass::WiFi => {
                 if self.bw_window.is_empty() {
-                    return (32_000, 12 * 1024);
+                    return (35_000, 16 * 1024);
                 }
                 let queue_us = self.srtt_us.saturating_sub(self.rtprop_us);
                 let cycle_ms = self.probe_epoch.elapsed().as_millis() % 1_000;
                 let weak_or_jittery = self.congested_ceiling_kbps.is_some()
-                    || self.rttvar_us >= 7_000
+                    || self.rttvar_us >= 8_000
                     || self.loss_permille >= 5;
-                let base_bw = if weak_or_jittery {
-                    self.safe_bw_kbps.max(self.btlbw_kbps * 88 / 100)
-                } else {
-                    self.btlbw_kbps
-                }
-                .max(8_000) as f64;
-                let gain = if queue_us >= 22_000 || self.loss_permille >= 20 {
-                    0.85
-                } else if cycle_ms < 200 && queue_us < 12_000 && self.loss_permille < 5 {
-                    if weak_or_jittery { 1.15 } else { 1.25 }
+                let base_bw = self.btlbw_kbps.max(10_000) as f64;
+                let gain = if queue_us >= 28_000 || self.loss_permille >= 25 {
+                    0.88
+                } else if cycle_ms < 200 && queue_us < 16_000 && self.loss_permille < 5 {
+                    if weak_or_jittery { 1.20 } else { 1.28 }
                 } else if weak_or_jittery {
-                    1.05
+                    1.10
                 } else {
-                    1.12
+                    1.15
                 };
                 let paced = (base_bw * gain).round() as u32;
-                let floor = if queue_us < 15_000 && self.loss_permille < 10 && !weak_or_jittery {
-                    16_000
+                let floor = if queue_us < 20_000 && self.loss_permille < 10 {
+                    20_000
                 } else {
-                    8_000
+                    10_000
                 };
-                (paced.clamp(floor, MAX_PACING_KBPS), 12 * 1024)
+                (paced.clamp(floor, MAX_PACING_KBPS), 16 * 1024)
             }
             LinkClass::Wan => {
                 if self.bw_window.is_empty() {
@@ -433,19 +428,20 @@ impl PulseBbrState {
         let peak_rx_kbps = self.btlbw_kbps.max(self.last_rx_kbps);
         let effective_inflight = (sample.inflight_bytes as usize).max(self.live_inflight_bytes);
         let inflight_cap = self.inflight_cap_bytes().max(1);
-        let inflight_saturated = effective_inflight * 100 >= inflight_cap * 75;
+        let inflight_saturated = effective_inflight * 100 >= inflight_cap * 85;
         let link_saturated = !self.bw_window.is_empty()
             && inflight_saturated
-            && (queue_delay_ms >= 14
-                || (sample.current_bitrate_kbps >= 12_000
+            && (queue_delay_ms >= 24
+                || (sample.current_bitrate_kbps > 16_000
                     && (sample.current_bitrate_kbps as u64) * 100 > (peak_rx_kbps as u64) * 118));
 
         // Regime-specific congestion thresholds:
-        // - `WiFi`: mild at 22ms queue, severe at 90ms (half-duplex Wi-Fi saturates early at 0% loss).
+        // - `WiFi`: mild at 28ms queue, severe at 100ms (absorbs normal 12-20ms half-duplex
+        //   A-MPDU queueing while still clamping before 35-40ms bufferbloat).
         // - `Wired`: mild at 40ms, severe at 150ms.
         // - `Wan`: mild at 25ms, severe at 150ms.
         let (mild_queue_ms, severe_queue_ms) = match link_class {
-            LinkClass::WiFi => (22, 90),
+            LinkClass::WiFi => (28, 100),
             LinkClass::Wired => (40, 150),
             LinkClass::Wan => (25, 150),
         };
@@ -462,14 +458,15 @@ impl PulseBbrState {
             // Real packet loss (>=2%) reacts immediately; 0%-loss queue jitter or
             // pacer saturation requires 2 consecutive ticks.
             if effective_loss >= 20 || self.overuse_streak >= 2 {
+                let mild_floor = measured_safe_kbps.max((self.btlbw_kbps as f64) * 0.82);
                 let cap = if effective_loss >= 20 {
                     measured_safe_kbps.min(self.target_bitrate_kbps * 0.88)
                 } else if link_saturated {
-                    measured_safe_kbps
-                        .min((self.btlbw_kbps as f64) * 0.88)
-                        .min(self.target_bitrate_kbps * 0.90)
+                    mild_floor
+                        .min((self.btlbw_kbps as f64) * 0.90)
+                        .min(self.target_bitrate_kbps * 0.92)
                 } else {
-                    measured_safe_kbps.min(self.target_bitrate_kbps * 0.88)
+                    mild_floor.min(self.target_bitrate_kbps * 0.90)
                 };
                 self.congested_ceiling_kbps =
                     Some(cap.clamp(floor_kbps, MAX_BITRATE_KBPS as f64));
@@ -696,7 +693,7 @@ mod tests {
         let mut wifi = PulseBbrState::new(25_000);
         wifi.on_rtt_sample_us(4_000, t0);
         assert_eq!(wifi.link_class(), LinkClass::WiFi);
-        assert_eq!(wifi.ack_cadence(), (32, Duration::from_millis(8)));
+        assert_eq!(wifi.ack_cadence(), (16, Duration::from_millis(5)));
         for i in 0..4 {
             wifi.on_delivery_rate_kbps(9_000, t0 + Duration::from_millis(i * 100));
         }
