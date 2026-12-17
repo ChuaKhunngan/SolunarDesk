@@ -149,7 +149,9 @@ impl Decoder {
         };
 
         #[cfg(target_os = "macos")]
-        if pixfmt == AVPixelFormat::AV_PIX_FMT_VIDEOTOOLBOX_CV as c_int {
+        if pixfmt == AVPixelFormat::AV_PIX_FMT_VIDEOTOOLBOX_CV as c_int
+            || pixfmt == AVPixelFormat::AV_PIX_FMT_VIDEOTOOLBOX_CV_444 as c_int
+        {
             let pb = datas[3] as *mut c_void;
             if !pb.is_null() {
                 CVPixelBufferRetain(pb);

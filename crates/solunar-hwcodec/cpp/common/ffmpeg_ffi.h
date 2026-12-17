@@ -16,6 +16,7 @@ enum AVPixelFormat {
   AV_PIX_FMT_YUV444P = 5,
   AV_PIX_FMT_NV12 = 23,
   AV_PIX_FMT_VIDEOTOOLBOX_CV = 1000,
+  AV_PIX_FMT_VIDEOTOOLBOX_CV_444 = 1001,
 };
 
 int av_log_get_level(void);

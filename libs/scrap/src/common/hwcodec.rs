@@ -573,7 +573,8 @@ impl HwRamDecoderImage<'_> {
                     height,
                 ));
             }
-            AVPixelFormat::AV_PIX_FMT_VIDEOTOOLBOX_CV => {
+            AVPixelFormat::AV_PIX_FMT_VIDEOTOOLBOX_CV
+            | AVPixelFormat::AV_PIX_FMT_VIDEOTOOLBOX_CV_444 => {
                 bail!("CVPixelBuffer zero-copy frame should be rendered via GPU texture path")
             }
         }
