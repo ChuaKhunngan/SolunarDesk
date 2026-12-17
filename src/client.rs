@@ -1798,12 +1798,64 @@ impl Client {
         // In Solunar mode (when UDP/KCP is available), give UDP/KCP a short head start
         // over TCP punch so Wi-Fi LAN connections use our KCP/pacing/input-lane/plugin
         // data plane instead of falling into single-stream TCP head-of-line blocking.
-        let tcp_head_start_delay_ms: u64 =
-            if udp_socket_nat.is_some() && crate::net_kernel::prefer_udp_over_tcp() {
-                350
-            } else {
-                0
-            };
+        // Also track when UDP punch succeeds and enters SLNP/KCP handshake so a TCP
+        // connect finishing milliseconds later cannot hijack the already-punched UDP
+        // path mid-handshake.
+        const UDP_RACE_PENDING: u8 = 0;
+        const UDP_RACE_HANDSHAKING: u8 = 1;
+        const UDP_RACE_FAILED: u8 = 2;
+        struct UdpRaceGuard {
+            tx: Option<hbb_common::tokio::sync::watch::Sender<u8>>,
+        }
+        impl UdpRaceGuard {
+            fn mark_handshaking(&self) {
+                if let Some(tx) = &self.tx {
+                    let _ = tx.send(UDP_RACE_HANDSHAKING);
+                }
+            }
+            fn disarm(mut self) {
+                self.tx = None;
+            }
+        }
+        impl Drop for UdpRaceGuard {
+            fn drop(&mut self) {
+                if let Some(tx) = self.tx.take() {
+                    let _ = tx.send(UDP_RACE_FAILED);
+                }
+            }
+        }
+        async fn wait_if_udp_handshaking(
+            rx: &mut hbb_common::tokio::sync::watch::Receiver<u8>,
+        ) {
+            let cur = *rx.borrow();
+            if cur == UDP_RACE_HANDSHAKING {
+                let _ = hbb_common::tokio::time::timeout(
+                    std::time::Duration::from_millis(1500),
+                    rx.wait_for(|&s| s != UDP_RACE_HANDSHAKING),
+                )
+                .await;
+            }
+        }
+        async fn wait_tcp_head_start(
+            delay_ms: u64,
+            rx: &mut hbb_common::tokio::sync::watch::Receiver<u8>,
+        ) {
+            let cur = *rx.borrow();
+            if delay_ms > 0 && cur != UDP_RACE_FAILED {
+                let _ = hbb_common::tokio::time::timeout(
+                    std::time::Duration::from_millis(delay_ms),
+                    rx.wait_for(|&s| s == UDP_RACE_FAILED),
+                )
+                .await;
+            }
+            wait_if_udp_handshaking(rx).await;
+        }
+        let prefer_udp =
+            udp_socket_nat.is_some() && crate::net_kernel::prefer_udp_over_tcp();
+        let tcp_head_start_delay_ms: u64 = if prefer_udp { 350 } else { 0 };
+        let (udp_race_tx, udp_race_rx) =
+            hbb_common::tokio::sync::watch::channel(UDP_RACE_PENDING);
+        let udp_race_tx = if prefer_udp { Some(udp_race_tx) } else { None };
         // When the rendezvous server signed the peer's identity, the server always speaks
         // first (`SignedId`) immediately upon TCP accept. Verify at least 1 handshake byte
         // via `MSG_PEEK` before letting a TCP/UPnP candidate win `direct_futures`, so local
@@ -1816,14 +1868,10 @@ impl Client {
             } else {
                 "TCP"
             };
+            let mut tcp_udp_rx = udp_race_rx.clone();
             direct_futures.push(
                 async move {
-                    if tcp_head_start_delay_ms > 0 {
-                        hbb_common::tokio::time::sleep(std::time::Duration::from_millis(
-                            tcp_head_start_delay_ms,
-                        ))
-                        .await;
-                    }
+                    wait_tcp_head_start(tcp_head_start_delay_ms, &mut tcp_udp_rx).await;
                     let conn = connect_tcp_local_verified(
                         peer,
                         Some(local_addr),
@@ -1831,6 +1879,7 @@ impl Client {
                         verify_tcp_first_byte,
                     )
                     .await?;
+                    wait_if_udp_handshaking(&mut tcp_udp_rx).await;
                     log::info!("p2p: won {tcp_label} to {peer}");
                     Ok((conn, None, tcp_label, true))
                 }
@@ -1839,14 +1888,10 @@ impl Client {
             if peer_upnp_port > 0 && peer_upnp_port != peer.port() {
                 let mut upnp_addr = peer;
                 upnp_addr.set_port(peer_upnp_port);
+                let mut upnp_udp_rx = udp_race_rx.clone();
                 direct_futures.push(
                     async move {
-                        if tcp_head_start_delay_ms > 0 {
-                            hbb_common::tokio::time::sleep(std::time::Duration::from_millis(
-                                tcp_head_start_delay_ms,
-                            ))
-                            .await;
-                        }
+                        wait_tcp_head_start(tcp_head_start_delay_ms, &mut upnp_udp_rx).await;
                         let conn = connect_tcp_local_verified(
                             upnp_addr,
                             None,
@@ -1854,6 +1899,7 @@ impl Client {
                             verify_tcp_first_byte,
                         )
                         .await?;
+                        wait_if_udp_handshaking(&mut upnp_udp_rx).await;
                         log::info!("p2p: won UPnP TCP {upnp_addr}");
                         Ok((conn, None, "UPnP", true))
                     }
@@ -1902,12 +1948,14 @@ impl Client {
             );
             direct_futures.push(
                 async move {
+                    let udp_guard = UdpRaceGuard { tx: udp_race_tx };
                     let win = crate::direct_p2p::punch_candidates(
                         udp_socket_nat.clone(),
                         &plan,
                         false,
                     )
                     .await?;
+                    udp_guard.mark_handshaking();
                     log::info!(
                         "p2p: won {} from {} ({} probes)",
                         win.path,
@@ -1917,6 +1965,7 @@ impl Client {
                     let sock = win.socket.clone();
                     sock.connect(win.peer).await?;
                     let (conn, kcp, _) = kcp_connect_only(sock, connect_timeout).await?;
+                    udp_guard.disarm();
                     Ok((conn, kcp, win.path, true))
                 }
                 .boxed(),
@@ -1942,15 +1991,18 @@ impl Client {
             );
             if let Some(v6_peer) = v6_for_tcp {
                 if allow_tcp_punch {
-                    let fut = connect_tcp_local_verified(
-                        v6_peer,
-                        None,
-                        connect_timeout,
-                        verify_tcp_first_byte,
-                    );
+                    let mut v6_udp_rx = udp_race_rx.clone();
                     direct_futures.push(
                         async move {
-                            let conn = fut.await?;
+                            wait_tcp_head_start(tcp_head_start_delay_ms, &mut v6_udp_rx).await;
+                            let conn = connect_tcp_local_verified(
+                                v6_peer,
+                                None,
+                                connect_timeout,
+                                verify_tcp_first_byte,
+                            )
+                            .await?;
+                            wait_if_udp_handshaking(&mut v6_udp_rx).await;
                             log::info!("p2p: won IPv6 TCP {v6_peer}");
                             Ok((conn, None, "IPv6", true))
                         }

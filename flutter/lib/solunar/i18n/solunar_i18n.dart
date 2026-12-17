@@ -795,6 +795,13 @@ class SolunarI18n {
     '外接音频接口': ['外接音訊介面', 'External Audio Interface', '外部オーディオインターフェース', '외부 오디오 인터페이스', 'Interfaz de audio externa'],
     '「音频输出设备选择」暂未生效': ['「音訊輸出裝置選擇」暫未生效', 'Audio output selection is not active yet', 'オーディオ出力選択は未実装です', '오디오 출력 장치 선택은 아직 지원되지 않습니다', 'Selección de audio aún no está activa'],
     '保存目录：~/Movies/SolunarDesk': ['儲存目錄：~/Movies/SolunarDesk', 'Save directory: ~/Movies/SolunarDesk', '保存先：~/Movies/SolunarDesk', '저장 경로: ~/Movies/SolunarDesk', 'Carpeta: ~/Movies/SolunarDesk'],
+    r'保存目录：%USERPROFILE%\Videos\SolunarDesk': [
+      r'儲存目錄：%USERPROFILE%\Videos\SolunarDesk',
+      r'Save directory: %USERPROFILE%\Videos\SolunarDesk',
+      r'保存先：%USERPROFILE%\Videos\SolunarDesk',
+      r'저장 경로: %USERPROFILE%\Videos\SolunarDesk',
+      r'Carpeta: %USERPROFILE%\Videos\SolunarDesk',
+    ],
     '「双因素验证 (2FA)」暂未生效': ['「雙因素驗證 (2FA)」暫未生效', 'Two-Factor Auth (2FA) is not active yet', '二要素認証 (2FA) は未実装です', '2단계 인증(2FA)은 아직 지원되지 않습니다', '2FA aún no está activo'],
     '当前本机 ID：{id}': ['目前本機 ID：{id}', 'Current Device ID: {id}', '現在のデバイス ID：{id}', '현재 기기 ID: {id}', 'ID actual: {id}'],
     '「修改本机设备 ID」暂未生效': ['「修改本機裝置 ID」暫未生效', 'Change Device ID is not active yet', 'デバイス ID 変更は未実装です', '기기 ID 변경은 아직 지원되지 않습니다', 'Cambiar ID aún no está activo'],
