@@ -169,7 +169,7 @@ class _SolunarStreamQualityPanelState extends State<SolunarStreamQualityPanel> {
     if (_fpsMode == 'vfr' && _fpsCap == 60 && _bitrateMbps == 60 && _i444) {
       return 'editing';
     }
-    if (_fpsMode == 'cfr' && _fpsCap == 120 && _bitrateMbps == 60 && !_i444) {
+    if (_fpsMode == 'cfr' && _fpsCap == 120 && _bitrateMbps == 150 && !_i444) {
       return 'gaming';
     }
     return null;
@@ -210,10 +210,10 @@ class _SolunarStreamQualityPanelState extends State<SolunarStreamQualityPanel> {
         wantCodec = 'auto';
         break;
       case 'gaming':
-        // Lowest end-to-end MTP latency: 4:2:0 HW codec + CFR 120fps + Wi-Fi/LAN sweet-spot cap.
+        // Lowest end-to-end MTP latency: 4:2:0 HW codec + CFR 120fps + Moonlight-class 150 Mbps cap.
         fpsMode = 'cfr';
         fpsCap = 120;
-        bitrateMbps = 60;
+        bitrateMbps = 150;
         wantI444 = false;
         wantQuality = kRemoteImageQualityBalanced;
         if (_codecSupport['h265'] == true) {

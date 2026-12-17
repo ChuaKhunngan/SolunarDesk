@@ -2037,10 +2037,10 @@ class SolunarAppState extends ChangeNotifier {
       case StreamPreset.gaming:
         fpsMode = FpsMode.cfr;
         targetFps = 120;
-        maxBitrateMbps = 60;
+        maxBitrateMbps = 150;
         hdr10Enabled = true;
         chroma444Enabled = false;
-        showToast(st('已切换「游戏低延迟」：CFR · 120fps · 60Mbps'));
+        showToast(st('已切换「游戏低延迟」：CFR · 120fps · 150Mbps'));
     }
   }
 
