@@ -374,7 +374,7 @@ impl PulseBbrState {
             LinkClass::Wired => (MAX_PACING_KBPS, 64 * 1024),
             LinkClass::WiFiStrong => {
                 if self.bw_window.is_empty() {
-                    return (55_000, 24 * 1024);
+                    return (60_000, 24 * 1024);
                 }
                 let queue_us = self.srtt_us.saturating_sub(self.rtprop_us);
                 let cycle_ms = self.probe_epoch.elapsed().as_millis() % 1_000;
@@ -386,8 +386,14 @@ impl PulseBbrState {
                 } else {
                     1.25
                 };
-                let paced = (base_bw * gain).round() as u32;
-                let floor = if self.loss_permille < 20 { 40_000 } else { 20_000 };
+                let mut paced = (base_bw * gain).round() as u32;
+                // Never let clean WiFiStrong pacing lag below target_bitrate_kbps (prevents
+                // pacer/encoder inversion when app-limited target climbs ahead of measured btlbw).
+                if queue_us < 25_000 && self.loss_permille < 5 {
+                    let tgt_pace = (self.target_bitrate_kbps * 1.15).round() as u32;
+                    paced = paced.max(tgt_pace);
+                }
+                let floor = if self.loss_permille < 20 { 50_000 } else { 20_000 };
                 (paced.clamp(floor, MAX_PACING_KBPS), 24 * 1024)
             }
             LinkClass::WiFi => {
@@ -619,11 +625,11 @@ impl PulseBbrState {
                     && queue_delay_ms < 12
                     && effective_loss == 0
                 {
-                    25_000.0
+                    45_000.0
                 } else {
                     floor_kbps
                 };
-                ((self.btlbw_kbps as f64) * 1.45).max(clean_idle_floor)
+                ((self.btlbw_kbps as f64) * 2.0).max(clean_idle_floor)
             } else {
                 let clean_idle_floor = if self.congested_ceiling_kbps.is_none()
                     && queue_delay_ms < 10
