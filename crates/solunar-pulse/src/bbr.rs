@@ -297,8 +297,9 @@ impl PulseBbrState {
     }
 
     /// True when the active path is a clean, ultra-low-latency Wired Gigabit / 2.5G LAN
-    /// (`>= 8` RTT samples, `rtprop < 1.5ms`, max window RTT `< 3ms`, `rttvar < 800us`, `0%` loss).
-    /// Strict gating prevents 5 GHz / Wi-Fi 6 LAN from misfiring into unpaced wired bursts!
+    /// (`>= 8` RTT samples, `rtprop < 1.5ms`, P95 RTT `< 3ms`, max RTT `< 8ms`, `rttvar < 800us`, `0%` loss).
+    /// Strict gating prevents 5 GHz / Wi-Fi 6 LAN from misfiring into unpaced wired bursts while
+    /// tolerating a single 3-7ms OS scheduler blip on real dual-wired links.
     pub fn is_wired_gigabit(&self) -> bool {
         if self.rtt_window.len() < 8
             || self.rtprop_us >= 1_500
@@ -307,8 +308,12 @@ impl PulseBbrState {
         {
             return false;
         }
-        let max_rtt_us = self.rtt_window.iter().map(|(_, r)| *r).max().unwrap_or(u32::MAX);
-        max_rtt_us < 3_000
+        let mut rtts: Vec<u32> = self.rtt_window.iter().map(|(_, r)| *r).collect();
+        rtts.sort_unstable();
+        let p95_idx = ((rtts.len().saturating_sub(1)) * 95) / 100;
+        let p95_rtt = rtts[p95_idx];
+        let max_rtt = *rtts.last().unwrap_or(&u32::MAX);
+        p95_rtt < 3_000 && max_rtt < 8_000
     }
 
     /// True when the active wireless path is a clean Strong Wi-Fi / Wired+Wi-Fi LAN:
@@ -334,8 +339,8 @@ impl PulseBbrState {
 
     /// True BBRv3 bounded inflight cap partitioned by physical LinkClass:
     /// - `Wired` Gigabit / 2.5G LAN (`rtprop < 1.5ms`, 0% loss): `2 MB` to sustain 500+ Mbps @ 120Hz.
-    /// - `WiFiStrong` (Strong Wi-Fi / Wired+Wi-Fi): `2.5 × BDP` bounded to `160 KB..768 KB`,
-    ///   unlocking 80-200+ Mbps 120Hz 4:4:4 without bufferbloat.
+    /// - `WiFiStrong` (Strong Wi-Fi / Wired+Wi-Fi): `2.5 × BDP` bounded to `256 KB..1 MB`,
+    ///   giving 120Hz 4:4:4 IDR/motion frames breathing room without bufferbloat.
     /// - `WiFi` (Weak / congested Dual-Wi-Fi): `2.25 × BDP` bounded to `80 KB..320 KB` so half-duplex
     ///   weak Wi-Fi sustains full physical throughput while capping router queueing at ~15-20ms.
     /// - `Wan`: `2.5 × BDP` bounded to `64 KB..512 KB`.
@@ -343,10 +348,10 @@ impl PulseBbrState {
         match self.link_class() {
             LinkClass::Wired => 2 * 1024 * 1024,
             LinkClass::WiFiStrong => {
-                let bw_bytes_per_sec = (self.btlbw_kbps.max(25_000) as u64) * 125;
+                let bw_bytes_per_sec = (self.btlbw_kbps.max(40_000) as u64) * 125;
                 let rtt_us = self.rtprop_us.clamp(8_000, 14_000) as u64;
                 let bdp = (bw_bytes_per_sec * rtt_us) / 1_000_000;
-                ((bdp * 5) / 2).clamp(160 * 1024, 768 * 1024) as usize
+                ((bdp * 5) / 2).clamp(256 * 1024, 1024 * 1024) as usize
             }
             LinkClass::WiFi => {
                 let bw_bytes_per_sec = (self.btlbw_kbps.max(10_000) as u64) * 125;
@@ -609,7 +614,16 @@ impl PulseBbrState {
         //   keeping static scenes cleanly bounded.
         // - App-limited on conservative `WiFi`: `1.12 × btlbw_kbps` with a `15 Mbps` clean floor.
         if is_wifi && !self.bw_window.is_empty() {
-            let inflight_loaded = effective_inflight * 100 >= inflight_cap * 55;
+            let inflight_loaded = if link_class == LinkClass::WiFiStrong {
+                // On clean strong Wi-Fi (q < 12ms, 0% loss), do not let a single large
+                // 120Hz 4:4:4 frame crossing 55% chop target in half; require >= 75%
+                // inflight with queue/loss confirmation, or >= 85% inflight.
+                (effective_inflight * 100 >= inflight_cap * 75
+                    && (queue_delay_ms >= 12 || effective_loss > 0))
+                    || effective_inflight * 100 >= inflight_cap * 85
+            } else {
+                effective_inflight * 100 >= inflight_cap * 55
+            };
             let pipe_loaded = inflight_loaded || (queue_delay_ms >= 15 && !wifi_idle_awdl);
             let base_headroom = if pipe_loaded {
                 let factor = if queue_delay_ms >= 15 { 1.02 } else { 1.05 };
@@ -625,7 +639,7 @@ impl PulseBbrState {
                     && queue_delay_ms < 12
                     && effective_loss == 0
                 {
-                    45_000.0
+                    60_000.0
                 } else {
                     floor_kbps
                 };
@@ -1059,5 +1073,70 @@ mod tests {
             LinkClass::WiFi,
             "congested ceiling < 30 Mbps must auto-downgrade WiFiStrong to conservative WiFi"
         );
+    }
+
+    #[test]
+    fn wifi_strong_transient_frame_burst_does_not_chop_target() {
+        let mut bbr = PulseBbrState::new(140_000);
+        let t0 = Instant::now();
+        for i in 0..10 {
+            let rtt_us = if i % 3 == 0 { 2_100 } else { 7_500 };
+            bbr.on_rtt_sample_us(rtt_us, t0 + Duration::from_millis(i * 100));
+        }
+        assert_eq!(bbr.link_class(), LinkClass::WiFiStrong);
+        assert!(bbr.inflight_cap_bytes() >= 256 * 1024);
+        for i in 0..6 {
+            bbr.on_delivery_rate_kbps(70_000, t0 + Duration::from_millis(1_000 + i * 100));
+        }
+        bbr.target_bitrate_kbps = 135_000.0;
+        // A single 120Hz 4:4:4 frame at ~65% inflight with clean q=6ms, 0% loss must NOT chop target.
+        let burst_inflight = (bbr.inflight_cap_bytes() * 65 / 100) as u32;
+        let fb = bbr.on_host_sample(CongestionSampleV1 {
+            rtt_ms: 8,
+            min_rtt_ms: 2,
+            loss_permille: 0,
+            inflight_bytes: burst_inflight,
+            current_bitrate_kbps: 135_000,
+            ..Default::default()
+        });
+        assert!(
+            fb.target_bitrate_kbps >= 130_000,
+            "clean WiFiStrong 65% frame burst must not chop target to 1.05x btlbw, got {} kbps",
+            fb.target_bitrate_kbps
+        );
+        // Real pipe load (>= 85% inflight) must still clamp tightly to protect frame rate.
+        let heavy_inflight = (bbr.inflight_cap_bytes() * 88 / 100) as u32;
+        let fb_heavy = bbr.on_host_sample(CongestionSampleV1 {
+            rtt_ms: 8,
+            min_rtt_ms: 2,
+            loss_permille: 0,
+            inflight_bytes: heavy_inflight,
+            current_bitrate_kbps: 135_000,
+            ..Default::default()
+        });
+        assert!(
+            fb_heavy.target_bitrate_kbps <= 75_000,
+            "heavy >=85% inflight on WiFiStrong must still clamp, got {} kbps",
+            fb_heavy.target_bitrate_kbps
+        );
+    }
+
+    #[test]
+    fn wired_gigabit_tolerates_single_scheduler_blip_under_8ms() {
+        let mut bbr = PulseBbrState::new(25_000);
+        let t0 = Instant::now();
+        for i in 0..19 {
+            bbr.on_rtt_sample_us(800, t0 + Duration::from_millis(i * 100));
+        }
+        // One 3.5ms OS scheduling blip must not evict a real dual-wired gigabit link.
+        bbr.on_rtt_sample_us(3_500, t0 + Duration::from_millis(2_000));
+        assert_eq!(bbr.link_class(), LinkClass::Wired);
+
+        // Strong Wi-Fi (rtprop 2.0ms) must never enter Wired even with 0% loss.
+        let mut wifi = PulseBbrState::new(25_000);
+        for i in 0..12 {
+            wifi.on_rtt_sample_us(2_000, t0 + Duration::from_millis(i * 100));
+        }
+        assert_eq!(wifi.link_class(), LinkClass::WiFiStrong);
     }
 }
