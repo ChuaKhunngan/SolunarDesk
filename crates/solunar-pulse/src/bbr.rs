@@ -32,6 +32,9 @@ pub enum LinkClass {
 /// Windowed min/max filter for BBRv3 `RTprop` (min RTT) and `BtlBw` (max delivery rate).
 pub struct PulseBbrState {
     rtt_window: VecDeque<(Instant, u32)>,
+    /// Pure physical-link RTT samples from unpaced, uncoalesced `PKT_HELLO_ACK` / `PKT_PONG`
+    /// probes (isolated from pacer queue + delayed-ACK inflation in `PKT_ACK` SACK echoes).
+    probe_rtt_window: VecDeque<(Instant, u32)>,
     bw_window: VecDeque<(Instant, u32)>,
     pub rtprop_us: u32,
     pub srtt_us: u32,
@@ -49,6 +52,11 @@ pub struct PulseBbrState {
     /// Latched real link ceiling when queue growth or loss proves the link is saturated.
     /// `None` while the link is clean & app-limited, allowing smooth climb up to the UI cap.
     pub congested_ceiling_kbps: Option<f64>,
+    /// Stateful active link regime with asymmetric hysteresis (prevents per-packet flapping).
+    active_class: LinkClass,
+    /// Cooldown keeping narrow/congested Wi-Fi in conservative `LinkClass::WiFi` for 30s
+    /// after latching a `< 35 Mbps` ceiling, preventing 2-second `WiFiStrong <-> WiFi` sawtooth.
+    wifi_weak_until: Option<Instant>,
     overuse_streak: u8,
     clean_streak: u8,
     clean_recovery_ticks: u8,
@@ -63,6 +71,7 @@ impl PulseBbrState {
         let init = initial_bitrate_kbps.clamp(MIN_BITRATE_KBPS, MAX_BITRATE_KBPS);
         Self {
             rtt_window: VecDeque::with_capacity(64),
+            probe_rtt_window: VecDeque::with_capacity(64),
             bw_window: VecDeque::with_capacity(64),
             rtprop_us: 4_000,
             srtt_us: 6_000,
@@ -74,6 +83,8 @@ impl PulseBbrState {
             live_inflight_bytes: 0,
             target_bitrate_kbps: init.clamp(MIN_BITRATE_KBPS, 25_000) as f64,
             congested_ceiling_kbps: None,
+            active_class: LinkClass::WiFi,
+            wifi_weak_until: None,
             overuse_streak: 0,
             clean_streak: 0,
             clean_recovery_ticks: 0,
@@ -84,27 +95,24 @@ impl PulseBbrState {
         }
     }
 
-    /// Classify active link regime from live `rtprop_us`, median RTT, `rttvar_us`, and `loss_permille`.
+    /// Number of pure physical-link PING/PONG probe RTT samples currently in the window.
+    pub fn probe_rtt_samples_len(&self) -> usize {
+        self.probe_rtt_window.len()
+    }
+
+    /// Active link regime (hysteresis-stabilized).
     pub fn link_class(&self) -> LinkClass {
-        if self.is_wired_gigabit() {
-            LinkClass::Wired
-        } else if self.is_strong_wifi() {
-            LinkClass::WiFiStrong
-        } else if self.rtprop_us < 25_000 {
-            LinkClass::WiFi
-        } else {
-            LinkClass::Wan
-        }
+        self.active_class
     }
 
     /// True for either wireless tier (`WiFiStrong` or conservative `WiFi`).
     pub fn is_wifi(&self) -> bool {
-        matches!(self.link_class(), LinkClass::WiFiStrong | LinkClass::WiFi)
+        matches!(self.active_class, LinkClass::WiFiStrong | LinkClass::WiFi)
     }
 
     /// True when the active regime benefits from 1024-bit Extended SACK (`Wired` or `WiFiStrong`).
     pub fn supports_ext_sack(&self) -> bool {
-        matches!(self.link_class(), LinkClass::Wired | LinkClass::WiFiStrong)
+        matches!(self.active_class, LinkClass::Wired | LinkClass::WiFiStrong)
     }
 
     /// Recompute `btlbw_kbps` (85th-percentile) and `safe_bw_kbps` (median) from `bw_window`.
@@ -179,6 +187,23 @@ impl PulseBbrState {
         self.nack_boost_until = Some(now + Duration::from_secs(3));
     }
 
+    /// Record a pure physical-link RTT sample from an unpaced, uncoalesced
+    /// `PKT_HELLO_ACK` or `PKT_PONG` echo (immune to pacer queue & delayed-ACK inflation).
+    pub fn on_probe_rtt_us(&mut self, rtt_us: u32, now: Instant) {
+        let rtt = rtt_us.clamp(200, 2_000_000);
+        self.probe_rtt_window.push_back((now, rtt));
+        let cutoff = now - Duration::from_secs(10);
+        while self
+            .probe_rtt_window
+            .front()
+            .map(|(t, _)| *t < cutoff)
+            .unwrap_or(false)
+        {
+            self.probe_rtt_window.pop_front();
+        }
+        self.on_rtt_sample_us(rtt, now);
+    }
+
     /// Update microsecond RTT estimator from a SACK/PONG echo.
     pub fn on_rtt_sample_us(&mut self, rtt_us: u32, now: Instant) {
         let rtt = rtt_us.clamp(200, 2_000_000);
@@ -207,6 +232,7 @@ impl PulseBbrState {
             .map(|(_, v)| *v)
             .min()
             .unwrap_or(rtt);
+        self.reclassify(now);
     }
 
     /// Update smoothed delivery rate (`BtlBw`) from receiver-reported `rx_kbps`.
@@ -244,6 +270,7 @@ impl PulseBbrState {
                 }
             }
         }
+        self.reclassify(Instant::now());
     }
 
     /// Adaptive RTO in microseconds: >= 260ms floor on Wi-Fi absorbs 200-250ms macOS AWDL
@@ -296,45 +323,97 @@ impl PulseBbrState {
         self.loss_permille >= 10 || self.rttvar_us >= 12_000 || self.rtprop_us >= 25_000
     }
 
-    /// True when the active path is a clean, ultra-low-latency Wired Gigabit / 2.5G LAN
-    /// (`>= 8` RTT samples, `rtprop < 1.5ms`, P95 RTT `< 3ms`, max RTT `< 8ms`, `rttvar < 800us`, `0%` loss).
-    /// Strict gating prevents 5 GHz / Wi-Fi 6 LAN from misfiring into unpaced wired bursts while
-    /// tolerating a single 3-7ms OS scheduler blip on real dual-wired links.
-    pub fn is_wired_gigabit(&self) -> bool {
-        if self.rtt_window.len() < 8
-            || self.rtprop_us >= 1_500
-            || self.rttvar_us >= 800
-            || self.loss_permille != 0
-        {
-            return false;
+    /// Re-evaluate `active_class` using pure physical-link `probe_rtt_window`
+    /// (falling back to `rtt_window` when no probes have arrived yet, e.g. unit tests)
+    /// with asymmetric hysteresis and weak-Wi-Fi cooldown to prevent regime flapping.
+    fn reclassify(&mut self, now: Instant) {
+        let win = if self.probe_rtt_window.len() >= 4 {
+            &self.probe_rtt_window
+        } else {
+            &self.rtt_window
+        };
+        let min_rtt_us = win.iter().map(|(_, r)| *r).min().unwrap_or(self.rtprop_us);
+
+        // 1. WAN check (asymmetric hysteresis: enter >= 25ms, exit < 20ms).
+        if self.active_class == LinkClass::Wan {
+            if min_rtt_us >= 20_000 {
+                return;
+            }
+        } else if min_rtt_us >= 25_000 {
+            self.active_class = LinkClass::Wan;
+            return;
         }
-        let mut rtts: Vec<u32> = self.rtt_window.iter().map(|(_, r)| *r).collect();
+
+        // Wait for warmup samples before promoting above conservative `WiFi`.
+        if win.len() < 6 {
+            self.active_class = LinkClass::WiFi;
+            return;
+        }
+
+        let mut rtts: Vec<u32> = win.iter().map(|(_, r)| *r).collect();
         rtts.sort_unstable();
-        let p95_idx = ((rtts.len().saturating_sub(1)) * 95) / 100;
-        let p95_rtt = rtts[p95_idx];
-        let max_rtt = *rtts.last().unwrap_or(&u32::MAX);
-        p95_rtt < 3_000 && max_rtt < 8_000
+        let len = rtts.len();
+        let median_rtt = rtts[len / 2];
+        let p85_rtt = rtts[((len - 1) * 85) / 100];
+        let p90_rtt = rtts[((len - 1) * 90) / 100];
+
+        // 2. Wired Gigabit / 2.5G LAN (pure probe RTT + asymmetric hysteresis):
+        // - Enter: min < 1.5ms, median < 1.8ms, P90 < 2.5ms, loss <= 0.2%.
+        // - Stay:  min < 2.5ms, median < 3.5ms, loss < 1.5% (immune to OS blips & micro-burst retx).
+        let wired_ok = if self.active_class == LinkClass::Wired {
+            min_rtt_us < 2_500 && median_rtt < 3_500 && self.loss_permille < 15
+        } else {
+            min_rtt_us < 1_500
+                && median_rtt < 1_800
+                && p90_rtt < 2_500
+                && self.loss_permille <= 2
+        };
+        if wired_ok {
+            self.active_class = LinkClass::Wired;
+            return;
+        }
+
+        // 3. Strong Wi-Fi / Wired+Wi-Fi vs Conservative Weak Wi-Fi:
+        let queue_ms = self.srtt_us.saturating_sub(self.rtprop_us) / 1000;
+        // Clear weak-Wi-Fi cooldown early only when clean measured bandwidth proves >= 45 Mbps.
+        if self.btlbw_kbps >= 45_000 && queue_ms < 12 && self.loss_permille == 0 {
+            self.wifi_weak_until = None;
+        }
+        let in_weak_cooldown = self.wifi_weak_until.map(|u| now < u).unwrap_or(false);
+        let narrow_ceiling = self
+            .congested_ceiling_kbps
+            .map(|c| c < 35_000.0)
+            .unwrap_or(false);
+        if in_weak_cooldown || narrow_ceiling {
+            self.active_class = LinkClass::WiFi;
+            return;
+        }
+
+        // - Enter WiFiStrong: min <= 6ms, median <= 12ms, P85 <= 22ms, loss < 0.5%.
+        // - Stay WiFiStrong:  min <= 8ms, median <= 18ms, loss < 1.0% (absorbs 1-in-20 AWDL spike).
+        let strong_wifi_ok = if self.active_class == LinkClass::WiFiStrong {
+            min_rtt_us <= 8_000 && median_rtt <= 18_000 && self.loss_permille < 10
+        } else {
+            min_rtt_us <= 6_000
+                && median_rtt <= 12_000
+                && p85_rtt <= 22_000
+                && self.loss_permille < 5
+        };
+        self.active_class = if strong_wifi_ok {
+            LinkClass::WiFiStrong
+        } else {
+            LinkClass::WiFi
+        };
     }
 
-    /// True when the active wireless path is a clean Strong Wi-Fi / Wired+Wi-Fi LAN:
-    /// - `>= 8` RTT samples (warmup parity with `is_wired_gigabit`)
-    /// - `rtprop_us <= 6ms`, `loss_permille < 5` (< 0.5%)
-    /// - 50th-percentile (median) window RTT `<= 16ms` (immune to transient 1-in-20 macOS AWDL spikes!)
-    /// - No low congestion ceiling (`< 30 Mbps`) latched — automatically falls back to conservative
-    ///   `LinkClass::WiFi` if sustained congestion proves the wireless pipe is narrow.
+    /// True when the hysteresis-stabilized active regime is Wired Gigabit / 2.5G LAN.
+    pub fn is_wired_gigabit(&self) -> bool {
+        self.active_class == LinkClass::Wired
+    }
+
+    /// True when the hysteresis-stabilized active regime is Strong Wi-Fi / Wired+Wi-Fi.
     pub fn is_strong_wifi(&self) -> bool {
-        if self.rtt_window.len() < 8 || self.rtprop_us > 6_000 || self.loss_permille >= 5 {
-            return false;
-        }
-        if let Some(ceil) = self.congested_ceiling_kbps {
-            if ceil < 30_000.0 {
-                return false;
-            }
-        }
-        let mut rtts: Vec<u32> = self.rtt_window.iter().map(|(_, r)| *r).collect();
-        rtts.sort_unstable();
-        let median_rtt = rtts[rtts.len() / 2];
-        median_rtt <= 16_000
+        self.active_class == LinkClass::WiFiStrong
     }
 
     /// True BBRv3 bounded inflight cap partitioned by physical LinkClass:
@@ -547,6 +626,9 @@ impl PulseBbrState {
             };
             let clamped = cap.clamp(floor_kbps, MAX_BITRATE_KBPS as f64);
             self.congested_ceiling_kbps = Some(clamped);
+            if is_wifi && clamped < 35_000.0 && !wifi_idle_awdl {
+                self.wifi_weak_until = Some(now + Duration::from_secs(30));
+            }
             self.target_bitrate_kbps = clamped;
             self.hold_until = Some(now + Duration::from_millis(if wifi_idle_awdl { 1_500 } else { 3_500 }));
         } else if effective_loss >= 20 || queue_delay_ms >= mild_queue_ms || link_saturated {
@@ -571,6 +653,9 @@ impl PulseBbrState {
                 };
                 let clamped = cap.clamp(floor_kbps, MAX_BITRATE_KBPS as f64);
                 self.congested_ceiling_kbps = Some(clamped);
+                if is_wifi && clamped < 35_000.0 && !wifi_idle_awdl {
+                    self.wifi_weak_until = Some(now + Duration::from_secs(30));
+                }
                 self.target_bitrate_kbps = clamped;
                 self.hold_until = Some(now + Duration::from_millis(2_000));
             }
@@ -605,6 +690,11 @@ impl PulseBbrState {
                 }
             }
         }
+
+        // Refresh regime classification immediately after ceiling/cooldown updates.
+        self.reclassify(now);
+        let link_class = self.link_class();
+        let is_wifi = matches!(link_class, LinkClass::WiFi | LinkClass::WiFiStrong);
 
         // On Wi-Fi, cap probe headroom against filtered `btlbw_kbps` (never raw `last_rx_kbps`
         // bursts) so competing traffic never overshoots and a manual 500M slider never blind-ramps:
@@ -1138,5 +1228,69 @@ mod tests {
             wifi.on_rtt_sample_us(2_000, t0 + Duration::from_millis(i * 100));
         }
         assert_eq!(wifi.link_class(), LinkClass::WiFiStrong);
+    }
+
+    #[test]
+    fn wired_lan_not_evicted_by_sack_delayed_ack_or_single_retrans() {
+        let mut bbr = PulseBbrState::new(25_000);
+        let t0 = Instant::now();
+        // Pure PING/PONG probes measure 0.6ms physical wired LAN RTT,
+        // while data-path SACK RTTs include 4-7ms pacer + delayed-ACK inflation.
+        for i in 0..8 {
+            let t = t0 + Duration::from_millis(i * 100);
+            bbr.on_probe_rtt_us(600, t);
+            bbr.on_rtt_sample_us(5_500, t + Duration::from_millis(10));
+            bbr.on_rtt_sample_us(6_800, t + Duration::from_millis(20));
+        }
+        assert_eq!(bbr.link_class(), LinkClass::Wired);
+        // Rare 0.2% UDP micro-burst retransmit must not kick Wired out into WiFiStrong.
+        bbr.on_loss_update(4);
+        assert_eq!(bbr.link_class(), LinkClass::Wired);
+    }
+
+    #[test]
+    fn weak_wifi_cooldown_prevents_2s_sawtooth_bounce_into_wifi_strong() {
+        let mut bbr = PulseBbrState::new(25_000);
+        let t0 = Instant::now();
+        for i in 0..8 {
+            bbr.on_probe_rtt_us(4_000, t0 + Duration::from_millis(i * 100));
+        }
+        assert_eq!(bbr.link_class(), LinkClass::WiFiStrong);
+        // Weak Wi-Fi hits congestion around 22 Mbps -> latches narrow ceiling + 30s cooldown.
+        for i in 0..6 {
+            bbr.on_delivery_rate_kbps(22_000, t0 + Duration::from_millis(900 + i * 100));
+        }
+        let _ = bbr.on_host_sample(CongestionSampleV1 {
+            rtt_ms: 48,
+            min_rtt_ms: 4,
+            loss_permille: 25,
+            inflight_bytes: bbr.inflight_cap_bytes() as u32,
+            current_bitrate_kbps: 32_000,
+            ..Default::default()
+        });
+        assert_eq!(bbr.link_class(), LinkClass::WiFi);
+        // Even after hold expires and 10 clean ticks clear `congested_ceiling_kbps`,
+        // cooldown keeps narrow Wi-Fi from bouncing straight back into `WiFiStrong`!
+        bbr.hold_until = None;
+        bbr.loss_permille = 0;
+        bbr.srtt_us = 6_000;
+        for _ in 0..10 {
+            let _ = bbr.on_host_sample(CongestionSampleV1 {
+                rtt_ms: 6,
+                min_rtt_ms: 4,
+                loss_permille: 0,
+                inflight_bytes: 20_000,
+                current_bitrate_kbps: 20_000,
+                ..Default::default()
+            });
+        }
+        assert_eq!(bbr.link_class(), LinkClass::WiFi);
+        // Once clean measured bandwidth genuinely proves >= 45 Mbps, cooldown clears -> WiFiStrong.
+        let t_rec = t0 + Duration::from_secs(6);
+        for i in 0..6 {
+            bbr.on_delivery_rate_kbps(52_000, t_rec + Duration::from_millis(i * 100));
+        }
+        bbr.on_probe_rtt_us(4_000, t_rec + Duration::from_millis(700));
+        assert_eq!(bbr.link_class(), LinkClass::WiFiStrong);
     }
 }

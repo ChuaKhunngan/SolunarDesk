@@ -895,7 +895,7 @@ impl PulseSession {
                                 peer_audio_cap = (hdr.flags & HELLO_FLAG_AUDIO_LANE) != 0;
                                 let rtt_us = now_us(epoch).wrapping_sub(hdr.ts_us);
                                 if let Ok(mut bbr) = bbr_shared.lock() {
-                                    bbr.on_rtt_sample_us(rtt_us, now);
+                                    bbr.on_probe_rtt_us(rtt_us, now);
                                     stats_c.rtprop_us.store(bbr.rtprop_us, Ordering::Relaxed);
                                 }
                                 if !handshake_done {
@@ -948,7 +948,7 @@ impl PulseSession {
                             PKT_PONG => {
                                 let rtt_us = now_us(epoch).wrapping_sub(hdr.ts_us);
                                 if let Ok(mut bbr) = bbr_shared.lock() {
-                                    bbr.on_rtt_sample_us(rtt_us, now);
+                                    bbr.on_probe_rtt_us(rtt_us, now);
                                     stats_c.rtprop_us.store(bbr.rtprop_us, Ordering::Relaxed);
                                 }
                             }
@@ -1182,8 +1182,18 @@ impl PulseSession {
                             continue;
                         }
 
-                        // Periodic keepalive + RTT probe (every 250ms).
-                        if now.duration_since(last_ping_at) >= Duration::from_millis(250) {
+                        // Periodic keepalive + pure physical-link RTT probe:
+                        // 100ms during initial 8-sample warmup (~0.8s convergence), 250ms steady-state.
+                        let ping_interval = if bbr_shared
+                            .lock()
+                            .map(|b| b.probe_rtt_samples_len() < 8)
+                            .unwrap_or(false)
+                        {
+                            Duration::from_millis(100)
+                        } else {
+                            Duration::from_millis(250)
+                        };
+                        if now.duration_since(last_ping_at) >= ping_interval {
                             let ping = SlnpHeader {
                                 pkt_type: PKT_PING,
                                 lane_id: LANE_PRIMARY,
