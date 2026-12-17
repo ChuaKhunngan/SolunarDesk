@@ -923,6 +923,46 @@ impl VideoQoS {
         } else {
             self.ratio = self.latest_quality().ratio();
         }
+        if std::env::var("SOLUNAR_TUNING_LOG")
+            .map(|v| {
+                let t = v.trim();
+                !t.is_empty() && t != "0" && !t.eq_ignore_ascii_case("false")
+            })
+            .unwrap_or(false)
+        {
+            let max_delay = self
+                .users
+                .values()
+                .map(|u| u.delay.avg_delay())
+                .max()
+                .unwrap_or(0);
+            let min_base = self
+                .users
+                .values()
+                .filter_map(|u| u.delay.rtt_calculator.get_rtt())
+                .min()
+                .unwrap_or(0);
+            let info = crate::net_kernel::get_net_kernel_info();
+            log::info!(
+                "[TUNE_QOS] disp={} policy={:?} mode={:?} fps={}/{} send_fps={} enc_ms={:.1} br_store={} ratio={:.2} user_max={:?} pulse_tgt={} lvl={} tx_kbps={} drops={} delay={} base={}",
+                video_service_name,
+                self.effective_scene_policy(),
+                self.effective_fps_mode(),
+                self.fps(),
+                self.target_fps_cap(),
+                send_counter,
+                self.encode_ewma_ms,
+                self.bitrate_store,
+                self.ratio,
+                self.effective_max_bitrate_kbps(),
+                info.congestion_target_kbps,
+                info.congestion_level,
+                info.tx_kbps,
+                info.video_drop_count,
+                max_delay,
+                min_base,
+            );
+        }
     }
 
     #[inline]

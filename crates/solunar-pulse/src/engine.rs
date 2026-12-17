@@ -579,6 +579,24 @@ impl PulseSession {
             let mut last_fec_flush_at = epoch;
             let mut last_primary_rto_probe_at = epoch;
             let mut dup_input_queue: VecDeque<(Instant, Vec<u8>)> = VecDeque::new();
+            let tune_log_path: Option<std::path::PathBuf> =
+                std::env::var("SOLUNAR_TUNING_LOG").ok().and_then(|v| {
+                    let t = v.trim();
+                    if t.is_empty() || t == "0" || t.eq_ignore_ascii_case("false") {
+                        None
+                    } else if t == "1" || t.eq_ignore_ascii_case("true") {
+                        Some(std::env::temp_dir().join("solunar_pulse_tune.log"))
+                    } else {
+                        Some(std::path::PathBuf::from(t))
+                    }
+                });
+            let mut last_tune_log_at = epoch;
+            let mut prev_tx_pkts = 0u64;
+            let mut prev_retx_nack = 0u64;
+            let mut prev_retx_fast = 0u64;
+            let mut prev_retx_rto = 0u64;
+            let mut prev_fec_tx = 0u64;
+            let mut prev_fec_rec = 0u64;
 
             let now_us = |ep: Instant| -> u32 { (ep.elapsed().as_micros() & 0xFFFF_FFFF) as u32 };
 
@@ -1184,6 +1202,64 @@ impl PulseSession {
                                 }
                                 primary_tx.window_tx = 0;
                                 primary_tx.window_retrans = 0;
+                            }
+                        }
+
+                        if let Some(ref path) = tune_log_path {
+                            if now.duration_since(last_tune_log_at) >= Duration::from_secs(1) {
+                                last_tune_log_at = now;
+                                let snap = stats_c.snapshot();
+                                let d_tx = snap.tx_data_pkts.saturating_sub(prev_tx_pkts);
+                                let d_nack = snap.retx_nack.saturating_sub(prev_retx_nack);
+                                let d_fast = snap.retx_fast.saturating_sub(prev_retx_fast);
+                                let d_rto = snap.retx_rto.saturating_sub(prev_retx_rto);
+                                let d_fec_tx = snap.tx_fec_pkts.saturating_sub(prev_fec_tx);
+                                let d_fec_rec = snap.rx_fec_recovered.saturating_sub(prev_fec_rec);
+                                prev_tx_pkts = snap.tx_data_pkts;
+                                prev_retx_nack = snap.retx_nack;
+                                prev_retx_fast = snap.retx_fast;
+                                prev_retx_rto = snap.retx_rto;
+                                prev_fec_tx = snap.tx_fec_pkts;
+                                prev_fec_rec = snap.rx_fec_recovered;
+                                if let Ok(bbr) = bbr_shared.lock() {
+                                    let queue_us = bbr.srtt_us.saturating_sub(bbr.rtprop_us);
+                                    let (pace_kbps, _) = bbr.pacing_params();
+                                    let line = format!(
+                                        "[TUNE_PULSE] t={}ms role={} link={:?} rtprop={:.1}ms srtt={:.1}ms rttvar={:.1}ms q={:.1}ms btlbw={} safe={} rx={} tgt={:.0} ceil={:?} pace={} inflight={}/{} span={} loss_pm={} d_tx={} d_nack={} d_fast={} d_rto={} d_fec={}/{} rx_local={}\n",
+                                        epoch.elapsed().as_millis(),
+                                        if is_server_role { "srv" } else { "cli" },
+                                        bbr.link_class(),
+                                        bbr.rtprop_us as f64 / 1000.0,
+                                        bbr.srtt_us as f64 / 1000.0,
+                                        bbr.rttvar_us as f64 / 1000.0,
+                                        queue_us as f64 / 1000.0,
+                                        bbr.btlbw_kbps,
+                                        bbr.safe_bw_kbps,
+                                        bbr.last_rx_kbps,
+                                        bbr.target_bitrate_kbps,
+                                        bbr.congested_ceiling_kbps.map(|v| v.round() as u32),
+                                        pace_kbps,
+                                        primary_tx.inflight_bytes,
+                                        bbr.inflight_cap_bytes(),
+                                        snap.sack_span,
+                                        bbr.loss_permille,
+                                        d_tx,
+                                        d_nack,
+                                        d_fast,
+                                        d_rto,
+                                        d_fec_tx,
+                                        d_fec_rec,
+                                        primary_rx.last_rx_kbps,
+                                    );
+                                    if let Ok(mut f) = std::fs::OpenOptions::new()
+                                        .create(true)
+                                        .append(true)
+                                        .open(path)
+                                    {
+                                        use std::io::Write;
+                                        let _ = f.write_all(line.as_bytes());
+                                    }
+                                }
                             }
                         }
 
