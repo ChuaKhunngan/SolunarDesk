@@ -607,7 +607,13 @@ impl VideoQoS {
             user.max_bitrate_kbps = kbps.filter(|&v| v >= 400);
         }
         if let Some(cap_kbps) = self.effective_max_bitrate_kbps() {
-            if let Some(desired_ratio) = self.ratio_for_kbps(cap_kbps) {
+            // Never slam NVENC straight to 60M/500M on a preset or slider change before
+            // Pulse BBR confirms the link can carry it; start at min(cap, live_target_or_25M).
+            let safe_start_kbps = crate::net_kernel::congestion_target_bitrate_kbps()
+                .unwrap_or(25_000)
+                .max(12_000);
+            let desired_kbps = cap_kbps.min(safe_start_kbps);
+            if let Some(desired_ratio) = self.ratio_for_kbps(desired_kbps) {
                 self.ratio = desired_ratio;
             }
         } else {
@@ -1086,23 +1092,25 @@ impl VideoQoS {
         };
         if is_gaming {
             if level >= solunar_transport::CONGESTION_LEVEL_CONGESTED {
-                let shed = (target_ratio * 0.50).min(self.ratio * 0.65);
-                self.ratio = shed.clamp(min, max);
+                // Pull down toward 85% of BBR target, NEVER compounding below it to 500 kbps!
+                let floor_ratio = target_ratio * 0.85;
+                if self.ratio > floor_ratio {
+                    let shed = (self.ratio * 0.75).max(floor_ratio);
+                    self.ratio = shed.clamp(min, max);
+                }
             } else if level >= solunar_transport::CONGESTION_LEVEL_ELEVATED {
-                let shed = (target_ratio * 0.70).min(self.ratio * 0.80);
-                self.ratio = shed.clamp(min, max);
+                if self.ratio > target_ratio {
+                    let shed = (self.ratio * 0.85).max(target_ratio);
+                    self.ratio = shed.clamp(min, max);
+                }
             } else if target_ratio < self.ratio {
                 // Proactively pull bitrate down to stay inside 80% of live BBR bandwidth
                 // even before congestion triggers, preventing 60M/500M overshoots on weak Wi-Fi.
                 self.ratio = target_ratio.clamp(min, max);
-            } else if target_ratio > self.ratio
-                && self.ratio < max
-                && self
-                    .users
-                    .values()
-                    .all(|u| u.delay.avg_delay() < DELAY_THRESHOLD_150MS)
-            {
-                let step = (self.ratio * 1.08).min(target_ratio);
+            } else if target_ratio > self.ratio && self.ratio < max {
+                // Trust PulseEngine's live NORMAL signal to recover briskly without waiting
+                // for stale 1Hz application-layer TestDelay.
+                let step = (self.ratio * 1.15).min(target_ratio);
                 self.ratio = step.clamp(min, max);
             }
         } else if level >= solunar_transport::CONGESTION_LEVEL_ELEVATED && target_ratio < self.ratio {
@@ -1114,12 +1122,8 @@ impl VideoQoS {
         } else if level == solunar_transport::CONGESTION_LEVEL_NORMAL
             && target_ratio > self.ratio
             && self.ratio < max
-            && self
-                .users
-                .values()
-                .all(|u| u.delay.avg_delay() < DELAY_THRESHOLD_150MS)
         {
-            let stepped = target_ratio.min(self.ratio * 1.12);
+            let stepped = target_ratio.min(self.ratio * 1.15);
             self.ratio = stepped.clamp(min, max);
         }
     }

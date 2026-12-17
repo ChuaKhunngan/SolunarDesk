@@ -327,21 +327,19 @@ impl PulseBbrState {
                     || self.rttvar_us >= 8_000
                     || self.loss_permille >= 5;
                 let base_bw = self.btlbw_kbps.max(10_000) as f64;
-                let gain = if queue_us >= 28_000 || self.loss_permille >= 25 {
-                    0.88
-                } else if cycle_ms < 200 && queue_us < 16_000 && self.loss_permille < 5 {
-                    if weak_or_jittery { 1.20 } else { 1.28 }
+                let gain = if queue_us >= 35_000 || self.loss_permille >= 25 {
+                    0.90
+                } else if cycle_ms < 200 && queue_us < 18_000 && self.loss_permille < 5 {
+                    if weak_or_jittery { 1.22 } else { 1.30 }
                 } else if weak_or_jittery {
-                    1.10
+                    1.12
                 } else {
-                    1.15
+                    1.18
                 };
                 let paced = (base_bw * gain).round() as u32;
-                let floor = if queue_us < 20_000 && self.loss_permille < 10 {
-                    20_000
-                } else {
-                    10_000
-                };
+                // Keep >= 22 Mbps pacing floor on Wi-Fi unless real packet loss >= 2% so
+                // transient AWDL/jitter spikes never choke IDR/motion frames down to 10 Mbps.
+                let floor = if self.loss_permille < 20 { 22_000 } else { 12_000 };
                 (paced.clamp(floor, MAX_PACING_KBPS), 16 * 1024)
             }
             LinkClass::Wan => {
@@ -396,10 +394,12 @@ impl PulseBbrState {
                 .rtt_ms
                 .saturating_sub((self.rtprop_us / 1000).max(1))
         };
+        // Trust live microsecond SACK/PONG RTT from `PulseEngine` whenever available;
+        // never let stale 1Hz application-layer `TestDelay` (`host_q_ms`) override it.
         let queue_delay_ms = if self.rtt_window.is_empty() {
             host_q_ms
         } else {
-            engine_q_ms.max(host_q_ms)
+            engine_q_ms
         };
 
         // 1-second fast-forget of stale Wi-Fi valley samples once the link is clean.
@@ -445,20 +445,35 @@ impl PulseBbrState {
             LinkClass::Wired => (40, 150),
             LinkClass::Wan => (25, 150),
         };
+        // On VFR desktop streams, an idle screen sends ~1.5-5 Mbps; a macOS AWDL scan
+        // can spike RTT to 100-160ms with 0% loss while inflight is tiny. Do NOT mistake
+        // an idle AWDL pause for a 6 Mbps physical link ceiling!
+        let wifi_idle_awdl = link_class == LinkClass::WiFi
+            && effective_loss < 20
+            && effective_inflight * 100 < inflight_cap * 50;
         if effective_loss >= 40 || queue_delay_ms >= severe_queue_ms {
             self.overuse_streak = self.overuse_streak.saturating_add(1);
             self.clean_streak = 0;
-            let cap = measured_safe_kbps.min(self.target_bitrate_kbps * 0.80);
-            self.congested_ceiling_kbps = Some(cap.clamp(floor_kbps, MAX_BITRATE_KBPS as f64));
-            self.target_bitrate_kbps = cap.clamp(floor_kbps, MAX_BITRATE_KBPS as f64);
-            self.hold_until = Some(now + Duration::from_secs(5));
+            let cap = if wifi_idle_awdl {
+                (self.target_bitrate_kbps * 0.88).max(12_000.0)
+            } else {
+                measured_safe_kbps.min(self.target_bitrate_kbps * 0.80)
+            };
+            let clamped = cap.clamp(floor_kbps, MAX_BITRATE_KBPS as f64);
+            self.congested_ceiling_kbps = Some(clamped);
+            self.target_bitrate_kbps = clamped;
+            self.hold_until = Some(now + Duration::from_millis(if wifi_idle_awdl { 1_500 } else { 3_500 }));
         } else if effective_loss >= 20 || queue_delay_ms >= mild_queue_ms || link_saturated {
             self.overuse_streak = self.overuse_streak.saturating_add(1);
             self.clean_streak = 0;
             // Real packet loss (>=2%) reacts immediately; 0%-loss queue jitter or
             // pacer saturation requires 2 consecutive ticks.
             if effective_loss >= 20 || self.overuse_streak >= 2 {
-                let mild_floor = measured_safe_kbps.max((self.btlbw_kbps as f64) * 0.82);
+                let mild_floor = if wifi_idle_awdl {
+                    12_000.0
+                } else {
+                    measured_safe_kbps.max((self.btlbw_kbps as f64) * 0.82)
+                };
                 let cap = if effective_loss >= 20 {
                     measured_safe_kbps.min(self.target_bitrate_kbps * 0.88)
                 } else if link_saturated {
@@ -468,10 +483,10 @@ impl PulseBbrState {
                 } else {
                     mild_floor.min(self.target_bitrate_kbps * 0.90)
                 };
-                self.congested_ceiling_kbps =
-                    Some(cap.clamp(floor_kbps, MAX_BITRATE_KBPS as f64));
-                self.target_bitrate_kbps = cap.clamp(floor_kbps, MAX_BITRATE_KBPS as f64);
-                self.hold_until = Some(now + Duration::from_millis(2_500));
+                let clamped = cap.clamp(floor_kbps, MAX_BITRATE_KBPS as f64);
+                self.congested_ceiling_kbps = Some(clamped);
+                self.target_bitrate_kbps = clamped;
+                self.hold_until = Some(now + Duration::from_millis(2_000));
             }
         } else {
             self.overuse_streak = 0;
@@ -483,19 +498,19 @@ impl PulseBbrState {
                             (self.target_bitrate_kbps * 0.90).max(ceil);
                     }
                 }
-            } else if self.clean_streak >= 2 && queue_delay_ms < 15 && effective_loss < 5 {
+            } else if self.clean_streak >= 2 && queue_delay_ms < 18 && effective_loss < 5 {
                 let next = if self.congested_ceiling_kbps.is_some() {
-                    // Steady re-probe after a prior Wi-Fi congestion event (+6%/tick).
-                    self.target_bitrate_kbps * 1.06 + 800.0
+                    // Brisk re-probe after hold expires so VFR desktop never gets stuck at 6M.
+                    self.target_bitrate_kbps * 1.08 + 1_200.0
                 } else if link_class == LinkClass::Wired {
                     // Uncongested wired gigabit ramp (+14%/tick -> 25M to 500M in ~4s).
                     self.target_bitrate_kbps * 1.14 + 2_000.0
                 } else {
-                    // Clean Wi-Fi / WAN ramp (+10%/tick + 1M).
-                    self.target_bitrate_kbps * 1.10 + 1_000.0
+                    // Clean Wi-Fi / WAN ramp (+10%/tick + 1.2M).
+                    self.target_bitrate_kbps * 1.10 + 1_200.0
                 };
                 self.target_bitrate_kbps = next.clamp(floor_kbps, MAX_BITRATE_KBPS as f64);
-                if self.clean_streak >= 15 {
+                if self.clean_streak >= 8 {
                     self.congested_ceiling_kbps = None;
                 }
             }
@@ -503,12 +518,14 @@ impl PulseBbrState {
 
         // On Wi-Fi, cap app-limited probe headroom relative to proven delivery rate so a
         // manual 500 Mbps slider NEVER blind-ramps to 200-500 Mbps during static scenes on
-        // weak Dual-Wi-Fi and blows up on the next motion burst. Wired LAN stays uncapped!
+        // weak Dual-Wi-Fi. Only pin to `ceil` during `in_hold`; once hold expires, allow
+        // probing up to `1.40 × peak_rx` (min 24 Mbps) so VFR desktop can always recover!
         if link_class == LinkClass::WiFi && !self.bw_window.is_empty() {
-            let probe_headroom = if let Some(ceil) = self.congested_ceiling_kbps {
-                if in_hold { ceil } else { ceil * 1.15 }
+            let probe_headroom = if in_hold {
+                self.congested_ceiling_kbps
+                    .unwrap_or(((peak_rx_kbps as f64) * 1.40).max(24_000.0))
             } else {
-                ((peak_rx_kbps as f64) * 1.35).max(24_000.0)
+                ((peak_rx_kbps as f64) * 1.40).max(24_000.0)
             };
             if self.target_bitrate_kbps > probe_headroom {
                 self.target_bitrate_kbps = probe_headroom.clamp(floor_kbps, MAX_BITRATE_KBPS as f64);
