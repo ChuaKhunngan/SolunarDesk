@@ -19,6 +19,12 @@ extern "C" {
 #include <libavutil/hwcontext_d3d11va.h>
 #endif
 
+#ifdef __APPLE__
+#include <CoreVideo/CoreVideo.h>
+#include <VideoToolbox/VideoToolbox.h>
+#endif
+
+#include <cstdio>
 #include "common.h"
 #include "system.h"
 
@@ -44,6 +50,13 @@ public:
   int thread_count_ = 1;
   RamDecodeCallback callback_ = NULL;
   DataFormat data_format_;
+#ifdef __APPLE__
+  VTPixelTransferSessionRef vt_transfer_session_ = NULL;
+  CVPixelBufferPoolRef vt_bgra_pool_ = NULL;
+  int vt_pool_width_ = 0;
+  int vt_pool_height_ = 0;
+  uint32_t last_logged_cv_fmt_ = 0;
+#endif
 
 #ifdef CFG_PKG_TRACE
   int in_ = 0;
@@ -61,6 +74,20 @@ public:
   ~FFmpegRamDecoder() {}
 
   void free_decoder() {
+#ifdef __APPLE__
+    if (vt_transfer_session_) {
+      VTPixelTransferSessionInvalidate(vt_transfer_session_);
+      CFRelease(vt_transfer_session_);
+      vt_transfer_session_ = NULL;
+    }
+    if (vt_bgra_pool_) {
+      CVPixelBufferPoolRelease(vt_bgra_pool_);
+      vt_bgra_pool_ = NULL;
+    }
+    vt_pool_width_ = 0;
+    vt_pool_height_ = 0;
+    last_logged_cv_fmt_ = 0;
+#endif
     if (frame_)
       av_frame_free(&frame_);
     if (pkt_)
@@ -175,6 +202,95 @@ public:
   }
 
 private:
+#ifdef __APPLE__
+  CVPixelBufferRef convert_cv_to_bgra(CVPixelBufferRef src, int width,
+                                      int height) {
+    if (!src || width <= 0 || height <= 0) {
+      return NULL;
+    }
+    if (!vt_transfer_session_) {
+      OSStatus st = VTPixelTransferSessionCreate(kCFAllocatorDefault,
+                                                 &vt_transfer_session_);
+      if (st != noErr || !vt_transfer_session_) {
+        LOG_ERROR(std::string("VTPixelTransferSessionCreate failed: ") +
+                  std::to_string((int)st));
+        vt_transfer_session_ = NULL;
+        return NULL;
+      }
+    }
+    if (!vt_bgra_pool_ || vt_pool_width_ != width ||
+        vt_pool_height_ != height) {
+      if (vt_bgra_pool_) {
+        CVPixelBufferPoolRelease(vt_bgra_pool_);
+        vt_bgra_pool_ = NULL;
+      }
+      int w = width;
+      int h = height;
+      OSType fmt = kCVPixelFormatType_32BGRA;
+      CFNumberRef cf_w =
+          CFNumberCreate(kCFAllocatorDefault, kCFNumberIntType, &w);
+      CFNumberRef cf_h =
+          CFNumberCreate(kCFAllocatorDefault, kCFNumberIntType, &h);
+      CFNumberRef cf_fmt =
+          CFNumberCreate(kCFAllocatorDefault, kCFNumberSInt32Type, &fmt);
+      CFDictionaryRef io_props = CFDictionaryCreate(
+          kCFAllocatorDefault, NULL, NULL, 0,
+          &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+      const void *keys[] = {
+          kCVPixelBufferPixelFormatTypeKey,
+          kCVPixelBufferWidthKey,
+          kCVPixelBufferHeightKey,
+          kCVPixelBufferMetalCompatibilityKey,
+          kCVPixelBufferIOSurfacePropertiesKey,
+      };
+      const void *vals[] = {
+          cf_fmt,
+          cf_w,
+          cf_h,
+          kCFBooleanTrue,
+          io_props,
+      };
+      CFDictionaryRef pb_attrs = CFDictionaryCreate(
+          kCFAllocatorDefault, keys, vals, 5,
+          &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+      CVReturn pool_ret = CVPixelBufferPoolCreate(
+          kCFAllocatorDefault, NULL, pb_attrs, &vt_bgra_pool_);
+      CFRelease(pb_attrs);
+      CFRelease(io_props);
+      CFRelease(cf_fmt);
+      CFRelease(cf_h);
+      CFRelease(cf_w);
+      if (pool_ret != kCVReturnSuccess || !vt_bgra_pool_) {
+        LOG_ERROR(std::string("CVPixelBufferPoolCreate(32BGRA) failed: ") +
+                  std::to_string((int)pool_ret));
+        vt_bgra_pool_ = NULL;
+        return NULL;
+      }
+      vt_pool_width_ = width;
+      vt_pool_height_ = height;
+    }
+
+    CVPixelBufferRef dst = NULL;
+    CVReturn alloc_ret = CVPixelBufferPoolCreatePixelBuffer(
+        kCFAllocatorDefault, vt_bgra_pool_, &dst);
+    if (alloc_ret != kCVReturnSuccess || !dst) {
+      LOG_ERROR(std::string("CVPixelBufferPoolCreatePixelBuffer failed: ") +
+                std::to_string((int)alloc_ret));
+      return NULL;
+    }
+
+    OSStatus xfer_ret =
+        VTPixelTransferSessionTransferImage(vt_transfer_session_, src, dst);
+    if (xfer_ret != noErr) {
+      LOG_ERROR(std::string("VTPixelTransferSessionTransferImage failed: ") +
+                std::to_string((int)xfer_ret));
+      CVPixelBufferRelease(dst);
+      return NULL;
+    }
+    return dst;
+  }
+#endif
+
   int do_decode(const void *obj) {
     int ret;
     AVFrame *tmp_frame = NULL;
@@ -197,18 +313,68 @@ private:
       if (hwaccel_) {
 #ifdef __APPLE__
         if (frame_->format == AV_PIX_FMT_VIDEOTOOLBOX && frame_->data[3] != NULL) {
-          // Zero-copy CVPixelBufferRef path on macOS: skip av_hwframe_transfer_data
-          // so the IOSurface-backed CVPixelBuffer flows straight to Metal/FlutterTexture.
-          decoded = true;
+          CVPixelBufferRef pb = (CVPixelBufferRef)frame_->data[3];
+          OSType cv_fmt = CVPixelBufferGetPixelFormatType(pb);
+          bool is_native_direct =
+              cv_fmt == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange ||
+              cv_fmt == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange ||
+              cv_fmt == kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange ||
+              cv_fmt == kCVPixelFormatType_420YpCbCr10BiPlanarFullRange ||
+              cv_fmt == kCVPixelFormatType_32BGRA;
 #if FF_API_FRAME_KEY
           int key_frame = frame_->flags & AV_FRAME_FLAG_KEY;
 #else
           int key_frame = frame_->key_frame;
 #endif
-          callback_(obj, frame_->width, frame_->height,
-                    (AVPixelFormat)1000, frame_->linesize,
-                    frame_->data, key_frame);
-          continue;
+          if (is_native_direct) {
+            if (last_logged_cv_fmt_ != (uint32_t)cv_fmt) {
+              last_logged_cv_fmt_ = (uint32_t)cv_fmt;
+              char fcc[5] = {(char)((cv_fmt >> 24) & 0xFF),
+                             (char)((cv_fmt >> 16) & 0xFF),
+                             (char)((cv_fmt >> 8) & 0xFF),
+                             (char)(cv_fmt & 0xFF), '\0'};
+              char msg[160];
+              snprintf(msg, sizeof(msg),
+                       "VideoToolbox direct CVPixelBuffer active: %dx%d fourcc='%s'",
+                       frame_->width, frame_->height, fcc);
+              LOG_INFO(std::string(msg));
+            }
+            // Zero-copy CVPixelBufferRef path on macOS: skip av_hwframe_transfer_data
+            // so the IOSurface-backed CVPixelBuffer flows straight to Metal/FlutterTexture.
+            decoded = true;
+            callback_(obj, frame_->width, frame_->height,
+                      (AVPixelFormat)1000, frame_->linesize,
+                      frame_->data, key_frame);
+            continue;
+          }
+
+          // Non-NV12/P010/BGRA VideoToolbox formats (such as Apple Silicon HEVC 4:4:4
+          // bi-planar '444v'/'444f') are not sampleable by Flutter's FlutterTexture
+          // directly. Convert on GPU via VTPixelTransferSession into a pooled
+          // IOSurface-backed 32BGRA CVPixelBuffer (zero CPU readback).
+          CVPixelBufferRef bgra_pb = convert_cv_to_bgra(pb, frame_->width, frame_->height);
+          if (bgra_pb != NULL) {
+            if (last_logged_cv_fmt_ != (uint32_t)cv_fmt) {
+              last_logged_cv_fmt_ = (uint32_t)cv_fmt;
+              char fcc[5] = {(char)((cv_fmt >> 24) & 0xFF),
+                             (char)((cv_fmt >> 16) & 0xFF),
+                             (char)((cv_fmt >> 8) & 0xFF),
+                             (char)(cv_fmt & 0xFF), '\0'};
+              char msg[200];
+              snprintf(msg, sizeof(msg),
+                       "VideoToolbox 4:4:4 CVPixelBuffer ('%s', %dx%d) -> GPU VTPixelTransfer 32BGRA active",
+                       fcc, frame_->width, frame_->height);
+              LOG_INFO(std::string(msg));
+            }
+            uint8_t *out_data[AV_NUM_DATA_POINTERS] = {0};
+            out_data[3] = (uint8_t *)bgra_pb;
+            decoded = true;
+            callback_(obj, frame_->width, frame_->height,
+                      (AVPixelFormat)1001, frame_->linesize,
+                      out_data, key_frame);
+            CVPixelBufferRelease(bgra_pb);
+            continue;
+          }
         }
 #endif
         if (!frame_->hw_frames_ctx) {

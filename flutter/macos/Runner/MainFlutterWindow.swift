@@ -370,9 +370,6 @@ final class SolunarMetalDirectRenderer {
         os_unfair_lock_lock(&lock)
         let sharp = self.sharpness
         os_unfair_lock_unlock(&lock)
-        if sharp <= 0.001 {
-            return nil
-        }
         guard let queue = self.commandQueue,
               let cache = self.textureCache,
               let sampler = self.sampler else { return nil }
@@ -380,12 +377,17 @@ final class SolunarMetalDirectRenderer {
         let fmt = CVPixelBufferGetPixelFormatType(pixelBuffer)
         let isNv12_8 = fmt == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
             || fmt == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
+        // Apple Silicon HEVC 4:4:4 bi-planar: '444v' (0x34343476) / '444f' (0x34343466)
+        let isBiPlanar444 = fmt == OSType(0x34343476) || fmt == OSType(0x34343466)
         let isP010 = fmt == kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange
             || fmt == kCVPixelFormatType_420YpCbCr10BiPlanarFullRange
         let isYuv444Planar = CVPixelBufferGetPlaneCount(pixelBuffer) == 3
             && self.yuv444Pipeline != nil
         let isBgra = fmt == kCVPixelFormatType_32BGRA
-        if !isNv12_8 && !isP010 && !isYuv444Planar && !isBgra {
+        if sharp <= 0.001 && !isBiPlanar444 && !isYuv444Planar {
+            return nil
+        }
+        if !isNv12_8 && !isBiPlanar444 && !isP010 && !isYuv444Planar && !isBgra {
             return nil
         }
         if isP010,
@@ -448,10 +450,11 @@ final class SolunarMetalDirectRenderer {
         guard let enc = cmdBuf.makeRenderCommandEncoder(descriptor: pass) else { return nil }
 
         let fullRange: UInt32 = (fmt == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
-            || fmt == kCVPixelFormatType_420YpCbCr10BiPlanarFullRange) ? 1 : 0
+            || fmt == kCVPixelFormatType_420YpCbCr10BiPlanarFullRange
+            || fmt == OSType(0x34343466)) ? 1 : 0
         var uniforms = SolunarDirectUniformsSwift(sharpness: sharp, fullRange: fullRange)
 
-        if isNv12_8 || isP010 {
+        if isNv12_8 || isBiPlanar444 || isP010 {
             guard let pipe = self.nv12Pipeline else {
                 enc.endEncoding()
                 return nil
@@ -616,12 +619,14 @@ final class SolunarMetalDirectRenderer {
         let fmt = CVPixelBufferGetPixelFormatType(pixelBuffer)
         let isNv12_8 = fmt == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
             || fmt == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
+        // Apple Silicon HEVC 4:4:4 bi-planar: '444v' (0x34343476) / '444f' (0x34343466)
+        let isBiPlanar444 = fmt == OSType(0x34343476) || fmt == OSType(0x34343466)
         let isP010 = fmt == kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange
             || fmt == kCVPixelFormatType_420YpCbCr10BiPlanarFullRange
         let isYuv444Planar = CVPixelBufferGetPlaneCount(pixelBuffer) == 3
             && self.yuv444Pipeline != nil
         let isBgra = fmt == kCVPixelFormatType_32BGRA
-        if !isNv12_8 && !isP010 && !isYuv444Planar && !isBgra {
+        if !isNv12_8 && !isBiPlanar444 && !isP010 && !isYuv444Planar && !isBgra {
             os_unfair_lock_unlock(&lock)
             return false
         }
@@ -629,7 +634,8 @@ final class SolunarMetalDirectRenderer {
         os_unfair_lock_unlock(&lock)
 
         let fullRange: UInt32 = (fmt == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
-            || fmt == kCVPixelFormatType_420YpCbCr10BiPlanarFullRange) ? 1 : 0
+            || fmt == kCVPixelFormatType_420YpCbCr10BiPlanarFullRange
+            || fmt == OSType(0x34343466)) ? 1 : 0
         var isHdr10Pq = false
         if isP010 && self.hdr10PqPipeline != nil {
             if let trc = CVBufferGetAttachment(pixelBuffer, kCVImageBufferTransferFunctionKey, nil)?.takeUnretainedValue() {
@@ -667,7 +673,7 @@ final class SolunarMetalDirectRenderer {
             guard let enc = cmdBuf.makeRenderCommandEncoder(descriptor: pass) else { return }
             var uniforms = SolunarDirectUniformsSwift(sharpness: sharp, fullRange: fullRange)
 
-            if isNv12_8 || isP010 {
+            if isNv12_8 || isBiPlanar444 || isP010 {
                 guard let pipe = (isHdr10Pq ? self.hdr10PqPipeline : self.nv12Pipeline) else {
                     enc.endEncoding()
                     return

@@ -1035,7 +1035,11 @@ impl Decoder {
         let mut ret = false;
         for h264 in frames.frames.iter() {
             for image in decoder.decode(&h264.data)? {
-                if image.pixfmt() == hwcodec::ffmpeg::AVPixelFormat::AV_PIX_FMT_YUV444P {
+                if matches!(
+                    image.pixfmt(),
+                    hwcodec::ffmpeg::AVPixelFormat::AV_PIX_FMT_YUV444P
+                        | hwcodec::ffmpeg::AVPixelFormat::AV_PIX_FMT_VIDEOTOOLBOX_CV_444
+                ) {
                     *chroma = Some(Chroma::I444);
                 }
                 #[cfg(target_os = "macos")]
