@@ -206,7 +206,7 @@ First, huge thanks to the **RustDesk** team and open-source community — Soluna
 | Module | Path | Version | ABI / Proto | Role |
 | :--- | :--- | :---: | :---: | :--- |
 | **SolunarDesk Client** | `Cargo.toml` (`solunardesk` / `libsolunardesk`) | `0.6.5` *(base `1.5.4`)* | — | Desktop Host &amp; Viewer (Windows x64 Portable/MSIX, macOS arm64) |
-| **solunar-pulse** *(Default Built-in Kernel)* | `crates/solunar-pulse` | `1.5.0` | `ABI v4 / SLNP v1` | Pure-Rust 3-Lane (`PRIMARY`/`INPUT`/`AUDIO`) + `LinkClass` BBRv3 + 1024-bit SACK + `sendmsg_x` + RLNC FEC |
+| **solunar-pulse** *(Default Built-in Kernel)* | `crates/solunar-pulse` | `1.6.0` | `ABI v4 / SLNP v1` | Pure-Rust 3-Lane (`PRIMARY`/`INPUT`/`AUDIO`) + `LinkClass` BBRv3 + 1024-bit SACK + `sendmsg_x` + RLNC FEC |
 | **solunar-protocol** | `crates/solunar-protocol` | `0.2.0` | `ABI v4 / Proto v1` | Shared wire constants (`OptionMessage` fields 40–44, 16-byte `GamepadState` field 45) &amp; C-ABI v4 vtable |
 | **solunar-transport** *(Host P2P &amp; Plugin Runtime)* | `crates/solunar-transport` | `0.5.0` | `ABI v4` | NAT traversal, Proxy TUN bypass, Ethernet-first LAN, 443-first port probing, C-ABI v4 plugin loader &amp; `solunar-net-cli` |
 | **solunar-hwcodec** (`hwcodec`) | `crates/solunar-hwcodec` | `0.9.2` | — | Cross-vendor VRAM zero-copy, Windows CUDA–D3D11 `4:4:4` &amp; `P010` HDR10, macOS `ScreenCaptureKit` &amp; VideoToolbox zero-copy (`4:2:0` / `4:4:4`) |

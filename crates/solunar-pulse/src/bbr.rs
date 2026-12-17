@@ -431,9 +431,9 @@ impl PulseBbrState {
         let inflight_saturated = effective_inflight * 100 >= inflight_cap * 85;
         let link_saturated = !self.bw_window.is_empty()
             && inflight_saturated
-            && (queue_delay_ms >= 24
+            && (queue_delay_ms >= 20
                 || (sample.current_bitrate_kbps > 16_000
-                    && (sample.current_bitrate_kbps as u64) * 100 > (peak_rx_kbps as u64) * 118));
+                    && (sample.current_bitrate_kbps as u64) * 100 > (peak_rx_kbps as u64) * 112));
 
         // Regime-specific congestion thresholds:
         // - `WiFi`: mild at 28ms queue, severe at 100ms (absorbs normal 12-20ms half-duplex
@@ -712,5 +712,32 @@ mod tests {
         wan.on_rtt_sample_us(45_000, t0);
         assert_eq!(wan.link_class(), LinkClass::Wan);
         assert_eq!(wan.ack_cadence(), (16, Duration::from_millis(6)));
+    }
+
+    #[test]
+    fn wifi_app_limited_manual_500m_does_not_blind_ramp() {
+        let mut bbr = PulseBbrState::new(500_000);
+        let t0 = Instant::now();
+        bbr.on_rtt_sample_us(3_500, t0);
+        assert_eq!(bbr.link_class(), LinkClass::WiFi);
+        // App-limited 15 Mbps scene on Wi-Fi even with a 500 Mbps UI slider:
+        // target must remain headroom-bounded (<= 26 Mbps) and never blind-ramp to 500 Mbps.
+        let mut last_target = 25_000u32;
+        for i in 0..40 {
+            let t = t0 + Duration::from_millis(i * 200);
+            bbr.on_delivery_rate_kbps(15_000, t);
+            let fb = bbr.on_host_sample(CongestionSampleV1 {
+                rtt_ms: 6,
+                min_rtt_ms: 4,
+                loss_permille: 0,
+                current_bitrate_kbps: 15_000,
+                ..Default::default()
+            });
+            last_target = fb.target_bitrate_kbps;
+        }
+        assert!(
+            last_target <= 26_000,
+            "app-limited 15M Wi-Fi with 500M cap must not blind-ramp, got {last_target} kbps"
+        );
     }
 }
