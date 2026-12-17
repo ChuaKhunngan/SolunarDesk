@@ -112,11 +112,11 @@ pub async fn resolve_one(host: String) -> String {
         return check_port(host, RENDEZVOUS_PORT);
     }
     let key = network_key();
-    log::info!("p2p: probing rendezvous ports for {host} (cache key {key})");
     if let Some(port) = cached(&key, &host) {
-        log::info!("p2p: rendezvous port {port} selected");
+        log::debug!("p2p: rendezvous port {port} selected (cached for {host}, key {key})");
         return format!("{host}:{port}");
     }
+    log::info!("p2p: probing rendezvous ports for {host} (cache key {key})");
     if let Some(port) = probe_and_store(&key, &host).await {
         log::info!("p2p: rendezvous port {port} selected");
         return format!("{host}:{port}");

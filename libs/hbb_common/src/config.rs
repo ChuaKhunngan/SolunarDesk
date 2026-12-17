@@ -2569,7 +2569,7 @@ impl LanPeers {
         match confy::load_path(Config::file_("_lan_peers")) {
             Ok(peers) => peers,
             Err(err) => {
-                log::error!("Failed to load lan peers: {}", err);
+                log::debug!("Failed to load lan peers: {}", err);
                 Default::default()
             }
         }

@@ -264,7 +264,7 @@ impl EncoderApi for VRamEncoder {
         if bitrate > 0 {
             if self.encoder.set_bitrate(bitrate as _).is_ok() {
                 if self.bitrate.abs_diff(bitrate) >= 500 {
-                    log::info!(
+                    log::debug!(
                         "VRAM encoder bitrate updated: {} -> {} kbps (ratio={:.2})",
                         self.bitrate,
                         bitrate,
