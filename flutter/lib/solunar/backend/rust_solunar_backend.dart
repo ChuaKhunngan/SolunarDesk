@@ -862,10 +862,24 @@ class RustSolunarBackend extends SolunarBackend {
     return false;
   }
 
+  static bool _detectMsixPackaged() {
+    if (!Platform.isWindows) return false;
+    final exe = Platform.resolvedExecutable;
+    if (exe.toLowerCase().contains('\\windowsapps\\')) return true;
+    final dir = File(exe).parent.path;
+    return File('$dir\\AppxManifest.xml').existsSync();
+  }
+
+  @override
+  bool get isMsixPackaged => _detectMsixPackaged();
+
   @override
   Future<BackendResult<UpdateReleaseInfo?>> checkForUpdates({
     required String currentVersion,
   }) async {
+    if (isMsixPackaged) {
+      return const BackendResult.ok(null);
+    }
     final client = HttpClient();
     client.connectionTimeout = const Duration(seconds: 8);
     try {
@@ -994,6 +1008,10 @@ class RustSolunarBackend extends SolunarBackend {
     UpdateReleaseInfo info, {
     void Function(double progress, int receivedBytes, int totalBytes)? onProgress,
   }) async {
+    if (isMsixPackaged) {
+      return BackendResult.error(
+          st('当前为 Microsoft Store 版本，请通过 Microsoft Store 更新'));
+    }
     if (!info.hasDirectDownload) {
       return BackendResult.error(st('未找到适用于当前系统的安装包'));
     }
@@ -1036,7 +1054,8 @@ class RustSolunarBackend extends SolunarBackend {
       }
 
       if (Platform.isMacOS) {
-        if (targetPath.toLowerCase().endsWith('.zip')) {
+        final lowerPath = targetPath.toLowerCase();
+        if (lowerPath.endsWith('.zip') || lowerPath.endsWith('.dmg')) {
           final extractDir =
               '${Directory.systemTemp.path}/SolunarDesk_update_$safeTag';
           final dir = Directory(extractDir);
@@ -1044,18 +1063,86 @@ class RustSolunarBackend extends SolunarBackend {
             await dir.delete(recursive: true);
           }
           await dir.create(recursive: true);
-          final unzip = await Process.run('ditto', ['-xk', targetPath, extractDir]);
-          if (unzip.exitCode != 0) {
-            return BackendResult.error(
-                st('解压更新包失败: {err}', {'err': '${unzip.stderr}'}));
-          }
+
           String? newAppPath;
-          await for (final entity in dir.list(recursive: true, followLinks: false)) {
-            if (entity is Directory && entity.path.toLowerCase().endsWith('.app')) {
-              newAppPath = entity.path;
-              break;
+          if (lowerPath.endsWith('.zip')) {
+            final unzip =
+                await Process.run('ditto', ['-xk', targetPath, extractDir]);
+            if (unzip.exitCode != 0) {
+              return BackendResult.error(
+                  st('解压更新包失败: {err}', {'err': '${unzip.stderr}'}));
+            }
+            // Prefer top-level .app first so nested helper bundles are never matched.
+            await for (final entity
+                in dir.list(recursive: false, followLinks: false)) {
+              if (entity is Directory &&
+                  entity.path.toLowerCase().endsWith('.app')) {
+                newAppPath = entity.path;
+                break;
+              }
+            }
+            if (newAppPath == null) {
+              final candidates = <String>[];
+              await for (final entity
+                  in dir.list(recursive: true, followLinks: false)) {
+                if (entity is Directory &&
+                    entity.path.toLowerCase().endsWith('.app')) {
+                  candidates.add(entity.path);
+                }
+              }
+              candidates.sort((a, b) => a.length.compareTo(b.length));
+              if (candidates.isNotEmpty) newAppPath = candidates.first;
+            }
+          } else {
+            // Auto-mount .dmg, copy .app out to temp, and detach cleanly.
+            final mountPoint =
+                '${Directory.systemTemp.path}/SolunarDesk_dmg_$safeTag';
+            final mountDir = Directory(mountPoint);
+            if (await mountDir.exists()) {
+              await mountDir.delete(recursive: true);
+            }
+            await mountDir.create(recursive: true);
+            final attach = await Process.run('hdiutil', [
+              'attach',
+              '-nobrowse',
+              '-readonly',
+              '-mountpoint',
+              mountPoint,
+              targetPath,
+            ]);
+            if (attach.exitCode != 0) {
+              return BackendResult.error(
+                  st('挂载磁盘映像失败: {err}', {'err': '${attach.stderr}'}));
+            }
+            try {
+              String? mountedApp;
+              await for (final entity
+                  in mountDir.list(recursive: false, followLinks: false)) {
+                if (entity is Directory &&
+                    entity.path.toLowerCase().endsWith('.app')) {
+                  mountedApp = entity.path;
+                  break;
+                }
+              }
+              if (mountedApp != null) {
+                final copiedApp =
+                    '$extractDir/${mountedApp.split('/').last}';
+                final cp =
+                    await Process.run('ditto', [mountedApp, copiedApp]);
+                if (cp.exitCode == 0) {
+                  newAppPath = copiedApp;
+                }
+              }
+            } finally {
+              await Process.run('hdiutil', ['detach', mountPoint, '-force']);
+              try {
+                if (await mountDir.exists()) {
+                  await mountDir.delete(recursive: true);
+                }
+              } catch (_) {}
             }
           }
+
           if (newAppPath == null) {
             await Process.start('open', [extractDir],
                 mode: ProcessStartMode.detached);
@@ -1063,28 +1150,68 @@ class RustSolunarBackend extends SolunarBackend {
           }
           await Process.run('xattr', ['-cr', newAppPath]);
 
-          final currentAppPath = _currentMacAppBundlePath();
+          var currentAppPath = _currentMacAppBundlePath();
           if (currentAppPath == null) {
             // Dev / non-bundle run: reveal extracted .app cleanly without killing dev process.
             await Process.start('open', ['-R', newAppPath],
                 mode: ProcessStartMode.detached);
             return BackendResult.ok(newAppPath);
           }
+          // If launched from App Translocation or a read-only mounted DMG volume,
+          // install directly into /Applications/SolunarDesk.app instead of failing.
+          if (currentAppPath.contains('/AppTranslocation/') ||
+              currentAppPath.startsWith('/Volumes/')) {
+            currentAppPath = '/Applications/SolunarDesk.app';
+          }
 
+          final installHelperPath =
+              '${Directory.systemTemp.path}/SolunarDesk_install_$safeTag.sh';
           final scriptPath =
               '${Directory.systemTemp.path}/SolunarDesk_apply_$safeTag.sh';
           final targetParent = Directory(currentAppPath).parent.path;
-          final adminCmd =
-              'rm -rf ${_shQuote(currentAppPath)} && ditto ${_shQuote(newAppPath)} ${_shQuote(currentAppPath)} && xattr -cr ${_shQuote(currentAppPath)}';
-          final escapedAdminCmd =
-              adminCmd.replaceAll('\\', '\\\\').replaceAll('"', '\\"');
+          final logPath = '${Directory.systemTemp.path}/SolunarDesk_update.log';
+
+          // Standalone atomic replacement helper (can run directly or via osascript with admin privileges).
+          final installHelper = '''#!/bin/sh
+set -e
+TARGET_APP=${_shQuote(currentAppPath)}
+NEW_APP=${_shQuote(newAppPath)}
+STAGING_APP="\${TARGET_APP}.solunar_new"
+BACKUP_APP="\${TARGET_APP}.solunar_old"
+
+rm -rf "\$STAGING_APP" "\$BACKUP_APP"
+ditto "\$NEW_APP" "\$STAGING_APP"
+xattr -cr "\$STAGING_APP" 2>/dev/null || true
+
+# Stop lingering helper processes (--tray / --server) launched from the old bundle.
+pkill -f "\$TARGET_APP/Contents/MacOS/" 2>/dev/null || true
+sleep 0.5
+
+if [ -e "\$TARGET_APP" ]; then
+  mv "\$TARGET_APP" "\$BACKUP_APP"
+fi
+if mv "\$STAGING_APP" "\$TARGET_APP"; then
+  rm -rf "\$BACKUP_APP" 2>/dev/null || true
+else
+  [ -e "\$BACKUP_APP" ] && mv "\$BACKUP_APP" "\$TARGET_APP" 2>/dev/null || true
+  rm -rf "\$STAGING_APP" 2>/dev/null || true
+  exit 1
+fi
+''';
+          await File(installHelperPath).writeAsString(installHelper);
+          await Process.run('chmod', ['+x', installHelperPath]);
+
           final script = '''#!/bin/sh
+LOG_FILE=${_shQuote(logPath)}
+exec >"\$LOG_FILE" 2>&1
+echo "[SolunarDesk updater] start \$(date)"
 OLD_PID=$pid
 TARGET_APP=${_shQuote(currentAppPath)}
 TARGET_DIR=${_shQuote(targetParent)}
 NEW_APP=${_shQuote(newAppPath)}
 EXTRACT_DIR=${_shQuote(extractDir)}
 ZIP_FILE=${_shQuote(targetPath)}
+INSTALL_HELPER=${_shQuote(installHelperPath)}
 
 i=0
 while kill -0 "\$OLD_PID" 2>/dev/null && [ "\$i" -lt 40 ]; do
@@ -1092,19 +1219,30 @@ while kill -0 "\$OLD_PID" 2>/dev/null && [ "\$i" -lt 40 ]; do
   i=\$((i + 1))
 done
 
+REPLACED=0
 if [ -w "\$TARGET_DIR" ] && ( [ ! -e "\$TARGET_APP" ] || [ -w "\$TARGET_APP" ] ); then
-  rm -rf "\$TARGET_APP" && ditto "\$NEW_APP" "\$TARGET_APP" && xattr -cr "\$TARGET_APP"
-else
-  /usr/bin/osascript -e "do shell script \\"$escapedAdminCmd\\" with administrator privileges"
+  echo "[SolunarDesk updater] running direct atomic replace -> \$TARGET_APP"
+  if /bin/sh "\$INSTALL_HELPER"; then
+    REPLACED=1
+  fi
 fi
 
-if [ -d "\$TARGET_APP" ]; then
+if [ "\$REPLACED" -ne 1 ]; then
+  echo "[SolunarDesk updater] direct replace unavailable or failed, requesting administrator privileges"
+  if /usr/bin/osascript -e 'on run argv' -e 'do shell script ("/bin/sh " & quoted form of (item 1 of argv)) with administrator privileges' -e 'end run' -- "\$INSTALL_HELPER"; then
+    REPLACED=1
+  fi
+fi
+
+if [ "\$REPLACED" -eq 1 ] && [ -d "\$TARGET_APP" ]; then
+  echo "[SolunarDesk updater] replace succeeded, relaunching \$TARGET_APP"
   open -n "\$TARGET_APP"
+  rm -rf "\$EXTRACT_DIR" "\$ZIP_FILE" "\$INSTALL_HELPER" "\$0" 2>/dev/null || true
 else
+  echo "[SolunarDesk updater] replace failed (REPLACED=\$REPLACED), revealing \$NEW_APP"
   open -R "\$NEW_APP"
+  rm -f "\$INSTALL_HELPER" "\$0" 2>/dev/null || true
 fi
-
-rm -rf "\$EXTRACT_DIR" "\$ZIP_FILE" "\$0" 2>/dev/null || true
 ''';
           await File(scriptPath).writeAsString(script);
           await Process.run('chmod', ['+x', scriptPath]);
@@ -1158,16 +1296,31 @@ rm -rf "\$EXTRACT_DIR" "\$ZIP_FILE" "\$0" 2>/dev/null || true
           final targetDir = File(Platform.resolvedExecutable).parent.path;
           final scriptPath =
               '${Directory.systemTemp.path}\\SolunarDesk_apply_$safeTag.ps1';
+          final logPath =
+              '${Directory.systemTemp.path}\\SolunarDesk_update.log';
           final script = '''
 param([switch]\$Elevated)
-\$ErrorActionPreference = 'SilentlyContinue'
+\$ErrorActionPreference = 'Continue'
 \$OldPid = $pid
 \$SourceDir = ${_psQuote(sourceDir)}
 \$TargetDir = ${_psQuote(targetDir)}
 \$ExtractDir = ${_psQuote(extractDir)}
 \$ZipFile = ${_psQuote(targetPath)}
+\$LogFile = ${_psQuote(logPath)}
 
-# Check write permission; self-elevate via UAC if installed in Program Files.
+function Write-Log([string]\$msg) {
+  try {
+    \$ts = Get-Date -Format 'yyyy-MM-dd HH:mm:ss'
+    Add-Content -LiteralPath \$LogFile -Value "[\$ts] \$msg" -Encoding UTF8
+  } catch {}
+}
+
+Write-Log "Updater started (Elevated=\$Elevated, OldPid=\$OldPid, TargetDir=\$TargetDir)"
+
+\$isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+
+# Elevation is required if TargetDir is not writable OR if SolunarDesk Windows Service exists
+# (stopping/starting the LocalSystem service and replacing DLLs locked by it requires admin rights).
 \$needsAdmin = \$false
 try {
   \$probe = Join-Path \$TargetDir ".solunar_update_probe_\$PID"
@@ -1176,11 +1329,24 @@ try {
 } catch {
   \$needsAdmin = \$true
 }
-if (\$needsAdmin -and -not \$Elevated) {
-  Start-Process powershell.exe -Verb RunAs -WindowStyle Hidden -ArgumentList @(
-    '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', \$PSCommandPath, '-Elevated'
-  )
-  exit 0
+\$svcCheck = Get-Service -Name 'SolunarDesk' -ErrorAction SilentlyContinue
+if (\$svcCheck -ne \$null -and -not \$isAdmin) {
+  \$needsAdmin = \$true
+}
+
+if (\$needsAdmin -and -not \$Elevated -and -not \$isAdmin) {
+  Write-Log "Requesting UAC elevation..."
+  try {
+    Start-Process powershell.exe -Verb RunAs -WindowStyle Hidden -ArgumentList @(
+      '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ('"' + \$PSCommandPath + '"'), '-Elevated'
+    )
+    exit 0
+  } catch {
+    Write-Log "UAC elevation cancelled or failed: \$_"
+    # Fall back to opening extracted folder so the user is never left with zero feedback.
+    Start-Process explorer.exe -ArgumentList @(\$ExtractDir)
+    exit 1
+  }
 }
 
 # Wait up to 20s for current SolunarDesk UI process to exit cleanly.
@@ -1193,8 +1359,9 @@ for (\$i = 0; \$i -lt 40; \$i++) {
 \$svc = Get-Service -Name 'SolunarDesk' -ErrorAction SilentlyContinue
 \$wasRunning = (\$svc -ne \$null -and \$svc.Status -eq 'Running')
 if (\$wasRunning) {
+  Write-Log "Stopping SolunarDesk service..."
   Stop-Service -Name 'SolunarDesk' -Force -ErrorAction SilentlyContinue
-  for (\$i = 0; \$i -lt 20; \$i++) {
+  for (\$i = 0; \$i -lt 24; \$i++) {
     \$svc.Refresh()
     if (\$svc.Status -eq 'Stopped') { break }
     Start-Sleep -Milliseconds 500
@@ -1204,32 +1371,63 @@ if (\$wasRunning) {
 # Ensure no lingering solunardesk.exe holds DLL locks in target directory.
 Get-Process -Name 'solunardesk' -ErrorAction SilentlyContinue | ForEach-Object {
   try {
-    if (\$_.Path -and (\$_.Path.StartsWith(\$TargetDir, [System.StringComparison]::OrdinalIgnoreCase))) {
+    if (-not \$_.Path -or (\$_.Path.StartsWith(\$TargetDir, [System.StringComparison]::OrdinalIgnoreCase))) {
+      Write-Log "Terminating lingering solunardesk process PID=\$(\$_.Id)"
       Stop-Process -Id \$_.Id -Force -ErrorAction SilentlyContinue
     }
   } catch {}
 }
-Start-Sleep -Milliseconds 400
+Start-Sleep -Milliseconds 600
 
-# Overwrite target directory with extracted files and clean legacy librustdesk.dll.
-Copy-Item -Path (Join-Path \$SourceDir '*') -Destination \$TargetDir -Recurse -Force
+# Copy extracted files into target directory with retries to survive transient AV/file locks.
+\$copied = \$false
+for (\$attempt = 1; \$attempt -le 8; \$attempt++) {
+  try {
+    & robocopy \$SourceDir \$TargetDir /E /IS /IT /R:3 /W:1 /NFL /NDL /NJH /NJS | Out-Null
+    \$rc = \$LASTEXITCODE
+    Write-Log "robocopy attempt \$attempt exit code=\$rc"
+    if (\$rc -lt 8) {
+      \$copied = \$true
+      break
+    }
+  } catch {
+    Write-Log "robocopy attempt \$attempt exception: \$_"
+  }
+  Start-Sleep -Milliseconds 700
+}
+
+if (-not \$copied) {
+  Write-Log "robocopy failed, trying Copy-Item fallback..."
+  try {
+    Copy-Item -Path (Join-Path \$SourceDir '*') -Destination \$TargetDir -Recurse -Force -ErrorAction Stop
+    \$copied = \$true
+  } catch {
+    Write-Log "Copy-Item fallback failed: \$_"
+  }
+}
+
 \$legacyDll = Join-Path \$TargetDir 'librustdesk.dll'
 if (Test-Path -LiteralPath \$legacyDll) {
   Remove-Item -LiteralPath \$legacyDll -Force -ErrorAction SilentlyContinue
 }
 
 if (\$wasRunning) {
+  Write-Log "Restarting SolunarDesk service..."
   Start-Service -Name 'SolunarDesk' -ErrorAction SilentlyContinue
 }
 
 \$newExe = Join-Path \$TargetDir 'solunardesk.exe'
-if (Test-Path -LiteralPath \$newExe) {
-  Start-Process -FilePath \$newExe
+if (\$copied -and (Test-Path -LiteralPath \$newExe)) {
+  Write-Log "Update succeeded, relaunching \$newExe"
+  Start-Process -FilePath \$newExe -WorkingDirectory \$TargetDir
+  Remove-Item -LiteralPath \$ExtractDir -Recurse -Force -ErrorAction SilentlyContinue
+  Remove-Item -LiteralPath \$ZipFile -Force -ErrorAction SilentlyContinue
+  Remove-Item -LiteralPath \$PSCommandPath -Force -ErrorAction SilentlyContinue
+} else {
+  Write-Log "Update copy failed; opening extracted directory \$ExtractDir"
+  Start-Process explorer.exe -ArgumentList @(\$ExtractDir)
+  Remove-Item -LiteralPath \$PSCommandPath -Force -ErrorAction SilentlyContinue
 }
-
-Remove-Item -LiteralPath \$ExtractDir -Recurse -Force -ErrorAction SilentlyContinue
-Remove-Item -LiteralPath \$ZipFile -Force -ErrorAction SilentlyContinue
-Remove-Item -LiteralPath \$PSCommandPath -Force -ErrorAction SilentlyContinue
 ''';
           await File(scriptPath).writeAsString(script);
           await Process.start(

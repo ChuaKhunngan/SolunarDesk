@@ -99,6 +99,11 @@ pub fn get_id() -> String {
 
 #[inline]
 pub fn goto_install() {
+    #[cfg(windows)]
+    if crate::platform::windows::is_msix_packaged() {
+        log::info!("Ignoring goto_install in MSIX packaged mode");
+        return;
+    }
     allow_err!(crate::run_me(vec!["--install"]));
     std::process::exit(0);
 }
@@ -696,6 +701,9 @@ pub fn is_installed_lower_version() -> bool {
     return false;
     #[cfg(windows)]
     {
+        if crate::platform::windows::is_msix_packaged() {
+            return false;
+        }
         let b = crate::platform::windows::get_reg("BuildDate");
         return crate::BUILD_DATE.cmp(&b).is_gt();
     }

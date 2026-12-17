@@ -404,6 +404,33 @@ impl HwRamDecoder {
             }
         }
     }
+
+    pub fn new_soft(format: CodecFormat) -> ResultType<Self> {
+        let soft = CodecInfo::soft();
+        let info = match format {
+            CodecFormat::H264 => soft.h264,
+            CodecFormat::H265 => soft.h265,
+            _ => None,
+        };
+        log::info!("try create software {info:?} ram decoder");
+        let Some(info) = info else {
+            bail!("unsupported software format: {:?}", format);
+        };
+        let ctx = DecodeContext {
+            name: info.name.clone(),
+            device_type: info.hwdevice.clone(),
+            thread_count: codec_thread_num(16) as _,
+        };
+        match Decoder::new(ctx) {
+            Ok(decoder) => Ok(HwRamDecoder { decoder, info }),
+            Err(_) => Err(anyhow!("Failed to create software decoder")),
+        }
+    }
+
+    pub fn is_hw(&self) -> bool {
+        self.info.hwdevice != hwcodec::ffmpeg::AVHWDeviceType::AV_HWDEVICE_TYPE_NONE
+    }
+
     pub fn decode<'a>(&'a mut self, data: &[u8]) -> ResultType<Vec<HwRamDecoderImage<'a>>> {
         match self.decoder.decode(data) {
             Ok(v) => Ok(v.iter().map(|f| HwRamDecoderImage { frame: f }).collect()),
@@ -419,6 +446,10 @@ pub struct HwRamDecoderImage<'a> {
 impl HwRamDecoderImage<'_> {
     pub fn cv_pixel_buffer(&self) -> *mut std::ffi::c_void {
         self.frame.cv_pixel_buffer
+    }
+
+    pub fn pixfmt(&self) -> AVPixelFormat {
+        self.frame.pixfmt
     }
 
     pub fn width(&self) -> usize {
@@ -682,7 +713,7 @@ impl HwCodecConfig {
                     log::info!("try load cached hwcodec config");
                     let c = hbb_common::config::common_load::<HwCodecConfig2>("_hwcodec");
                     let c: HwCodecConfig = serde_json::from_str(&c.config).unwrap_or_default();
-                    let new_signature = hwcodec::common::get_gpu_signature() ^ 0x534F_4C55_0002;
+                    let new_signature = hwcodec::common::get_gpu_signature() ^ 0x534F_4C55_0003;
                     if c.signature == new_signature {
                         log::debug!("load cached hwcodec config: {c:?}");
                         *CONFIG.lock().unwrap() = Some(c.clone());
@@ -782,7 +813,7 @@ pub fn check_available_hwcodec() -> String {
         vram_encode: vram.0,
         #[cfg(feature = "vram")]
         vram_decode: vram.1,
-        signature: hwcodec::common::get_gpu_signature() ^ 0x534F_4C55_0002,
+        signature: hwcodec::common::get_gpu_signature() ^ 0x534F_4C55_0003,
     };
     log::debug!("{c:?}");
     serde_json::to_string(&c).unwrap_or_default()

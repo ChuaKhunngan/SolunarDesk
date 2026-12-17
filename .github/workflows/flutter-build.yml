@@ -34,6 +34,15 @@ on:
       fast-build:
         type: boolean
         default: false
+      build-msix:
+        type: boolean
+        default: false
+      msix-identity-name:
+        type: string
+        default: "ChuaKhunngan.SolunarDesk"
+      msix-publisher:
+        type: string
+        default: "CN=3BEF06A8-24CF-403F-ADA3-8724D257F17C"
 
 env:
   RUST_VERSION: "1.81"
@@ -332,6 +341,73 @@ jobs:
         with:
           name: solunardesk-windows-${{ matrix.job.arch }}
           path: solunardesk/
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Build Windows MSIX package
+        if: ${{ inputs.build-msix && (inputs.upload-artifact || inputs.desktop-test-artifacts) }}
+        shell: pwsh
+        run: |
+          $msixDir = "./msix-staging"
+          if (Test-Path $msixDir) { Remove-Item -Recurse -Force $msixDir }
+          Copy-Item -Recurse -Force "./solunardesk" $msixDir
+          Copy-Item -Recurse -Force "./res/msix/Assets" "$msixDir/Assets"
+
+          $msixArch = if ('${{ matrix.job.arch }}' -eq 'aarch64') { 'arm64' } else { 'x64' }
+          $solunarVersion = '${{ env.VERSION }}'
+          $appStatePath = "./flutter/lib/solunar/state/app_state.dart"
+          if (Test-Path $appStatePath) {
+            $appStateContent = Get-Content $appStatePath -Raw -Encoding UTF8
+            if ($appStateContent -match "appVersion\s*=\s*'([^']+)'") {
+              $solunarVersion = $Matches[1]
+            }
+          }
+          Write-Host "Resolved SolunarDesk MSIX version: $solunarVersion"
+
+          $verParts = ($solunarVersion -split '[^0-9]+') | Where-Object { $_ -ne '' }
+          while ($verParts.Count -lt 4) { $verParts += '0' }
+          $msixVersion = ($verParts[0..3] -join '.')
+
+          $identityName = '${{ inputs.msix-identity-name }}'
+          if ([string]::IsNullOrWhiteSpace($identityName)) { $identityName = 'ChuaKhunngan.SolunarDesk' }
+          $publisher = '${{ inputs.msix-publisher }}'
+          if ([string]::IsNullOrWhiteSpace($publisher)) { $publisher = 'CN=3BEF06A8-24CF-403F-ADA3-8724D257F17C' }
+
+          $manifest = Get-Content "./res/msix/AppxManifest.xml" -Raw -Encoding UTF8
+          $manifest = $manifest.Replace('__MSIX_IDENTITY_NAME__', $identityName)
+          $manifest = $manifest.Replace('__MSIX_PUBLISHER__', $publisher)
+          $manifest = $manifest.Replace('__MSIX_VERSION__', $msixVersion)
+          $manifest = $manifest.Replace('__MSIX_ARCH__', $msixArch)
+          [System.IO.File]::WriteAllText("$PWD/msix-staging/AppxManifest.xml", $manifest, [System.Text.UTF8Encoding]::new($false))
+
+          $sdkRoot = "${env:ProgramFiles(x86)}\Windows Kits\10\bin"
+          $makeappx = Get-ChildItem -Path $sdkRoot -Filter "makeappx.exe" -Recurse -ErrorAction SilentlyContinue |
+            Where-Object { $_.FullName -match "\\$msixArch\\makeappx\.exe$" } |
+            Sort-Object FullName -Descending |
+            Select-Object -First 1
+          if (-not $makeappx) {
+            $makeappx = Get-ChildItem -Path $sdkRoot -Filter "makeappx.exe" -Recurse -ErrorAction SilentlyContinue |
+              Where-Object { $_.FullName -match "\\x64\\makeappx\.exe$" } |
+              Sort-Object FullName -Descending |
+              Select-Object -First 1
+          }
+          if (-not $makeappx) {
+            throw "makeappx.exe not found under $sdkRoot"
+          }
+
+          New-Item -ItemType Directory -Force -Path "./MsixOutput" | Out-Null
+          $msixOut = "./MsixOutput/solunardesk-$solunarVersion-${{ matrix.job.arch }}.msix"
+          & $makeappx.FullName pack /d $msixDir /p $msixOut /o
+          if ($LASTEXITCODE -ne 0) {
+            throw "makeappx pack failed with exit code $LASTEXITCODE"
+          }
+
+      - name: Upload Windows MSIX package
+        if: ${{ inputs.build-msix && (inputs.upload-artifact || inputs.desktop-test-artifacts) }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: solunardesk-windows-${{ matrix.job.arch }}-msix
+          path: ./MsixOutput/solunardesk-*-${{ matrix.job.arch }}.msix
           if-no-files-found: error
           retention-days: 7
 

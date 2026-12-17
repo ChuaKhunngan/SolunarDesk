@@ -10,7 +10,7 @@
 
 <p>
   <a href="https://github.com/ChuaKhunngan/SolunarDesk/releases">
-    <img src="https://img.shields.io/badge/release-v0.6.2-6B7CFF?style=flat-square" alt="Release v0.6.2" />
+    <img src="https://img.shields.io/badge/release-v0.6.3-6B7CFF?style=flat-square" alt="Release v0.6.3" />
   </a>&nbsp;
   <img src="https://img.shields.io/badge/transport-Solunar%20Pulse%20v1.5.0%20(SLNP)-10B981?style=flat-square" alt="Solunar Pulse v1.5.0 SLNP" />&nbsp;
   <img src="https://img.shields.io/badge/base-RustDesk%201.5.4-4B5563?style=flat-square" alt="Based on RustDesk 1.5.4" />&nbsp;
@@ -205,14 +205,14 @@ First, huge thanks to the **RustDesk** team and open-source community — Soluna
 
 | Module | Path | Version | ABI / Proto | Role |
 | :--- | :--- | :---: | :---: | :--- |
-| **SolunarDesk Client** | `Cargo.toml` (`solunardesk` / `libsolunardesk`) | `0.6.2` *(base `1.5.4`)* | — | Desktop Host &amp; Viewer (Windows x64, macOS arm64) |
+| **SolunarDesk Client** | `Cargo.toml` (`solunardesk` / `libsolunardesk`) | `0.6.3` *(base `1.5.4`)* | — | Desktop Host &amp; Viewer (Windows x64, macOS arm64) |
 | **solunar-pulse** *(Default Built-in Kernel)* | `crates/solunar-pulse` | `1.5.0` | `ABI v4 / SLNP v1` | Pure-Rust 3-Lane (`PRIMARY`/`INPUT`/`AUDIO`) + `LinkClass` BBRv3 + 1024-bit SACK + `sendmsg_x` + RLNC FEC |
 | **solunar-protocol** | `crates/solunar-protocol` | `0.2.0` | `ABI v4 / Proto v1` | Shared wire constants (`OptionMessage` fields 40–44, 16-byte `GamepadState` field 45) &amp; C-ABI v4 vtable |
 | **solunar-transport** *(Host P2P &amp; Plugin Runtime)* | `crates/solunar-transport` | `0.5.0` | `ABI v4` | NAT traversal, Proxy TUN bypass, Ethernet-first LAN, 443-first port probing, C-ABI v4 plugin loader &amp; `solunar-net-cli` |
 | **solunar-hwcodec** (`hwcodec`) | `crates/solunar-hwcodec` | `0.9.1` | — | Cross-vendor VRAM zero-copy, Windows CUDA–D3D11 `4:4:4` &amp; `P010` HDR10, macOS `ScreenCaptureKit` &amp; VideoToolbox zero-copy |
 | **solunar-net-plugin** *(Optional KCP Kernel)* | `crates/solunar-net-plugin` | `0.6.1` | `ABI v4` | Hot-swappable Hybrid KCP + dual-lane adaptive plugin (`libsolunar_net`) |
 | **solunar-net-rustdesk** *(Optional Compat Kernel)* | `crates/solunar-net-rustdesk` | `0.5.1` | `ABI v4` | Hot-swappable upstream RustDesk-compatible KCP plugin (`libsolunar_net_rustdesk`) |
-| **solunar-signal / solunar-relay** | `server/rustdesk-server` / `deploy/` | `0.3.0` *(base `1.1.14`)* | `Proto v1` | Standalone decoupled Linux P2P Signal &amp; Relay servers + one-click installer |
+| **solunar-signal / solunar-relay** | `server/rustdesk-server` / `deploy/` | `0.3.0` *(base `1.1.17`)* | `Proto v1` | Standalone decoupled Linux P2P Signal &amp; Relay servers + one-click installer |
 
 ---
 
@@ -267,6 +267,7 @@ All C-ABI v4 kernels (**RustDesk Native KCP**, **Hybrid KCP**, and **Solunar Pul
 | **v0.6.0** | • **Single-window unified top-tab workspace**: Remote Desktop, Dual-Pane File Transfer (+ live queue), Multi-Shell Remote Terminal, &amp; Camera<br/>• **macOS Zero-Copy Pipeline**: VideoToolbox → Metal `CVPixelBuffer` `FlutterTexture` decode (+ EDR), event-driven `IOSurface` 120 Hz capture, &amp; native `CGVirtualDisplay` (16:10 4K / 2.5K / MBP)<br/>• **Visuals &amp; Color**: NVENC hardware **YUV 4:4:4** negotiation (+ Win→Win fallback), **HDR10 Filmic Roll-Off**, Adaptive 1:1 Remote Resolution, &amp; `FilterQuality.high` HiDPI snapping<br/>• **End-to-End Scene QoS &amp; Dual-Wi-Fi**: 4 synced Scene Policies (`Office Eco / Balanced / Editing / Gaming`), 500 ms Pulse closed-loop, hardware `encode_ms` overload protection, RFC 8985 TLP RTO &amp; BBR link-saturation clamp<br/>• **Audio, Privacy &amp; UX**: Windows Process Loopback &amp; macOS 14.2+ CoreAudio Process Tap audio isolation, Privacy Screen + custom wallpaper, Lock on Disconnect, Proxy TUN Bypass toggle (default ON), Unattended Launch-at-Boot, automatic Win ↔ macOS `Ctrl ↔ Command` keymaps, &amp; one-click in-app updater (auto `xattr -cr` on macOS) | 🟢 Done |
 | **v0.6.1** | • **Network Overhaul (`Solunar Pulse v1.5.0`)**: Real-time `LinkClass` (`Wired` / `WiFi` / `Wan`) BBRv3 with `1024-bit` extended SACK (`499.6 Mbps @ 120.3 fps` Wired LAN) &amp; `1s` Wi-Fi `bw_window` fast-forget<br/>• **3-Lane Physical NIC QoS**: Independent encrypted Priority-1 **`LANE_AUDIO`** + per-packet **`WMM AC_VO` / DSCP EF (`0xB8`)** + UDP Batch TX (`sendmsg_x` / `sendmmsg`)<br/>• **One-Shot Relay → Direct Upgrade** (60 s verified stability), Clash/Mihomo TUN Fake-IP &amp; proxied ID-server fixes, 15 s interface cache, &amp; live recording timer | 🟢 Done |
 | **v0.6.2** | • **Native Rendering &amp; GPU Sharpening**: macOS fullscreen **`CAMetalLayer` Direct-Out** (auto-fullscreen on connect) + **1-pass FidelityFX CAS** on macOS (Metal fullscreen &amp; windowed) &amp; Windows (D3D11 HLSL) with Settings toggle; pixel-accurate windowed cursor alignment fix<br/>• **Zero-Copy 4:4:4 &amp; True 10-Bit HDR10**: Windows **CUDA–D3D11 Interop 4:4:4** zero-copy (`nvcuda.dll` + PTX 6.0), end-to-end **10-bit PQ HDR10** (Windows `RGBA16F → P010` Main10/AV1 + macOS Metal `.rgba16Float` EDR), &amp; macOS 12.3+ **`ScreenCaptureKit` 120 Hz** + Metal `YUV444P`<br/>• **Gaming Peripherals, Audio &amp; Core Packaging**: **5 ms Gaming Opus**, 125 Hz **XInput / DualSense Gamepad Passthrough** (`LANE_INPUT` → ViGEmBus), unattended **Local Microphone Redirection**, `solunardesk` / `libsolunardesk` native rename, &amp; **true in-place auto-updater + auto-relaunch** | 🟢 Done |
+| **v0.6.3** | • **Windows 4:4:4 &amp; TUN Fixes**: Fixed Windows **CUDA–D3D11 Interop `4:4:4`** and **HWRAM `4:4:4`** encode/decode paths, plus **Windows Proxy TUN** P2P connectivity &amp; rendezvous port probing | 🟢 Done |
 | **v0.6.x** *(Next)* | • Windows **DirectComposition / `DXGI` Flip Model (`ALLOW_TEARING`)** fullscreen bypass &amp; raw fullscreen `CGEvent` / `WM_INPUT` direct-to-Rust input<br/>• Gamepad haptic **rumble &amp; gyro** reverse feedback<br/>• Signed / notarized macOS **`.dmg`** installer | 🔵 Planned |
 | **v0.7** | • Modern **Linux** desktop client (PipeWire / Wayland / DMA-BUF)<br/>• Modern **Android** viewer-only client | 🟣 Planned |
 | **v0.8+** | • Open network kernel plugin platform (C-ABI v4 SDK)<br/>• Public transport benchmark sandbox | ⚪ Future |

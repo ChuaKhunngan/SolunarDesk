@@ -1506,11 +1506,14 @@ fn handle_one_frame(
             if !cfg!(target_os = "android") {
                 log::error!("encode fail: {e:?}, times: {}", *encode_fail_counter,);
             }
-            let max_fail_times = if cfg!(target_os = "android") && encoder.is_hardware() {
-                9
-            } else {
-                3
-            };
+            let max_fail_times =
+                if (cfg!(target_os = "android") || cfg!(target_os = "macos"))
+                    && encoder.is_hardware()
+                {
+                    9
+                } else {
+                    3
+                };
             let repeat = !encoder.latency_free();
             // repeat encoders can reach max_fail_times on the first frame
             if (first && !repeat) || *encode_fail_counter >= max_fail_times {

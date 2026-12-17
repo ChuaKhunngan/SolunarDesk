@@ -15,6 +15,10 @@ on:
         description: "Build Windows x86_64 client"
         type: boolean
         default: true
+      build_msix:
+        description: "Build Windows MSIX package for Microsoft Store (requires build_windows)"
+        type: boolean
+        default: false
       build_linux:
         description: "Build Linux x86_64 client"
         type: boolean
@@ -48,3 +52,6 @@ jobs:
       build-macos: ${{ inputs.build_macos }}
       build-linux: ${{ inputs.build_linux }}
       fast-build: ${{ inputs.fast_build }}
+      build-msix: ${{ inputs.build_msix }}
+      msix-identity-name: "ChuaKhunngan.SolunarDesk"
+      msix-publisher: "CN=3BEF06A8-24CF-403F-ADA3-8724D257F17C"
