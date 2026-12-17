@@ -467,6 +467,7 @@ class SolunarI18n {
     '其他 (Other)': ['其他', 'Other', 'その他', '기타', 'Otros'],
     '关闭多个标签页前确认': ['關閉多個分頁前確認', 'Confirm before closing multiple tabs', '複数タブを閉じる前に確認', '여러 탭 닫기 전 확인', 'Confirmar al cerrar varias pestañas'],
     '允许远程工具栏停靠到任意窗口边缘': ['允許遠端工具列停靠到任意視窗邊緣', 'Allow toolbar docking to any edge', 'ツールバーを任意の端にドッキング', '툴바를 모든 창 가장자리에 도킹 허용', 'Permitir acoplar barra en cualquier borde'],
+    '折叠工具栏时自动贴边隐藏': ['摺疊工具列時自動貼邊隱藏', 'Auto-hide collapsed toolbar to screen edge', '折りたたみ時にツールバーを画面端へ自動隠蔽', '툴바 접기 시 화면 가장자리로 자동 숨김', 'Ocultar barra contraída en el borde de la pantalla'],
     '自适应码率': ['自適應位元率', 'Adaptive Bitrate (ABR)', 'アダプティブビットレート', '적응형 비트레이트', 'Tasa de bits adaptable'],
     '在新标签页中打开连接': ['在新分頁中開啟連線', 'Open new connections in tabs', '新しい接続をタブで開く', '새 연결을 탭에서 열기', 'Abrir nuevas conexiones en pestañas'],
     '端口转发复用同一连接': ['連接埠轉發複用同一連線', 'Multiplex port forwarding', 'ポート転送を同一接続で多重化', '포트 포워딩 단일 연결 다중화', 'Multiplexar reenvío de puertos'],
@@ -1096,6 +1097,9 @@ class SolunarI18n {
     '目标码率': ['目標碼率', 'Target Bitrate', '目標ビットレート', '목표 비트레이트', 'Bitrate objetivo'],
     '帧率 / 上限': ['幀率 / 上限', 'FPS / Cap', 'FPS / 上限', 'FPS / 상한', 'FPS / Límite'],
     '视频编码 / 色度': ['視訊編碼 / 色度', 'Codec / Chroma', 'コーデック / 色度', '코덱 / 크로마', 'Códec / Croma'],
+    '动态范围 (HDR)': ['動態範圍 (HDR)', 'Dynamic Range (HDR)', 'ダイナミックレンジ (HDR)', '다이내믹 레인지 (HDR)', 'Rango dinámico (HDR)'],
+    'HDR10 · 已开启': ['HDR10 · 已開啟', 'HDR10 · On', 'HDR10 · オン', 'HDR10 · 켜짐', 'HDR10 · Activado'],
+    'SDR · 已关闭': ['SDR · 已關閉', 'SDR · Off', 'SDR · オフ', 'SDR · 꺼짐', 'SDR · Desactivado'],
     '分辨率 / 码率上限': ['解析度 / 碼率上限', 'Resolution / Cap', '解像度 / 帯域上限', '해상도 / 비트레이트 상한', 'Resolución / Límite'],
 
     // Display Panel

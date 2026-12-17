@@ -152,6 +152,7 @@ class RustSolunarBackend extends SolunarBackend {
     'enable-confirm-closing-tabs',
     'enable-open-new-connections-in-tabs',
     'allow-multi-edge-toolbar-dock',
+    'allow-toolbar-collapse-edge-hide',
     'allow-monitor-switch-main-toolbar',
     'use-texture-render',
     'enable-check-update',

@@ -207,6 +207,7 @@ class SolunarAppState extends ChangeNotifier {
   static const Map<String, ({String key, bool defaultTrue})> _generalOptionKeys = {
     '关闭多个标签页前确认': (key: 'enable-confirm-closing-tabs', defaultTrue: true),
     '允许远程工具栏停靠到任意窗口边缘': (key: 'allow-multi-edge-toolbar-dock', defaultTrue: false),
+    '折叠工具栏时自动贴边隐藏': (key: 'allow-toolbar-collapse-edge-hide', defaultTrue: false),
     '自适应码率': (key: 'enable-abr', defaultTrue: true),
     '在新标签页中打开连接': (key: 'enable-open-new-connections-in-tabs', defaultTrue: true),
     '端口转发复用同一连接': (key: 'enable-port-forward-mux', defaultTrue: true),
@@ -704,6 +705,7 @@ class SolunarAppState extends ChangeNotifier {
   final Map<String, bool> generalOtherOptions = {
     '关闭多个标签页前确认': true,
     '允许远程工具栏停靠到任意窗口边缘': false,
+    '折叠工具栏时自动贴边隐藏': false,
     '自适应码率': true,
     '在新标签页中打开连接': true,
     '端口转发复用同一连接': true,

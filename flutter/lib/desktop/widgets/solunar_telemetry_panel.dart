@@ -25,6 +25,7 @@ class _SolunarTelemetryPanelState extends State<SolunarTelemetryPanel> {
   String _fpsMode = 'vfr';
   int _fpsCap = 60;
   int _bitrateCapMbps = 0;
+  bool _hdr10Enabled = true;
   bool _hudEnabled = false;
   String _congestionLevel = 'normal';
   String _activeProfile = 'solunar';
@@ -42,7 +43,10 @@ class _SolunarTelemetryPanelState extends State<SolunarTelemetryPanel> {
     _pollNetKernelTelemetry();
     _kernelPollTimer = Timer.periodic(
       const Duration(milliseconds: 1500),
-      (_) => _pollNetKernelTelemetry(),
+      (_) {
+        _pollNetKernelTelemetry();
+        _loadOptions();
+      },
     );
   }
 
@@ -97,16 +101,31 @@ class _SolunarTelemetryPanelState extends State<SolunarTelemetryPanel> {
       final bitrateRaw = (peerBitrate != null && peerBitrate.isNotEmpty)
           ? peerBitrate
           : await bind.mainGetOption(key: 'solunar-max-bitrate-kbps');
+      final hdr10Raw = await bind.sessionGetOption(
+          sessionId: _sessionId, arg: 'solunar-hdr10');
+      final hdr10 = hdr10Raw == null || hdr10Raw.isEmpty
+          ? true
+          : (hdr10Raw == 'Y' || hdr10Raw.toLowerCase() == 'true');
       final showHud = bind.sessionGetToggleOptionSync(
           sessionId: _sessionId, arg: 'show-quality-monitor');
+      final nextFpsMode = (fpsModeRaw?.toLowerCase() == 'cfr') ? 'cfr' : 'vfr';
+      final nextFpsCap = int.tryParse(fpsRaw ?? '') ?? 60;
+      final kbps = int.tryParse(bitrateRaw ?? '') ?? 0;
+      final nextBitrateCapMbps = kbps > 0 ? (kbps / 1000).round() : 0;
       if (!mounted) return;
-      setState(() {
-        _fpsMode = (fpsModeRaw?.toLowerCase() == 'cfr') ? 'cfr' : 'vfr';
-        _fpsCap = int.tryParse(fpsRaw ?? '') ?? 60;
-        final kbps = int.tryParse(bitrateRaw ?? '') ?? 0;
-        _bitrateCapMbps = kbps > 0 ? (kbps / 1000).round() : 0;
-        _hudEnabled = showHud;
-      });
+      if (nextFpsMode != _fpsMode ||
+          nextFpsCap != _fpsCap ||
+          nextBitrateCapMbps != _bitrateCapMbps ||
+          hdr10 != _hdr10Enabled ||
+          showHud != _hudEnabled) {
+        setState(() {
+          _fpsMode = nextFpsMode;
+          _fpsCap = nextFpsCap;
+          _bitrateCapMbps = nextBitrateCapMbps;
+          _hdr10Enabled = hdr10;
+          _hudEnabled = showHud;
+        });
+      }
     } catch (_) {}
   }
 
@@ -322,6 +341,16 @@ class _SolunarTelemetryPanelState extends State<SolunarTelemetryPanel> {
                   label: st('视频编码 / 色度'),
                   value: '$codec · $chroma',
                   valueColor: chroma == '4:4:4' ? green : primaryText,
+                  mutedText: mutedText,
+                ),
+                _infoRow(
+                  label: st('动态范围 (HDR)'),
+                  value: _hdr10Enabled
+                      ? st('HDR10 · 已开启')
+                      : st('SDR · 已关闭'),
+                  valueColor: _hdr10Enabled
+                      ? const Color(0xFFFBBF24)
+                      : mutedText,
                   mutedText: mutedText,
                 ),
                 _infoRow(
