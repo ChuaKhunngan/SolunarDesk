@@ -45,9 +45,9 @@ SolunarDesk is an open-source remote desktop client and server stack forked from
 Download the latest desktop builds from [**GitHub Releases**](https://github.com/ChuaKhunngan/SolunarDesk/releases).
 
 ### Windows (10 / 11, x64)
-1. Download either the **Portable** archive (`.zip`) or the **MSIX** package (`.msix` / Microsoft Store).
-2. **Portable**: Extract and run `SolunarDesk.exe`. For UAC prompt interaction and unattended access after reboot, open **Settings → General** to install the Windows background service and optionally enable **Launch at Boot**. In-app updates replace the app in-place automatically (requesting UAC elevation when the background service is active).
-3. **MSIX**: Install the `.msix` package directly. Startup is managed via Windows `StartupTask`, uninstalling automatically cleans up the background service, and updates are delivered through the system / Microsoft Store channel.
+1. Download the **Portable** archive (`.zip`), extract it, and run `SolunarDesk.exe`.
+2. For UAC prompt interaction and unattended access after reboot, open **Settings → General** to install the Windows background service and optionally enable **Launch at Boot**. In-app updates replace the app in-place automatically (requesting UAC elevation when the background service is active).
+3. *(A Windows MSIX package is currently being prepared for Microsoft Store submission.)*
 
 ### macOS (Apple Silicon)
 1. Download the `.zip` archive and drag **`SolunarDesk.app`** into `/Applications`.

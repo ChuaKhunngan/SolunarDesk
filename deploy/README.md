@@ -15,7 +15,7 @@ SolunarDesk ships with a built-in default signaling server so you can start imme
 ## Prerequisites
 
 - A 64-bit Linux server (`x86_64`) with `root` / `sudo` access and a public IP address or domain name.
-- The `solunar-server-linux-x86_64-musl` package from [**GitHub Releases**](https://github.com/ChuaKhunngan/SolunarDesk/releases) (or GitHub Actions artifacts), which contains the static `solunar-signal` and `solunar-relay` binaries.
+- The `solunar-server-linux-x86_64-musl` package from [**GitHub Releases**](https://github.com/ChuaKhunngan/SolunarDesk/releases), which contains the static `solunar-signal` and `solunar-relay` binaries.
 
 ---
 
