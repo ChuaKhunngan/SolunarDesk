@@ -1098,8 +1098,6 @@ class SolunarI18n {
     '帧率 / 上限': ['幀率 / 上限', 'FPS / Cap', 'FPS / 上限', 'FPS / 상한', 'FPS / Límite'],
     '视频编码 / 色度': ['視訊編碼 / 色度', 'Codec / Chroma', 'コーデック / 色度', '코덱 / 크로마', 'Códec / Croma'],
     '动态范围 (HDR)': ['動態範圍 (HDR)', 'Dynamic Range (HDR)', 'ダイナミックレンジ (HDR)', '다이내믹 레인지 (HDR)', 'Rango dinámico (HDR)'],
-    'HDR10 · 已开启': ['HDR10 · 已開啟', 'HDR10 · On', 'HDR10 · オン', 'HDR10 · 켜짐', 'HDR10 · Activado'],
-    'SDR · 已关闭': ['SDR · 已關閉', 'SDR · Off', 'SDR · オフ', 'SDR · 꺼짐', 'SDR · Desactivado'],
     '分辨率 / 码率上限': ['解析度 / 碼率上限', 'Resolution / Cap', '解像度 / 帯域上限', '해상도 / 비트레이트 상한', 'Resolución / Límite'],
 
     // Display Panel

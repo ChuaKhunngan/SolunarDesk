@@ -345,9 +345,7 @@ class _SolunarTelemetryPanelState extends State<SolunarTelemetryPanel> {
                 ),
                 _infoRow(
                   label: st('动态范围 (HDR)'),
-                  value: _hdr10Enabled
-                      ? st('HDR10 · 已开启')
-                      : st('SDR · 已关闭'),
+                  value: _hdr10Enabled ? 'HDR10' : 'SDR',
                   valueColor: _hdr10Enabled
                       ? const Color(0xFFFBBF24)
                       : mutedText,
