@@ -636,15 +636,26 @@ pub fn tcp_punch_fallback_delay_ms() -> u64 {
     }
 }
 
+/// Removes read-only synthetic net-kernel status keys from an options map so
+/// they are never persisted into `SolunarDesk2.toml` across IPC round-trips.
+pub fn strip_readonly_options(options: &mut std::collections::HashMap<String, String>) {
+    options.remove(OPTION_NET_KERNEL_INFO);
+    options.remove(OPTION_NET_KERNELS_LIST);
+}
+
 /// Switch the 3-way network profile (`"solunar"` | `"rustdesk-native"` | `"plugin"`),
 /// persist it, and invalidate cached rendezvous port probes so the new profile
 /// takes effect immediately.
 pub fn set_net_profile(raw: &str) -> String {
+    let prev_profile = current_profile();
     let profile = normalize_net_profile(raw);
     Config::set_option(OPTION_NET_PROFILE.to_owned(), profile.as_str().to_owned());
-    // Clear cached rendezvous_server from the previous kernel profile so switching
-    // between Solunar and RustDesk Native immediately picks up the new built-in Signal server.
-    if Config::get_option("custom-rendezvous-server").trim().is_empty() {
+    // Only switching to/from `rustdesk-native` changes the default Signal server;
+    // toggling between built-in `solunar` and external `plugin` shares the same Signal server.
+    let changes_signal = prev_profile != profile
+        && (prev_profile == NetProfile::RustDeskNative
+            || profile == NetProfile::RustDeskNative);
+    if changes_signal && Config::get_option("custom-rendezvous-server").trim().is_empty() {
         Config::clear_cached_rendezvous_server();
         Config::reset_online();
         crate::rendezvous_mediator::RendezvousMediator::restart();
@@ -742,6 +753,12 @@ pub fn reload_net_plugin(path: &str) -> Result<String, String> {
     Config::set_option(OPTION_NET_PLUGIN_PATH.to_owned(), trimmed.to_owned());
 
     if trimmed.is_empty() {
+        if current_profile() == NetProfile::Plugin {
+            Config::set_option(
+                OPTION_NET_PROFILE.to_owned(),
+                NET_PROFILE_SOLUNAR.to_owned(),
+            );
+        }
         let info = NetKernelInfo::builtin("", "");
         let json = serde_json::to_string(&info).unwrap_or_default();
         if let Ok(mut guard) = KERNEL_STATE.write() {
@@ -779,6 +796,44 @@ pub fn reload_net_plugin(path: &str) -> Result<String, String> {
     match failed_err {
         Some(err) => Err(err),
         None => Ok(json),
+    }
+}
+
+/// Synchronize the in-process net-kernel runtime inside `--server` after IPC
+/// `Data::Options` persists updated config values.
+///
+/// Unlike blindly calling `reload_net_plugin(&next_plugin_path)` (which forces
+/// `solunar-net-profile` back to `"plugin"` whenever a plugin path is still
+/// remembered), this respects the target `solunar-net-profile` so switching
+/// back to `"solunar"` or `"rustdesk-native"` sticks cleanly.
+pub fn sync_from_config(prev_profile: &str, prev_plugin_path: &str) -> Result<(), String> {
+    let next_profile_raw = Config::get_option(OPTION_NET_PROFILE);
+    let next_plugin_path = Config::get_option(OPTION_NET_PLUGIN_PATH).trim().to_owned();
+    if prev_profile.trim() == next_profile_raw.trim()
+        && prev_plugin_path.trim() == next_plugin_path
+    {
+        return Ok(());
+    }
+
+    match current_profile() {
+        NetProfile::Plugin => {
+            if next_plugin_path.is_empty() {
+                reload_net_plugin("").map(|_| ())
+            } else {
+                reload_net_plugin(&next_plugin_path).map(|_| ())
+            }
+        }
+        target @ (NetProfile::Solunar | NetProfile::RustDeskNative) => {
+            if next_plugin_path.is_empty() && !prev_plugin_path.trim().is_empty() {
+                if let Ok(mut guard) = KERNEL_STATE.write() {
+                    guard.plugin = None;
+                    guard.runtime = None;
+                    guard.info = NetKernelInfo::builtin("", "");
+                }
+            }
+            let _ = set_net_profile(target.as_str());
+            Ok(())
+        }
     }
 }
 

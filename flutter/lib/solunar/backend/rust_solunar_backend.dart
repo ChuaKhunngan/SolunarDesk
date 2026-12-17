@@ -254,6 +254,8 @@ class RustSolunarBackend extends SolunarBackend {
         }
       }
 
+      opts.remove('solunar-net-kernel-info');
+      opts.remove('solunar-net-kernels');
       opts['solunar-net-profile'] = _normalizeProfile(config.activeModuleId);
       opts['solunar-auto-mode'] = config.autoMode ? 'Y' : 'N';
       setOrRemove('custom-rendezvous-server', config.idServer);

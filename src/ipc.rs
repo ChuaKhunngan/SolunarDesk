@@ -1138,7 +1138,8 @@ async fn handle(data: Data, stream: &mut Connection) {
                 remove_preserved_keys(&mut v);
                 allow_err!(stream.send(&Data::Options(Some(v))).await);
             }
-            Some(value) => {
+            Some(mut value) => {
+                crate::net_kernel::strip_readonly_options(&mut value);
                 let _chk = CheckIfRestart::new();
                 let _nat = CheckTestNatType::new();
                 if let Some(v) = value.get("privacy-mode-impl-key") {
@@ -1146,14 +1147,6 @@ async fn handle(data: Data, stream: &mut Connection) {
                 }
                 let prev_plugin_path = Config::get_option(crate::net_kernel::OPTION_NET_PLUGIN_PATH);
                 let prev_net_profile = Config::get_option(crate::net_kernel::OPTION_NET_PROFILE);
-                let next_plugin_path = value
-                    .get(crate::net_kernel::OPTION_NET_PLUGIN_PATH)
-                    .cloned()
-                    .unwrap_or_default();
-                let next_net_profile = value
-                    .get(crate::net_kernel::OPTION_NET_PROFILE)
-                    .cloned()
-                    .unwrap_or_default();
                 #[cfg(all(target_os = "linux", feature = "drm"))]
                 let drm_capture_was_on = crate::platform::linux::drm_capture_enabled();
                 if let Err(error) = crate::trusted_devices::config::update_options(value).await {
@@ -1171,16 +1164,10 @@ async fn handle(data: Data, stream: &mut Connection) {
                     return;
                 }
                 allow_err!(stream.send(&Data::Options(None)).await);
-                // Hot-reload external net-kernel plugin inside the --server process
-                // without dropping Signal or restarting the service.
-                if prev_plugin_path != next_plugin_path || prev_net_profile != next_net_profile {
-                    if let Err(err) = crate::net_kernel::reload_net_plugin(&next_plugin_path) {
-                        log::warn!(
-                            "Server failed to hot-reload net-kernel plugin `{}`: {}",
-                            next_plugin_path,
-                            err
-                        );
-                    }
+                // Synchronize the --server net-kernel profile / external plugin
+                // without dropping Signal or forcing profile back to "plugin".
+                if let Err(err) = crate::net_kernel::sync_from_config(&prev_net_profile, &prev_plugin_path) {
+                    log::warn!("Server failed to synchronize net-kernel config: {}", err);
                 }
                 // Not from a UI that hosts this IPC itself: its copy of the config can be older
                 // than the service's, and the sync sends all of it.
@@ -2197,6 +2184,7 @@ pub fn set_option(key: &str, value: &str) {
 #[tokio::main(flavor = "current_thread")]
 pub async fn set_options(mut value: HashMap<String, String>) -> ResultType<()> {
     remove_preserved_keys(&mut value);
+    crate::net_kernel::strip_readonly_options(&mut value);
     let _nat = CheckTestNatType::new();
     let affected = crate::trusted_devices::config::changes_authentication(&value);
     let connection = connect(1000, "").await;
