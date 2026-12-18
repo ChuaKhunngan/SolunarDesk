@@ -6,8 +6,83 @@ use hbb_common::tokio;
 use hbb_common::{allow_err, log};
 use base::config::keys;
 use std::sync::{Arc, Mutex};
-#[cfg(windows)]
 use std::time::Duration;
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct TrayState {
+    session_count: usize,
+    online: bool,
+    id: String,
+    has_temp_password: bool,
+}
+
+fn format_device_id(id: &str) -> String {
+    let trimmed = id.trim();
+    if trimmed.len() <= 3 || !trimmed.chars().all(|c| c.is_ascii_digit()) {
+        return trimmed.to_owned();
+    }
+    let mut parts: Vec<&str> = Vec::new();
+    let mut end = trimmed.len();
+    while end > 0 {
+        let start = end.saturating_sub(3);
+        parts.push(&trimmed[start..end]);
+        end = start;
+    }
+    parts.reverse();
+    parts.join(" ")
+}
+
+fn copy_text_to_clipboard(text: String) {
+    if text.is_empty() {
+        return;
+    }
+    std::thread::spawn(move || {
+        match arboard::Clipboard::new() {
+            Ok(mut board) => {
+                if let Err(err) = board.set_formats(&[arboard::ClipboardData::Text(text)]) {
+                    log::warn!("Tray failed to copy text to clipboard: {}", err);
+                }
+            }
+            Err(err) => {
+                log::warn!("Tray failed to open clipboard: {}", err);
+            }
+        }
+    });
+}
+
+fn build_status_label(state: &TrayState) -> String {
+    let app = crate::get_app_name();
+    if state.session_count > 0 {
+        format!(
+            "{} · {}",
+            app,
+            translate("{".to_string() + &format!("{}", state.session_count) + "} sessions"),
+        )
+    } else if state.online {
+        format!("{} · {}", app, translate("Ready".to_owned()))
+    } else {
+        format!("{} · {}", app, translate("Service is running".to_owned()))
+    }
+}
+
+fn build_copy_id_label(id: &str) -> String {
+    let base = translate("Copy ID".to_owned());
+    let formatted = format_device_id(id);
+    if formatted.is_empty() {
+        base
+    } else {
+        format!("{} ({})", base, formatted)
+    }
+}
+
+fn build_disconnect_all_label(session_count: usize) -> String {
+    let base = translate("Disconnect All".to_owned());
+    if session_count > 0 {
+        format!("{} ({})", base, session_count)
+    } else {
+        base
+    }
+}
 
 pub fn start_tray() {
     if crate::ui_interface::get_builtin_option(keys::OPTION_HIDE_TRAY) == "Y" {
@@ -28,7 +103,7 @@ fn make_tray() -> hbb_common::ResultType<()> {
     use hbb_common::anyhow::Context;
     use tao::event_loop::{ControlFlow, EventLoopBuilder};
     use tray_icon::{
-        menu::{Menu, MenuEvent, MenuItem},
+        menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem},
         TrayIcon, TrayIconBuilder, TrayIconEvent as TrayEvent,
     };
 
@@ -68,10 +143,38 @@ fn make_tray() -> hbb_common::ResultType<()> {
 
     let mut event_loop = EventLoopBuilder::new().build();
 
+    let mut current_state = TrayState {
+        session_count: 0,
+        online: false,
+        id: hbb_common::config::Config::get_id(),
+        has_temp_password: !hbb_common::password_security::temporary_password().is_empty(),
+    };
+
     let tray_menu = Menu::new();
     let hide_stop_service = crate::ui_interface::get_builtin_option(
         keys::OPTION_HIDE_STOP_SERVICE,
     ) == "Y";
+
+    let status_i = MenuItem::new(build_status_label(&current_state), false, None);
+    let sep_top = PredefinedMenuItem::separator();
+    let open_i = MenuItem::new(translate("Open".to_owned()), true, None);
+    let copy_id_i = MenuItem::new(
+        build_copy_id_label(&current_state.id),
+        !current_state.id.is_empty(),
+        None,
+    );
+    let copy_pwd_i = MenuItem::new(
+        translate("Copy Password".to_owned()),
+        current_state.has_temp_password,
+        None,
+    );
+    let refresh_pwd_i = MenuItem::new(translate("Refresh Password".to_owned()), true, None);
+    let sep_bottom = PredefinedMenuItem::separator();
+    let disconnect_all_i = MenuItem::new(
+        build_disconnect_all_label(current_state.session_count),
+        current_state.session_count > 0,
+        None,
+    );
     // The tray icon is only shown when the service is running, so we don't need to check
     // the `stop-service` option here.
     let quit_i = if !hide_stop_service {
@@ -79,25 +182,60 @@ fn make_tray() -> hbb_common::ResultType<()> {
     } else {
         None
     };
-    let open_i = MenuItem::new(translate("Open".to_owned()), true, None);
+
     if let Some(quit_i) = &quit_i {
-        tray_menu.append_items(&[&open_i, quit_i]).ok();
+        tray_menu
+            .append_items(&[
+                &status_i,
+                &sep_top,
+                &open_i,
+                &copy_id_i,
+                &copy_pwd_i,
+                &refresh_pwd_i,
+                &sep_bottom,
+                &disconnect_all_i,
+                quit_i,
+            ])
+            .ok();
     } else {
-        tray_menu.append_items(&[&open_i]).ok();
+        tray_menu
+            .append_items(&[
+                &status_i,
+                &sep_top,
+                &open_i,
+                &copy_id_i,
+                &copy_pwd_i,
+                &refresh_pwd_i,
+                &sep_bottom,
+                &disconnect_all_i,
+            ])
+            .ok();
     }
-    let tooltip = |count: usize| {
-        if count == 0 {
+
+    let tooltip = |state: &TrayState| {
+        let id_line = if state.id.is_empty() {
+            String::new()
+        } else {
+            format!("\nID: {}", format_device_id(&state.id))
+        };
+        if state.session_count == 0 {
             format!(
-                "{} {}",
+                "{} {}{}",
                 crate::get_app_name(),
-                translate("Service is running".to_owned()),
+                if state.online {
+                    translate("Ready".to_owned())
+                } else {
+                    translate("Service is running".to_owned())
+                },
+                id_line,
             )
         } else {
             format!(
-                "{} - {}\n{}",
+                "{} - {}\n{}{}",
                 crate::get_app_name(),
                 translate("Ready".to_owned()),
-                translate("{".to_string() + &format!("{count}") + "} sessions"),
+                translate("{".to_string() + &format!("{}", state.session_count) + "} sessions"),
+                id_line,
             )
         }
     };
@@ -105,8 +243,7 @@ fn make_tray() -> hbb_common::ResultType<()> {
 
     let menu_channel = MenuEvent::receiver();
     let tray_channel = TrayEvent::receiver();
-    #[cfg(windows)]
-    let (ipc_sender, ipc_receiver) = std::sync::mpsc::channel::<Data>();
+    let (state_sender, state_receiver) = std::sync::mpsc::channel::<TrayState>();
 
     let open_func = move || {
         if cfg!(not(feature = "flutter")) {
@@ -136,8 +273,13 @@ fn make_tray() -> hbb_common::ResultType<()> {
 
     #[cfg(windows)]
     std::thread::spawn(move || {
-        start_query_session_count(ipc_sender.clone());
+        start_query_tray_state_windows(state_sender);
     });
+    #[cfg(not(windows))]
+    std::thread::spawn(move || {
+        start_query_tray_state_local(state_sender);
+    });
+
     #[cfg(windows)]
     let mut last_click = std::time::Instant::now();
     #[cfg(target_os = "macos")]
@@ -145,6 +287,7 @@ fn make_tray() -> hbb_common::ResultType<()> {
         use tao::platform::macos::EventLoopExtMacOS;
         event_loop.set_activation_policy(tao::platform::macos::ActivationPolicy::Accessory);
     }
+    let initial_tooltip = tooltip(&current_state);
     event_loop.run(move |event, _, control_flow| {
         *control_flow = ControlFlow::WaitUntil(
             std::time::Instant::now() + std::time::Duration::from_millis(100),
@@ -161,7 +304,7 @@ fn make_tray() -> hbb_common::ResultType<()> {
             let mut builder = TrayIconBuilder::new()
                 .with_id(crate::get_app_name().to_lowercase())
                 .with_menu(Box::new(tray_menu.clone()))
-                .with_tooltip(tooltip(0))
+                .with_tooltip(&initial_tooltip)
                 .with_icon(icon.clone());
             #[cfg(target_os = "macos")]
             {
@@ -193,44 +336,80 @@ fn make_tray() -> hbb_common::ResultType<()> {
         }
 
         if let Ok(event) = menu_channel.try_recv() {
-            if let Some(quit_i) = &quit_i {
-                if event.id == quit_i.id() {
-                    /* failed in windows, seems no permission to check system process
-                    if !crate::check_process("--server", false) {
-                        *control_flow = ControlFlow::Exit;
-                        return;
-                    }
-                    */
-                    // Remove the icon first: on success `uninstall_service()` ends
-                    // this process with `std::process::exit`, which skips the
-                    // destructor that would remove it, leaving a ghost icon behind.
-                    #[cfg(windows)]
-                    let _ = _tray_icon
-                        .lock()
-                        .unwrap()
-                        .as_mut()
-                        .map(|t| t.set_visible(false));
-                    if !crate::platform::uninstall_service(false, false) {
-                        *control_flow = ControlFlow::Exit;
-                    }
-                    // Still alive, so stopping the service failed or was cancelled
-                    // in the UAC prompt. Show the icon again.
-                    #[cfg(windows)]
-                    let _ = _tray_icon
-                        .lock()
-                        .unwrap()
-                        .as_mut()
-                        .map(|t| t.set_visible(true));
-                } else if event.id == open_i.id() {
-                    open_func();
+            if quit_i.as_ref().is_some_and(|q| event.id == q.id()) {
+                // Remove the icon first: on success `uninstall_service()` ends
+                // this process with `std::process::exit`, which skips the
+                // destructor that would remove it, leaving a ghost icon behind.
+                #[cfg(windows)]
+                let _ = _tray_icon
+                    .lock()
+                    .unwrap()
+                    .as_mut()
+                    .map(|t| t.set_visible(false));
+                if !crate::platform::uninstall_service(false, false) {
+                    *control_flow = ControlFlow::Exit;
                 }
+                // Still alive, so stopping the service failed or was cancelled
+                // in the UAC prompt. Show the icon again.
+                #[cfg(windows)]
+                let _ = _tray_icon
+                    .lock()
+                    .unwrap()
+                    .as_mut()
+                    .map(|t| t.set_visible(true));
             } else if event.id == open_i.id() {
                 open_func();
+            } else if event.id == copy_id_i.id() {
+                let id = current_state.id.clone();
+                if !id.is_empty() {
+                    copy_text_to_clipboard(id);
+                } else {
+                    std::thread::spawn(|| {
+                        let id = crate::ipc::get_id();
+                        if !id.is_empty() {
+                            copy_text_to_clipboard(id);
+                        }
+                    });
+                }
+            } else if event.id == copy_pwd_i.id() {
+                #[cfg(windows)]
+                std::thread::spawn(|| {
+                    if let Ok(Some(pwd)) = crate::ipc::get_config("temporary-password") {
+                        if !pwd.is_empty() {
+                            copy_text_to_clipboard(pwd);
+                        }
+                    }
+                });
+                #[cfg(not(windows))]
+                {
+                    let pwd = hbb_common::password_security::temporary_password();
+                    if !pwd.is_empty() {
+                        copy_text_to_clipboard(pwd);
+                    }
+                }
+            } else if event.id == refresh_pwd_i.id() {
+                #[cfg(windows)]
+                std::thread::spawn(|| {
+                    allow_err!(crate::ipc::update_temporary_password());
+                });
+                #[cfg(not(windows))]
+                {
+                    hbb_common::password_security::update_temporary_password();
+                }
+            } else if event.id == disconnect_all_i.id() {
+                #[cfg(windows)]
+                std::thread::spawn(|| {
+                    allow_err!(crate::ipc::set_data(&Data::Disconnected));
+                });
+                #[cfg(not(windows))]
+                {
+                    crate::Connection::disconnect_all_authed_conns();
+                }
             }
         }
 
         if let Ok(_event) = tray_channel.try_recv() {
-            #[cfg(target_os = "windows")]
+            #[cfg(windows)]
             match _event {
                 TrayEvent::Click {
                     button,
@@ -251,17 +430,24 @@ fn make_tray() -> hbb_common::ResultType<()> {
             }
         }
 
-        #[cfg(windows)]
-        if let Ok(data) = ipc_receiver.try_recv() {
-            match data {
-                Data::ControlledSessionCount(count) => {
-                    _tray_icon
-                        .lock()
-                        .unwrap()
-                        .as_mut()
-                        .map(|t| t.set_tooltip(Some(tooltip(count))));
-                }
-                _ => {}
+        let mut latest_state: Option<TrayState> = None;
+        while let Ok(state) = state_receiver.try_recv() {
+            latest_state = Some(state);
+        }
+        if let Some(state) = latest_state {
+            if state != current_state {
+                current_state = state;
+                status_i.set_text(build_status_label(&current_state));
+                copy_id_i.set_text(build_copy_id_label(&current_state.id));
+                copy_id_i.set_enabled(!current_state.id.is_empty());
+                copy_pwd_i.set_enabled(current_state.has_temp_password);
+                disconnect_all_i.set_text(build_disconnect_all_label(current_state.session_count));
+                disconnect_all_i.set_enabled(current_state.session_count > 0);
+                let _ = _tray_icon
+                    .lock()
+                    .unwrap()
+                    .as_mut()
+                    .map(|t| t.set_tooltip(Some(tooltip(&current_state))));
             }
         }
     });
@@ -269,11 +455,13 @@ fn make_tray() -> hbb_common::ResultType<()> {
 
 #[cfg(windows)]
 #[tokio::main(flavor = "current_thread")]
-async fn start_query_session_count(sender: std::sync::mpsc::Sender<Data>) {
-    let mut last_count = 0;
+async fn start_query_tray_state_windows(sender: std::sync::mpsc::Sender<TrayState>) {
+    let mut state = TrayState::default();
+    let mut last_sent = TrayState::default();
     loop {
         if let Ok(mut c) = crate::ipc::connect(1000, "").await {
-            let mut timer = crate::rustdesk_interval(tokio::time::interval(Duration::from_secs(1)));
+            let mut timer =
+                crate::rustdesk_interval(tokio::time::interval(Duration::from_millis(1500)));
             loop {
                 tokio::select! {
                     res = c.next() => {
@@ -282,24 +470,65 @@ async fn start_query_session_count(sender: std::sync::mpsc::Sender<Data>) {
                                 log::error!("ipc connection closed: {}", err);
                                 break;
                             }
-
                             Ok(Some(Data::ControlledSessionCount(count))) => {
-                                if count != last_count {
-                                    last_count = count;
-                                    sender.send(Data::ControlledSessionCount(count)).ok();
+                                state.session_count = count;
+                            }
+                            Ok(Some(Data::OnlineStatus(Some((x, _confirmed))))) => {
+                                state.online = x > 0;
+                            }
+                            Ok(Some(Data::Config((name, value)))) => {
+                                if name == "id" {
+                                    if let Some(v) = value {
+                                        if !v.is_empty() {
+                                            state.id = v;
+                                        }
+                                    }
+                                } else if name == "temporary-password" {
+                                    state.has_temp_password = value
+                                        .as_deref()
+                                        .is_some_and(|v| !v.is_empty());
                                 }
                             }
                             _ => {}
+                        }
+                        if state != last_sent {
+                            last_sent = state.clone();
+                            if sender.send(state.clone()).is_err() {
+                                return;
+                            }
                         }
                     }
 
                     _ = timer.tick() => {
                         c.send(&Data::ControlledSessionCount(0)).await.ok();
+                        c.send(&Data::OnlineStatus(None)).await.ok();
+                        c.send(&Data::Config(("id".to_owned(), None))).await.ok();
+                        c.send(&Data::Config(("temporary-password".to_owned(), None))).await.ok();
                     }
                 }
             }
         }
         hbb_common::sleep(1.).await;
+    }
+}
+
+#[cfg(not(windows))]
+fn start_query_tray_state_local(sender: std::sync::mpsc::Sender<TrayState>) {
+    let mut last_sent = TrayState::default();
+    loop {
+        let state = TrayState {
+            session_count: crate::Connection::alive_conns().len(),
+            online: hbb_common::config::get_online_state() > 0,
+            id: hbb_common::config::Config::get_id(),
+            has_temp_password: !hbb_common::password_security::temporary_password().is_empty(),
+        };
+        if state != last_sent {
+            last_sent = state.clone();
+            if sender.send(state).is_err() {
+                return;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(1500));
     }
 }
 

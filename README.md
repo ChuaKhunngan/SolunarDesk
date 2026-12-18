@@ -24,6 +24,7 @@
   <a href="#installation">Installation</a> &nbsp;·&nbsp;
   <a href="#interface">Interface</a> &nbsp;·&nbsp;
   <a href="#why-solunardesk">Why SolunarDesk</a> &nbsp;·&nbsp;
+  <a href="#color-management">Color Management</a> &nbsp;·&nbsp;
   <a href="#features">Features</a> &nbsp;·&nbsp;
   <a href="#codec--hardware-matrix">Codec Matrix</a> &nbsp;·&nbsp;
   <a href="#architecture--modules">Architecture</a> &nbsp;·&nbsp;
@@ -33,7 +34,7 @@
 
 </div>
 
-SolunarDesk is an open-source remote desktop client and server stack forked from **RustDesk 1.5.4**, rebuilt for modern 64-bit hardware (**Windows 10/11 x64** and **macOS Apple Silicon**). It combines a custom pure-Rust streaming transport (**Solunar Pulse / SLNP**), cross-vendor GPU zero-copy capture and decode up to **480 Hz / 500 Mbps**, and a unified single-window desktop workspace.
+SolunarDesk is an open-source remote desktop client and server stack forked from **RustDesk 1.5.4**, rebuilt for modern 64-bit hardware (**Windows 10/11 x64** and **macOS Apple Silicon**). It combines a custom pure-Rust streaming transport (**Solunar Pulse / SLNP**), cross-vendor GPU zero-copy capture and decode up to **480 Hz / 500 Mbps**, **end-to-end zero-copy color management with automatic Display P3 negotiation**, and a unified single-window desktop workspace.
 
 <div align="center">
   <img src="docs/screenshots/home-lunar.png" alt="SolunarDesk — Lunar Dark" width="100%" />
@@ -136,7 +137,29 @@ First, huge thanks to the **RustDesk** team and open-source community — Soluna
 | **🍏 Decode &amp; Render** | • CPU frame copies<br/>• Software AV1 only<br/>• Washed-out / shifted remote colors | • **macOS Fullscreen `CAMetalLayer` Direct-Out** + `.rgba16Float` **EDR HDR10**, **Auto Display P3**, &amp; Metal **`YUV444P`**<br/>• **1-Pass FidelityFX CAS GPU sharpening** (macOS Metal fullscreen/windowed &amp; Windows D3D11)<br/>• Windows **CUDA–D3D11 4:4:4** &amp; **`P010` 10-bit** VRAM decode with accurate BT.709 / P3 color matrices<br/>• Hardware AV1 decode on M3+ &amp; pixel-accurate windowed/fullscreen cursor |
 | **🎛️ Scene-Aware QoS** | • Single 3-second bitrate staircase | • 4 end-to-end **Scene Policies** (`Office Eco`, `Balanced`, `Editing 4:4:4`, `Gaming`)<br/>• **500 ms** Pulse congestion closed-loop, host `TestDelay` loss/drop telemetry &amp; hardware **`encode_ms`** protection<br/>• **5 ms Low-Delay Gaming Opus** audio framing + VFR idle text sharpening (`StaticRefresh`) |
 | **🔊 Audio, Peripherals &amp; Privacy** | • Muting host speakers silences remote audio<br/>• No gamepad / unattended mic | • **Windows Process Loopback** &amp; **macOS 14.2+ CoreAudio Process Tap** speaker-mute isolation<br/>• **125 Hz XInput / DualSense Gamepad Passthrough** (`LANE_INPUT` → ViGEmBus) &amp; **Unattended Local Mic Redirection**<br/>• **Privacy Screen** (obsidian/solar-lunar glow or custom wallpaper), **Lock on Disconnect** &amp; **Auto-Start** |
-| **🎨 Workspace** | • Multi-window clutter<br/>• Legacy host popup dialogs | • **Single-window unified top-tab workspace** (Desktop, SolunarUI File Transfer, Terminal, Camera) + auto-fullscreen<br/>• **Edge-Docked Host Security Drawer (`--cm`)** with `36×148` right-edge safety handle &amp; live theme sync<br/>• Responsive dark-glass floating toolbar, **Smart Auto Mode**, &amp; automatic Win ↔ macOS `Ctrl ↔ Command` keymaps<br/>• **True in-place auto-updater + auto-relaunch** &amp; 6 languages |
+| **🎨 Workspace** | • Multi-window clutter<br/>• Legacy host popup dialogs | • **Single-window unified top-tab workspace** (Desktop, SolunarUI File Transfer, Terminal, Camera) + auto-fullscreen<br/>• **Edge-Docked Host Security Drawer (`--cm`)** with `36×148` right-edge safety handle &amp; live theme sync<br/>• Rich **Service System Tray / Menu Bar** (live status, Copy ID/Password, Refresh Password, Disconnect All)<br/>• Responsive dark-glass floating toolbar, **Smart Auto Mode**, &amp; automatic Win ↔ macOS `Ctrl ↔ Command` keymaps<br/>• **True in-place auto-updater + auto-relaunch** &amp; 6 languages |
+
+---
+
+<h2 id="color-management">🎨 End-to-End Zero-Copy Color Management &amp; Auto Display P3</h2>
+
+> **A problem even Apple's built-in macOS Screen Sharing doesn't solve.**
+
+When you remotely connect to a Mac attached to a non-Apple / third-party monitor (or cross-connect between macOS and Windows displays with different ICC profiles), **even Apple's native macOS Screen Sharing and legacy remote desktop clients suffer from noticeable color shifts** — oversaturated reds, washed-out grays, or skewed skin tones — regardless of whether you enable YUV `4:4:4` or HDR.
+
+The root cause is **broken color-space provenance**: traditional clients capture raw display-native pixels baked with the host monitor's ICC profile, encode them without canonical color-space conversion or explicit bitstream VUI/NCLC tags, and blindly hand those values to the viewer's display.
+
+SolunarDesk solves this **end-to-end in hardware without breaking GPU zero-copy**, and negotiates wide-gamut **Display P3** completely automatically:
+
+| Capability | 🍎 Apple macOS Screen Sharing | 🏛️ Upstream / Legacy Clients | ⚡ SolunarDesk (`v0.6.7+`) |
+| :--- | :--- | :--- | :--- |
+| **Remote Mac + Third-Party Monitor** | ❌ Leaks host monitor ICC → shifted / oversaturated colors on viewer | ❌ Leaks raw display RGB → noticeable color drift | ✅ **Hardware-normalized capture** to canonical **sRGB / Rec.709** or **Display P3** |
+| **Wide-Gamut Display P3 Negotiation** | ⚠️ Tied to host display profile; breaks on mixed displays | ❌ None (assumes untagged sRGB / Rec.601) | ✅ **100% Automatic Handshake** (`OptionMessage` field `46`) — zero manual switches |
+| **Bitstream Color Metadata (VUI / NCLC)** | ⚠️ Inconsistent across third-party displays | ❌ Missing or mismatched (`Rec.601` / unspecified) | ✅ **Explicit end-to-end VUI &amp; NCLC** (`BT.709` / `Display P3` / `BT.2020 PQ`) on H.264, HEVC, &amp; AV1 |
+| **GPU Zero-Copy Pipeline** | ✅ Native | ❌ CPU copies / software fallback | ✅ **Zero-copy preserved** (`ScreenCaptureKit` / D3D11 → VideoToolbox / NVENC → Metal / D3D11) |
+| **Cross-OS Accuracy (`macOS ↔ Windows`)** | ❌ macOS-only | ❌ Unmanaged sRGB/ICC mismatch | ✅ **Consistent color fidelity** across macOS ↔ macOS and Windows ↔ macOS |
+
+- **How Automatic Negotiation Works**: On connect, the viewer queries whether its active display supports wide-gamut **Display P3** and advertises capability via `wide_gamut_p3` (`OptionMessage` field `46`). When both sides support Display P3, the pipeline locks to **`kCGColorSpaceDisplayP3`** end-to-end; when either side is standard gamut, it automatically normalizes to canonical **sRGB / BT.709** so colors remain accurate on every screen.
 
 ---
 

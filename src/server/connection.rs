@@ -1427,6 +1427,12 @@ impl Connection<'_> {
                             conn.on_close("privacy mode", false).await;
                             break;
                         }
+                        ipc::Data::Disconnected => {
+                            manual_disconnect = true;
+                            conn.send_close_reason_no_retry("").await;
+                            conn.on_close("tray disconnect all", true).await;
+                            break;
+                        }
                         #[cfg(windows)]
                         ipc::Data::PrivacyModeState((_, privacy_mode::PrivacyModeState::OffUnknown, impl_key)) => {
                             if privacy_mode::get_cur_impl_key().as_deref() == Some(impl_key.as_str()) {
@@ -6306,6 +6312,18 @@ impl Connection<'_> {
 
     pub fn alive_conns() -> Vec<i32> {
         ALIVE_CONNS.lock().unwrap().clone()
+    }
+
+    pub fn disconnect_all_authed_conns() {
+        let senders: Vec<_> = AUTHED_CONNS
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|c| c.sender.clone())
+            .collect();
+        for tx in senders {
+            let _ = tx.send(ipc::Data::Disconnected);
+        }
     }
 
     #[cfg(windows)]

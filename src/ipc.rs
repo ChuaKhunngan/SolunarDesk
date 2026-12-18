@@ -1289,6 +1289,9 @@ async fn handle(data: Data, stream: &mut Connection) {
                     .await
             );
         }
+        Data::Disconnected => {
+            crate::Connection::disconnect_all_authed_conns();
+        }
         #[cfg(target_os = "macos")]
         Data::HasNoActiveConns(None) => {
             allow_err!(
