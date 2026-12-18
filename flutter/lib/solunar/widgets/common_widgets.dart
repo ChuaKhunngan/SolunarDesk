@@ -120,7 +120,7 @@ class _SolunarButtonState extends State<SolunarButton> {
       case SolunarButtonVariant.ghost:
         fg = _hovered ? c.textPrimary : c.textSecondary;
         deco = BoxDecoration(
-          color: _hovered ? c.bgSurface : Colors.transparent,
+          color: _hovered ? c.bgSurface : c.bgSurface.withOpacity(0),
           borderRadius: BorderRadius.circular(8),
         );
       case SolunarButtonVariant.danger:
@@ -256,7 +256,9 @@ class _SolunarIconButtonState extends State<SolunarIconButton> {
           width: widget.size,
           height: widget.size,
           decoration: BoxDecoration(
-            color: (widget.active || _hovered) ? c.bgSurfaceHover : Colors.transparent,
+            color: (widget.active || _hovered)
+                ? c.bgSurfaceHover
+                : c.bgSurfaceHover.withOpacity(0),
             borderRadius: BorderRadius.circular(7),
           ),
           child: Icon(
@@ -343,7 +345,9 @@ class SolunarSegment extends StatelessWidget {
                 padding: EdgeInsets.symmetric(horizontal: compact ? 9 : 11),
                 alignment: Alignment.center,
                 decoration: BoxDecoration(
-                  color: isSel ? c.bgSurfaceElevated : Colors.transparent,
+                  color: isSel
+                      ? c.bgSurfaceElevated
+                      : c.bgSurfaceElevated.withOpacity(0),
                   borderRadius: BorderRadius.circular(6),
                   boxShadow: isSel
                       ? [

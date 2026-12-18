@@ -625,7 +625,7 @@ class _SidebarNavItemState extends State<_SidebarNavItem> {
           decoration: BoxDecoration(
             color: widget.active
                 ? c.accentPrimarySoft
-                : (_hovered ? c.bgSurface : Colors.transparent),
+                : (_hovered ? c.bgSurface : c.bgSurface.withOpacity(0)),
             borderRadius: BorderRadius.circular(8),
           ),
           child: Row(

@@ -237,7 +237,9 @@ class _HomeDualTabs extends StatelessWidget {
           height: 32,
           padding: const EdgeInsets.symmetric(horizontal: 15),
           decoration: BoxDecoration(
-            color: active ? c.bgSurfaceElevated : Colors.transparent,
+            color: active
+                ? c.bgSurfaceElevated
+                : c.bgSurfaceElevated.withOpacity(0),
             borderRadius: BorderRadius.circular(7),
             boxShadow: active
                 ? [

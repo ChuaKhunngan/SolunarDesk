@@ -282,10 +282,14 @@ class _WinTabState extends State<_WinTab> {
             height: 30,
             padding: const EdgeInsets.symmetric(horizontal: 11),
             decoration: BoxDecoration(
-              color: (widget.active || _hovered) ? c.bgSurface : Colors.transparent,
+              color: (widget.active || _hovered)
+                  ? c.bgSurface
+                  : c.bgSurface.withOpacity(0),
               borderRadius: BorderRadius.circular(8),
               border: Border.all(
-                color: widget.active ? c.borderDefault : Colors.transparent,
+                color: widget.active
+                    ? c.borderDefault
+                    : c.borderDefault.withOpacity(0),
               ),
             ),
             child: Row(
