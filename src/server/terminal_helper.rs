@@ -700,6 +700,32 @@ impl Drop for EnvironmentBlockGuard {
     }
 }
 
+/// Read a single environment variable from a Unicode environment block
+/// created by `CreateEnvironmentBlock` (double-null-terminated UTF-16).
+unsafe fn read_env_var_from_block(env_block: *const c_void, key: &str) -> Option<String> {
+    if env_block.is_null() {
+        return None;
+    }
+    let mut ptr = env_block as *const u16;
+    loop {
+        if *ptr == 0 {
+            break;
+        }
+        let mut len = 0usize;
+        while *ptr.add(len) != 0 {
+            len += 1;
+        }
+        let entry = String::from_utf16_lossy(std::slice::from_raw_parts(ptr, len));
+        if let Some((k, v)) = entry.split_once('=') {
+            if k.eq_ignore_ascii_case(key) && !v.is_empty() {
+                return Some(v.to_string());
+            }
+        }
+        ptr = ptr.add(len + 1);
+    }
+    None
+}
+
 pub fn launch_terminal_helper_with_token(
     user_token: UserToken,
     input_pipe_name: &str,
@@ -720,23 +746,8 @@ pub fn launch_terminal_helper_with_token(
 
     log::debug!("Launching terminal helper for terminal {}", terminal_id);
 
-    // Convert exe path to wide string for lpApplicationName
-    let exe_path_wide: Vec<u16> = OsStr::new(exe_path.as_os_str())
-        .encode_wide()
-        .chain(std::iter::once(0))
-        .collect();
-
-    // Command line must include exe name as first argument per Windows convention
-    let cmd_line = format!("\"{}\" {}", exe_path.display(), cmd_args);
-    let mut cmd_wide: Vec<u16> = OsStr::new(&cmd_line)
-        .encode_wide()
-        .chain(std::iter::once(0))
-        .collect();
-
     let mut si: STARTUPINFOW = unsafe { std::mem::zeroed() };
     si.cb = std::mem::size_of::<STARTUPINFOW>() as u32;
-
-    let mut pi: PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
 
     // Create environment block for the user with RAII cleanup
     let mut environment: *mut c_void = ptr::null_mut();
@@ -759,6 +770,57 @@ pub fn launch_terminal_helper_with_token(
         None
     };
 
+    let (user_local_appdata, user_profile) = if env_ok && !environment.is_null() {
+        unsafe {
+            (
+                read_env_var_from_block(environment, "LOCALAPPDATA"),
+                read_env_var_from_block(environment, "USERPROFILE"),
+            )
+        }
+    } else {
+        (None, None)
+    };
+
+    // Prefer the user's profile directory as working directory so the helper never
+    // inherits a restricted WindowsApps directory and the shell starts in home.
+    let cwd_wide: Option<Vec<u16>> = user_profile
+        .as_deref()
+        .filter(|p| std::path::Path::new(p).is_dir())
+        .map(|p| OsStr::new(p).encode_wide().chain(std::iter::once(0)).collect());
+    let cwd_ptr = cwd_wide
+        .as_ref()
+        .map(|w| PCWSTR::from_raw(w.as_ptr()))
+        .unwrap_or(PCWSTR::null());
+
+    // Build candidate executable paths:
+    // Under MSIX, LocalSystem -> CreateProcessAsUserW(user_token, WindowsApps\...\exe)
+    // is denied unless launched through the user's AppExecutionAlias reparse point,
+    // which grants MSIX package identity to the child process.
+    let mut candidates: Vec<std::path::PathBuf> = Vec::new();
+    if crate::platform::is_msix_packaged() {
+        if let Some(local_appdata) = user_local_appdata.as_deref() {
+            let winapps_dir = std::path::PathBuf::from(local_appdata)
+                .join("Microsoft")
+                .join("WindowsApps");
+            let exe_name = exe_path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("solunardesk.exe");
+            let alias_path = winapps_dir.join(exe_name);
+            // Use symlink_metadata (not Path::exists) because AppExecLink reparse
+            // points can cause metadata() to fail with ERROR_CANT_ACCESS_FILE.
+            if std::fs::symlink_metadata(&alias_path).is_ok() {
+                candidates.push(alias_path);
+            } else if !exe_name.eq_ignore_ascii_case("solunardesk.exe") {
+                let fallback_alias = winapps_dir.join("solunardesk.exe");
+                if std::fs::symlink_metadata(&fallback_alias).is_ok() {
+                    candidates.push(fallback_alias);
+                }
+            }
+        }
+    }
+    candidates.push(exe_path);
+
     let creation_flags = CREATE_NO_WINDOW
         | if env_ok {
             CREATE_UNICODE_ENVIRONMENT
@@ -766,43 +828,74 @@ pub fn launch_terminal_helper_with_token(
             PROCESS_CREATION_FLAGS(0)
         };
 
-    // Use lpApplicationName to pass exe path separately from command line
-    // This avoids potential issues with special characters in the exe path
-    let result = unsafe {
-        CreateProcessAsUserW(
-            Some(HANDLE(user_token.as_raw() as _)),
-            PCWSTR::from_raw(exe_path_wide.as_ptr()), // lpApplicationName: exe path
-            Some(PWSTR::from_raw(cmd_wide.as_mut_ptr())), // lpCommandLine: full command
-            None,
-            None,
-            false, // Don't inherit handles
-            creation_flags,
-            if env_ok { Some(environment) } else { None },
-            PCWSTR::null(), // Use default current directory
-            &si,
-            &mut pi,
-        )
-    };
+    let mut last_err = None;
+    for candidate in &candidates {
+        let exe_path_wide: Vec<u16> = OsStr::new(candidate.as_os_str())
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+
+        // Command line must include exe name as first argument per Windows convention
+        let cmd_line = format!("\"{}\" {}", candidate.display(), cmd_args);
+        let mut cmd_wide: Vec<u16> = OsStr::new(&cmd_line)
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+
+        let mut pi: PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
+
+        // Use lpApplicationName to pass exe path separately from command line
+        // This avoids potential issues with special characters in the exe path
+        let result = unsafe {
+            CreateProcessAsUserW(
+                Some(HANDLE(user_token.as_raw() as _)),
+                PCWSTR::from_raw(exe_path_wide.as_ptr()),
+                Some(PWSTR::from_raw(cmd_wide.as_mut_ptr())),
+                None,
+                None,
+                false, // Don't inherit handles
+                creation_flags,
+                if env_ok { Some(environment) } else { None },
+                cwd_ptr,
+                &si,
+                &mut pi,
+            )
+        };
+
+        match result {
+            Ok(()) => {
+                // Close thread handle - we only need the process handle for tracking
+                unsafe {
+                    let _ = CloseHandle(pi.hThread);
+                }
+                log::info!(
+                    "Terminal helper launched with PID {} via {}",
+                    pi.dwProcessId,
+                    candidate.display()
+                );
+                return Ok(HelperProcessInfo {
+                    handle: pi.hProcess,
+                    pid: pi.dwProcessId,
+                });
+            }
+            Err(e) => {
+                log::warn!(
+                    "CreateProcessAsUserW failed for '{}': {}",
+                    candidate.display(),
+                    e
+                );
+                last_err = Some(anyhow!(
+                    "Failed to launch terminal helper ({}): {}",
+                    candidate.display(),
+                    e
+                ));
+            }
+        }
+    }
 
     // Environment block cleanup is handled by _env_guard's Drop
-
-    if let Err(e) = result {
-        log::error!("CreateProcessAsUserW failed: {}", e);
-        return Err(anyhow!("Failed to launch terminal helper: {}", e));
-    }
-
-    // Close thread handle - we only need the process handle for tracking
-    // Ignore result: CloseHandle failure here is non-critical since process is already launched
-    unsafe {
-        let _ = CloseHandle(pi.hThread);
-    }
-
-    log::info!("Terminal helper launched with PID {}", pi.dwProcessId);
-    // Return process info for tracking
-    Ok(HelperProcessInfo {
-        handle: pi.hProcess,
-        pid: pi.dwProcessId,
-    })
+    Err(last_err
+        .unwrap_or_else(|| anyhow!("Failed to launch terminal helper: no candidate executable")))
 }
 
 /// Check if a helper process is still running.

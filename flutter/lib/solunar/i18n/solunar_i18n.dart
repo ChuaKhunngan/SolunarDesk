@@ -1057,6 +1057,15 @@ class SolunarI18n {
     ],
     '已切换终端标签：{tab}': ['已切換終端機分頁：{tab}', 'Switched terminal tab: {tab}', 'ターミナルタブを切替：{tab}', '터미널 탭 전환: {tab}', 'Pestaña cambiada: {tab}'],
     '清屏': ['清屏', 'Clear', 'クリア', '화면 지우기', 'Limpiar'],
+    '粘贴': ['貼上', 'Paste', '貼り付け', '붙여넣기', 'Pegar'],
+    '连接中': ['連線中', 'Connecting', '接続中', '연결 중', 'Conectando'],
+    '无需开启 SSH，直接通过端到端加密通道交互 Shell': [
+      '無需開啟 SSH，直接透過端到端加密通道互動 Shell',
+      'Interactive E2E encrypted shell without SSH',
+      'SSH 不要、E2E 暗号化チャネルで直接シェル操作',
+      'SSH 없이 E2E 암호화 채널로 직접 셸 제어',
+      'Shell interactiva cifrada E2E sin SSH',
+    ],
     '快捷指令': ['快捷指令', 'Quick Commands', 'クイックコマンド', '빠른 명령어', 'Comandos rápidos'],
     'hbbs 状态': ['hbbs 狀態', 'hbbs Status', 'hbbs 状態', 'hbbs 상태', 'Estado hbbs'],
     '输入命令并回车（uptime / df -h / free -h / ls / clear）...': [

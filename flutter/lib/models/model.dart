@@ -4713,6 +4713,12 @@ class FFI {
     final model = _terminalModels[terminalId];
     if (model != null) {
       model.handleTerminalResponse(evt);
+    } else if (evt['type'] == 'error' && _terminalModels.isNotEmpty) {
+      // Unscoped/legacy server errors may omit terminal_id (default 0);
+      // surface them to registered terminal models instead of dropping them.
+      for (final m in _terminalModels.values) {
+        m.handleTerminalResponse(evt);
+      }
     }
   }
 }

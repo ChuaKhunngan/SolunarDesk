@@ -6,6 +6,8 @@ import 'package:flutter_hbb/desktop/widgets/tabbar_widget.dart';
 import 'package:flutter_hbb/models/model.dart';
 import 'package:flutter_hbb/models/terminal_model.dart';
 import 'package:flutter_hbb/models/terminal_mouse_handler.dart';
+import 'package:flutter_hbb/solunar/theme/solunar_theme.dart';
+import 'package:xterm/xterm.dart';
 import 'terminal_connection_manager.dart';
 
 class TerminalPage extends StatefulWidget {
@@ -22,6 +24,7 @@ class TerminalPage extends StatefulWidget {
     this.connToken,
     this.onClipboardWriteBlocked,
     this.onClipboardWriteSucceeded,
+    this.onOpenedChanged,
   }) : super(key: key);
   final String id;
   final String? password;
@@ -32,6 +35,7 @@ class TerminalPage extends StatefulWidget {
   final String? connToken;
   final ValueChanged<String>? onClipboardWriteBlocked;
   final ValueChanged<String>? onClipboardWriteSucceeded;
+  final ValueChanged<bool>? onOpenedChanged;
   final int terminalId;
 
   /// Tab key for focus management, passed from parent to avoid duplicate construction
@@ -39,6 +43,11 @@ class TerminalPage extends StatefulWidget {
   final SimpleWrapper<State<TerminalPage>?> _lastState = SimpleWrapper(null);
 
   FFI get ffi => (_lastState.value! as _TerminalPageState)._ffi;
+
+  bool get isOpened {
+    final s = _lastState.value;
+    return s is _TerminalPageState && s.mounted && s._terminalModel.terminalOpened;
+  }
 
   void sendCommand(String command) {
     final s = _lastState.value;
@@ -68,6 +77,17 @@ class TerminalPage extends StatefulWidget {
     }
   }
 
+  Future<void> pasteClipboard() async {
+    final s = _lastState.value;
+    if (s is _TerminalPageState && s.mounted) {
+      final data = await Clipboard.getData('text/plain');
+      final text = data?.text;
+      if (text != null && text.isNotEmpty) {
+        await s._terminalModel.pasteText(text);
+      }
+    }
+  }
+
   void reconnect() {
     final s = _lastState.value;
     if (s is _TerminalPageState && s.mounted) {
@@ -86,11 +106,12 @@ class TerminalPage extends StatefulWidget {
 class _TerminalPageState extends State<TerminalPage>
     with AutomaticKeepAliveClientMixin {
   static const EdgeInsets _defaultTerminalPadding =
-      EdgeInsets.symmetric(horizontal: 5.0, vertical: 2.0);
+      EdgeInsets.symmetric(horizontal: 14.0, vertical: 8.0);
 
   late FFI _ffi;
   late TerminalModel _terminalModel;
   double? _cellHeight;
+  bool _lastReportedOpened = false;
   final FocusNode _terminalFocusNode = FocusNode(canRequestFocus: false);
   StreamSubscription<DesktopTabState>? _tabStateSubscription;
 
@@ -115,6 +136,7 @@ class _TerminalPageState extends State<TerminalPage>
     _terminalModel = TerminalModel(_ffi, widget.terminalId);
     _terminalModel.onClipboardWriteBlocked = widget.onClipboardWriteBlocked;
     _terminalModel.onClipboardWriteSucceeded = widget.onClipboardWriteSucceeded;
+    _terminalModel.addListener(_onTerminalModelChanged);
     debugPrint(
         '[TerminalPage] Terminal model created for terminal ${widget.terminalId}');
 
@@ -168,10 +190,19 @@ class _TerminalPageState extends State<TerminalPage>
     });
   }
 
+  void _onTerminalModelChanged() {
+    final opened = _terminalModel.terminalOpened;
+    if (opened != _lastReportedOpened) {
+      _lastReportedOpened = opened;
+      widget.onOpenedChanged?.call(opened);
+    }
+  }
+
   @override
   void dispose() {
     // Cancel tab state subscription to prevent memory leak
     _tabStateSubscription?.cancel();
+    _terminalModel.removeListener(_onTerminalModelChanged);
     // Unregister terminal model from FFI
     _ffi.unregisterTerminalModel(widget.terminalId);
     _terminalModel.dispose();
@@ -218,15 +249,20 @@ class _TerminalPageState extends State<TerminalPage>
         cellHeight <= 0) {
       return _defaultTerminalPadding;
     }
-    final rows = (heightPx / cellHeight).floor();
+    const minVertical = 8.0;
+    final usableHeight = heightPx - minVertical * 2;
+    if (!usableHeight.isFinite || usableHeight <= cellHeight) {
+      return _defaultTerminalPadding;
+    }
+    final rows = (usableHeight / cellHeight).floor();
     if (rows <= 0) {
       return _defaultTerminalPadding;
     }
-    final extraSpace = heightPx - rows * cellHeight;
+    final extraSpace = usableHeight - rows * cellHeight;
     if (!extraSpace.isFinite || extraSpace < 0) {
       return _defaultTerminalPadding;
     }
-    final topBottom = extraSpace / 2.0;
+    final topBottom = minVertical + extraSpace / 2.0;
     return EdgeInsets.symmetric(
       horizontal: _defaultTerminalPadding.horizontal / 2,
       vertical: topBottom,
@@ -236,11 +272,8 @@ class _TerminalPageState extends State<TerminalPage>
   @override
   Widget build(BuildContext context) {
     super.build(context);
-    final isDark = Theme.of(context).brightness == Brightness.dark;
     return Scaffold(
-      backgroundColor: isDark
-          ? const Color(0xFF0A0D16)
-          : Theme.of(context).scaffoldBackgroundColor,
+      backgroundColor: const Color(0xFF090C12),
       body: LayoutBuilder(
         builder: (context, constraints) {
           final heightPx = constraints.maxHeight;
@@ -248,9 +281,14 @@ class _TerminalPageState extends State<TerminalPage>
             _terminalModel.terminal,
             controller: _terminalModel.terminalController,
             focusNode: _terminalFocusNode,
+            textStyle: TerminalStyle(
+              fontFamily: SolunarTheme.monoFont,
+              fontSize: 13.0,
+              height: 1.35,
+            ),
             // Note: autofocus is not used here because focus is managed manually
             // via _onTabStateChanged() to handle tab switching properly.
-            backgroundOpacity: isDark ? 0.0 : 1.0,
+            backgroundOpacity: 0.0,
             padding: _calculatePadding(heightPx),
             onSecondaryTapDown: (details, offset) async {
               final selection = _terminalModel.terminalController.selection;

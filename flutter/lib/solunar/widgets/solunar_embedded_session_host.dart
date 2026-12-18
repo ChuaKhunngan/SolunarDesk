@@ -287,22 +287,10 @@ class _SolunarEmbeddedSessionHostState
           ),
         );
       case 'terminal':
-        return _SolunarEmbeddedChromeWrapper(
+        return _SolunarEmbeddedTerminalPanel(
           state: widget.state,
           tab: tab,
-          title: '${st('远程终端')} · ${tab.peerName}',
-          subtitle: '${st('目标 ID')} ${tab.peerId}',
-          secondaryActionLabel: st('文件传输'),
-          secondaryActionIcon: Icons.folder_open_rounded,
-          onSecondaryAction: () => widget.state.openEmbeddedSession(
-            peerId: tab.peerId,
-            mode: 'file',
-            password: tab.password,
-          ),
-          child: _SolunarEmbeddedTerminalPanel(
-            tab: tab,
-            tabController: _tabController,
-          ),
+          tabController: _tabController,
         );
       case 'camera':
         return ViewCameraPage(
@@ -475,16 +463,17 @@ class _SolunarEmbeddedChromeWrapper extends StatelessWidget {
   }
 }
 
-/// Multi-terminal Solunar card hosting multiple real [TerminalPage] shells
-/// multiplexed over the same peer connection (`TerminalConnectionManager`),
-/// with shell sub-tabs (+ / ×), Clear / Copy / Reconnect actions, and quick
-/// command pills matching the SolunarDesk design mockup.
+/// Full Remote Terminal workspace matching the SolunarUI design mockup
+/// (`.term-wrap` + `.workspace-header` + `.term-box`), hosting multiple real
+/// [TerminalPage] shells multiplexed over the same peer connection.
 class _SolunarEmbeddedTerminalPanel extends StatefulWidget {
   const _SolunarEmbeddedTerminalPanel({
+    required this.state,
     required this.tab,
     required this.tabController,
   });
 
+  final SolunarAppState state;
   final SolunarSessionTab tab;
   final DesktopTabController tabController;
 
@@ -499,14 +488,15 @@ class _SolunarEmbeddedTerminalPanelState
   late int _activeShellId = widget.tab.terminalId;
   late int _nextShellId = widget.tab.terminalId + 1;
   final Map<int, TerminalPage> _pages = {};
+  final Map<int, bool> _shellOpened = {};
 
-  static const List<String> _quickCommands = [
-    'whoami',
-    'hostname',
-    'ls',
-    'df -h',
-    'clear',
-  ];
+  static String _formatPeerId(String raw) {
+    final digits = raw.replaceAll(RegExp(r'\s+'), '');
+    if (digits.length == 9 && RegExp(r'^\d{9}$').hasMatch(digits)) {
+      return '${digits.substring(0, 3)} ${digits.substring(3, 6)} ${digits.substring(6, 9)}';
+    }
+    return raw;
+  }
 
   TerminalPage _pageFor(int shellId) {
     return _pages.putIfAbsent(
@@ -519,6 +509,12 @@ class _SolunarEmbeddedTerminalPanelState
         isSharedPassword: false,
         terminalId: shellId,
         tabKey: widget.tab.key,
+        onOpenedChanged: (opened) {
+          if (!mounted) return;
+          if (_shellOpened[shellId] != opened) {
+            setState(() => _shellOpened[shellId] = opened);
+          }
+        },
       ),
     );
   }
@@ -537,6 +533,7 @@ class _SolunarEmbeddedTerminalPanelState
       final idx = _shellIds.indexOf(shellId);
       _shellIds.remove(shellId);
       _pages.remove(shellId);
+      _shellOpened.remove(shellId);
       if (_activeShellId == shellId) {
         _activeShellId = _shellIds[(idx - 1).clamp(0, _shellIds.length - 1)];
       }
@@ -544,213 +541,410 @@ class _SolunarEmbeddedTerminalPanelState
   }
 
   TerminalPage? get _activePage => _pages[_activeShellId];
+  bool get _isActiveShellOpened => _shellOpened[_activeShellId] ?? false;
 
   @override
   Widget build(BuildContext context) {
     final c = context.solunar;
-    final activeIdx = _shellIds.indexOf(_activeShellId).clamp(0, _shellIds.length - 1);
-
-    Widget headerAction(String label, VoidCallback onTap) {
-      return InkWell(
-        borderRadius: BorderRadius.circular(6),
-        onTap: onTap,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-          child: Text(
-            label,
-            style: TextStyle(
-              fontSize: 11.5,
-              fontWeight: FontWeight.w500,
-              color: c.textSecondary,
-            ),
-          ),
-        ),
-      );
-    }
+    final activeIdx =
+        _shellIds.indexOf(_activeShellId).clamp(0, _shellIds.length - 1);
+    final isConnected = _isActiveShellOpened;
+    final formattedId = _formatPeerId(widget.tab.peerId);
 
     return Container(
-      margin: const EdgeInsets.fromLTRB(16, 12, 16, 16),
-      decoration: BoxDecoration(
-        color: const Color(0xFF0A0D16),
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: c.borderSubtle),
-      ),
-      clipBehavior: Clip.antiAlias,
+      color: c.bgWindow,
+      padding: const EdgeInsets.fromLTRB(24, 20, 24, 20),
       child: Column(
         children: [
-          // Row 1: Multi-terminal sub-tabs + Clear / Copy / Reconnect
-          Container(
-            height: 38,
-            padding: const EdgeInsets.symmetric(horizontal: 10),
-            decoration: BoxDecoration(
-              color: const Color(0xFF111521),
-              border: Border(bottom: BorderSide(color: c.borderSubtle)),
-            ),
-            child: Row(
-              children: [
-                Expanded(
-                  child: SingleChildScrollView(
-                    scrollDirection: Axis.horizontal,
-                    child: Row(
+          // Workspace header matching SolunarUI `.workspace-header`
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
                       children: [
-                        for (int i = 0; i < _shellIds.length; i++) ...[
-                          _buildShellSubTab(
-                            context,
-                            shellId: _shellIds[i],
-                            index: i + 1,
-                            active: _shellIds[i] == _activeShellId,
-                            closable: _shellIds.length > 1,
-                          ),
-                          const SizedBox(width: 4),
-                        ],
-                        Tooltip(
-                          message: st('新建终端'),
-                          child: InkWell(
-                            borderRadius: BorderRadius.circular(6),
-                            onTap: _addShell,
-                            child: Container(
-                              width: 24,
-                              height: 24,
-                              alignment: Alignment.center,
-                              child: Icon(
-                                Icons.add_rounded,
-                                size: 15,
-                                color: c.textSecondary,
-                              ),
+                        Flexible(
+                          child: Text(
+                            '${st('远程终端')} · ${widget.tab.peerName}',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 19,
+                              fontWeight: FontWeight.w700,
+                              letterSpacing: -0.35,
+                              color: c.textPrimary,
                             ),
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 2,
+                          ),
+                          decoration: BoxDecoration(
+                            color: isConnected
+                                ? c.statusOnlineSoft
+                                : c.accentSolarSoft,
+                            borderRadius: BorderRadius.circular(99),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Container(
+                                width: 6,
+                                height: 6,
+                                decoration: BoxDecoration(
+                                  color: isConnected
+                                      ? c.statusOnline
+                                      : c.accentSolar,
+                                  shape: BoxShape.circle,
+                                ),
+                              ),
+                              const SizedBox(width: 5),
+                              Text(
+                                isConnected ? st('已连接') : st('连接中'),
+                                style: TextStyle(
+                                  fontSize: 10.5,
+                                  fontWeight: FontWeight.w600,
+                                  color: isConnected
+                                      ? c.statusOnline
+                                      : c.accentSolar,
+                                ),
+                              ),
+                            ],
                           ),
                         ),
                       ],
                     ),
-                  ),
-                ),
-                headerAction(st('清屏'), () => _activePage?.clearScreen()),
-                headerAction(st('复制'), () => _activePage?.copySelection()),
-                headerAction(st('重连'), () => _activePage?.reconnect()),
-              ],
-            ),
-          ),
-          // Row 2: Quick command pills
-          Container(
-            height: 34,
-            padding: const EdgeInsets.symmetric(horizontal: 12),
-            decoration: BoxDecoration(
-              color: const Color(0xFF0E121E),
-              border: Border(bottom: BorderSide(color: c.borderSubtle)),
-            ),
-            child: Row(
-              children: [
-                Text(
-                  st('快捷指令'),
-                  style: TextStyle(fontSize: 11, color: c.textTertiary),
-                ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: SingleChildScrollView(
-                    scrollDirection: Axis.horizontal,
-                    child: Row(
-                      children: [
-                        for (final cmd in _quickCommands) ...[
-                          InkWell(
-                            borderRadius: BorderRadius.circular(99),
-                            onTap: () => _activePage?.sendCommand(cmd),
-                            child: Container(
-                              padding: const EdgeInsets.symmetric(
-                                  horizontal: 9, vertical: 3),
-                              decoration: BoxDecoration(
-                                color: const Color(0xFF181E2E),
-                                borderRadius: BorderRadius.circular(99),
-                                border: Border.all(
-                                  color: Colors.white.withOpacity(0.08),
-                                ),
-                              ),
-                              child: Text(
-                                cmd,
-                                style: TextStyle(
-                                  fontFamily: SolunarTheme.monoFont,
-                                  fontSize: 11,
-                                  color: c.textSecondary,
-                                ),
-                              ),
+                    const SizedBox(height: 3),
+                    Text.rich(
+                      TextSpan(
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: c.textTertiary,
+                        ),
+                        children: [
+                          TextSpan(text: '${st('目标 ID')}：'),
+                          TextSpan(
+                            text: formattedId,
+                            style: TextStyle(
+                              fontFamily: SolunarTheme.monoFont,
+                              color: c.textSecondary,
                             ),
                           ),
-                          const SizedBox(width: 6),
+                          TextSpan(
+                            text:
+                                ' · ${st('无需开启 SSH，直接通过端到端加密通道交互 Shell')}',
+                          ),
                         ],
+                      ),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 16),
+              SolunarButton(
+                label: '文件传输',
+                small: true,
+                variant: SolunarButtonVariant.secondary,
+                onPressed: () => widget.state.openEmbeddedSession(
+                  peerId: widget.tab.peerId,
+                  mode: 'file',
+                  password: widget.tab.password,
+                ),
+              ),
+              const SizedBox(width: 8),
+              SolunarButton(
+                label: '切回远程桌面',
+                small: true,
+                variant: SolunarButtonVariant.primary,
+                onPressed: () => widget.state.openEmbeddedSession(
+                  peerId: widget.tab.peerId,
+                  mode: 'control',
+                  password: widget.tab.password,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 14),
+          // Terminal card matching SolunarUI `.term-box`
+          Expanded(
+            child: Container(
+              decoration: BoxDecoration(
+                color: const Color(0xFF090C12),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: c.borderDefault),
+              ),
+              clipBehavior: Clip.antiAlias,
+              child: Column(
+                children: [
+                  // Multi-terminal tab bar matching `.term-tabs-bar`
+                  Container(
+                    height: 38,
+                    padding: const EdgeInsets.symmetric(horizontal: 10),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFF10141F),
+                      border: Border(
+                        bottom: BorderSide(
+                          color: Colors.white.withOpacity(0.06),
+                        ),
+                      ),
+                    ),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: SingleChildScrollView(
+                            scrollDirection: Axis.horizontal,
+                            child: Row(
+                              children: [
+                                for (int i = 0; i < _shellIds.length; i++) ...[
+                                  _TermShellTab(
+                                    label: 'Shell ${i + 1}',
+                                    active: _shellIds[i] == _activeShellId,
+                                    connected:
+                                        _shellOpened[_shellIds[i]] ?? false,
+                                    closable: _shellIds.length > 1,
+                                    onSelect: () => setState(
+                                        () => _activeShellId = _shellIds[i]),
+                                    onClose: () => _closeShell(_shellIds[i]),
+                                  ),
+                                  const SizedBox(width: 4),
+                                ],
+                                _TermAddTabButton(
+                                  tooltip: st('新建终端'),
+                                  onTap: _addShell,
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        _TermToolButton(
+                          label: st('清屏'),
+                          onTap: () => _activePage?.clearScreen(),
+                        ),
+                        const SizedBox(width: 4),
+                        _TermToolButton(
+                          label: st('复制'),
+                          onTap: () => _activePage?.copySelection(),
+                        ),
+                        const SizedBox(width: 4),
+                        _TermToolButton(
+                          label: st('粘贴'),
+                          onTap: () => _activePage?.pasteClipboard(),
+                        ),
+                        const SizedBox(width: 4),
+                        _TermToolButton(
+                          label: st('重连'),
+                          onTap: () => _activePage?.reconnect(),
+                        ),
                       ],
                     ),
                   ),
-                ),
-              ],
-            ),
-          ),
-          // Active PTY shells kept alive via IndexedStack
-          Expanded(
-            child: IndexedStack(
-              index: activeIdx,
-              children: [
-                for (final shellId in _shellIds) _pageFor(shellId),
-              ],
+                  // Active PTY shells kept alive via IndexedStack
+                  Expanded(
+                    child: IndexedStack(
+                      index: activeIdx,
+                      children: [
+                        for (final shellId in _shellIds) _pageFor(shellId),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
             ),
           ),
         ],
       ),
     );
   }
+}
 
-  Widget _buildShellSubTab(
-    BuildContext context, {
-    required int shellId,
-    required int index,
-    required bool active,
-    required bool closable,
-  }) {
-    final c = context.solunar;
-    return InkWell(
-      borderRadius: BorderRadius.circular(7),
-      onTap: () => setState(() => _activeShellId = shellId),
-      child: Container(
-        height: 26,
-        padding: const EdgeInsets.symmetric(horizontal: 9),
-        decoration: BoxDecoration(
-          color: active ? const Color(0xFF1C2338) : Colors.transparent,
-          borderRadius: BorderRadius.circular(7),
-          border: active
-              ? Border.all(color: Colors.white.withOpacity(0.10))
-              : null,
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Container(
-              width: 6,
-              height: 6,
-              decoration: BoxDecoration(
-                color: active ? c.statusOnline : c.textTertiary,
-                shape: BoxShape.circle,
-              ),
-            ),
-            const SizedBox(width: 6),
-            Text(
-              'Shell $index',
-              style: TextStyle(
-                fontFamily: SolunarTheme.monoFont,
-                fontSize: 11.5,
-                fontWeight: active ? FontWeight.w600 : FontWeight.w400,
-                color: active ? c.textPrimary : c.textSecondary,
-              ),
-            ),
-            if (closable) ...[
-              const SizedBox(width: 5),
-              GestureDetector(
-                onTap: () => _closeShell(shellId),
-                child: Icon(
-                  Icons.close_rounded,
-                  size: 12,
-                  color: c.textTertiary,
+class _TermShellTab extends StatefulWidget {
+  const _TermShellTab({
+    required this.label,
+    required this.active,
+    required this.connected,
+    required this.closable,
+    required this.onSelect,
+    required this.onClose,
+  });
+
+  final String label;
+  final bool active;
+  final bool connected;
+  final bool closable;
+  final VoidCallback onSelect;
+  final VoidCallback onClose;
+
+  @override
+  State<_TermShellTab> createState() => _TermShellTabState();
+}
+
+class _TermShellTabState extends State<_TermShellTab> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final bg = widget.active
+        ? const Color(0xFF1A2133)
+        : (_hovered ? Colors.white.withOpacity(0.06) : Colors.transparent);
+    final fg = widget.active
+        ? const Color(0xFFEEF1F8)
+        : (_hovered ? const Color(0xFFD5DDF0) : const Color(0xFF8C96AC));
+
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      onEnter: (_) => setState(() => _hovered = true),
+      onExit: (_) => setState(() => _hovered = false),
+      child: GestureDetector(
+        onTap: widget.onSelect,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 140),
+          height: 26,
+          padding: const EdgeInsets.symmetric(horizontal: 10),
+          decoration: BoxDecoration(
+            color: bg,
+            borderRadius: BorderRadius.circular(6),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (widget.active) ...[
+                Container(
+                  width: 6,
+                  height: 6,
+                  decoration: BoxDecoration(
+                    color: widget.connected
+                        ? const Color(0xFF34D399)
+                        : const Color(0xFFF5B963),
+                    shape: BoxShape.circle,
+                  ),
+                ),
+                const SizedBox(width: 6),
+              ],
+              Text(
+                widget.label,
+                style: TextStyle(
+                  fontFamily: SolunarTheme.monoFont,
+                  fontSize: 11.5,
+                  fontWeight: widget.active ? FontWeight.w500 : FontWeight.w400,
+                  color: fg,
                 ),
               ),
+              if (widget.closable) ...[
+                const SizedBox(width: 6),
+                GestureDetector(
+                  onTap: widget.onClose,
+                  child: Icon(
+                    Icons.close_rounded,
+                    size: 12,
+                    color: widget.active || _hovered
+                        ? const Color(0xFF8C96AC)
+                        : const Color(0xFF616B82),
+                  ),
+                ),
+              ],
             ],
-          ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _TermAddTabButton extends StatefulWidget {
+  const _TermAddTabButton({required this.tooltip, required this.onTap});
+
+  final String tooltip;
+  final VoidCallback onTap;
+
+  @override
+  State<_TermAddTabButton> createState() => _TermAddTabButtonState();
+}
+
+class _TermAddTabButtonState extends State<_TermAddTabButton> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    return Tooltip(
+      message: widget.tooltip,
+      child: MouseRegion(
+        cursor: SystemMouseCursors.click,
+        onEnter: (_) => setState(() => _hovered = true),
+        onExit: (_) => setState(() => _hovered = false),
+        child: GestureDetector(
+          onTap: widget.onTap,
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 140),
+            width: 24,
+            height: 24,
+            alignment: Alignment.center,
+            decoration: BoxDecoration(
+              color: _hovered
+                  ? Colors.white.withOpacity(0.08)
+                  : Colors.transparent,
+              borderRadius: BorderRadius.circular(6),
+            ),
+            child: Icon(
+              Icons.add_rounded,
+              size: 15,
+              color: _hovered ? Colors.white : const Color(0xFF8C96AC),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _TermToolButton extends StatefulWidget {
+  const _TermToolButton({required this.label, required this.onTap});
+
+  final String label;
+  final VoidCallback onTap;
+
+  @override
+  State<_TermToolButton> createState() => _TermToolButtonState();
+}
+
+class _TermToolButtonState extends State<_TermToolButton> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      onEnter: (_) => setState(() => _hovered = true),
+      onExit: (_) => setState(() => _hovered = false),
+      child: GestureDetector(
+        onTap: widget.onTap,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 140),
+          height: 24,
+          padding: const EdgeInsets.symmetric(horizontal: 8),
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            color:
+                _hovered ? Colors.white.withOpacity(0.08) : Colors.transparent,
+            borderRadius: BorderRadius.circular(5),
+          ),
+          child: Text(
+            widget.label,
+            style: TextStyle(
+              fontSize: 11.5,
+              fontWeight: FontWeight.w500,
+              color:
+                  _hovered ? const Color(0xFFEEF1F8) : const Color(0xFF8C96AC),
+            ),
+          ),
         ),
       ),
     );

@@ -1006,11 +1006,19 @@ impl TerminalServiceProxy {
     }
 
     pub fn handle_action(&mut self, action: &TerminalAction) -> Result<Option<TerminalResponse>> {
+        let action_terminal_id = match &action.union {
+            Some(terminal_action::Union::Open(open)) => open.terminal_id,
+            Some(terminal_action::Union::Resize(resize)) => resize.terminal_id,
+            Some(terminal_action::Union::Data(data)) => data.terminal_id,
+            Some(terminal_action::Union::Close(close)) => close.terminal_id,
+            None => 0,
+        };
         let service = match get_service(&self.service_id) {
             Some(s) => s,
             None => {
                 let mut response = TerminalResponse::new();
                 let mut error = TerminalError::new();
+                error.terminal_id = action_terminal_id;
                 error.message = format!("Terminal service {} not found", self.service_id);
                 response.set_error(error);
                 return Ok(Some(response));

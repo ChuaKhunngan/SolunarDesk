@@ -6956,6 +6956,13 @@ impl Connection<'_> {
             // unreacheable, but keep it for safety
             bail!("Terminal user token is not set.");
         };
+        let action_terminal_id = match action.union.as_ref() {
+            Some(base::message_proto::terminal_action::Union::Open(open)) => open.terminal_id,
+            Some(base::message_proto::terminal_action::Union::Resize(resize)) => resize.terminal_id,
+            Some(base::message_proto::terminal_action::Union::Data(data)) => data.terminal_id,
+            Some(base::message_proto::terminal_action::Union::Close(close)) => close.terminal_id,
+            None => 0,
+        };
         let mut proxy = terminal_service::TerminalServiceProxy::new(
             self.terminal_service_id.clone(),
             Some(self.terminal_persistent),
@@ -6972,8 +6979,14 @@ impl Connection<'_> {
                 // No response needed
             }
             Err(err) => {
+                log::error!(
+                    "Terminal {} action failed: {}",
+                    action_terminal_id,
+                    err
+                );
                 let mut response = TerminalResponse::new();
                 let mut error = TerminalError::new();
+                error.terminal_id = action_terminal_id;
                 error.message = format!("Failed to handle action: {}", err);
                 response.set_error(error);
                 let mut msg_out = Message::new();

@@ -1278,6 +1278,13 @@ impl InvokeUiSession for FlutterHandler {
 
         match response.union {
             Some(Union::Opened(opened)) => {
+                if !opened.success {
+                    log::warn!(
+                        "Terminal {} open failed: {}",
+                        opened.terminal_id,
+                        opened.message
+                    );
+                }
                 let mut event_data: Vec<(&str, serde_json::Value)> = vec![
                     ("type", json!("opened")),
                     ("terminal_id", json!(opened.terminal_id)),
@@ -1320,6 +1327,11 @@ impl InvokeUiSession for FlutterHandler {
                 self.push_event_("terminal_response", &event_data, &[], &[]);
             }
             Some(Union::Error(error)) => {
+                log::error!(
+                    "Terminal {} error: {}",
+                    error.terminal_id,
+                    error.message
+                );
                 let event_data: Vec<(&str, serde_json::Value)> = vec![
                     ("type", json!("error")),
                     ("terminal_id", json!(error.terminal_id)),

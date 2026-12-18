@@ -391,8 +391,10 @@ class TerminalModel with ChangeNotifier {
     final String? type = evt['type'];
     final int evtTerminalId = getTerminalIdFromEvt(evt);
 
-    // Only handle events for this terminal
-    if (evtTerminalId != terminalId) {
+    // Only handle events for this terminal, except unscoped server errors
+    // (terminal_id == 0) that apply to the connection/active terminal.
+    final bool isUnscopedError = type == 'error' && evtTerminalId == 0;
+    if (evtTerminalId != terminalId && !isUnscopedError) {
       debugPrint(
           '[TerminalModel] Ignoring event for terminal $evtTerminalId (not mine)');
       return;
