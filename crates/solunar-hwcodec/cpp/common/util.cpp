@@ -3,10 +3,17 @@ extern "C" {
 }
 
 #include "util.h"
+#include <atomic>
 #include <limits>
 #include <map>
 #include <string.h>
 #include <vector>
+
+static std::atomic<bool> g_wide_gamut_p3{false};
+
+extern "C" void solunar_hwcodec_set_wide_gamut_p3(int enabled) {
+  g_wide_gamut_p3.store(enabled != 0, std::memory_order_relaxed);
+}
 
 #include "common.h"
 
@@ -66,10 +73,16 @@ void set_av_codec_ctx(AVCodecContext *c, const std::string &name, int kbs,
     c->color_primaries = AVCOL_PRI_BT2020;
     c->color_trc = AVCOL_TRC_SMPTE2084;
   } else {
+    // All SDR BGRA->YUV paths (libyuv, Windows D3D11 VideoProcessor, CUDA 4:4:4)
+    // use BT.601 studio-range matrix on canonical sRGB (Rec.709 primaries + sRGB TRC)
+    // pixels. Tagging exact VUI/CICP lets macOS VideoToolbox and Windows D3D11
+    // apply accurate ColorSync / matrix conversion end-to-end.
+    const bool use_p3 = g_wide_gamut_p3.load(std::memory_order_relaxed) &&
+                        name.find("videotoolbox") != std::string::npos;
     c->color_range = AVCOL_RANGE_MPEG;
     c->colorspace = AVCOL_SPC_SMPTE170M;
-    c->color_primaries = AVCOL_PRI_SMPTE170M;
-    c->color_trc = AVCOL_TRC_SMPTE170M;
+    c->color_primaries = use_p3 ? AVCOL_PRI_SMPTE432 : AVCOL_PRI_BT709;
+    c->color_trc = AVCOL_TRC_IEC61966_2_1;
   }
 
   if (name.find("h264") != std::string::npos) {

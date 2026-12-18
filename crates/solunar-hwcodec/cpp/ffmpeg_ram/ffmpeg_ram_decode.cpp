@@ -20,6 +20,7 @@ extern "C" {
 #endif
 
 #ifdef __APPLE__
+#include <CoreGraphics/CoreGraphics.h>
 #include <CoreVideo/CoreVideo.h>
 #include <VideoToolbox/VideoToolbox.h>
 #endif
@@ -277,6 +278,28 @@ private:
       LOG_ERROR(std::string("CVPixelBufferPoolCreatePixelBuffer failed: ") +
                 std::to_string((int)alloc_ret));
       return NULL;
+    }
+
+    // Preserve Display P3 if signaled on the decoded stream; otherwise tag
+    // canonical sRGB so VTPixelTransferSession & CoreAnimation ColorSync match.
+    CFTypeRef src_primaries =
+        CVBufferGetAttachment(src, kCVImageBufferColorPrimariesKey, NULL);
+    bool is_p3 = (src_primaries != NULL &&
+                  CFEqual(src_primaries, kCVImageBufferColorPrimaries_P3_D65));
+    CVBufferSetAttachment(
+        dst, kCVImageBufferColorPrimariesKey,
+        is_p3 ? kCVImageBufferColorPrimaries_P3_D65
+              : kCVImageBufferColorPrimaries_ITU_R_709_2,
+        kCVAttachmentMode_ShouldPropagate);
+    CVBufferSetAttachment(dst, kCVImageBufferTransferFunctionKey,
+                          kCVImageBufferTransferFunction_sRGB,
+                          kCVAttachmentMode_ShouldPropagate);
+    CGColorSpaceRef dst_cs = CGColorSpaceCreateWithName(
+        is_p3 ? kCGColorSpaceDisplayP3 : kCGColorSpaceSRGB);
+    if (dst_cs) {
+      CVBufferSetAttachment(dst, kCVImageBufferCGColorSpaceKey, dst_cs,
+                            kCVAttachmentMode_ShouldPropagate);
+      CGColorSpaceRelease(dst_cs);
     }
 
     OSStatus xfer_ret =

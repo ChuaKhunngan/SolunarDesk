@@ -25,7 +25,7 @@ import window_manager
 import window_size
 import texture_rgba_renderer
 
-// Embedded 1-pass Metal shader: NV12/P010 BT.709 YUV->RGB & BGRA + AMD FidelityFX CAS sharpening.
+// Embedded 1-pass Metal shader: NV12/P010/YUV444P (dynamic BT.601/BT.709/BT.2020) & BGRA + AMD FidelityFX CAS sharpening.
 private let kSolunarMetalDirectShaderSource = """
 #include <metal_stdlib>
 using namespace metal;
@@ -38,6 +38,8 @@ struct VertexOut {
 struct SolunarDirectUniforms {
     float sharpness;
     uint fullRange;
+    uint colorMatrix; // 0 = BT.601 (SMPTE170M), 1 = BT.709
+    uint _pad;
 };
 
 vertex VertexOut solunar_fullscreen_vs(uint vid [[vertex_id]]) {
@@ -49,21 +51,35 @@ vertex VertexOut solunar_fullscreen_vs(uint vid [[vertex_id]]) {
     return out;
 }
 
-inline float3 sample_nv12_bt709(texture2d<float, access::sample> texY,
-                               texture2d<float, access::sample> texUV,
-                               sampler s,
-                               float2 uv,
-                               uint fullRange) {
-    float y = texY.sample(s, uv).r;
-    float2 cbcr = texUV.sample(s, uv).rg - float2(0.5, 0.5);
+inline float3 ycbcr_to_rgb(float y, float2 cbcr, uint fullRange, uint colorMatrix) {
     if (fullRange == 0u) {
         y = (y - (16.0 / 255.0)) * (255.0 / 219.0);
         cbcr *= (255.0 / 224.0);
     }
-    float r = y + 1.5748 * cbcr.y;
-    float g = y - 0.187324 * cbcr.x - 0.468124 * cbcr.y;
-    float b = y + 1.8556 * cbcr.x;
+    float r, g, b;
+    if (colorMatrix == 1u) {
+        // ITU-R BT.709
+        r = y + 1.5748 * cbcr.y;
+        g = y - 0.187324 * cbcr.x - 0.468124 * cbcr.y;
+        b = y + 1.8556 * cbcr.x;
+    } else {
+        // ITU-R BT.601 (SMPTE 170M)
+        r = y + 1.402 * cbcr.y;
+        g = y - 0.344136 * cbcr.x - 0.714136 * cbcr.y;
+        b = y + 1.772 * cbcr.x;
+    }
     return clamp(float3(r, g, b), 0.0, 1.0);
+}
+
+inline float3 sample_nv12(texture2d<float, access::sample> texY,
+                          texture2d<float, access::sample> texUV,
+                          sampler s,
+                          float2 uv,
+                          uint fullRange,
+                          uint colorMatrix) {
+    float y = texY.sample(s, uv).r;
+    float2 cbcr = texUV.sample(s, uv).rg - float2(0.5, 0.5);
+    return ycbcr_to_rgb(y, cbcr, fullRange, colorMatrix);
 }
 
 inline float3 apply_cas(float3 c, float3 n, float3 s, float3 w, float3 e, float sharpness) {
@@ -84,15 +100,15 @@ fragment float4 solunar_nv12_cas_fs(VertexOut in [[stage_in]],
                                     sampler linSampler [[sampler(0)]],
                                     constant SolunarDirectUniforms& u [[buffer(0)]]) {
     float2 uv = in.uv;
-    float3 c = sample_nv12_bt709(texY, texUV, linSampler, uv, u.fullRange);
+    float3 c = sample_nv12(texY, texUV, linSampler, uv, u.fullRange, u.colorMatrix);
     if (u.sharpness <= 0.001) {
         return float4(c, 1.0);
     }
     float2 texel = float2(1.0 / float(texY.get_width()), 1.0 / float(texY.get_height()));
-    float3 n = sample_nv12_bt709(texY, texUV, linSampler, uv + float2(0.0, -texel.y), u.fullRange);
-    float3 s = sample_nv12_bt709(texY, texUV, linSampler, uv + float2(0.0,  texel.y), u.fullRange);
-    float3 w = sample_nv12_bt709(texY, texUV, linSampler, uv + float2(-texel.x, 0.0), u.fullRange);
-    float3 e = sample_nv12_bt709(texY, texUV, linSampler, uv + float2( texel.x, 0.0), u.fullRange);
+    float3 n = sample_nv12(texY, texUV, linSampler, uv + float2(0.0, -texel.y), u.fullRange, u.colorMatrix);
+    float3 s = sample_nv12(texY, texUV, linSampler, uv + float2(0.0,  texel.y), u.fullRange, u.colorMatrix);
+    float3 w = sample_nv12(texY, texUV, linSampler, uv + float2(-texel.x, 0.0), u.fullRange, u.colorMatrix);
+    float3 e = sample_nv12(texY, texUV, linSampler, uv + float2( texel.x, 0.0), u.fullRange, u.colorMatrix);
     return float4(apply_cas(c, n, s, w, e, u.sharpness), 1.0);
 }
 
@@ -163,24 +179,17 @@ fragment float4 solunar_p010_pq_cas_fs(VertexOut in [[stage_in]],
     return float4(pq_to_linear_edr(c), 1.0);
 }
 
-inline float3 sample_yuv444_bt709(texture2d<float, access::sample> texY,
-                                  texture2d<float, access::sample> texU,
-                                  texture2d<float, access::sample> texV,
-                                  sampler s,
-                                  float2 uv,
-                                  uint fullRange) {
+inline float3 sample_yuv444(texture2d<float, access::sample> texY,
+                            texture2d<float, access::sample> texU,
+                            texture2d<float, access::sample> texV,
+                            sampler s,
+                            float2 uv,
+                            uint fullRange,
+                            uint colorMatrix) {
     float y = texY.sample(s, uv).r;
     float cb = texU.sample(s, uv).r - 0.5;
     float cr = texV.sample(s, uv).r - 0.5;
-    if (fullRange == 0u) {
-        y = (y - (16.0 / 255.0)) * (255.0 / 219.0);
-        cb *= (255.0 / 224.0);
-        cr *= (255.0 / 224.0);
-    }
-    float r = y + 1.5748 * cr;
-    float g = y - 0.187324 * cb - 0.468124 * cr;
-    float b = y + 1.8556 * cb;
-    return clamp(float3(r, g, b), 0.0, 1.0);
+    return ycbcr_to_rgb(y, float2(cb, cr), fullRange, colorMatrix);
 }
 
 fragment float4 solunar_yuv444_cas_fs(VertexOut in [[stage_in]],
@@ -190,15 +199,15 @@ fragment float4 solunar_yuv444_cas_fs(VertexOut in [[stage_in]],
                                       sampler linSampler [[sampler(0)]],
                                       constant SolunarDirectUniforms& u [[buffer(0)]]) {
     float2 uv = in.uv;
-    float3 c = sample_yuv444_bt709(texY, texU, texV, linSampler, uv, u.fullRange);
+    float3 c = sample_yuv444(texY, texU, texV, linSampler, uv, u.fullRange, u.colorMatrix);
     if (u.sharpness <= 0.001) {
         return float4(c, 1.0);
     }
     float2 texel = float2(1.0 / float(texY.get_width()), 1.0 / float(texY.get_height()));
-    float3 n = sample_yuv444_bt709(texY, texU, texV, linSampler, uv + float2(0.0, -texel.y), u.fullRange);
-    float3 s = sample_yuv444_bt709(texY, texU, texV, linSampler, uv + float2(0.0,  texel.y), u.fullRange);
-    float3 w = sample_yuv444_bt709(texY, texU, texV, linSampler, uv + float2(-texel.x, 0.0), u.fullRange);
-    float3 e = sample_yuv444_bt709(texY, texU, texV, linSampler, uv + float2( texel.x, 0.0), u.fullRange);
+    float3 n = sample_yuv444(texY, texU, texV, linSampler, uv + float2(0.0, -texel.y), u.fullRange, u.colorMatrix);
+    float3 s = sample_yuv444(texY, texU, texV, linSampler, uv + float2(0.0,  texel.y), u.fullRange, u.colorMatrix);
+    float3 w = sample_yuv444(texY, texU, texV, linSampler, uv + float2(-texel.x, 0.0), u.fullRange, u.colorMatrix);
+    float3 e = sample_yuv444(texY, texU, texV, linSampler, uv + float2( texel.x, 0.0), u.fullRange, u.colorMatrix);
     return float4(apply_cas(c, n, s, w, e, u.sharpness), 1.0);
 }
 """
@@ -206,6 +215,8 @@ fragment float4 solunar_yuv444_cas_fs(VertexOut in [[stage_in]],
 private struct SolunarDirectUniformsSwift {
     var sharpness: Float
     var fullRange: UInt32
+    var colorMatrix: UInt32
+    var _pad: UInt32 = 0
 }
 
 /// Native CAMetalLayer NSView mounted underneath FlutterView for zero-compositor
@@ -220,6 +231,10 @@ final class SolunarMetalDirectView: NSView {
         isHidden = true
         metalLayer.device = MTLCreateSystemDefaultDevice()
         metalLayer.pixelFormat = .bgra8Unorm
+        // Explicitly declare sRGB so macOS WindowServer color-matches SDR frames
+        // to the local display's ColorSync ICC profile instead of dumping raw RGB
+        // directly into Display P3 / XDR primaries.
+        metalLayer.colorspace = CGColorSpace(name: CGColorSpace.sRGB)
         metalLayer.framebufferOnly = true
         metalLayer.displaySyncEnabled = false
         metalLayer.allowsNextDrawableTimeout = false
@@ -248,6 +263,8 @@ final class SolunarMetalDirectRenderer {
     private let bgraPipeline: MTLRenderPipelineState?
     private let hdr10PqPipeline: MTLRenderPipelineState?
     private let yuv444Pipeline: MTLRenderPipelineState?
+    private let sdrSrgbColorSpace: CGColorSpace?
+    private let sdrP3ColorSpace: CGColorSpace?
     private let hdrColorSpace: CGColorSpace?
     private let sampler: MTLSamplerState?
     private let renderQueue = DispatchQueue(label: "com.solunar.metal.direct", qos: .userInteractive)
@@ -325,6 +342,8 @@ final class SolunarMetalDirectRenderer {
                 self.hdr10PqPipeline = nil
                 self.yuv444Pipeline = nil
             }
+            self.sdrSrgbColorSpace = CGColorSpace(name: CGColorSpace.sRGB)
+            self.sdrP3ColorSpace = CGColorSpace(name: CGColorSpace.displayP3)
             self.hdrColorSpace = CGColorSpace(name: CGColorSpace.extendedLinearITUR_2020)
                 ?? CGColorSpace(name: CGColorSpace.extendedLinearDisplayP3)
         } else {
@@ -333,6 +352,8 @@ final class SolunarMetalDirectRenderer {
             self.bgraPipeline = nil
             self.hdr10PqPipeline = nil
             self.yuv444Pipeline = nil
+            self.sdrSrgbColorSpace = nil
+            self.sdrP3ColorSpace = nil
             self.hdrColorSpace = nil
         }
     }
@@ -360,6 +381,79 @@ final class SolunarMetalDirectRenderer {
         os_unfair_lock_lock(&lock)
         self.sharpness = clamped
         os_unfair_lock_unlock(&lock)
+    }
+
+    /// Detects the YCbCr->RGB matrix from VideoToolbox VUI attachments.
+    /// Returns 1 for BT.709, or 0 for BT.601 (SMPTE 170M, matching Solunar SDR encoders).
+    private func detectYuvMatrixMode(for pixelBuffer: CVPixelBuffer) -> UInt32 {
+        if let matrix = CVBufferGetAttachment(pixelBuffer, kCVImageBufferYCbCrMatrixKey, nil)?.takeUnretainedValue(),
+           CFEqual(matrix, kCVImageBufferYCbCrMatrix_ITU_R_709_2) {
+            return 1
+        }
+        return 0
+    }
+
+    private func isDisplayP3(_ pixelBuffer: CVPixelBuffer) -> Bool {
+        if let primaries = CVBufferGetAttachment(pixelBuffer, kCVImageBufferColorPrimariesKey, nil)?.takeUnretainedValue(),
+           CFEqual(primaries, kCVImageBufferColorPrimaries_P3_D65) {
+            return true
+        }
+        return false
+    }
+
+    private func targetSdrColorSpace(for pixelBuffer: CVPixelBuffer) -> CGColorSpace? {
+        return isDisplayP3(pixelBuffer) ? (self.sdrP3ColorSpace ?? self.sdrSrgbColorSpace) : self.sdrSrgbColorSpace
+    }
+
+    /// Tags an IOSurface-backed BGRA CVPixelBuffer with canonical sRGB (or P3-D65)
+    /// ColorSync attachments so CoreAnimation/Flutter color-matches accurately at zero copy.
+    private func applySdrColorAttachments(to dst: CVPixelBuffer, matching src: CVPixelBuffer) {
+        let p3 = isDisplayP3(src)
+        CVBufferSetAttachment(
+            dst,
+            kCVImageBufferColorPrimariesKey,
+            p3 ? kCVImageBufferColorPrimaries_P3_D65 : kCVImageBufferColorPrimaries_ITU_R_709_2,
+            .shouldPropagate
+        )
+        CVBufferSetAttachment(
+            dst,
+            kCVImageBufferTransferFunctionKey,
+            kCVImageBufferTransferFunction_sRGB,
+            .shouldPropagate
+        )
+        if let cs = p3 ? (self.sdrP3ColorSpace ?? self.sdrSrgbColorSpace) : self.sdrSrgbColorSpace {
+            CVBufferSetAttachment(dst, kCVImageBufferCGColorSpaceKey, cs, .shouldPropagate)
+        }
+    }
+
+    /// Ensures pass-through SDR CVPixelBuffers (when CAS sharpening is off) carry
+    /// canonical ColorSync attachments without copying any pixel data.
+    func ensureSdrColorAttachments(on buffer: CVPixelBuffer) {
+        if let trc = CVBufferGetAttachment(buffer, kCVImageBufferTransferFunctionKey, nil)?.takeUnretainedValue(),
+           CFEqual(trc, kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ) {
+            return
+        }
+        if CVBufferGetAttachment(buffer, kCVImageBufferColorPrimariesKey, nil) == nil {
+            CVBufferSetAttachment(
+                buffer,
+                kCVImageBufferColorPrimariesKey,
+                kCVImageBufferColorPrimaries_ITU_R_709_2,
+                .shouldPropagate
+            )
+        }
+        if CVBufferGetAttachment(buffer, kCVImageBufferTransferFunctionKey, nil) == nil {
+            CVBufferSetAttachment(
+                buffer,
+                kCVImageBufferTransferFunctionKey,
+                kCVImageBufferTransferFunction_sRGB,
+                .shouldPropagate
+            )
+        }
+        if CVPixelBufferGetPixelFormatType(buffer) == kCVPixelFormatType_32BGRA,
+           CVBufferGetAttachment(buffer, kCVImageBufferCGColorSpaceKey, nil) == nil,
+           let cs = targetSdrColorSpace(for: buffer) {
+            CVBufferSetAttachment(buffer, kCVImageBufferCGColorSpaceKey, cs, .shouldPropagate)
+        }
     }
 
     /// 1-pass GPU Metal FidelityFX CAS sharpener for windowed macOS rendering.
@@ -452,7 +546,8 @@ final class SolunarMetalDirectRenderer {
         let fullRange: UInt32 = (fmt == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
             || fmt == kCVPixelFormatType_420YpCbCr10BiPlanarFullRange
             || fmt == OSType(0x34343466)) ? 1 : 0
-        var uniforms = SolunarDirectUniformsSwift(sharpness: sharp, fullRange: fullRange)
+        let colorMatrix = detectYuvMatrixMode(for: pixelBuffer)
+        var uniforms = SolunarDirectUniformsSwift(sharpness: sharp, fullRange: fullRange, colorMatrix: colorMatrix)
 
         if isNv12_8 || isBiPlanar444 || isP010 {
             guard let pipe = self.nv12Pipeline else {
@@ -546,6 +641,7 @@ final class SolunarMetalDirectRenderer {
         enc.endEncoding()
         cmdBuf.commit()
         cmdBuf.waitUntilCompleted()
+        applySdrColorAttachments(to: outPb, matching: pixelBuffer)
         return outPb
     }
 
@@ -660,7 +756,10 @@ final class SolunarMetalDirectRenderer {
             let targetFmt: MTLPixelFormat = isHdr10Pq ? .rgba16Float : .bgra8Unorm
             if layer.pixelFormat != targetFmt {
                 layer.pixelFormat = targetFmt
-                layer.colorspace = isHdr10Pq ? self.hdrColorSpace : nil
+            }
+            let targetColorSpace = isHdr10Pq ? self.hdrColorSpace : self.targetSdrColorSpace(for: pixelBuffer)
+            if layer.colorspace !== targetColorSpace {
+                layer.colorspace = targetColorSpace
             }
             guard let drawable = layer.nextDrawable(),
                   let cmdBuf = queue.makeCommandBuffer() else { return }
@@ -671,7 +770,8 @@ final class SolunarMetalDirectRenderer {
             pass.colorAttachments[0].storeAction = .store
 
             guard let enc = cmdBuf.makeRenderCommandEncoder(descriptor: pass) else { return }
-            var uniforms = SolunarDirectUniformsSwift(sharpness: sharp, fullRange: fullRange)
+            let colorMatrix = self.detectYuvMatrixMode(for: pixelBuffer)
+            var uniforms = SolunarDirectUniformsSwift(sharpness: sharp, fullRange: fullRange, colorMatrix: colorMatrix)
 
             if isNv12_8 || isBiPlanar444 || isP010 {
                 guard let pipe = (isHdr10Pq ? self.hdr10PqPipeline : self.nv12Pipeline) else {
@@ -794,7 +894,13 @@ final class SolunarCvTexture: NSObject, FlutterTexture {
                 os_unfair_lock_unlock(&lock)
                 return
             }
-            let displayBuffer = SolunarMetalDirectRenderer.shared.sharpenForWindowed(buffer) ?? buffer
+            let displayBuffer: CVPixelBuffer
+            if let sharpened = SolunarMetalDirectRenderer.shared.sharpenForWindowed(buffer) {
+                displayBuffer = sharpened
+            } else {
+                SolunarMetalDirectRenderer.shared.ensureSdrColorAttachments(on: buffer)
+                displayBuffer = buffer
+            }
             os_unfair_lock_lock(&lock)
             currentBuffer = displayBuffer
             os_unfair_lock_unlock(&lock)

@@ -240,6 +240,16 @@ public:
         hw_pixfmt_ != AV_PIX_FMT_NONE ? hw_pixfmt_ : (AVPixelFormat)pixfmt_;
     c_->sw_pix_fmt = (AVPixelFormat)pixfmt_;
     util_encode::set_av_codec_ctx(c_, name_, kbs_, gop_, fps_);
+    frame_->color_range = c_->color_range;
+    frame_->color_primaries = c_->color_primaries;
+    frame_->color_trc = c_->color_trc;
+    frame_->colorspace = c_->colorspace;
+    if (hw_frame_) {
+      hw_frame_->color_range = c_->color_range;
+      hw_frame_->color_primaries = c_->color_primaries;
+      hw_frame_->color_trc = c_->color_trc;
+      hw_frame_->colorspace = c_->colorspace;
+    }
     if (!util_encode::set_lantency_free(c_->priv_data, name_)) {
       LOG_ERROR(std::string("set_lantency_free failed, name: ") + name_);
       return false;

@@ -45,6 +45,8 @@ pub mod fields {
     pub const OPTION_SCENE_POLICY_FIELD: u32 = 44;
     /// Length-delimited 16-byte XInput/DualSense gamepad state payload on `Message` (routed on Priority-0 `LANE_INPUT`).
     pub const GAMEPAD_STATE_FIELD: u32 = 45;
+    /// Custom varint unknown field on `OptionMessage`: `2` = client natively supports Display P3 wide-gamut rendering, `1` = sRGB only.
+    pub const OPTION_WIDE_GAMUT_P3_FIELD: u32 = 46;
     /// Custom varint unknown field on `TestDelay`: host screen capture + prep EMA latency in microseconds.
     pub const TEST_DELAY_CAPTURE_US_FIELD: u32 = 50;
     /// Custom varint unknown field on `TestDelay`: host video encode + packetize EMA latency in microseconds.

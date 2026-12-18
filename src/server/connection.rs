@@ -5446,6 +5446,11 @@ impl Connection<'_> {
                         hdr10_opt = Some(v == 2);
                     } else if field_num == solunar_transport::OPTION_SCENE_POLICY_FIELD {
                         scene_policy_opt = Some(video_qos::ScenePolicy::from_varint(v));
+                    } else if field_num == solunar_transport::OPTION_WIDE_GAMUT_P3_FIELD {
+                        #[cfg(target_os = "macos")]
+                        update_viewer_wide_gamut_p3(self.inner.id(), Some(v == 2));
+                        #[cfg(not(target_os = "macos"))]
+                        let _ = v;
                     }
                 }
             }
@@ -7406,8 +7411,40 @@ impl Default for PortableState {
     }
 }
 
+#[cfg(target_os = "macos")]
+fn update_viewer_wide_gamut_p3(conn_id: i32, supported: Option<bool>) {
+    use std::collections::HashMap;
+    use std::sync::atomic::Ordering;
+    use std::sync::Mutex as StdMutex;
+    static VIEWER_P3_CAPS: std::sync::OnceLock<StdMutex<HashMap<i32, bool>>> =
+        std::sync::OnceLock::new();
+    let map_lock = VIEWER_P3_CAPS.get_or_init(|| StdMutex::new(HashMap::new()));
+    if let Ok(mut map) = map_lock.lock() {
+        match supported {
+            Some(val) => {
+                map.insert(conn_id, val);
+            }
+            None => {
+                map.remove(&conn_id);
+            }
+        }
+        let all_p3 = !map.is_empty() && map.values().all(|&v| v);
+        let prev = scrap::quartz::WIDE_GAMUT_P3_REQUESTED.swap(all_p3, Ordering::Relaxed);
+        if prev != all_p3 {
+            log::info!(
+                "Solunar Display P3 wide-gamut viewer capability updated: {} (viewers={}, conn={})",
+                all_p3,
+                map.len(),
+                conn_id
+            );
+        }
+    }
+}
+
 impl Drop for Connection<'_> {
     fn drop(&mut self) {
+        #[cfg(target_os = "macos")]
+        update_viewer_wide_gamut_p3(self.inner.id(), None);
         if self.remote_speakers_muted {
             self.remote_speakers_muted = false;
             set_host_speakers_muted(false);

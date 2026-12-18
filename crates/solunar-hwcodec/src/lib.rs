@@ -10,6 +10,18 @@ pub mod vram;
 #[cfg(target_os = "android")]
 pub mod android;
 
+extern "C" {
+    fn solunar_hwcodec_set_wide_gamut_p3(enabled: i32);
+}
+
+/// Configures whether macOS VideoToolbox SDR encoders tag Display P3 (`SMPTE432`)
+/// primaries instead of canonical sRGB (`BT.709`) after automatic capability negotiation.
+pub fn set_wide_gamut_p3(enabled: bool) {
+    unsafe {
+        solunar_hwcodec_set_wide_gamut_p3(if enabled { 1 } else { 0 });
+    }
+}
+
 #[no_mangle]
 pub extern "C" fn hwcodec_log(level: i32, message: *const std::os::raw::c_char) {
     unsafe {

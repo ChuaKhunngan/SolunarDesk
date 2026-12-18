@@ -881,6 +881,25 @@ fn run(vs: VideoService) -> ResultType<()> {
                 bail!("SWITCH");
             }
         }
+        #[cfg(all(target_os = "macos", feature = "hwcodec"))]
+        {
+            let want_p3 = scrap::quartz::WIDE_GAMUT_P3_REQUESTED
+                .load(std::sync::atomic::Ordering::Relaxed)
+                && scrap::quartz::HOST_DISPLAY_WIDE_GAMUT
+                    .load(std::sync::atomic::Ordering::Relaxed)
+                && matches!(codec_format, CodecFormat::H264 | CodecFormat::H265);
+            let is_p3 = scrap::quartz::WIDE_GAMUT_P3_ACTIVE
+                .load(std::sync::atomic::Ordering::Relaxed);
+            if want_p3 != is_p3 {
+                scrap::quartz::set_wide_gamut_p3_active(want_p3);
+                log::info!(
+                    "switch due to Display P3 wide-gamut negotiation changed ({} -> {})",
+                    is_p3,
+                    want_p3
+                );
+                bail!("SWITCH");
+            }
+        }
         if vs.source.is_monitor() {
             check_privacy_mode_changed(&sp, display_idx, &c)?;
         }

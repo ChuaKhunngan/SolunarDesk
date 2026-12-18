@@ -4,6 +4,7 @@ use block::RcBlock;
 use hbb_common::libc::c_void;
 
 pub type CGDisplayStreamRef = *mut c_void;
+pub type CGColorSpaceRef = *mut c_void;
 pub type CFDictionaryRef = *mut c_void;
 pub type CFBooleanRef = *mut c_void;
 pub type CFNumberRef = *mut c_void;
@@ -162,6 +163,14 @@ extern "C" {
     pub static kCGDisplayStreamPreserveAspectRatio: CFStringRef;
     pub static kCGDisplayStreamMinimumFrameTime: CFStringRef;
     pub static kCGDisplayStreamQueueDepth: CFStringRef;
+    pub static kCGDisplayStreamColorSpace: CFStringRef;
+    pub static kCGColorSpaceSRGB: CFStringRef;
+    pub static kCGColorSpaceDisplayP3: CFStringRef;
+
+    pub fn CGColorSpaceCreateWithName(name: CFStringRef) -> CGColorSpaceRef;
+    pub fn CGColorSpaceRelease(space: CGColorSpaceRef);
+    pub fn CGDisplayCopyColorSpace(display: u32) -> CGColorSpaceRef;
+    pub fn CGColorSpaceIsWideGamutRGB(space: CGColorSpaceRef) -> bool;
 
     pub fn CGDisplayStreamCreateWithDispatchQueue(
         display: u32,

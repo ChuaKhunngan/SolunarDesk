@@ -4087,6 +4087,13 @@ impl LoginConfigHandler {
                 .mut_unknown_fields()
                 .add_varint(solunar_transport::OPTION_SCENE_POLICY_FIELD, val);
         }
+        // Automatically advertise Display P3 ColorSync rendering capability:
+        // macOS clients support native CGColorSpace.displayP3 zero-copy rendering;
+        // other platforms advertise sRGB (1) so macOS hosts negotiate down cleanly.
+        let wide_gamut_p3_cap: u64 = if cfg!(target_os = "macos") { 2 } else { 1 };
+        msg.special_fields
+            .mut_unknown_fields()
+            .add_varint(solunar_transport::OPTION_WIDE_GAMUT_P3_FIELD, wide_gamut_p3_cap);
         let view_only = self.get_toggle_option("view-only");
         if view_only {
             msg.disable_keyboard = BoolOption::Yes.into();

@@ -16,6 +16,7 @@ extern "C" {
         width: i32,
         height: i32,
         max_fps: i32,
+        wide_gamut_p3: i32,
         cb: extern "C" fn(*mut c_void, *mut c_void),
         user_data: *mut c_void,
     ) -> *mut c_void;
@@ -62,6 +63,12 @@ impl Capturer {
         handler: F,
     ) -> Result<Capturer, CGError> {
         let stopped = Arc::new(Mutex::new(false));
+        let is_wide_gamut = super::display_is_wide_gamut(display.id());
+        super::HOST_DISPLAY_WIDE_GAMUT
+            .store(is_wide_gamut, std::sync::atomic::Ordering::Relaxed);
+        let use_p3 = super::WIDE_GAMUT_P3_ACTIVE
+            .load(std::sync::atomic::Ordering::Relaxed)
+            && is_wide_gamut;
 
         // Prefer modern ScreenCaptureKit (120Hz ProMotion zero-copy IOSurface)
         // on macOS 12.3+; gracefully fall back to CGDisplayStream if unavailable.
@@ -75,6 +82,7 @@ impl Capturer {
                     width as i32,
                     height as i32,
                     120,
+                    if use_p3 { 1 } else { 0 },
                     sck_trampoline,
                     cb_ptr as *mut c_void,
                 )

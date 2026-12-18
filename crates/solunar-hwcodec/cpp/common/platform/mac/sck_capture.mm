@@ -10,9 +10,21 @@
 
 extern "C" {
 typedef void (*SolunarSckFrameCallback)(void *iosurface, void *user_data);
+int solunar_sck_display_is_wide_gamut(uint32_t display_id);
 void *solunar_sck_start(uint32_t display_id, int width, int height, int max_fps,
-                        SolunarSckFrameCallback cb, void *user_data);
+                        int wide_gamut_p3, SolunarSckFrameCallback cb,
+                        void *user_data);
 void solunar_sck_stop(void *handle);
+}
+
+extern "C" int solunar_sck_display_is_wide_gamut(uint32_t display_id) {
+  CGColorSpaceRef cs = CGDisplayCopyColorSpace((CGDirectDisplayID)display_id);
+  if (!cs) {
+    return 0;
+  }
+  bool wide = CGColorSpaceIsWideGamutRGB(cs);
+  CGColorSpaceRelease(cs);
+  return wide ? 1 : 0;
 }
 
 API_AVAILABLE(macos(12.3))
@@ -87,7 +99,8 @@ struct API_AVAILABLE(macos(12.3)) SolunarSckSession {
 }  // namespace
 
 extern "C" void *solunar_sck_start(uint32_t display_id, int width, int height,
-                                   int max_fps, SolunarSckFrameCallback cb,
+                                   int max_fps, int wide_gamut_p3,
+                                   SolunarSckFrameCallback cb,
                                    void *user_data) {
   if (!cb || width <= 0 || height <= 0) {
     return nullptr;
@@ -129,6 +142,12 @@ extern "C" void *solunar_sck_start(uint32_t display_id, int width, int height,
       cfg.width = (size_t)width;
       cfg.height = (size_t)height;
       cfg.pixelFormat = kCVPixelFormatType_32BGRA;
+      // Convert from the host display's native ICC profile (including third-party
+      // monitors) into canonical Display P3 (when auto-negotiated on wide-gamut
+      // pairs) or canonical sRGB directly inside WindowServer's GPU compositor
+      // so the zero-copy IOSurface carries device-independent color.
+      cfg.colorSpaceName =
+          wide_gamut_p3 ? kCGColorSpaceDisplayP3 : kCGColorSpaceSRGB;
       cfg.showsCursor = NO;
       cfg.queueDepth = 4;
       int clampedFps = (max_fps > 0 && max_fps <= 240) ? max_fps : 120;

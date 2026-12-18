@@ -386,15 +386,21 @@ private:
     contentDesc.OutputFrameRate.Denominator = 1;
     DXGI_COLOR_SPACE_TYPE colorSpace_out =
         DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709;
+    const bool is_bt709 =
+        (frame->colorspace == AVCOL_SPC_BT709) ||
+        (frame->colorspace == AVCOL_SPC_UNSPECIFIED && bt709_);
+    const bool is_full_range =
+        (frame->color_range == AVCOL_RANGE_JPEG) ||
+        (frame->color_range == AVCOL_RANGE_UNSPECIFIED && full_range_);
     DXGI_COLOR_SPACE_TYPE colorSpace_in;
-    if (bt709_) {
-      if (full_range_) {
+    if (is_bt709) {
+      if (is_full_range) {
         colorSpace_in = DXGI_COLOR_SPACE_YCBCR_FULL_G22_LEFT_P709;
       } else {
         colorSpace_in = DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P709;
       }
     } else {
-      if (full_range_) {
+      if (is_full_range) {
         colorSpace_in = DXGI_COLOR_SPACE_YCBCR_FULL_G22_LEFT_P601;
       } else {
         colorSpace_in = DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P601;
