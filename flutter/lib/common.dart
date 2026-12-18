@@ -4195,6 +4195,37 @@ String get appName {
   return _appName;
 }
 
+String formatSolunarTransportLabel(
+  bool? direct,
+  String rawStreamType, {
+  String? profile,
+}) {
+  final effectiveProfile =
+      (profile ?? bind.mainGetOptionSync(key: 'solunar-net-profile'))
+          .trim()
+          .toLowerCase();
+  final isRustDeskNative = effectiveProfile == 'rustdesk-native' ||
+      effectiveProfile == 'rustdesk' ||
+      effectiveProfile == 'native';
+  final upper = rawStreamType.trim().toUpperCase();
+
+  if (direct == false || upper == 'RELAY' || upper == 'WEBSOCKET') {
+    if (upper == 'WEBSOCKET' || upper == 'WS') {
+      return 'Relay · WS';
+    }
+    return 'Relay';
+  }
+
+  if (upper.startsWith('WEBRTC')) {
+    return 'P2P · WebRTC';
+  }
+  if (upper == 'TCP') {
+    return 'P2P · TCP';
+  }
+  final proto = isRustDeskNative ? 'UDP' : 'SLNP';
+  return direct == true ? 'P2P · $proto' : proto;
+}
+
 String getConnectionText(bool secure, bool direct, String streamType) {
   String connectionText;
   if (secure && direct) {
@@ -4206,13 +4237,11 @@ String getConnectionText(bool secure, bool direct, String streamType) {
   } else {
     connectionText = translate("Relayed and unencrypted connection");
   }
-  if (streamType == 'Relay') {
-    streamType = 'TCP';
-  }
-  if (streamType.isEmpty) {
+  final transportLabel = formatSolunarTransportLabel(direct, streamType);
+  if (transportLabel.isEmpty) {
     return connectionText;
   } else {
-    return '$connectionText ($streamType)';
+    return '$connectionText ($transportLabel)';
   }
 }
 

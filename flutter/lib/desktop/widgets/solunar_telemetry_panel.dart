@@ -189,19 +189,11 @@ class _SolunarTelemetryPanelState extends State<SolunarTelemetryPanel> {
 
   String _transportBadge() {
     final fm = widget.ffi.ffiModel;
-    final direct = fm.direct;
-    final streamType = fm.cachedPeerData.streamType.trim();
-    final upper = streamType.toUpperCase();
-    final proto =
-        (upper.isEmpty || upper == 'UDP' || upper == 'KCP' || upper == 'LAN')
-            ? (_activeProfile == 'rustdesk-native' ? 'UDP' : 'SLNP')
-            : streamType;
-    if (direct == true) {
-      return 'Direct $proto';
-    } else if (direct == false) {
-      return 'Relay';
-    }
-    return proto;
+    return formatSolunarTransportLabel(
+      fm.direct,
+      fm.cachedPeerData.streamType,
+      profile: _activeProfile,
+    );
   }
 
   @override
@@ -233,6 +225,12 @@ class _SolunarTelemetryPanelState extends State<SolunarTelemetryPanel> {
                   : (delayNum < 100
                       ? const Color(0xFFFBBF24)
                       : const Color(0xFFF87171)));
+          final isDirect = widget.ffi.ffiModel.direct != false;
+          final isSecure = widget.ffi.ffiModel.secure ?? true;
+          final badgeFg = isDirect ? green : const Color(0xFFFBBF24);
+          final badgeBg = isDirect
+              ? const Color(0xFF112A27)
+              : const Color(0x24F59E0B);
 
           return Container(
             width: 356,
@@ -265,19 +263,21 @@ class _SolunarTelemetryPanelState extends State<SolunarTelemetryPanel> {
                       padding: const EdgeInsets.symmetric(
                           horizontal: 8, vertical: 3),
                       decoration: BoxDecoration(
-                        color: const Color(0xFF112A27),
+                        color: badgeBg,
                         borderRadius: BorderRadius.circular(99),
                         border: Border.all(
-                          color: green.withOpacity(0.35),
+                          color: badgeFg.withOpacity(0.35),
                         ),
                       ),
                       child: Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
                           Icon(
-                            Icons.lock_outline_rounded,
+                            isSecure
+                                ? Icons.lock_outline_rounded
+                                : Icons.lock_open_rounded,
                             size: 11,
-                            color: green,
+                            color: badgeFg,
                           ),
                           const SizedBox(width: 4),
                           Text(
@@ -285,7 +285,7 @@ class _SolunarTelemetryPanelState extends State<SolunarTelemetryPanel> {
                             style: TextStyle(
                               fontSize: 10.5,
                               fontWeight: FontWeight.w600,
-                              color: green,
+                              color: badgeFg,
                             ),
                           ),
                         ],

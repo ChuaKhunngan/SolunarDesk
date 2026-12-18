@@ -264,14 +264,25 @@ impl<T: InvokeUiSession> Remote<T> {
                         return;
                     }
                 }
-                // Only WebRTC needs refining: its label names the transport that won the race,
-                // not the family ICE ended up nominating, and it is the one path where the two
-                // can disagree with the address the rendezvous observed.
+                let raw_path = stream_type;
                 let stream_type = if peer.webrtc_remote_ipv6().await.unwrap_or(false) {
                     "WebRTC/IPv6"
+                } else if raw_path.starts_with("WebRTC") {
+                    "WebRTC"
+                } else if !direct {
+                    if raw_path.eq_ignore_ascii_case("WebSocket") {
+                        "WebSocket"
+                    } else {
+                        "Relay"
+                    }
+                } else if kcp.is_some() {
+                    "SLNP"
                 } else {
-                    stream_type
+                    "TCP"
                 };
+                log::info!(
+                    "p2p: session ready transport={stream_type} direct={direct} path={raw_path}"
+                );
                 self.handler
                     .set_connection_type(is_secured, direct, stream_type); // flutter -> connection_ready
                 if !is_secured
@@ -322,6 +333,7 @@ impl<T: InvokeUiSession> Remote<T> {
                 let mut fps_instant = Instant::now();
 
                 let _keep_it = client::hc_connection(feedback, rendezvous_server, token).await;
+                let session_started_at = Instant::now();
                 let mut last_recv_time = Instant::now();
                 let mut webrtc_suspect_since: Option<Instant> = None;
                 let mut last_rx_progress = peer.rx_progress();
@@ -427,7 +439,7 @@ impl<T: InvokeUiSession> Remote<T> {
                     tokio::select! {
                         upgrade_res = &mut relay_upgrade_rx, if relay_upgrade_active && self.is_connected && !direct => {
                             relay_upgrade_active = false;
-                            if upgrade_res.is_ok() {
+                            if upgrade_res.is_ok() && !self.handler.is_force_relay() {
                                 log::info!("p2p: executing one-shot upgrade from Relay to Direct P2P");
                                 self.handler.lc.write().unwrap().set_direct_failure(0);
                                 #[cfg(feature = "flutter")]
@@ -622,6 +634,24 @@ impl<T: InvokeUiSession> Remote<T> {
                                     .and_then(|k| k.peer_silent_for())
                                     .map_or(false, |silent| silent >= KCP_PEER_SILENCE_LIMIT);
                             if peer_gone {
+                                if direct {
+                                    let upgraded = self
+                                        .handler
+                                        .relay_upgrade_done
+                                        .load(Ordering::Acquire);
+                                    let short_lived =
+                                        session_started_at.elapsed() < Duration::from_secs(60);
+                                    if upgraded || short_lived {
+                                        log::info!(
+                                            "p2p: direct link stalled after {}s (upgraded={upgraded}); marking direct failure and locking session against flapping",
+                                            session_started_at.elapsed().as_secs()
+                                        );
+                                        self.handler.lc.write().unwrap().set_direct_failure(1);
+                                        self.handler
+                                            .relay_upgrade_done
+                                            .store(true, Ordering::Release);
+                                    }
+                                }
                                 log::info!("Peer stopped answering, reconnecting");
                                 #[cfg(feature = "flutter")]
                                 self.handler.msgbox("restarting-show", "Connecting...", "Connection in progress. Please wait.", "");
