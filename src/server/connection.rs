@@ -5330,14 +5330,7 @@ impl Connection<'_> {
                     if virtual_display_manager::amyuni_idd::is_my_display(&name) {
                         record_changed = false;
                     }
-                    #[cfg(not(target_os = "macos"))]
-                    let scale = 1.0;
-                    #[cfg(target_os = "macos")]
-                    let scale = display.scale();
-                    let original = (
-                        ((display.width() as f64) / scale).round() as _,
-                        (display.height() as f64 / scale).round() as _,
-                    );
+                    let original = (display.width() as _, display.height() as _);
                     if record_changed {
                         display_service::set_last_changed_resolution(
                             &name,

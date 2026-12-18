@@ -864,10 +864,17 @@ pub(super) fn update_sync_displays(all: &Vec<Display>) -> Vec<DisplayInfo> {
                     scale = d.scale();
                 }
             }
-            let original_resolution = get_original_resolution(
-                &display_name,
+            #[cfg(target_os = "macos")]
+            let (orig_w, orig_h) = (d.width(), d.height());
+            #[cfg(not(target_os = "macos"))]
+            let (orig_w, orig_h) = (
                 ((d.width() as f64) / scale).round() as usize,
                 (d.height() as f64 / scale).round() as usize,
+            );
+            let original_resolution = get_original_resolution(
+                &display_name,
+                orig_w,
+                orig_h,
             );
             DisplayInfo {
                 x: d.origin().0 as _,

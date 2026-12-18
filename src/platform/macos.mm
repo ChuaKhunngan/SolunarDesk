@@ -208,8 +208,8 @@ extern "C" bool MacGetModes(CGDirectDisplayID display, uint32_t *widths, uint32_
         CGDisplayModeRef mode = (CGDisplayModeRef)CFArrayGetValueAtIndex(allModes, i);
         if (CGDisplayModeGetRefreshRate(currentMode) == CGDisplayModeGetRefreshRate(mode) &&
             bitDepth(currentMode) == bitDepth(mode)) {
-            widths[realNum] = (uint32_t)CGDisplayModeGetWidth(mode);
-            heights[realNum] = (uint32_t)CGDisplayModeGetHeight(mode);
+            widths[realNum] = (uint32_t)CGDisplayModeGetPixelWidth(mode);
+            heights[realNum] = (uint32_t)CGDisplayModeGetPixelHeight(mode);
             hidpis[realNum] = isHiDPIMode(mode);
             realNum++;
         }
@@ -225,8 +225,8 @@ extern "C" bool MacGetMode(CGDirectDisplayID display, uint32_t *width, uint32_t 
     if (mode == NULL) {
         return false;
     }
-    *width = (uint32_t)CGDisplayModeGetWidth(mode);
-    *height = (uint32_t)CGDisplayModeGetHeight(mode);
+    *width = (uint32_t)CGDisplayModeGetPixelWidth(mode);
+    *height = (uint32_t)CGDisplayModeGetPixelHeight(mode);
     CGDisplayModeRelease(mode);
     return true;
 }
@@ -253,9 +253,11 @@ static bool setDisplayToMode(CGDirectDisplayID display, CGDisplayModeRef mode) {
 // Returns true if the display mode was successfully changed, false otherwise.
 // If no such mode is available, it will not change the display mode.
 //
-// If `tryHiDPI` is true, it will try to set the display to a HiDPI mode if available.
-// If no HiDPI mode is available, it will fall back to a non-HiDPI mode with the same resolution.
-// If `tryHiDPI` is false, it sets the display to the first mode with the same resolution, no matter if it's HiDPI or not.
+// Matches physical pixel dimensions first (CGDisplayModeGetPixelWidth/Height) so
+// resolution lists and DisplayInfo share the same physical pixel coordinate space,
+// and falls back to logical point dimensions (CGDisplayModeGetWidth/Height) for
+// backward compatibility with older clients.
+// If `tryHiDPI` is true, prefers HiDPI modes over non-HiDPI modes.
 extern "C" bool MacSetMode(CGDirectDisplayID display, uint32_t width, uint32_t height, bool tryHiDPI)
 {
     bool ret = false;
@@ -270,31 +272,62 @@ extern "C" bool MacSetMode(CGDirectDisplayID display, uint32_t width, uint32_t h
         return ret;
     }
     int numModes = CFArrayGetCount(allModes);
-    CGDisplayModeRef preferredHiDPIMode = NULL;
-    CGDisplayModeRef fallbackMode = NULL;
+    CGDisplayModeRef preferredPixelHiDPIMode = NULL;
+    CGDisplayModeRef fallbackPixelMode = NULL;
+    CGDisplayModeRef preferredLogicalHiDPIMode = NULL;
+    CGDisplayModeRef fallbackLogicalMode = NULL;
     for (int i = 0; i < numModes; i++) {
         CGDisplayModeRef mode = (CGDisplayModeRef)CFArrayGetValueAtIndex(allModes, i);
-        if (width == CGDisplayModeGetWidth(mode) &&
-            height == CGDisplayModeGetHeight(mode) && 
-            CGDisplayModeGetRefreshRate(currentMode) == CGDisplayModeGetRefreshRate(mode) &&
+        if (CGDisplayModeGetRefreshRate(currentMode) == CGDisplayModeGetRefreshRate(mode) &&
             bitDepth(currentMode) == bitDepth(mode)) {
-
-            if (isHiDPIMode(mode)) {
-                preferredHiDPIMode = mode;
-                break;
-            } else {
-                fallbackMode = mode;
-                if (!tryHiDPI) {
-                    break;
+            if (width == CGDisplayModeGetPixelWidth(mode) &&
+                height == CGDisplayModeGetPixelHeight(mode)) {
+                if (isHiDPIMode(mode)) {
+                    if (!preferredPixelHiDPIMode) {
+                        preferredPixelHiDPIMode = mode;
+                    }
+                } else if (!fallbackPixelMode) {
+                    fallbackPixelMode = mode;
+                }
+            }
+            if (width == CGDisplayModeGetWidth(mode) &&
+                height == CGDisplayModeGetHeight(mode)) {
+                if (isHiDPIMode(mode)) {
+                    if (!preferredLogicalHiDPIMode) {
+                        preferredLogicalHiDPIMode = mode;
+                    }
+                } else if (!fallbackLogicalMode) {
+                    fallbackLogicalMode = mode;
                 }
             }
         }
     }
 
-    if (preferredHiDPIMode) {
-        ret = setDisplayToMode(display, preferredHiDPIMode);
-    } else if (fallbackMode) {
-        ret = setDisplayToMode(display, fallbackMode);
+    CGDisplayModeRef targetMode = NULL;
+    if (tryHiDPI) {
+        if (preferredPixelHiDPIMode) {
+            targetMode = preferredPixelHiDPIMode;
+        } else if (fallbackPixelMode) {
+            targetMode = fallbackPixelMode;
+        } else if (preferredLogicalHiDPIMode) {
+            targetMode = preferredLogicalHiDPIMode;
+        } else if (fallbackLogicalMode) {
+            targetMode = fallbackLogicalMode;
+        }
+    } else {
+        if (fallbackPixelMode) {
+            targetMode = fallbackPixelMode;
+        } else if (preferredPixelHiDPIMode) {
+            targetMode = preferredPixelHiDPIMode;
+        } else if (fallbackLogicalMode) {
+            targetMode = fallbackLogicalMode;
+        } else if (preferredLogicalHiDPIMode) {
+            targetMode = preferredLogicalHiDPIMode;
+        }
+    }
+
+    if (targetMode) {
+        ret = setDisplayToMode(display, targetMode);
     }
 
     CGDisplayModeRelease(currentMode);

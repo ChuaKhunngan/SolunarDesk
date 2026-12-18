@@ -42,7 +42,30 @@ class _SolunarDisplayPanelState extends State<SolunarDisplayPanel> {
   @override
   void initState() {
     super.initState();
+    widget.ffi.ffiModel.addListener(_onFfiModelChanged);
     _loadState();
+  }
+
+  @override
+  void didUpdateWidget(covariant SolunarDisplayPanel oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.ffi != widget.ffi) {
+      oldWidget.ffi.ffiModel.removeListener(_onFfiModelChanged);
+      widget.ffi.ffiModel.addListener(_onFfiModelChanged);
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.ffi.ffiModel.removeListener(_onFfiModelChanged);
+    super.dispose();
+  }
+
+  void _onFfiModelChanged() {
+    if (!mounted) return;
+    setState(() {
+      _currentDisplay = _pi.currentDisplay;
+    });
   }
 
   Future<void> _loadState() async {
@@ -135,14 +158,41 @@ class _SolunarDisplayPanelState extends State<SolunarDisplayPanel> {
     }
   }
 
-  /// Curates up to 12 resolutions prioritizing 16:10 (4K/2.5K/MacBook Pro) and
-  /// 16:9 standards. On virtual displays, always offers 16:10 4K/2.5K/Retina
-  /// quick presets even when the driver omits them from its top reported modes.
-  List<Resolution> _curatedResolutions(
+  /// Detects legacy macOS hosts that report logical point modes instead of
+  /// physical pixel modes when a HiDPI scale factor is active, returning the
+  /// scale multiplier needed to display physical pixels while still sending
+  /// the host's native mode values.
+  double _macLogicalScale(
+    Display? display,
+    List<Resolution> reported,
+  ) {
+    if (_pi.platform != kPeerPlatformMacOS || display == null) return 1.0;
+    final scale = display.scale;
+    if (scale <= 1.01 || display.width <= 0 || display.height <= 0) return 1.0;
+    final hasExactPhysical = reported
+        .any((r) => r.width == display.width && r.height == display.height);
+    if (hasExactPhysical) return 1.0;
+    final hasScaledMatch = reported.any((r) =>
+        (r.width * scale).round() == display.width &&
+        (r.height * scale).round() == display.height);
+    return hasScaledMatch ? scale : 1.0;
+  }
+
+  /// Curates up to 12 resolutions prioritizing 6K/5K/4K/16:10/16:9 physical
+  /// standards, always keeping the currently active resolution in the list.
+  /// On virtual displays, always offers 16:10 4K/2.5K/Retina quick presets
+  /// even when the driver omits them from its top reported modes.
+  List<_ResOption> _curatedResolutions(
     List<Resolution> reported, {
     required bool isVirtualDisplay,
+    required int curW,
+    required int curH,
+    required double macLogicalScale,
   }) {
     const preferredOrder = <(int, int)>[
+      (6016, 3384), // 6K 16:9
+      (5120, 2880), // 5K 16:9
+      (4096, 2304), // 4K+ 16:9 (macOS HiDPI)
       (3840, 2400), // 4K 16:10
       (3840, 2160), // 4K 16:9
       (3456, 2234), // MacBook Pro 16"
@@ -160,31 +210,71 @@ class _SolunarDisplayPanelState extends State<SolunarDisplayPanel> {
       (1920, 1200),
     ];
 
-    final reportedSet = <String>{
-      for (final r in reported) '${r.width}x${r.height}',
-    };
-    final result = <Resolution>[];
+    final reportedByDisplayKey = <String, _ResOption>{};
+    final reportedOptions = <_ResOption>[];
+    for (final r in reported) {
+      final dw = (r.width * macLogicalScale).round();
+      final dh = (r.height * macLogicalScale).round();
+      final key = '${dw}x$dh';
+      if (!reportedByDisplayKey.containsKey(key)) {
+        final opt = _ResOption(
+          displayWidth: dw,
+          displayHeight: dh,
+          sendWidth: r.width,
+          sendHeight: r.height,
+        );
+        reportedByDisplayKey[key] = opt;
+        reportedOptions.add(opt);
+      }
+    }
+
+    final result = <_ResOption>[];
     final added = <String>{};
 
-    void addIfNew(int w, int h) {
-      final key = '${w}x$h';
+    void addOpt(_ResOption opt) {
+      final key = '${opt.displayWidth}x${opt.displayHeight}';
       if (added.add(key)) {
-        result.add(Resolution(w, h));
+        result.add(opt);
       }
     }
 
     for (final (w, h) in preferredOrder) {
       final key = '${w}x$h';
-      if (reportedSet.contains(key) ||
-          (isVirtualDisplay && virtualGuaranteed16x10.contains((w, h)))) {
-        addIfNew(w, h);
+      final existing = reportedByDisplayKey[key];
+      if (existing != null) {
+        addOpt(existing);
+      } else if (isVirtualDisplay && virtualGuaranteed16x10.contains((w, h))) {
+        addOpt(_ResOption(
+          displayWidth: w,
+          displayHeight: h,
+          sendWidth: w,
+          sendHeight: h,
+        ));
       }
     }
-    for (final r in reported) {
+    for (final opt in reportedOptions) {
       if (result.length >= 12) break;
-      addIfNew(r.width, r.height);
+      addOpt(opt);
     }
-    return result.take(12).toList(growable: false);
+
+    final curated = result.take(12).toList();
+    if (curW > 0 && curH > 0) {
+      final activeKey = '${curW}x$curH';
+      final hasActive = curated.any(
+        (o) => o.displayWidth == curW && o.displayHeight == curH,
+      );
+      if (!hasActive) {
+        final activeOpt = reportedByDisplayKey[activeKey];
+        if (activeOpt != null) {
+          if (curated.length >= 12) {
+            curated[curated.length - 1] = activeOpt;
+          } else {
+            curated.add(activeOpt);
+          }
+        }
+      }
+    }
+    return curated;
   }
 
   Future<void> _changeResolution(int w, int h) async {
@@ -254,11 +344,13 @@ class _SolunarDisplayPanelState extends State<SolunarDisplayPanel> {
     int bestW = targetW;
     int bestH = targetH;
     final resolutions = _pi.resolutions;
+    final currentDisplayObj = _pi.tryGetDisplayIfNotAllDisplay();
+    final macScale = _macLogicalScale(currentDisplayObj, resolutions);
     if (resolutions.isNotEmpty) {
       int bestDist = 1 << 30;
       for (final r in resolutions) {
-        final dw = (r.width - targetW).abs();
-        final dh = (r.height - targetH).abs();
+        final dw = ((r.width * macScale).round() - targetW).abs();
+        final dh = ((r.height * macScale).round() - targetH).abs();
         final dist = dw + dh;
         if (dist < bestDist) {
           bestDist = dist;
@@ -331,6 +423,13 @@ class _SolunarDisplayPanelState extends State<SolunarDisplayPanel> {
     final curW = currentDisplayObj?.width ?? 0;
     final curH = currentDisplayObj?.height ?? 0;
     final resolutions = _pi.resolutions;
+    final macScale = _macLogicalScale(currentDisplayObj, resolutions);
+    final origDisplayW = currentDisplayObj != null
+        ? (currentDisplayObj.originalWidth * macScale).round()
+        : 0;
+    final origDisplayH = currentDisplayObj != null
+        ? (currentDisplayObj.originalHeight * macScale).round()
+        : 0;
     final viewOnly = widget.ffi.ffiModel.viewOnly;
 
     final gridTiles = <Widget>[];
@@ -495,11 +594,10 @@ class _SolunarDisplayPanelState extends State<SolunarDisplayPanel> {
                         if (currentDisplayObj != null &&
                             currentDisplayObj.originalWidth > 0 &&
                             currentDisplayObj.originalHeight > 0 &&
-                            (currentDisplayObj.originalWidth != curW ||
-                                currentDisplayObj.originalHeight != curH))
+                            !currentDisplayObj.isOriginalResolution)
                           _resChip(
                             label:
-                                '${st('原始')} (${currentDisplayObj.originalWidth}×${currentDisplayObj.originalHeight})',
+                                '${st('原始')} ($origDisplayW×$origDisplayH)',
                             selected: false,
                             accent: accent,
                             onTap: () => _changeResolution(
@@ -511,13 +609,20 @@ class _SolunarDisplayPanelState extends State<SolunarDisplayPanel> {
                           resolutions,
                           isVirtualDisplay:
                               _pi.isRustDeskIdd || _pi.amyuniVirtualDisplayCount > 0,
-                        ).map((r) {
-                          final selected = r.width == curW && r.height == curH;
+                          curW: curW,
+                          curH: curH,
+                          macLogicalScale: macScale,
+                        ).map((opt) {
+                          final selected = opt.displayWidth == curW &&
+                              opt.displayHeight == curH;
                           return _resChip(
-                            label: '${r.width}×${r.height}',
+                            label: '${opt.displayWidth}×${opt.displayHeight}',
                             selected: selected,
                             accent: accent,
-                            onTap: () => _changeResolution(r.width, r.height),
+                            onTap: () => _changeResolution(
+                              opt.sendWidth,
+                              opt.sendHeight,
+                            ),
                           );
                         }),
                       ],
@@ -801,4 +906,18 @@ class _DispSegItem<T> {
   final String label;
 
   const _DispSegItem(this.value, this.label);
+}
+
+class _ResOption {
+  final int displayWidth;
+  final int displayHeight;
+  final int sendWidth;
+  final int sendHeight;
+
+  const _ResOption({
+    required this.displayWidth,
+    required this.displayHeight,
+    required this.sendWidth,
+    required this.sendHeight,
+  });
 }
