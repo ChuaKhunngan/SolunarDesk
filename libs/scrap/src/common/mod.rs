@@ -493,33 +493,86 @@ pub trait GoogleImage {
                         self.height() as _,
                     );
                 }
-                (Chroma::I444, ImageFormat::ARGB) => {
-                    super::I444ToARGB(
-                        planes[0],
-                        stride[0],
-                        planes[1],
-                        stride[1],
-                        planes[2],
-                        stride[2],
-                        rgb.raw.as_mut_ptr(),
-                        bytes_per_row as _,
-                        self.width() as _,
-                        self.height() as _,
-                    );
-                }
-                (Chroma::I444, ImageFormat::ABGR) => {
-                    super::I444ToABGR(
-                        planes[0],
-                        stride[0],
-                        planes[1],
-                        stride[1],
-                        planes[2],
-                        stride[2],
-                        rgb.raw.as_mut_ptr(),
-                        bytes_per_row as _,
-                        self.width() as _,
-                        self.height() as _,
-                    );
+                (Chroma::I444, ImageFormat::ARGB) | (Chroma::I444, ImageFormat::ABGR) => {
+                    let w = self.width();
+                    let h = self.height();
+                    let is_argb = matches!(rgb.fmt(), ImageFormat::ARGB);
+                    if h >= 720 && w * h >= 1920 * 1080 {
+                        let strips = 4usize;
+                        let base_rows = h / strips;
+                        let y_addr = planes[0] as usize;
+                        let u_addr = planes[1] as usize;
+                        let v_addr = planes[2] as usize;
+                        let dst_addr = rgb.raw.as_mut_ptr() as usize;
+                        let sy = stride[0];
+                        let su = stride[1];
+                        let sv = stride[2];
+                        std::thread::scope(|s| {
+                            for i in 0..strips {
+                                let y0 = i * base_rows;
+                                let rows = if i + 1 == strips { h - y0 } else { base_rows };
+                                s.spawn(move || {
+                                    let py = (y_addr + y0 * sy as usize) as *const u8;
+                                    let pu = (u_addr + y0 * su as usize) as *const u8;
+                                    let pv = (v_addr + y0 * sv as usize) as *const u8;
+                                    let pd = (dst_addr + y0 * bytes_per_row) as *mut u8;
+                                    if is_argb {
+                                        super::I444ToARGB(
+                                            py,
+                                            sy,
+                                            pu,
+                                            su,
+                                            pv,
+                                            sv,
+                                            pd,
+                                            bytes_per_row as _,
+                                            w as _,
+                                            rows as _,
+                                        );
+                                    } else {
+                                        super::I444ToABGR(
+                                            py,
+                                            sy,
+                                            pu,
+                                            su,
+                                            pv,
+                                            sv,
+                                            pd,
+                                            bytes_per_row as _,
+                                            w as _,
+                                            rows as _,
+                                        );
+                                    }
+                                });
+                            }
+                        });
+                    } else if is_argb {
+                        super::I444ToARGB(
+                            planes[0],
+                            stride[0],
+                            planes[1],
+                            stride[1],
+                            planes[2],
+                            stride[2],
+                            rgb.raw.as_mut_ptr(),
+                            bytes_per_row as _,
+                            w as _,
+                            h as _,
+                        );
+                    } else {
+                        super::I444ToABGR(
+                            planes[0],
+                            stride[0],
+                            planes[1],
+                            stride[1],
+                            planes[2],
+                            stride[2],
+                            rgb.raw.as_mut_ptr(),
+                            bytes_per_row as _,
+                            w as _,
+                            h as _,
+                        );
+                    }
                 }
                 // (Chroma::I444, ImageFormat::Raw), new version libyuv have I444ToRAW
                 _ => log::error!("unsupported pixfmt: {:?}", self.chroma()),

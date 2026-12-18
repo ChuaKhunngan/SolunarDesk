@@ -18,6 +18,7 @@ use std::os::raw::{c_int, c_uint};
 use std::{ptr, slice};
 
 generate_call_macro!(call_vpx, false);
+generate_call_macro!(call_vpx_allow_err, true);
 generate_call_ptr_macro!(call_vpx_ptr);
 
 #[derive(Debug)]
@@ -78,11 +79,13 @@ impl EncoderApi for VpxEncoder {
                 c.g_h = config.height;
                 c.g_timebase.num = 1;
                 c.g_timebase.den = 1000; // Output timestamp precision
+                c.g_pass = vpx_enc_pass::VPX_RC_ONE_PASS;
+                c.g_lag_in_frames = 0; // Zero lookahead for realtime low-latency streaming
                 c.rc_undershoot_pct = 95;
                 // Disable encoder-side frame dropping so dragging windows or high-motion
                 // scenes never get artificially throttled down to ~30fps in VP8/VP9/I444.
                 c.rc_dropframe_thresh = 0;
-                c.g_threads = codec_thread_num(64) as _;
+                c.g_threads = codec_thread_num(32) as _;
                 c.g_error_resilient = VPX_ERROR_RESILIENT_DEFAULT;
                 // https://developers.google.com/media/vp9/bitrate-modes/
                 // Constant Bitrate mode (CBR) is recommended for live streaming with VP9.
@@ -107,14 +110,6 @@ impl EncoderApi for VpxEncoder {
                     0
                 };
 
-                /*
-                The VPX encoder supports two-pass encoding for rate control purposes.
-                In two-pass encoding, the entire encoding process is performed twice.
-                The first pass generates new control parameters for the second pass.
-
-                This approach enables the best PSNR at the same bit rate.
-                */
-
                 let mut ctx = Default::default();
                 call_vpx!(vpx_codec_enc_init_ver(
                     &mut ctx,
@@ -125,43 +120,70 @@ impl EncoderApi for VpxEncoder {
                 ));
 
                 if config.codec == VpxVideoCodecId::VP9 {
-                    // set encoder internal speed settings
-                    // in ffmpeg, it is --speed option
-                    /*
-                    set to 0 or a positive value 1-16, the codec will try to adapt its
-                    complexity depending on the time it spends encoding. Increasing this
-                    number will make the speed go up and the quality go down.
-                    Negative values mean strict enforcement of this
-                    while positive values are adaptive
-                    */
-                    /* https://developers.google.com/media/vp9/live-encoding
-                    Speed 5 to 8 should be used for live / real-time encoding.
-                    Lower numbers (5 or 6) are higher quality but require more CPU power.
-                    Higher numbers (7 or 8) will be lower quality but more manageable for lower latency
-                    use cases and also for lower CPU power devices such as mobile.
-                    */
-                    call_vpx!(vpx_codec_control_(&mut ctx, VP8E_SET_CPUUSED as _, 8,));
-                    // set row level multi-threading
-                    /*
-                    as some people in comments and below have already commented,
-                    more recent versions of libvpx support -row-mt 1 to enable tile row
-                    multi-threading. This can increase the number of tiles by up to 4x in VP9
-                    (since the max number of tile rows is 4, regardless of video height).
-                    To enable this, use -tile-rows N where N is the number of tile rows in
-                    log2 units (so -tile-rows 1 means 2 tile rows and -tile-rows 2 means 4 tile
-                    rows). The total number of active threads will then be equal to
-                    $tile_rows * $tile_columns
-                    */
-                    call_vpx!(vpx_codec_control_(
+                    // Use maximum realtime speed (9 in modern libvpx; fall back to 8 if unsupported).
+                    let cpu_used_err =
+                        unsafe { vpx_codec_control_(&mut ctx, VP8E_SET_CPUUSED as _, 9 as c_int) };
+                    if cpu_used_err != VPX_CODEC_OK {
+                        call_vpx!(vpx_codec_control_(&mut ctx, VP8E_SET_CPUUSED as _, 8 as c_int));
+                    }
+                    // Enable row-level multi-threading + 2D tile grid so multi-core CPUs
+                    // (especially Apple Silicon in 4K I444) saturate all encoder & decoder threads.
+                    call_vpx_allow_err!(vpx_codec_control_(
                         &mut ctx,
                         VP9E_SET_ROW_MT as _,
                         1 as c_int
                     ));
-
-                    call_vpx!(vpx_codec_control_(
+                    let tile_cols = ((config.width / 256).max(1) as f64)
+                        .log2()
+                        .floor()
+                        .clamp(0.0, 6.0) as c_int;
+                    call_vpx_allow_err!(vpx_codec_control_(
                         &mut ctx,
                         VP9E_SET_TILE_COLUMNS as _,
-                        4 as c_int
+                        tile_cols
+                    ));
+                    let tile_rows: c_int = if config.height >= 1440 {
+                        2
+                    } else if config.height >= 720 {
+                        1
+                    } else {
+                        0
+                    };
+                    call_vpx_allow_err!(vpx_codec_control_(
+                        &mut ctx,
+                        VP9E_SET_TILE_ROWS as _,
+                        tile_rows
+                    ));
+                    call_vpx_allow_err!(vpx_codec_control_(
+                        &mut ctx,
+                        VP9E_SET_FRAME_PARALLEL_DECODING as _,
+                        1 as c_int
+                    ));
+                    // Screen-sharing realtime tuning (WebRTC-aligned).
+                    call_vpx_allow_err!(vpx_codec_control_(
+                        &mut ctx,
+                        VP9E_SET_TUNE_CONTENT as _,
+                        vp9e_tune_content::VP9E_CONTENT_SCREEN as c_int
+                    ));
+                    call_vpx_allow_err!(vpx_codec_control_(
+                        &mut ctx,
+                        VP9E_SET_AQ_MODE as _,
+                        3 as c_int
+                    ));
+                    call_vpx_allow_err!(vpx_codec_control_(
+                        &mut ctx,
+                        VP9E_SET_NOISE_SENSITIVITY as _,
+                        0 as c_int
+                    ));
+                    call_vpx_allow_err!(vpx_codec_control_(
+                        &mut ctx,
+                        VP8E_SET_STATIC_THRESHOLD as _,
+                        1 as c_int
+                    ));
+                    call_vpx_allow_err!(vpx_codec_control_(
+                        &mut ctx,
+                        VP8E_SET_ENABLEAUTOALTREF as _,
+                        0 as c_int
                     ));
                 } else if config.codec == VpxVideoCodecId::VP8 {
                     // https://github.com/webmproject/libvpx/blob/972149cafeb71d6f08df89e91a0130d6a38c4b15/vpx/vp8cx.h#L172
@@ -190,11 +212,14 @@ impl EncoderApi for VpxEncoder {
         {
             frames.push(VpxEncoder::create_frame(frame));
         }
-        for ref frame in self.flush().with_context(|| "Failed to flush")? {
-            frames.push(VpxEncoder::create_frame(frame));
+        // With g_lag_in_frames = 0 + VPX_DL_REALTIME, encode() emits packets synchronously.
+        // Only flush if encode() produced no output so we skip a redundant FFI call per frame.
+        if frames.is_empty() {
+            for ref frame in self.flush().with_context(|| "Failed to flush")? {
+                frames.push(VpxEncoder::create_frame(frame));
+            }
         }
 
-        // to-do: flush periodically, e.g. 1 second
         if frames.len() > 0 {
             Ok(VpxEncoder::create_video_frame(self.id, frames))
         } else {
@@ -460,7 +485,7 @@ impl VpxDecoder {
         };
         let mut ctx = Default::default();
         let cfg = vpx_codec_dec_cfg_t {
-            threads: codec_thread_num(64) as _,
+            threads: codec_thread_num(16) as _,
             w: 0,
             h: 0,
         };
@@ -606,3 +631,76 @@ impl Drop for Image {
 }
 
 unsafe impl Send for vpx_codec_ctx_t {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::codec::{codec_thread_num, EncoderApi, EncoderCfg};
+    use crate::{ImageFormat, ImageRgb};
+
+    #[test]
+    fn vp9_i444_multithread_encode_decode_roundtrip() {
+        let threads = codec_thread_num(32);
+        let cpus = num_cpus::get();
+        if cpus >= 8 {
+            assert!(
+                threads >= cpus - 2,
+                "expected multi-core threads on {cpus}-core machine, got {threads}"
+            );
+        }
+
+        let (w, h) = (1920u32, 1080u32);
+        let mut enc = VpxEncoder::new(
+            EncoderCfg::VPX(VpxEncoderConfig {
+                width: w,
+                height: h,
+                quality: 1.0,
+                codec: VpxVideoCodecId::VP9,
+                keyframe_interval: None,
+            }),
+            true,
+        )
+        .expect("VpxEncoder VP9 I444 init should succeed");
+        let mut dec = VpxDecoder::new(VpxDecoderConfig {
+            codec: VpxVideoCodecId::VP9,
+        })
+        .expect("VpxDecoder VP9 init should succeed");
+
+        let yuvfmt = enc.yuvfmt();
+        assert_eq!(yuvfmt.pixfmt, Pixfmt::I444);
+        let plane_sz = yuvfmt.h * yuvfmt.stride[0];
+        let mut yuv = vec![128u8; yuvfmt.v + plane_sz + 64];
+        for row in 0..yuvfmt.h {
+            let y_off = row * yuvfmt.stride[0];
+            for col in 0..yuvfmt.w {
+                yuv[y_off + col] = ((row + col) & 0xff) as u8;
+            }
+        }
+
+        let mut rgb = ImageRgb::new(ImageFormat::ARGB, 1);
+        for i in 0..3 {
+            let vf = enc
+                .encode_to_message(EncodeInput::YUV(&yuv), i * 16)
+                .expect("encode_to_message should produce frame");
+            let vp9s = match vf.union {
+                Some(base::message_proto::video_frame::Union::Vp9s(v)) => v,
+                other => panic!("expected Vp9s, got {other:?}"),
+            };
+            assert!(!vp9s.frames.is_empty());
+            let mut decoded = None;
+            for f in &vp9s.frames {
+                for img in dec.decode(&f.data).expect("decode should succeed") {
+                    decoded = Some(img);
+                }
+            }
+            let img = decoded.expect("decoder should yield a frame synchronously");
+            assert_eq!(img.chroma(), Chroma::I444);
+            assert_eq!(img.width(), w as usize);
+            assert_eq!(img.height(), h as usize);
+            img.to(&mut rgb);
+            assert_eq!(rgb.w, w as usize);
+            assert_eq!(rgb.h, h as usize);
+            assert_eq!(rgb.raw.len(), (w * h * 4) as usize);
+        }
+    }
+}

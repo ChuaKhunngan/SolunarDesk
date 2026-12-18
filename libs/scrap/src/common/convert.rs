@@ -178,18 +178,64 @@ pub fn convert_to_yuv(
                 _ => bail!(unsupported),
             };
 
-            call_yuv!(ARGBToI444(
-                input,
-                input_stride as _,
-                dst_y,
-                dst_stride_y as _,
-                dst_u,
-                dst_stride_u as _,
-                dst_v,
-                dst_stride_v as _,
-                src_width as _,
-                src_height as _,
-            ));
+            if src_height >= 720 && src_width * src_height >= 1920 * 1080 {
+                let strips = 4usize;
+                let base_rows = src_height / strips;
+                let src_addr = input as usize;
+                let y_addr = dst_y as usize;
+                let u_addr = dst_u as usize;
+                let v_addr = dst_v as usize;
+                let mut err_code: i32 = 0;
+                std::thread::scope(|s| {
+                    let handles: Vec<_> = (0..strips)
+                        .map(|i| {
+                            let y0 = i * base_rows;
+                            let rows = if i + 1 == strips {
+                                src_height - y0
+                            } else {
+                                base_rows
+                            };
+                            s.spawn(move || unsafe {
+                                ARGBToI444(
+                                    (src_addr + y0 * input_stride) as *const u8,
+                                    input_stride as _,
+                                    (y_addr + y0 * dst_stride_y) as *mut u8,
+                                    dst_stride_y as _,
+                                    (u_addr + y0 * dst_stride_u) as *mut u8,
+                                    dst_stride_u as _,
+                                    (v_addr + y0 * dst_stride_v) as *mut u8,
+                                    dst_stride_v as _,
+                                    src_width as _,
+                                    rows as _,
+                                )
+                            })
+                        })
+                        .collect();
+                    for h in handles {
+                        if let Ok(code) = h.join() {
+                            if code != 0 && err_code == 0 {
+                                err_code = code;
+                            }
+                        }
+                    }
+                });
+                if err_code != 0 {
+                    bail!("ARGBToI444 failed: {err_code}");
+                }
+            } else {
+                call_yuv!(ARGBToI444(
+                    input,
+                    input_stride as _,
+                    dst_y,
+                    dst_stride_y as _,
+                    dst_u,
+                    dst_stride_u as _,
+                    dst_v,
+                    dst_stride_v as _,
+                    src_width as _,
+                    src_height as _,
+                ));
+            }
         }
         _ => {
             bail!(unsupported);

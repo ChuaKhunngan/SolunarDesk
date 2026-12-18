@@ -985,9 +985,11 @@ impl Decoder {
                 last_frame = frame;
             }
         }
-        for frame in decoder.flush()? {
-            drop(last_frame);
-            last_frame = frame;
+        if last_frame.is_null() {
+            for frame in decoder.flush()? {
+                drop(last_frame);
+                last_frame = frame;
+            }
         }
         if last_frame.is_null() {
             Ok(false)
@@ -1256,53 +1258,52 @@ pub fn base_bitrate(width: u32, height: u32) -> u32 {
 }
 
 pub fn codec_thread_num(limit: usize) -> usize {
-    let max: usize = num_cpus::get();
-    let mut res;
-    let info;
+    let max: usize = num_cpus::get().max(1);
     let mut s = System::new();
     s.refresh_memory();
-    let memory = s.available_memory() / 1024 / 1024 / 1024;
+    let avail_gb = s.available_memory() / 1024 / 1024 / 1024;
+    let total_gb = s.total_memory() / 1024 / 1024 / 1024;
+    // On macOS, sysinfo's available_memory() often returns 0; fall back to total_memory()
+    // so we never falsely cap software codecs to 2 threads on multi-core Macs.
+    let memory = if avail_gb > 0 { avail_gb } else { total_gb };
+    let info;
+    let mut res;
+
+    #[cfg(target_os = "macos")]
+    {
+        // Target Apple Silicon (M1+, >=8 cores): leave 2 cores for WindowServer /
+        // ScreenCaptureKit / network I/O and unleash the rest for VP9/AV1 4:4:4.
+        res = max.saturating_sub(2).max(1);
+        info = format!("macos apple-silicon (total_mem: {total_gb}G)");
+    }
     #[cfg(windows)]
     {
-        res = 0;
         let percent = base::platform::windows::cpu_uage_one_minute();
         info = format!("cpu usage: {:?}", percent);
-        if let Some(pecent) = percent {
-            if pecent < 100.0 {
-                res = ((100.0 - pecent) * (max as f64) / 200.0).round() as usize;
-            }
-        }
+        res = match percent {
+            Some(p) if p < 90.0 => (((100.0 - p) * (max as f64) / 100.0).round() as usize)
+                .max(max / 2),
+            _ => (max / 2).max(1),
+        };
+        res = res.min(max.saturating_sub(1).max(1));
     }
-    #[cfg(not(windows))]
+    #[cfg(all(not(windows), not(target_os = "macos")))]
     {
         s.refresh_cpu_usage();
-        // https://man7.org/linux/man-pages/man3/getloadavg.3.html
         let avg = s.load_average();
-        info = format!("cpu loadavg: {}", avg.one);
-        res = (((max as f64) - avg.one) * 0.5).round() as usize;
+        info = format!("cpu loadavg: {:.2}", avg.one);
+        let free = ((max as f64) - avg.one * 0.5).round().max(1.0) as usize;
+        res = free.max(max / 2).min(max.saturating_sub(1).max(1));
     }
-    res = std::cmp::min(res, (max * 3 / 4).max(1));
-    res = std::cmp::min(res, (memory as usize).max(2));
-    //  Use common thread count
-    res = match res {
-        _ if res >= 64 => 64,
-        _ if res >= 32 => 32,
-        _ if res >= 16 => 16,
-        _ if res >= 8 => 8,
-        _ if res >= 4 => 4,
-        _ if res >= 2 => 2,
-        _ => 1,
-    };
-    // https://aomedia.googlesource.com/aom/+/refs/heads/main/av1/av1_cx_iface.c#677
-    // https://aomedia.googlesource.com/aom/+/refs/heads/main/aom_util/aom_thread.h#26
-    // https://chromium.googlesource.com/webm/libvpx/+/refs/heads/main/vp8/vp8_cx_iface.c#148
-    // https://chromium.googlesource.com/webm/libvpx/+/refs/heads/main/vp9/vp9_cx_iface.c#190
-    // https://github.com/FFmpeg/FFmpeg/blob/7c16bf0829802534004326c8e65fb6cdbdb634fa/libavcodec/pthread.c#L65
-    // https://github.com/FFmpeg/FFmpeg/blob/7c16bf0829802534004326c8e65fb6cdbdb634fa/libavcodec/pthread_internal.h#L26
+
+    // Only throttle threads on genuinely low-memory (< 4G) environments.
+    if memory > 0 && memory < 4 {
+        res = res.min((memory as usize).max(2));
+    }
     // libaom: MAX_NUM_THREADS = 64
     // libvpx: MAX_NUM_THREADS = 64
     // ffmpeg: MAX_AUTO_THREADS = 16
-    res = std::cmp::min(res, limit);
+    res = res.clamp(1, limit.max(1));
     // avoid frequent log
     let log = match THREAD_LOG_TIME.lock().unwrap().clone() {
         Some(instant) => instant.elapsed().as_secs() > 1,
