@@ -1011,7 +1011,7 @@ impl TerminalServiceProxy {
             Some(terminal_action::Union::Resize(resize)) => resize.terminal_id,
             Some(terminal_action::Union::Data(data)) => data.terminal_id,
             Some(terminal_action::Union::Close(close)) => close.terminal_id,
-            None => 0,
+            _ => 0,
         };
         let service = match get_service(&self.service_id) {
             Some(s) => s,

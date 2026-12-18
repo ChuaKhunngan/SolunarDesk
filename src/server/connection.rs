@@ -6966,7 +6966,7 @@ impl Connection<'_> {
             Some(base::message_proto::terminal_action::Union::Resize(resize)) => resize.terminal_id,
             Some(base::message_proto::terminal_action::Union::Data(data)) => data.terminal_id,
             Some(base::message_proto::terminal_action::Union::Close(close)) => close.terminal_id,
-            None => 0,
+            _ => 0,
         };
         let mut proxy = terminal_service::TerminalServiceProxy::new(
             self.terminal_service_id.clone(),
