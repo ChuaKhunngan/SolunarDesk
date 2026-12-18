@@ -8,6 +8,7 @@ import 'package:flutter_hbb/common/shared_state.dart';
 import 'package:flutter_hbb/common/widgets/dialog.dart';
 import 'package:flutter_hbb/desktop/widgets/tabbar_widget.dart';
 import 'package:flutter_hbb/models/file_model.dart';
+import 'package:flutter_hbb/solunar/i18n/solunar_i18n.dart';
 import 'package:flutter_hbb/solunar/theme/solunar_theme.dart';
 import 'package:get/get.dart';
 
@@ -246,7 +247,7 @@ class _FileManagerPageState extends State<FileManagerPage>
                                 ffi: _ffi,
                                 controller: model.localController,
                                 otherController: model.remoteController,
-                                title: '本机 · ${_localOsLabel()}',
+                                title: '${st('本机')} · ${_localOsLabel()}',
                                 isLocal: true,
                                 onTransfer: _pushSelectedToRemote,
                               ),
@@ -267,7 +268,7 @@ class _FileManagerPageState extends State<FileManagerPage>
                                       ffi: _ffi,
                                       controller: model.remoteController,
                                       otherController: model.localController,
-                                      title: '远程 · ${_remoteLabel()}',
+                                      title: '${st('远程')} · ${_remoteLabel()}',
                                       isLocal: false,
                                       onTransfer: _pullSelectedToLocal,
                                     ),
@@ -312,7 +313,7 @@ class _FileManagerPageState extends State<FileManagerPage>
                                                     ),
                                                     const SizedBox(width: 8),
                                                     Text(
-                                                      '释放以上传到远程当前目录',
+                                                      st('释放以上传到远程当前目录'),
                                                       style: TextStyle(
                                                         fontSize: 13,
                                                         fontWeight:
@@ -365,7 +366,7 @@ class _FileManagerPageState extends State<FileManagerPage>
       pillFg = c.textSecondary;
       pillBorder = c.borderSubtle;
       pillIcon = Icons.sync_rounded;
-      pillText = '正在建立传输通道...';
+      pillText = st('正在建立传输通道...');
       modeDetail = '';
     } else if (netScope == 'relay' || !direct) {
       pillBg = c.accentSolarSoft;
@@ -373,24 +374,24 @@ class _FileManagerPageState extends State<FileManagerPage>
       pillBorder = c.accentSolar.withOpacity(0.45);
       pillIcon = Icons.warning_amber_rounded;
       final proto = streamType.isNotEmpty ? streamType : 'Relay';
-      pillText = 'Relay 中继 · $proto';
-      modeDetail = '经中继服务器转发 · 已启用限速保护 (~4 MB/s)';
+      pillText = st('Relay 中继 · {proto}', {'proto': proto});
+      modeDetail = st('经中继服务器转发 · 已启用限速保护 (~4 MB/s)');
     } else if (netScope == 'lan') {
       pillBg = c.statusOnlineSoft;
       pillFg = c.statusOnline;
       pillBorder = c.statusOnline.withOpacity(0.35);
       pillIcon = Icons.lan_rounded;
       final proto = streamType.isNotEmpty ? streamType : 'SLNP';
-      pillText = 'LAN 直连 · $proto';
-      modeDetail = '局域网全速模式 · 无额外限速';
+      pillText = st('LAN 直连 · {proto}', {'proto': proto});
+      modeDetail = st('局域网全速模式 · 无额外限速');
     } else {
       pillBg = c.accentPrimarySoft;
       pillFg = c.accentPrimary;
       pillBorder = c.accentPrimary.withOpacity(0.35);
       pillIcon = Icons.public_rounded;
       final proto = streamType.isNotEmpty ? streamType : 'P2P';
-      pillText = '跨网直连 · $proto';
-      modeDetail = '防 PCDN 平滑限速 (~10 MB/s)';
+      pillText = st('跨网直连 · {proto}', {'proto': proto});
+      modeDetail = st('防 PCDN 平滑限速 (~10 MB/s)');
     }
 
     return Obx(() {
@@ -479,7 +480,7 @@ class _FileManagerPageState extends State<FileManagerPage>
               )
             else
               Text(
-                '选中文件后点击中间箭头传输，支持右键菜单与拖拽',
+                st('选中文件后点击中间箭头传输，支持右键菜单与拖拽'),
                 style: TextStyle(
                   fontSize: 11.5,
                   color: c.textTertiary,
@@ -510,8 +511,8 @@ class _FileManagerPageState extends State<FileManagerPage>
             _TransferArrowButton(
               icon: Icons.arrow_forward_rounded,
               tooltip: canPush
-                  ? '上传选中项到远程 ($localCount 项)'
-                  : '在左侧选中文件后上传到远程',
+                  ? st('上传选中项到远程 ({n} 项)', {'n': '$localCount'})
+                  : st('在左侧选中文件后上传到远程'),
               enabled: canPush,
               onPressed: _pushSelectedToRemote,
             ),
@@ -519,8 +520,8 @@ class _FileManagerPageState extends State<FileManagerPage>
             _TransferArrowButton(
               icon: Icons.arrow_back_rounded,
               tooltip: canPull
-                  ? '下载选中项到本机 ($remoteCount 项)'
-                  : '在右侧选中文件后下载到本机',
+                  ? st('下载选中项到本机 ({n} 项)', {'n': '$remoteCount'})
+                  : st('在右侧选中文件后下载到本机'),
               enabled: canPull,
               onPressed: _pullSelectedToLocal,
             ),
@@ -557,8 +558,8 @@ class _FileManagerPageState extends State<FileManagerPage>
               children: [
                 Text(
                   activeJobs.isNotEmpty
-                      ? '传输队列（${activeJobs.length} 项进行中）'
-                      : '传输队列（共 ${jobs.length} 项）',
+                      ? st('传输队列（{n} 项进行中）', {'n': '${activeJobs.length}'})
+                      : st('传输队列（共 {n} 项）', {'n': '${jobs.length}'}),
                   style: TextStyle(
                     fontSize: 12,
                     fontWeight: FontWeight.w600,
@@ -580,7 +581,7 @@ class _FileManagerPageState extends State<FileManagerPage>
                   const SizedBox(width: 10),
                 ],
                 _GhostTextButton(
-                  label: '清空已完成',
+                  label: st('清空已完成'),
                   enabled: hasCompleted,
                   onPressed: () {
                     jobController.jobTable.removeWhere((j) =>
@@ -600,7 +601,7 @@ class _FileManagerPageState extends State<FileManagerPage>
                         size: 15, color: c.textTertiary),
                     const SizedBox(width: 6),
                     Text(
-                      '暂无传输任务',
+                      st('暂无传输任务'),
                       style: TextStyle(
                         fontSize: 12,
                         color: c.textTertiary,
@@ -631,8 +632,8 @@ class _FileManagerPageState extends State<FileManagerPage>
 
   Widget _buildQueueRow(SolunarColors c, JobProgress job) {
     final dirLabel = job.type == JobType.transfer
-        ? (job.isRemoteToLocal ? '下载 ← 远程' : '上传 → 远程')
-        : '删除';
+        ? (job.isRemoteToLocal ? st('下载 ← 远程') : st('上传 → 远程'))
+        : st('删除');
     final percent = job.state == JobState.done
         ? 1.0
         : job.percent.clamp(0.0, 1.0);
@@ -650,16 +651,16 @@ class _FileManagerPageState extends State<FileManagerPage>
 
     String metaText;
     if (job.state == JobState.error) {
-      metaText = job.err.isNotEmpty ? job.err : '传输失败';
+      metaText = job.err.isNotEmpty ? job.err : st('传输失败');
     } else if (job.state == JobState.done) {
       if (job.err == 'cancel') {
-        metaText = '已取消';
+        metaText = st('已取消');
       } else if (job.err == 'skipped') {
-        metaText = '已跳过';
+        metaText = st('已跳过');
       } else if (job.totalSize > 0) {
-        metaText = '${readableFileSize(job.totalSize.toDouble())} · 已完成';
+        metaText = st('{size} · 已完成', {'size': readableFileSize(job.totalSize.toDouble())});
       } else {
-        metaText = '已完成';
+        metaText = st('已完成');
       }
     } else if (job.totalSize > 0) {
       final speedPart =
@@ -750,18 +751,18 @@ class _FileManagerPageState extends State<FileManagerPage>
           const SizedBox(width: 8),
           if (job.state == JobState.paused)
             _GhostTextButton(
-              label: '继续',
+              label: st('继续'),
               onPressed: () => jobController.resumeJob(job.id),
             ),
           if (job.state == JobState.inProgress || job.state == JobState.paused)
             _GhostTextButton(
-              label: '取消',
+              label: st('取消'),
               danger: true,
               onPressed: () => jobController.cancelJob(job.id),
             )
           else
             _GhostTextButton(
-              label: '移除',
+              label: st('移除'),
               onPressed: () {
                 jobController.jobTable.removeWhere((j) => j.id == job.id);
               },
@@ -862,7 +863,7 @@ class _SolunarFilePaneState extends State<_SolunarFilePane> {
                 controller: nameCtrl,
                 autofocus: true,
                 decoration: InputDecoration(
-                  hintText: '输入新文件夹名称',
+                  hintText: st('输入新文件夹名称'),
                   errorText: errorText,
                   isDense: true,
                   border: const OutlineInputBorder(),
@@ -996,7 +997,7 @@ class _SolunarFilePaneState extends State<_SolunarFilePane> {
         c,
         value: 'open',
         icon: Icons.folder_open_rounded,
-        label: entry.isDrive ? '打开磁盘' : '打开文件夹',
+        label: entry.isDrive ? st('打开磁盘') : st('打开文件夹'),
       ));
     }
 
@@ -1008,8 +1009,8 @@ class _SolunarFilePaneState extends State<_SolunarFilePane> {
             ? Icons.upload_rounded
             : Icons.download_rounded,
         label: widget.isLocal
-            ? (validCount > 1 ? '上传 $validCount 项到远程' : '上传到远程')
-            : (validCount > 1 ? '下载 $validCount 项到本机' : '下载到本机'),
+            ? (validCount > 1 ? st('上传 {n} 项到远程', {'n': '$validCount'}) : st('上传到远程'))
+            : (validCount > 1 ? st('下载 {n} 项到本机', {'n': '$validCount'}) : st('下载到本机')),
         color: c.accentPrimary,
       ));
     }
@@ -1021,7 +1022,7 @@ class _SolunarFilePaneState extends State<_SolunarFilePane> {
           c,
           value: 'rename',
           icon: Icons.drive_file_rename_outline_rounded,
-          label: '重命名',
+          label: st('重命名'),
           shortcut: 'F2',
         ));
       }
@@ -1029,7 +1030,7 @@ class _SolunarFilePaneState extends State<_SolunarFilePane> {
         c,
         value: 'delete',
         icon: Icons.delete_outline_rounded,
-        label: validCount > 1 ? '删除选中的 $validCount 项' : '删除',
+        label: validCount > 1 ? st('删除选中的 {n} 项', {'n': '$validCount'}) : st('删除'),
         color: c.statusDanger,
         shortcut: 'Del',
       ));
@@ -1038,13 +1039,13 @@ class _SolunarFilePaneState extends State<_SolunarFilePane> {
         c,
         value: 'copy_name',
         icon: Icons.content_copy_rounded,
-        label: '复制文件名',
+        label: st('复制文件名'),
       ));
       items.add(_menuItem(
         c,
         value: 'copy_path',
         icon: Icons.link_rounded,
-        label: '复制完整路径',
+        label: st('复制完整路径'),
       ));
       if (widget.isLocal && !isWeb) {
         items.add(_menuItem(
@@ -1052,8 +1053,8 @@ class _SolunarFilePaneState extends State<_SolunarFilePane> {
           value: 'reveal_local',
           icon: Icons.open_in_new_rounded,
           label: Platform.isMacOS
-              ? '在访达中显示'
-              : (Platform.isWindows ? '在资源管理器中显示' : '在文件管理器中显示'),
+              ? st('在访达中显示')
+              : (Platform.isWindows ? st('在资源管理器中显示') : st('在文件管理器中显示')),
         ));
       }
     }
@@ -1063,20 +1064,20 @@ class _SolunarFilePaneState extends State<_SolunarFilePane> {
       c,
       value: 'new_folder',
       icon: Icons.create_new_folder_outlined,
-      label: '新建文件夹',
+      label: st('新建文件夹'),
     ));
     items.add(_menuItem(
       c,
       value: 'select_all',
       icon: Icons.select_all_rounded,
-      label: '全选',
+      label: st('全选'),
       shortcut: Platform.isMacOS ? '⌘A' : 'Ctrl+A',
     ));
     items.add(_menuItem(
       c,
       value: 'refresh',
       icon: Icons.refresh_rounded,
-      label: '刷新',
+      label: st('刷新'),
       shortcut: 'F5',
     ));
     items.add(_menuItem(
@@ -1085,7 +1086,7 @@ class _SolunarFilePaneState extends State<_SolunarFilePane> {
       icon: showHidden
           ? Icons.visibility_rounded
           : Icons.visibility_off_outlined,
-      label: showHidden ? '隐藏隐藏文件' : '显示隐藏文件',
+      label: showHidden ? st('隐藏隐藏文件') : st('显示隐藏文件'),
     ));
 
     final overlay =
@@ -1159,13 +1160,13 @@ class _SolunarFilePaneState extends State<_SolunarFilePane> {
         c,
         value: 'new_folder',
         icon: Icons.create_new_folder_outlined,
-        label: '新建文件夹',
+        label: st('新建文件夹'),
       ),
       _menuItem(
         c,
         value: 'refresh',
         icon: Icons.refresh_rounded,
-        label: '刷新目录',
+        label: st('刷新目录'),
         shortcut: 'F5',
       ),
       const PopupMenuDivider(height: 8),
@@ -1173,7 +1174,7 @@ class _SolunarFilePaneState extends State<_SolunarFilePane> {
         c,
         value: 'select_all',
         icon: Icons.select_all_rounded,
-        label: '全选',
+        label: st('全选'),
         shortcut: Platform.isMacOS ? '⌘A' : 'Ctrl+A',
       ),
       if (hasSelection)
@@ -1181,7 +1182,7 @@ class _SolunarFilePaneState extends State<_SolunarFilePane> {
           c,
           value: 'clear_selection',
           icon: Icons.deselect_rounded,
-          label: '取消选择',
+          label: st('取消选择'),
         ),
       _menuItem(
         c,
@@ -1189,7 +1190,7 @@ class _SolunarFilePaneState extends State<_SolunarFilePane> {
         icon: showHidden
             ? Icons.visibility_rounded
             : Icons.visibility_off_outlined,
-        label: showHidden ? '隐藏隐藏文件' : '显示隐藏文件',
+        label: showHidden ? st('隐藏隐藏文件') : st('显示隐藏文件'),
       ),
       if (curPath.isNotEmpty) ...[
         const PopupMenuDivider(height: 8),
@@ -1197,7 +1198,7 @@ class _SolunarFilePaneState extends State<_SolunarFilePane> {
           c,
           value: 'copy_dir_path',
           icon: Icons.link_rounded,
-          label: '复制当前路径',
+          label: st('复制当前路径'),
         ),
         if (widget.isLocal && !isWeb)
           _menuItem(
@@ -1205,10 +1206,10 @@ class _SolunarFilePaneState extends State<_SolunarFilePane> {
             value: 'open_dir_local',
             icon: Icons.open_in_new_rounded,
             label: Platform.isMacOS
-                ? '在访达中打开当前目录'
+                ? st('在访达中打开当前目录')
                 : (Platform.isWindows
-                    ? '在资源管理器中打开当前目录'
-                    : '在文件管理器中打开当前目录'),
+                    ? st('在资源管理器中打开当前目录')
+                    : st('在文件管理器中打开当前目录')),
           ),
       ],
     ];
@@ -1390,18 +1391,18 @@ class _SolunarFilePaneState extends State<_SolunarFilePane> {
               ),
             ),
             _GhostTextButton(
-              label: '新建文件夹',
+              label: st('新建文件夹'),
               onPressed: _openCreateFolderDialog,
             ),
             const SizedBox(width: 2),
             _GhostTextButton(
-              label: '隐藏文件',
+              label: st('隐藏文件'),
               active: showHidden,
               onPressed: () => controller.toggleShowHidden(),
             ),
             const SizedBox(width: 2),
             _GhostTextButton(
-              label: '删除',
+              label: st('删除'),
               danger: true,
               enabled: canDelete,
               onPressed: _deleteSelected,
@@ -1428,32 +1429,32 @@ class _SolunarFilePaneState extends State<_SolunarFilePane> {
           children: [
             _MiniIconButton(
               icon: Icons.arrow_back_rounded,
-              tooltip: '后退',
+              tooltip: st('后退'),
               enabled: canGoBack,
               onPressed: () => controller.goBack(),
             ),
             const SizedBox(width: 3),
             _MiniIconButton(
               icon: Icons.arrow_upward_rounded,
-              tooltip: '上一级',
+              tooltip: st('上一级'),
               onPressed: () => controller.goToParentDirectory(),
             ),
             const SizedBox(width: 3),
             _MiniIconButton(
               icon: Icons.home_outlined,
-              tooltip: '主目录',
+              tooltip: st('主目录'),
               onPressed: () => controller.goToHomeDirectory(),
             ),
             const SizedBox(width: 3),
             _MiniIconButton(
               icon: Icons.storage_rounded,
-              tooltip: controller.options.value.isWindows ? '磁盘列表' : '根目录',
+              tooltip: controller.options.value.isWindows ? st('磁盘列表') : st('根目录'),
               onPressed: _openDrivesOrRoot,
             ),
             const SizedBox(width: 3),
             _MiniIconButton(
               icon: Icons.refresh_rounded,
-              tooltip: '刷新',
+              tooltip: st('刷新'),
               onPressed: () => controller.refresh(),
             ),
             const SizedBox(width: 8),
@@ -1470,8 +1471,8 @@ class _SolunarFilePaneState extends State<_SolunarFilePane> {
                   ? Icons.close_rounded
                   : Icons.search_rounded,
               tooltip: status == LocationStatus.fileSearchBar
-                  ? '关闭筛选'
-                  : '筛选当前目录',
+                  ? st('关闭筛选')
+                  : st('筛选当前目录'),
               active: status == LocationStatus.fileSearchBar,
               onPressed: () {
                 if (status == LocationStatus.fileSearchBar) {
@@ -1491,10 +1492,10 @@ class _SolunarFilePaneState extends State<_SolunarFilePane> {
 
   Widget _buildPathDisplay(SolunarColors c, String curPath) {
     final display = curPath.isEmpty
-        ? (controller.options.value.isWindows ? '此电脑 / 磁盘列表' : '/')
+        ? (controller.options.value.isWindows ? st('此电脑 / 磁盘列表') : '/')
         : curPath;
     return Tooltip(
-      message: '点击编辑路径：$display',
+      message: st('点击编辑路径：{path}', {'path': display}),
       waitDuration: const Duration(milliseconds: 600),
       child: InkWell(
         borderRadius: BorderRadius.circular(6),
@@ -1579,7 +1580,7 @@ class _SolunarFilePaneState extends State<_SolunarFilePane> {
         autofocus: true,
         style: TextStyle(fontSize: 12, color: c.textPrimary),
         decoration: InputDecoration(
-          hintText: '筛选文件名...',
+          hintText: st('筛选文件名...'),
           hintStyle: TextStyle(fontSize: 11.5, color: c.textTertiary),
           isDense: true,
           contentPadding:
@@ -1613,7 +1614,7 @@ class _SolunarFilePaneState extends State<_SolunarFilePane> {
           children: [
             Expanded(
               child: _SortHeaderCell(
-                label: '名称',
+                label: st('名称'),
                 active: sortBy == SortBy.name,
                 ascending: asc,
                 alignRight: false,
@@ -1624,7 +1625,7 @@ class _SolunarFilePaneState extends State<_SolunarFilePane> {
             SizedBox(
               width: 76,
               child: _SortHeaderCell(
-                label: '大小',
+                label: st('大小'),
                 active: sortBy == SortBy.size,
                 ascending: asc,
                 alignRight: true,
@@ -1635,7 +1636,7 @@ class _SolunarFilePaneState extends State<_SolunarFilePane> {
             SizedBox(
               width: 108,
               child: _SortHeaderCell(
-                label: '修改时间',
+                label: st('修改时间'),
                 active: sortBy == SortBy.modified,
                 ascending: asc,
                 alignRight: true,
@@ -1673,7 +1674,7 @@ class _SolunarFilePaneState extends State<_SolunarFilePane> {
                         size: 28, color: c.textTertiary),
                     const SizedBox(height: 6),
                     Text(
-                      _searchQuery.value.isNotEmpty ? '没有匹配的文件' : '当前目录为空',
+                      _searchQuery.value.isNotEmpty ? st('没有匹配的文件') : st('当前目录为空'),
                       style: TextStyle(fontSize: 12.5, color: c.textTertiary),
                     ),
                   ],
@@ -1818,13 +1819,13 @@ class _SolunarFilePaneState extends State<_SolunarFilePane> {
         child: Row(
           children: [
             Text(
-              '已选 ${sel.length} 项$sizeSuffix · 共 $totalCount 项',
+              st('已选 {sel} 项{size} · 共 {total} 项', {'sel': '${sel.length}', 'size': sizeSuffix, 'total': '$totalCount'}),
               style: TextStyle(fontSize: 11, color: c.textTertiary),
             ),
             const Spacer(),
             if (controller.options.value.showHidden)
               Text(
-                '含隐藏文件',
+                st('含隐藏文件'),
                 style: TextStyle(fontSize: 11, color: c.accentPrimary),
               ),
           ],
