@@ -1,22 +1,31 @@
 import 'package:flutter/services.dart';
+import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/desktop/widgets/windows_cm_window_position.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-/// Toggles the side panel twice and expects each resize to be one `setBounds`
-/// on the window's monitor: a resize followed by a move is what let the window
-/// cross into a monitor with a different scale.
+void expectRectCloseTo(Rect actual, Rect expected) {
+  expect(actual.left, closeTo(expected.left, 1e-6));
+  expect(actual.top, closeTo(expected.top, 1e-6));
+  expect(actual.width, closeTo(expected.width, 1e-6));
+  expect(actual.height, closeTo(expected.height, 1e-6));
+}
+
+/// Toggles between the expanded drawer (`348x490`) and right-edge docked handle
+/// (`36x148`) twice and expects each transition to be one `setBounds` on the
+/// window's monitor: a resize followed by a move is what let the window cross
+/// into a monitor with a different scale.
 Future<void> expectSidePanelToggle(
   WidgetTester tester, {
   required double scale,
   required List<double> monitor,
   required List<double> workArea,
-  required Rect closed,
-  required Rect open,
+  required Rect docked,
+  required Rect expanded,
 }) async {
   final messenger = tester.binding.defaultBinaryMessenger;
   const windowChannel = MethodChannel('window_manager');
   const screenChannel = MethodChannel('flutter/windowsize');
-  var bounds = closed;
+  var bounds = expanded;
   var setBoundsCalls = 0;
   messenger.setMockMethodCallHandler(
       screenChannel,
@@ -50,13 +59,13 @@ Future<void> expectSidePanelToggle(
 
   for (var i = 0; i < 2; i++) {
     setBoundsCalls = 0;
-    await setWindowsCmWindowBounds(const Size(700, 490));
+    await setWindowsCmWindowBounds(kConnectionManagerWindowSizeDocked);
     expect(setBoundsCalls, 1);
-    expect(bounds, open);
+    expectRectCloseTo(bounds, docked);
     setBoundsCalls = 0;
-    await setWindowsCmWindowBounds(const Size(300, 490));
+    await setWindowsCmWindowBounds(kConnectionManagerWindowSizeClosedChat);
     expect(setBoundsCalls, 1);
-    expect(bounds, closed);
+    expectRectCloseTo(bounds, expanded);
   }
 }
 
@@ -69,8 +78,9 @@ void main() {
       scale: 1.0,
       monitor: [0.0, 0.0, 1920.0, 1080.0],
       workArea: [0.0, 0.0, 1920.0, 1040.0],
-      closed: const Rect.fromLTWH(1620, 0, 300, 490),
-      open: const Rect.fromLTWH(1220, 0, 700, 490),
+      // (1040 - 148) * 0.34 = 303.28, (1040 - 490) * 0.34 = 187.0
+      docked: const Rect.fromLTWH(1884, 303.28, 36, 148),
+      expanded: const Rect.fromLTWH(1572, 187, 348, 490),
     );
   });
 
@@ -80,8 +90,10 @@ void main() {
       scale: 1.5,
       monitor: [1920.0, 0.0, 1920.0, 1080.0],
       workArea: [1920.0, 0.0, 1920.0, 1008.0],
-      closed: const Rect.fromLTWH(3390, 0, 450, 735),
-      open: const Rect.fromLTWH(2790, 0, 1050, 735),
+      // scaled docked: 54x222 -> top = (1008 - 222) * 0.34 = 267.24
+      // scaled expanded: 522x735 -> top = (1008 - 735) * 0.34 = 92.82
+      docked: const Rect.fromLTWH(3786, 267.24, 54, 222),
+      expanded: const Rect.fromLTWH(3318, 92.82, 522, 735),
     );
   });
 }
