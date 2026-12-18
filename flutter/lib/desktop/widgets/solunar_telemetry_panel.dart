@@ -359,8 +359,8 @@ class _SolunarTelemetryPanelState extends State<SolunarTelemetryPanel> {
                 ),
                 _infoRow(
                   label: st('动态范围 (HDR)'),
-                  value: _hdr10Enabled ? 'HDR10' : 'SDR',
-                  valueColor: _hdr10Enabled
+                  value: qm.hdrLabel,
+                  valueColor: qm.hdr10Active
                       ? const Color(0xFFFBBF24)
                       : mutedText,
                   mutedText: mutedText,
@@ -373,14 +373,14 @@ class _SolunarTelemetryPanelState extends State<SolunarTelemetryPanel> {
                 ),
                 _infoRow(
                   label: st('链路拥塞状态'),
-                  value: _congestionSummary(),
-                  valueColor: _congestionColor(green),
+                  value: _congestionSummary(qm.data),
+                  valueColor: _congestionColor(qm.data, green),
                   mutedText: mutedText,
                 ),
                 _infoRow(
                   label: st('丢包率 / 拥塞丢帧'),
-                  value: _lossSummary(),
-                  valueColor: _lossColor(green),
+                  value: _lossSummary(qm.data),
+                  valueColor: _lossColor(qm.data, green),
                   mutedText: mutedText,
                 ),
 
@@ -423,31 +423,38 @@ class _SolunarTelemetryPanelState extends State<SolunarTelemetryPanel> {
     );
   }
 
-  String _congestionSummary() {
-    final label = _congestionLevel == 'congested'
+  String _congestionSummary(QualityMonitorData d) {
+    final level = d.congestionLevel ?? _congestionLevel;
+    final targetKbps = d.congestionTargetKbps ?? _congestionTargetKbps;
+    final label = level == 'congested'
         ? st('拥塞')
-        : (_congestionLevel == 'elevated' ? st('轻度拥塞') : st('正常'));
-    if (_congestionTargetKbps > 0) {
-      final mbps = (_congestionTargetKbps / 1000.0).toStringAsFixed(1);
+        : (level == 'elevated' ? st('轻度拥塞') : st('正常'));
+    if (targetKbps > 0) {
+      final mbps = (targetKbps / 1000.0).toStringAsFixed(1);
       return '$label · $mbps Mbps';
     }
     return label;
   }
 
-  Color _congestionColor(Color green) {
-    if (_congestionLevel == 'congested') return const Color(0xFFF87171);
-    if (_congestionLevel == 'elevated') return const Color(0xFFFBBF24);
+  Color _congestionColor(QualityMonitorData d, Color green) {
+    final level = d.congestionLevel ?? _congestionLevel;
+    if (level == 'congested') return const Color(0xFFF87171);
+    if (level == 'elevated') return const Color(0xFFFBBF24);
     return green;
   }
 
-  String _lossSummary() {
-    final pct = (_lossPermille / 10.0).toStringAsFixed(1);
-    return '$pct% · $_videoDropCount';
+  String _lossSummary(QualityMonitorData d) {
+    final loss = d.lossPermille ?? _lossPermille;
+    final drops = d.videoDropCount ?? _videoDropCount;
+    final pct = (loss / 10.0).toStringAsFixed(1);
+    return '$pct% · $drops';
   }
 
-  Color _lossColor(Color green) {
-    if (_lossPermille >= 30 || _videoDropCount > 0) return const Color(0xFFF87171);
-    if (_lossPermille >= 10) return const Color(0xFFFBBF24);
+  Color _lossColor(QualityMonitorData d, Color green) {
+    final loss = d.lossPermille ?? _lossPermille;
+    final drops = d.videoDropCount ?? _videoDropCount;
+    if (loss >= 30 || drops > 0) return const Color(0xFFF87171);
+    if (loss >= 10) return const Color(0xFFFBBF24);
     return green;
   }
 

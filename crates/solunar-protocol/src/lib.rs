@@ -49,6 +49,16 @@ pub mod fields {
     pub const TEST_DELAY_CAPTURE_US_FIELD: u32 = 50;
     /// Custom varint unknown field on `TestDelay`: host video encode + packetize EMA latency in microseconds.
     pub const TEST_DELAY_ENCODE_US_FIELD: u32 = 51;
+    /// Custom varint unknown field on `TestDelay`: actual host HDR10 passthrough state (`1` = SDR, `2` = HDR10 active).
+    pub const TEST_DELAY_HDR10_ACTIVE_FIELD: u32 = 52;
+    /// Custom varint unknown field on `TestDelay`: host net-kernel congestion level + 1 (`1` = normal, `2` = elevated, `3` = congested).
+    pub const TEST_DELAY_CONGESTION_LEVEL_FIELD: u32 = 53;
+    /// Custom varint unknown field on `TestDelay`: host net-kernel congestion target bitrate in kbps.
+    pub const TEST_DELAY_CONGESTION_TARGET_KBPS_FIELD: u32 = 54;
+    /// Custom varint unknown field on `TestDelay`: host link loss permille + 1 (`1` = 0.0%, `11` = 1.0%).
+    pub const TEST_DELAY_LOSS_PERMILLE_FIELD: u32 = 55;
+    /// Custom varint unknown field on `TestDelay`: host session congestion video drop count + 1 (`1` = 0 drops).
+    pub const TEST_DELAY_VIDEO_DROP_COUNT_FIELD: u32 = 56;
 }
 
 /// Default rendezvous and relay port groups probed when no explicit port is configured.

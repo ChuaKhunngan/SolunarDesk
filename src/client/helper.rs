@@ -19,6 +19,16 @@ pub struct QualityStatus {
     pub decode_us: Option<u32>,
     /// Client texture upload / render submit EMA latency in microseconds.
     pub render_us: Option<u32>,
+    /// Actual host 10-bit PQ HDR10 active state (`Some(true)` = HDR10, `Some(false)` = SDR).
+    pub hdr10: Option<bool>,
+    /// Host net-kernel congestion level (`0` = normal, `1` = elevated, `2` = congested).
+    pub congestion_level: Option<u8>,
+    /// Host net-kernel congestion target bitrate in kbps.
+    pub congestion_target_kbps: Option<u32>,
+    /// Host link loss permille (10 = 1.0%).
+    pub loss_permille: Option<u32>,
+    /// Host session congestion video drop count.
+    pub video_drop_count: Option<u32>,
 }
 
 #[inline]

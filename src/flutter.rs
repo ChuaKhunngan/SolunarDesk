@@ -805,6 +805,29 @@ impl InvokeUiSession for FlutterHandler {
         let encode_ms = fmt_ms(status.encode_us);
         let decode_ms = fmt_ms(status.decode_us);
         let render_ms = fmt_ms(status.render_us);
+        let hdr10 = match status.hdr10 {
+            Some(true) => "true",
+            Some(false) => "false",
+            None => "",
+        };
+        let congestion_level = match status.congestion_level {
+            Some(l) if l >= solunar_transport::CONGESTION_LEVEL_CONGESTED => "congested",
+            Some(l) if l >= solunar_transport::CONGESTION_LEVEL_ELEVATED => "elevated",
+            Some(_) => "normal",
+            None => "",
+        };
+        let congestion_target_kbps = status
+            .congestion_target_kbps
+            .map(|v| v.to_string())
+            .unwrap_or_default();
+        let loss_permille = status
+            .loss_permille
+            .map(|v| v.to_string())
+            .unwrap_or_default();
+        let video_drop_count = status
+            .video_drop_count
+            .map(|v| v.to_string())
+            .unwrap_or_default();
         self.push_event(
             "update_quality_status",
             &[
@@ -827,6 +850,11 @@ impl InvokeUiSession for FlutterHandler {
                 ("encode_ms", &encode_ms),
                 ("decode_ms", &decode_ms),
                 ("render_ms", &render_ms),
+                ("hdr10", hdr10),
+                ("congestion_level", congestion_level),
+                ("congestion_target_kbps", &congestion_target_kbps),
+                ("loss_permille", &loss_permille),
+                ("video_drop_count", &video_drop_count),
             ],
             &[],
         );

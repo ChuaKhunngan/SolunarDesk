@@ -2017,12 +2017,27 @@ impl<T: InvokeUiSession> Interface for Session<T> {
         if !t.from_client {
             let mut capture_us = None;
             let mut encode_us = None;
+            let mut hdr10 = None;
+            let mut congestion_level = None;
+            let mut congestion_target_kbps = None;
+            let mut loss_permille = None;
+            let mut video_drop_count = None;
             for (field_num, val) in t.special_fields.unknown_fields().iter() {
                 if let hbb_common::protobuf::UnknownValueRef::Varint(v) = val {
                     if field_num == solunar_transport::TEST_DELAY_CAPTURE_US_FIELD && v > 0 {
                         capture_us = Some(v.min(u32::MAX as u64) as u32);
                     } else if field_num == solunar_transport::TEST_DELAY_ENCODE_US_FIELD && v > 0 {
                         encode_us = Some(v.min(u32::MAX as u64) as u32);
+                    } else if field_num == solunar_transport::TEST_DELAY_HDR10_ACTIVE_FIELD && v > 0 {
+                        hdr10 = Some(v == 2);
+                    } else if field_num == solunar_transport::TEST_DELAY_CONGESTION_LEVEL_FIELD && v > 0 {
+                        congestion_level = Some((v - 1).min(u8::MAX as u64) as u8);
+                    } else if field_num == solunar_transport::TEST_DELAY_CONGESTION_TARGET_KBPS_FIELD {
+                        congestion_target_kbps = Some(v.min(u32::MAX as u64) as u32);
+                    } else if field_num == solunar_transport::TEST_DELAY_LOSS_PERMILLE_FIELD && v > 0 {
+                        loss_permille = Some((v - 1).min(u32::MAX as u64) as u32);
+                    } else if field_num == solunar_transport::TEST_DELAY_VIDEO_DROP_COUNT_FIELD && v > 0 {
+                        video_drop_count = Some((v - 1).min(u32::MAX as u64) as u32);
                     }
                 }
             }
@@ -2039,6 +2054,11 @@ impl<T: InvokeUiSession> Interface for Session<T> {
                 encode_us,
                 decode_us: (dec_us > 0).then_some(dec_us),
                 render_us: (ren_us > 0).then_some(ren_us),
+                hdr10,
+                congestion_level,
+                congestion_target_kbps,
+                loss_permille,
+                video_drop_count,
                 ..Default::default()
             });
             handle_test_delay(t, peer).await;

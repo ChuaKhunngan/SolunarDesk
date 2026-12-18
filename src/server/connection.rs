@@ -1475,6 +1475,28 @@ impl Connection<'_> {
                                 enc_us as u64,
                             );
                         }
+                        td.special_fields.mut_unknown_fields().add_varint(
+                            solunar_transport::TEST_DELAY_HDR10_ACTIVE_FIELD,
+                            if video_service::is_hdr10_active() { 2 } else { 1 },
+                        );
+                        td.special_fields.mut_unknown_fields().add_varint(
+                            solunar_transport::TEST_DELAY_CONGESTION_LEVEL_FIELD,
+                            crate::net_kernel::congestion_level() as u64 + 1,
+                        );
+                        if let Some(target_kbps) = crate::net_kernel::congestion_target_bitrate_kbps() {
+                            td.special_fields.mut_unknown_fields().add_varint(
+                                solunar_transport::TEST_DELAY_CONGESTION_TARGET_KBPS_FIELD,
+                                target_kbps as u64,
+                            );
+                        }
+                        td.special_fields.mut_unknown_fields().add_varint(
+                            solunar_transport::TEST_DELAY_LOSS_PERMILLE_FIELD,
+                            crate::net_kernel::loss_permille() as u64 + 1,
+                        );
+                        td.special_fields.mut_unknown_fields().add_varint(
+                            solunar_transport::TEST_DELAY_VIDEO_DROP_COUNT_FIELD,
+                            crate::net_kernel::video_drop_count() as u64 + 1,
+                        );
                         msg_out.set_test_delay(td);
                         // Decouple TestDelay RTT probes from the video stream onto the
                         // dedicated sibling input_lane whenever active (P0-3) so video

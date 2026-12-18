@@ -93,6 +93,19 @@ pub fn last_encode_us() -> u32 {
     HOST_ENCODE_US.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+/// Whether the host video pipeline is currently encoding true 10-bit PQ HDR10 frames.
+#[inline]
+pub fn is_hdr10_active() -> bool {
+    #[cfg(windows)]
+    {
+        scrap::dxgi::hdr::HDR10_PASSTHROUGH.load(std::sync::atomic::Ordering::Relaxed)
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
 #[cfg(windows)]
 const DXGI_RECOVERY_LIMIT: usize = 3;
 #[cfg(windows)]

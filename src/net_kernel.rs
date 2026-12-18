@@ -555,6 +555,16 @@ pub fn congestion_level() -> u8 {
     LATEST_CONGESTION_LEVEL.load(Ordering::Relaxed)
 }
 
+/// Latest host link loss rate in permille (`10` = `1.0%`).
+pub fn loss_permille() -> u32 {
+    LATEST_LOSS_PERMILLE.load(Ordering::Relaxed)
+}
+
+/// Per-session congestion video drop counter on the host.
+pub fn video_drop_count() -> u32 {
+    SESSION_VIDEO_DROP_COUNT.load(Ordering::Relaxed)
+}
+
 fn plugin_choose_rendezvous_port(probes: &[RendezvousPortProbe]) -> Option<u16> {
     active_plugin().and_then(|plugin| plugin.choose_rendezvous_port(probes))
 }

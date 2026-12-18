@@ -3961,6 +3961,11 @@ class QualityMonitorData {
   double? encodeMs;
   double? decodeMs;
   double? renderMs;
+  bool? hdr10;
+  String? congestionLevel;
+  int? congestionTargetKbps;
+  int? lossPermille;
+  int? videoDropCount;
 
   double? get netRttMs => double.tryParse((delay ?? '').trim());
 
@@ -4004,7 +4009,8 @@ class QualityMonitorModel with ChangeNotifier {
   bool get show => _show;
   QualityMonitorData get data => _data;
   bool get hdr10Enabled => _hdr10Enabled;
-  String get hdrLabel => _hdr10Enabled ? 'HDR10' : 'SDR';
+  bool get hdr10Active => _data.hdr10 == true;
+  String get hdrLabel => hdr10Active ? 'HDR10' : 'SDR';
 
   String get chromaLabel {
     final raw = (_data.chroma ?? '').trim().toUpperCase();
@@ -4161,6 +4167,26 @@ class QualityMonitorModel with ChangeNotifier {
       if (evt.containsKey('render_ms') &&
           (evt['render_ms'] as String).isNotEmpty) {
         _data.renderMs = double.tryParse(evt['render_ms']);
+      }
+      if (evt.containsKey('hdr10') && (evt['hdr10'] as String).isNotEmpty) {
+        _data.hdr10 = evt['hdr10'] == 'true';
+      }
+      if (evt.containsKey('congestion_level') &&
+          (evt['congestion_level'] as String).isNotEmpty) {
+        _data.congestionLevel = evt['congestion_level'];
+      }
+      if (evt.containsKey('congestion_target_kbps') &&
+          (evt['congestion_target_kbps'] as String).isNotEmpty) {
+        _data.congestionTargetKbps =
+            int.tryParse(evt['congestion_target_kbps']);
+      }
+      if (evt.containsKey('loss_permille') &&
+          (evt['loss_permille'] as String).isNotEmpty) {
+        _data.lossPermille = int.tryParse(evt['loss_permille']);
+      }
+      if (evt.containsKey('video_drop_count') &&
+          (evt['video_drop_count'] as String).isNotEmpty) {
+        _data.videoDropCount = int.tryParse(evt['video_drop_count']);
       }
       notifyListeners();
     } catch (e) {
