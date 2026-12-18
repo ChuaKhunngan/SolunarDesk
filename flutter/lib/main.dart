@@ -12,6 +12,7 @@ import 'package:flutter_hbb/solunar/i18n/solunar_i18n.dart';
 import 'package:flutter_hbb/solunar/solunar_app.dart';
 import 'package:flutter_hbb/desktop/pages/install_page.dart';
 import 'package:flutter_hbb/desktop/pages/server_page.dart';
+import 'package:flutter_hbb/desktop/widgets/windows_cm_window_position.dart';
 import 'package:flutter_hbb/desktop/screen/desktop_file_transfer_screen.dart';
 import 'package:flutter_hbb/desktop/screen/desktop_view_camera_screen.dart';
 import 'package:flutter_hbb/desktop/screen/desktop_port_forward_screen.dart';
@@ -321,27 +322,28 @@ void runConnectionManagerScreen() async {
 bool _isCmReadyToShow = false;
 
 showCmWindow({bool isStartup = false}) async {
+  final targetSize = gFFI.serverModel.cmDocked.value
+      ? kConnectionManagerWindowSizeDocked
+      : kConnectionManagerWindowSizeClosedChat;
   if (isStartup) {
     WindowOptions windowOptions = getHiddenTitleBarWindowOptions(
-        size: kConnectionManagerWindowSizeClosedChat, alwaysOnTop: true);
+        size: targetSize, alwaysOnTop: true);
     await windowManager.waitUntilReadyToShow(windowOptions, null);
+    await windowManager.setMinimumSize(kConnectionManagerWindowSizeDocked);
     bind.mainHideDock();
     await Future.wait([
       windowManager.show(),
       windowManager.focus(),
       windowManager.setOpacity(1)
     ]);
-    // ensure initial window size to be changed
-    await windowManager.setSizeAlignment(
-        kConnectionManagerWindowSizeClosedChat, Alignment.topRight);
+    await applyCmWindowBounds(targetSize);
     _isCmReadyToShow = true;
   } else if (_isCmReadyToShow) {
     if (await windowManager.getOpacity() != 1) {
       await windowManager.setOpacity(1);
+      await windowManager.show();
       await windowManager.focus();
-      await windowManager.minimize(); //needed
-      await windowManager.setSizeAlignment(
-          kConnectionManagerWindowSizeClosedChat, Alignment.topRight);
+      await applyCmWindowBounds(targetSize);
       windowOnTop(null);
     }
   }

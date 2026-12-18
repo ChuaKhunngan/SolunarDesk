@@ -7,7 +7,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common/shared_state.dart';
 import 'package:flutter_hbb/desktop/widgets/tabbar_widget.dart';
-import 'package:flutter_hbb/desktop/widgets/windows_cm_window_position.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:flutter_hbb/models/state_model.dart';
 import 'package:get/get.dart';
@@ -289,9 +288,12 @@ class ChatModel with ChangeNotifier {
   showChatPage(MessageKey key) async {
     if (isDesktop) {
       if (isConnManager) {
-        if (!_isShowCMSidePage) {
-          await toggleCMChatPage(key);
+        if (gFFI.chatModel.currentKey != key) {
+          gFFI.chatModel.changeCurrentKey(key);
         }
+        gFFI.serverModel.cmActiveTab.value = 'chat';
+        await gFFI.serverModel.setCmDocked(false);
+        requestChatInputFocus();
       } else {
         if (_isChatOverlayHide()) {
           await toggleChatOverlay();
@@ -310,46 +312,42 @@ class ChatModel with ChangeNotifier {
     if (gFFI.chatModel.currentKey != key) {
       gFFI.chatModel.changeCurrentKey(key);
     }
-    await toggleCMSidePage();
+    if (gFFI.serverModel.cmActiveTab.value == 'chat' &&
+        !gFFI.serverModel.cmDocked.value) {
+      gFFI.serverModel.cmActiveTab.value = 'control';
+    } else {
+      final client = parent.target?.serverModel.clients
+          .firstWhereOrNull((c) => c.id == key.connId);
+      if (client != null) {
+        client.unreadChatMessageCount.value = 0;
+      }
+      gFFI.serverModel.cmActiveTab.value = 'chat';
+      await gFFI.serverModel.setCmDocked(false);
+      requestChatInputFocus();
+    }
+    notifyListeners();
   }
 
   toggleCMFilePage() async {
-    await toggleCMSidePage();
+    if (gFFI.serverModel.cmActiveTab.value == 'file' &&
+        !gFFI.serverModel.cmDocked.value) {
+      gFFI.serverModel.cmActiveTab.value = 'control';
+    } else {
+      gFFI.serverModel.cmActiveTab.value = 'file';
+      await gFFI.serverModel.setCmDocked(false);
+    }
+    notifyListeners();
   }
 
   var _togglingCMSidePage = false; // protect order for await
   toggleCMSidePage() async {
     if (_togglingCMSidePage) return false;
     _togglingCMSidePage = true;
+    _isShowCMSidePage = !_isShowCMSidePage;
     if (_isShowCMSidePage) {
-      _isShowCMSidePage = !_isShowCMSidePage;
-      notifyListeners();
-      await windowManager.show();
-      if (isWindows) {
-        await setWindowsCmWindowBounds(kConnectionManagerWindowSizeClosedChat);
-      } else {
-        await windowManager.setSizeAlignment(
-            kConnectionManagerWindowSizeClosedChat, Alignment.topRight);
-      }
-    } else {
-      final currentSelectedTab =
-          gFFI.serverModel.tabController.state.value.selectedTabInfo;
-      final client = parent.target?.serverModel.clients.firstWhereOrNull(
-          (client) => client.id.toString() == currentSelectedTab.key);
-      if (client != null) {
-        client.unreadChatMessageCount.value = 0;
-      }
-      requestChatInputFocus();
-      await windowManager.show();
-      if (isWindows) {
-        await setWindowsCmWindowBounds(kConnectionManagerWindowSizeOpenChat);
-      } else {
-        await windowManager.setSizeAlignment(
-            kConnectionManagerWindowSizeOpenChat, Alignment.topRight);
-      }
-      _isShowCMSidePage = !_isShowCMSidePage;
-      notifyListeners();
+      await gFFI.serverModel.setCmDocked(false);
     }
+    notifyListeners();
     _togglingCMSidePage = false;
   }
 

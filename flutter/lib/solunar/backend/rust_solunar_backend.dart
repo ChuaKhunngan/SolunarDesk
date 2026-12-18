@@ -569,7 +569,13 @@ class RustSolunarBackend extends SolunarBackend {
   Future<BackendResult<void>> syncSetting(String key, Object value) async {
     try {
       final strVal = value is bool ? (value ? 'Y' : '') : value.toString();
-      if (key == 'custom-fps') {
+      if (key == 'solunar-theme-mode') {
+        await bind.mainSetOption(key: key, value: strVal);
+        await bind.mainSetLocalOption(key: 'theme', value: strVal);
+        try {
+          bind.mainChangeTheme(dark: strVal);
+        } catch (_) {}
+      } else if (key == 'custom-fps') {
         await bind.mainSetUserDefaultOption(key: key, value: strVal);
         await bind.mainSetOption(key: key, value: strVal);
       } else if (_userDefaultOptionKeys.contains(key)) {

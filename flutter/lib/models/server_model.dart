@@ -13,6 +13,7 @@ import '../common.dart';
 import '../common/formatter/id_formatter.dart';
 import '../desktop/pages/server_page.dart' as desktop;
 import '../desktop/widgets/tabbar_widget.dart';
+import '../desktop/widgets/windows_cm_window_position.dart';
 import '../utils/android_documents.dart';
 import 'model.dart';
 
@@ -47,7 +48,49 @@ class ServerModel with ChangeNotifier {
 
   final List<Client> _clients = [];
 
+  /// Whether the desktop `--cm` window is collapsed into its right-edge safety handle.
+  final RxBool cmDocked = false.obs;
+
+  /// Active inner tab inside the expanded `--cm` drawer: 'control' | 'chat' | 'file'.
+  final RxString cmActiveTab = 'control'.obs;
+
+  bool _dockTransitioning = false;
+
   Timer? cmHiddenTimer;
+
+  Future<void> setCmDocked(bool docked) async {
+    if (desktopType != DesktopType.cm) return;
+    if (!docked) {
+      cmHiddenTimer?.cancel();
+      cmHiddenTimer = null;
+    }
+    if (cmDocked.value == docked && !_dockTransitioning) {
+      if (!docked && !hideCm) {
+        await showCmWindow();
+        windowOnTop(null);
+      }
+      return;
+    }
+    _dockTransitioning = true;
+    try {
+      cmDocked.value = docked;
+      notifyListeners();
+      final targetSize = docked
+          ? kConnectionManagerWindowSizeDocked
+          : kConnectionManagerWindowSizeClosedChat;
+      await windowManager.setOpacity(1);
+      await windowManager.show();
+      await applyCmWindowBounds(targetSize);
+      if (!docked) {
+        await windowManager.focus();
+        windowOnTop(null);
+      }
+    } catch (e) {
+      debugPrint('setCmDocked($docked) failed: $e');
+    } finally {
+      _dockTransitioning = false;
+    }
+  }
 
   final _wakelockKey = UniqueKey();
 
@@ -162,6 +205,7 @@ class ServerModel with ChangeNotifier {
           updateClientState(res);
         } else {
           if (_clients.isEmpty) {
+            cmDocked.value = false;
             hideCmWindow();
             if (_zeroClientLengthCounter++ == 12) {
               // 6 second
@@ -517,9 +561,14 @@ class ServerModel with ChangeNotifier {
     }
     if (desktopType == DesktopType.cm) {
       if (_clients.isEmpty) {
+        cmDocked.value = false;
         hideCmWindow();
       } else if (!hideCm) {
-        showCmWindow();
+        if (_clients.any((c) => !c.authorized || c.incomingVoiceCall)) {
+          await setCmDocked(false);
+        } else {
+          showCmWindow();
+        }
       }
     }
     if (_clients.length != oldClientLenght) {
@@ -563,6 +612,13 @@ class ServerModel with ChangeNotifier {
         tabController.remove(index_disconnected);
       }
       if (desktopType == DesktopType.cm && !hideCm) {
+        if (client.type_() == ClientType.file) {
+          cmActiveTab.value = 'file';
+        } else {
+          cmActiveTab.value = 'control';
+        }
+        // Always wake expanded when a new incoming connection arrives for security visibility.
+        setCmDocked(false);
         showCmWindow();
       }
       scrollToBottom();
@@ -584,10 +640,17 @@ class ServerModel with ChangeNotifier {
     Future.delayed(Duration.zero, () async {
       if (!hideCm) windowOnTop(null);
     });
-    // Only do the hidden task when on Desktop.
-    if (client.authorized && isDesktop) {
-      cmHiddenTimer = Timer(const Duration(seconds: 3), () {
-        if (!hideCm) windowManager.minimize();
+    // Auto-dock to the right edge after 4s for already-authorized sessions
+    // (cancels automatically if the user interacts with the panel).
+    cmHiddenTimer?.cancel();
+    cmHiddenTimer = null;
+    if (client.authorized && isDesktop && desktopType == DesktopType.cm) {
+      cmHiddenTimer = Timer(const Duration(seconds: 4), () {
+        if (!hideCm &&
+            _clients.isNotEmpty &&
+            _clients.every((c) => c.authorized && !c.incomingVoiceCall)) {
+          setCmDocked(true);
+        }
         cmHiddenTimer = null;
       });
     }
@@ -764,8 +827,11 @@ class ServerModel with ChangeNotifier {
           if (isAndroid) {
             showVoiceCallDialog(client);
           } else {
-            // Has incoming phone call, let's set the window on top.
-            Future.delayed(Duration.zero, () {
+            // Has incoming voice call: wake expanded and bring on top.
+            Future.delayed(Duration.zero, () async {
+              if (desktopType == DesktopType.cm) {
+                await setCmDocked(false);
+              }
               windowOnTop(null);
             });
           }

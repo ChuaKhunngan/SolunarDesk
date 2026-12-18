@@ -1,6 +1,19 @@
+import 'dart:io' show Platform;
+
 import 'package:flutter/material.dart';
 import 'package:window_manager/window_manager.dart';
 import 'package:window_size/window_size.dart' as window_size;
+
+/// Positions the Connection Manager (`--cm`) window docked flush to the right
+/// edge of the active monitor at a consistent vertical offset so expanding and
+/// collapsing the right-edge safety handle slides smoothly horizontally.
+Future<void> applyCmWindowBounds(Size size) async {
+  if (Platform.isWindows) {
+    await setWindowsCmWindowBounds(size);
+    return;
+  }
+  await windowManager.setSizeAlignment(size, Alignment.centerRight);
+}
 
 Future<void> setWindowsCmWindowBounds(Size size) async {
   window_size.PlatformWindow? window;
@@ -11,16 +24,22 @@ Future<void> setWindowsCmWindowBounds(Size size) async {
   }
   final screen = window?.screen;
   if (window == null || screen == null) {
-    await windowManager.setSizeAlignment(size, Alignment.topRight);
+    await windowManager.setSizeAlignment(size, Alignment.centerRight);
     return;
   }
 
   // Keep monitor coordinates and window dimensions in physical pixels.
   final scaledSize = size * window.scaleFactor;
+  final visible = screen.visibleFrame;
+  final topOffset = visible.top + ((visible.height - scaledSize.height) * 0.34);
+  final clampedTop = topOffset.clamp(
+    visible.top,
+    (visible.bottom - scaledSize.height).clamp(visible.top, visible.bottom),
+  );
   await windowManager.setBounds(
     Rect.fromLTWH(
-      screen.visibleFrame.right - scaledSize.width,
-      screen.visibleFrame.top,
+      visible.right - scaledSize.width,
+      clampedTop.toDouble(),
       scaledSize.width,
       scaledSize.height,
     ),
