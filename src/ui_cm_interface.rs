@@ -169,6 +169,8 @@ struct IpcTaskRunner<T: InvokeUiCM> {
     file_transfer_enabled_peer: bool,
     /// Read jobs for CM-side file reading (server to client transfers)
     read_jobs: Vec<fs::TransferJob>,
+    /// Adaptive / user-selected file transfer speed pacer synced from Connection
+    transfer_pacer: fs::TransferPacer,
 }
 
 lazy_static::lazy_static! {
@@ -630,6 +632,13 @@ impl<T: InvokeUiCM> IpcTaskRunner<T> {
                                 Data::FileTransferLog((action, log)) => {
                                     self.cm.ui_handler.file_transfer_log(&action, &log);
                                 }
+                                Data::FileTransferProfile { conn_id, profile } => {
+                                    if conn_id == self.conn_id {
+                                        if let Some(p) = fs::TransferNetworkProfile::from_wire(profile) {
+                                            self.transfer_pacer.set_profile(p);
+                                        }
+                                    }
+                                }
                                 #[cfg(target_os = "windows")]
                                 Data::ClipboardFile(_clip) => {
                                     let is_stopping_allowed = _clip.is_beginning_message();
@@ -804,7 +813,7 @@ impl<T: InvokeUiCM> IpcTaskRunner<T> {
                 _ = file_timer.tick() => {
                     if !self.read_jobs.is_empty() {
                         let conn_id = self.conn_id;
-                        if let Err(e) = handle_read_jobs_tick(&mut self.read_jobs, &self.tx, conn_id).await {
+                        if let Err(e) = handle_read_jobs_tick(&mut self.read_jobs, &self.tx, conn_id, &mut self.transfer_pacer).await {
                             log::error!("Error processing read jobs: {}", e);
                         }
                         if self.read_jobs.is_empty() || last_file_log.elapsed() >= FILE_LOG_INTERVAL {
@@ -836,6 +845,7 @@ impl<T: InvokeUiCM> IpcTaskRunner<T> {
             #[cfg(target_os = "windows")]
             file_transfer_enabled_peer: false,
             read_jobs: Vec::new(),
+            transfer_pacer: fs::TransferPacer::new(fs::TransferNetworkProfile::LanDirect),
         };
 
         while task_runner.running {
@@ -1469,7 +1479,13 @@ async fn handle_read_jobs_tick(
     jobs: &mut Vec<fs::TransferJob>,
     tx: &UnboundedSender<Data>,
     conn_id: i32,
+    pacer: &mut fs::TransferPacer,
 ) -> ResultType<()> {
+    let profile = pacer.profile();
+    let chunk_size = profile.chunk_size();
+    let allow_compress = profile.use_compression();
+    let max_blocks = profile.max_blocks_per_tick();
+
     let mut finished = Vec::new();
 
     for job in jobs.iter_mut() {
@@ -1491,59 +1507,72 @@ async fn handle_read_jobs_tick(
             continue;
         }
 
-        // Read a block from the file
-        match job.read().await {
-            Err(err) => {
-                if let Err(e) = tx.send(Data::FileReadError {
-                    id: job.id,
-                    file_num: job.file_num(),
-                    err: format!("{}", err),
-                    conn_id,
-                }) {
-                    log::error!("error sending FileReadError via IPC: {}", e);
-                }
-                // Mark job as finished to prevent infinite retries.
-                // Connection side will have already removed cm_read_job_ids
-                // after receiving FileReadError, so continuing would be pointless.
-                finished.push(job.id);
+        for _ in 0..max_blocks {
+            if !pacer.can_send() {
+                break;
             }
-            Ok(Some(block)) => {
-                if let Err(e) = tx.send(Data::FileBlockFromCM {
-                    id: block.id,
-                    file_num: block.file_num,
-                    data: block.data,
-                    compressed: block.compressed,
-                    conn_id,
-                }) {
-                    log::error!("error sending FileBlockFromCM via IPC: {}", e);
-                }
-            }
-            Ok(None) => {
-                if job.job_completed() {
+            // Read a block from the file using the active transfer speed profile
+            match job.read_with_options(chunk_size, allow_compress).await {
+                Err(err) => {
+                    if let Err(e) = tx.send(Data::FileReadError {
+                        id: job.id,
+                        file_num: job.file_num(),
+                        err: format!("{}", err),
+                        conn_id,
+                    }) {
+                        log::error!("error sending FileReadError via IPC: {}", e);
+                    }
+                    // Mark job as finished to prevent infinite retries.
+                    // Connection side will have already removed cm_read_job_ids
+                    // after receiving FileReadError, so continuing would be pointless.
                     finished.push(job.id);
-                    match job.job_error() {
-                        Some(err) => {
-                            if let Err(e) = tx.send(Data::FileReadError {
-                                id: job.id,
-                                file_num: job.file_num(),
-                                err,
-                                conn_id,
-                            }) {
-                                log::error!("error sending FileReadError via IPC: {}", e);
+                    break;
+                }
+                Ok(Some(block)) => {
+                    let wire_len = block.data.len();
+                    pacer.consume(wire_len);
+                    if let Err(e) = tx.send(Data::FileBlockFromCM {
+                        id: block.id,
+                        file_num: block.file_num,
+                        data: block.data,
+                        compressed: block.compressed,
+                        conn_id,
+                    }) {
+                        log::error!("error sending FileBlockFromCM via IPC: {}", e);
+                        break;
+                    }
+                    if wire_len == 0 {
+                        break;
+                    }
+                }
+                Ok(None) => {
+                    if job.job_completed() {
+                        finished.push(job.id);
+                        match job.job_error() {
+                            Some(err) => {
+                                if let Err(e) = tx.send(Data::FileReadError {
+                                    id: job.id,
+                                    file_num: job.file_num(),
+                                    err,
+                                    conn_id,
+                                }) {
+                                    log::error!("error sending FileReadError via IPC: {}", e);
+                                }
                             }
-                        }
-                        None => {
-                            if let Err(e) = tx.send(Data::FileReadDone {
-                                id: job.id,
-                                file_num: job.file_num(),
-                                conn_id,
-                            }) {
-                                log::error!("error sending FileReadDone via IPC: {}", e);
+                            None => {
+                                if let Err(e) = tx.send(Data::FileReadDone {
+                                    id: job.id,
+                                    file_num: job.file_num(),
+                                    conn_id,
+                                }) {
+                                    log::error!("error sending FileReadDone via IPC: {}", e);
+                                }
                             }
                         }
                     }
+                    // else: waiting for confirmation from peer
+                    break;
                 }
-                // else: waiting for confirmation from peer
             }
         }
         // Break to handle jobs one by one.

@@ -735,6 +735,24 @@ impl<T: InvokeUiSession> Session<T> {
             let mut msg_out = Message::new();
             msg_out.set_misc(misc);
             self.send(Data::Message(msg_out));
+        } else if k == "solunar-file-transfer-speed-mode" {
+            let mode_val: u64 = match v.trim().to_ascii_lowercase().as_str() {
+                "eco" | "relay" | "1" => 1,
+                "smooth" | "wan" | "2" => 2,
+                "full" | "lan" | "3" => 3,
+                _ => 2,
+            };
+            self.send(Data::SetTransferProfile(mode_val as u8));
+            let mut option = OptionMessage::new();
+            option.special_fields.mut_unknown_fields().add_varint(
+                solunar_transport::OPTION_FILE_TRANSFER_SPEED_MODE_FIELD,
+                mode_val,
+            );
+            let mut misc = Misc::new();
+            misc.set_option(option);
+            let mut msg_out = Message::new();
+            msg_out.set_misc(misc);
+            self.send(Data::Message(msg_out));
         }
     }
 

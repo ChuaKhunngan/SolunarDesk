@@ -17,7 +17,7 @@ use std::{
     collections::HashMap,
     net::SocketAddr,
     sync::{
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         Arc, Mutex, RwLock,
     },
     time::Instant,
@@ -247,15 +247,21 @@ pub struct KcpStream {
     conn_id: ConnId,
     stop_sender: Option<oneshot::Sender<()>>,
     local_addr: Option<SocketAddr>,
+    pacing_enabled: Arc<AtomicBool>,
 }
 
 #[derive(Clone)]
 pub struct KcpSibling {
     endpoint: Arc<KcpEndpoint>,
     local_addr: Option<SocketAddr>,
+    pacing_enabled: Arc<AtomicBool>,
 }
 
 impl KcpSibling {
+    pub fn set_pacing_enabled(&self, enabled: bool) {
+        self.pacing_enabled.store(enabled, Ordering::Relaxed);
+    }
+
     pub async fn open(&self, timeout: std::time::Duration, dial: bool) -> ResultType<Stream> {
         let conn_id = if dial {
             self.endpoint.connect(timeout, 0, 0, Bytes::new()).await?
@@ -265,6 +271,74 @@ impl KcpSibling {
         let stream = stream::KcpStream::new(&self.endpoint, conn_id)
             .ok_or_else(|| anyhow::anyhow!("Could not open sibling KCP stream"))?;
         Ok(KcpStream::create_framed(stream, self.local_addr))
+    }
+}
+
+/// Enlarge OS UDP socket send/receive buffers (up to 4 MiB, stepping down gracefully
+/// to respect platform caps such as macOS `kern.ipc.maxsockbuf`) so KCP/SLNP bursts during
+/// high-bitrate streaming and LAN file transfers do not drop packets in the kernel.
+pub fn tune_udp_socket_buffers(socket: &UdpSocket) {
+    const CANDIDATES: [i32; 4] = [4 * 1024 * 1024, 2 * 1024 * 1024, 1024 * 1024, 512 * 1024];
+    #[cfg(unix)]
+    {
+        use std::os::unix::io::AsRawFd;
+        let fd = socket.as_raw_fd();
+        for &opt in &[hbb_common::libc::SO_SNDBUF, hbb_common::libc::SO_RCVBUF] {
+            for &sz in &CANDIDATES {
+                let val = sz as hbb_common::libc::c_int;
+                let rc = unsafe {
+                    hbb_common::libc::setsockopt(
+                        fd,
+                        hbb_common::libc::SOL_SOCKET,
+                        opt,
+                        (&val as *const hbb_common::libc::c_int) as *const _,
+                        std::mem::size_of::<hbb_common::libc::c_int>()
+                            as hbb_common::libc::socklen_t,
+                    )
+                };
+                if rc == 0 {
+                    break;
+                }
+            }
+        }
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawSocket;
+        #[link(name = "ws2_32")]
+        extern "system" {
+            fn setsockopt(
+                s: usize,
+                level: i32,
+                optname: i32,
+                optval: *const u8,
+                optlen: i32,
+            ) -> i32;
+        }
+        const SOL_SOCKET_WIN: i32 = 0xffff;
+        const SO_SNDBUF_WIN: i32 = 0x1001;
+        const SO_RCVBUF_WIN: i32 = 0x1002;
+        let raw = socket.as_raw_socket() as usize;
+        for &opt in &[SO_SNDBUF_WIN, SO_RCVBUF_WIN] {
+            for &sz in &CANDIDATES {
+                let rc = unsafe {
+                    setsockopt(
+                        raw,
+                        SOL_SOCKET_WIN,
+                        opt,
+                        (&sz as *const i32) as *const u8,
+                        std::mem::size_of::<i32>() as i32,
+                    )
+                };
+                if rc == 0 {
+                    break;
+                }
+            }
+        }
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = socket;
     }
 }
 
@@ -326,10 +400,15 @@ impl KcpStream {
         self.endpoint.peer_silent_for(&self.conn_id)
     }
 
+    pub fn set_pacing_enabled(&self, enabled: bool) {
+        self.pacing_enabled.store(enabled, Ordering::Relaxed);
+    }
+
     pub fn sibling(&self) -> KcpSibling {
         KcpSibling {
             endpoint: self.endpoint.clone(),
             local_addr: self.local_addr,
+            pacing_enabled: self.pacing_enabled.clone(),
         }
     }
 
@@ -367,12 +446,20 @@ impl KcpStream {
                 .ok_or_else(|| anyhow::anyhow!("Failed to get output receiver"))?,
         );
         let (stop_sender, stop_receiver) = oneshot::channel();
+        let pacing_enabled = Arc::new(AtomicBool::new(true));
         if let Some(packet) = init_packet {
             if packet.len() >= std::mem::size_of::<KcpPacketHeader>() {
                 input.send(packet.into()).await?;
             }
         }
-        Self::kcp_io(udp_socket.clone(), input, output, stop_receiver).await;
+        Self::kcp_io(
+            udp_socket.clone(),
+            input,
+            output,
+            stop_receiver,
+            pacing_enabled.clone(),
+        )
+        .await;
 
         let conn_id = tokio::time::timeout(timeout, endpoint.accept()).await??;
         if let Some(stream) = stream::KcpStream::new(&endpoint, conn_id) {
@@ -382,6 +469,7 @@ impl KcpStream {
                     conn_id,
                     stop_sender: Some(stop_sender),
                     local_addr: udp_socket.local_addr().ok(),
+                    pacing_enabled,
                 },
                 Self::create_framed(stream, udp_socket.local_addr().ok()),
             ))
@@ -413,7 +501,15 @@ impl KcpStream {
                 .ok_or_else(|| anyhow::anyhow!("Failed to get output receiver"))?,
         );
         let (stop_sender, stop_receiver) = oneshot::channel();
-        Self::kcp_io(udp_socket.clone(), input, output, stop_receiver).await;
+        let pacing_enabled = Arc::new(AtomicBool::new(true));
+        Self::kcp_io(
+            udp_socket.clone(),
+            input,
+            output,
+            stop_receiver,
+            pacing_enabled.clone(),
+        )
+        .await;
 
         let conn_id = endpoint.connect(timeout, 0, 0, Bytes::new()).await?;
         if let Some(stream) = stream::KcpStream::new(&endpoint, conn_id) {
@@ -423,6 +519,7 @@ impl KcpStream {
                     conn_id,
                     stop_sender: Some(stop_sender),
                     local_addr: udp_socket.local_addr().ok(),
+                    pacing_enabled,
                 },
                 Self::create_framed(stream, udp_socket.local_addr().ok()),
             ))
@@ -482,6 +579,7 @@ impl KcpStream {
                     conn_id,
                     stop_sender: Some(stop_sender),
                     local_addr: None,
+                    pacing_enabled: Arc::new(AtomicBool::new(true)),
                 },
                 Self::create_framed(stream, None),
             ))
@@ -579,7 +677,10 @@ impl KcpStream {
         input: mpsc::Sender<KcpPacket>,
         mut output: mpsc::Receiver<KcpPacket>,
         stop_receiver: oneshot::Receiver<()>,
+        pacing_enabled: Arc<AtomicBool>,
     ) {
+        tune_udp_socket_buffers(&udp_socket);
+
         // Fan out the single stop signal to independent TX (paced) and RX tasks
         // so TokenBucketPacer sleeps NEVER stall incoming ACK/data reception.
         let (stop_tx, stop_rx_tx) = tokio::sync::watch::channel(false);
@@ -591,11 +692,16 @@ impl KcpStream {
             let _ = stop_tx.send(true);
         });
 
-        // Dedicated TX task (with TokenBucketPacer & live KCP retransmit telemetry)
+        // Dedicated TX task (with TokenBucketPacer & live KCP retransmit telemetry).
+        // When video pacing is bypassed (e.g. file transfer) or inactive (pacing_kbps == 0),
+        // drain up to 32 queued datagrams per batch and transmit via `send_udp_batch`
+        // (`sendmsg_x` on macOS / `sendmmsg` on Linux / `try_send` burst on Windows) to avoid
+        // per-packet async syscall serialization.
         let udp_tx = udp_socket.clone();
         tokio::spawn(async move {
             let mut pacer = TokenBucketPacer::new();
             let mut max_sn_by_stream: HashMap<(u32, u32), u32> = HashMap::new();
+            let mut batch: Vec<Bytes> = Vec::with_capacity(32);
             loop {
                 let data = tokio::select! {
                     biased;
@@ -611,6 +717,59 @@ impl KcpStream {
                         }
                     }
                 };
+                let apply_pacing = pacing_enabled.load(Ordering::Relaxed);
+                let (pacing_kbps, max_burst) = if apply_pacing {
+                    current_pacing_params()
+                } else {
+                    (0, 0)
+                };
+
+                if pacing_kbps == 0 {
+                    batch.clear();
+                    let first = data.inner();
+                    let (data_segs, retrans_segs) =
+                        inspect_kcp_tx_packet(&first, &mut max_sn_by_stream);
+                    STAT_TX_PACKETS.fetch_add(1, Ordering::Relaxed);
+                    STAT_TX_BYTES.fetch_add(first.len() as u64, Ordering::Relaxed);
+                    if data_segs > 0 {
+                        STAT_TX_DATA_PACKETS.fetch_add(data_segs, Ordering::Relaxed);
+                    }
+                    if retrans_segs > 0 {
+                        STAT_RETRANSMIT_PACKETS.fetch_add(retrans_segs, Ordering::Relaxed);
+                    }
+                    batch.push(first);
+                    while batch.len() < 32 {
+                        match output.try_recv() {
+                            Ok(more) => {
+                                let p = more.inner();
+                                let (ds, rs) = inspect_kcp_tx_packet(&p, &mut max_sn_by_stream);
+                                STAT_TX_PACKETS.fetch_add(1, Ordering::Relaxed);
+                                STAT_TX_BYTES.fetch_add(p.len() as u64, Ordering::Relaxed);
+                                if ds > 0 {
+                                    STAT_TX_DATA_PACKETS.fetch_add(ds, Ordering::Relaxed);
+                                }
+                                if rs > 0 {
+                                    STAT_RETRANSMIT_PACKETS.fetch_add(rs, Ordering::Relaxed);
+                                }
+                                batch.push(p);
+                            }
+                            Err(_) => break,
+                        }
+                    }
+                    let sent = crate::direct_p2p::send_udp_batch(&udp_tx, &batch);
+                    for rem in &batch[sent..] {
+                        if let Err(e) = udp_tx.send(rem).await {
+                            STAT_SEND_ERRORS.fetch_add(1, Ordering::Relaxed);
+                            if let Some(n) = KCP_SEND_ERR_LOG.due() {
+                                log::debug!("KCP send error x{n} (treated as loss), last: {e}");
+                            }
+                            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                            break;
+                        }
+                    }
+                    continue;
+                }
+
                 let pkt = data.inner();
                 let (data_segs, retrans_segs) = inspect_kcp_tx_packet(&pkt, &mut max_sn_by_stream);
                 STAT_TX_PACKETS.fetch_add(1, Ordering::Relaxed);
@@ -622,7 +781,6 @@ impl KcpStream {
                     STAT_RETRANSMIT_PACKETS.fetch_add(retrans_segs, Ordering::Relaxed);
                 }
                 if data_segs > 0 && retrans_segs == 0 {
-                    let (pacing_kbps, max_burst) = current_pacing_params();
                     let wait = pacer
                         .delay_for(pkt.len(), pacing_kbps, max_burst)
                         .min(std::time::Duration::from_millis(2));
@@ -647,7 +805,7 @@ impl KcpStream {
         // Dedicated RX task (never blocked by TX pacing sleeps)
         let udp_rx = udp_socket;
         tokio::spawn(async move {
-            let mut buf = vec![0; 1500];
+            let mut buf = vec![0; 2048];
             loop {
                 let result = tokio::select! {
                     biased;

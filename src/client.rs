@@ -2037,8 +2037,13 @@ impl Client {
                             )
                             .await?;
                             wait_if_udp_handshaking(&mut v6_udp_rx).await;
-                            log::info!("p2p: won IPv6 TCP {v6_peer}");
-                            Ok((conn, None, "IPv6", true))
+                            let label = if crate::fs::is_lan_ip(v6_peer.ip()) {
+                                "LAN/IPv6"
+                            } else {
+                                "IPv6"
+                            };
+                            log::info!("p2p: won {label} TCP {v6_peer}");
+                            Ok((conn, None, label, true))
                         }
                         .boxed(),
                     );
@@ -5791,6 +5796,7 @@ pub enum Data {
     ResetDecoder(Option<usize>),
     RenameFile((i32, String, String, bool)),
     TakeScreenshot((i32, String)),
+    SetTransferProfile(u8),
 }
 
 pub async fn confirm_insecure_connection(

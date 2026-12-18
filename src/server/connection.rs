@@ -382,6 +382,7 @@ pub struct Connection<'a> {
     server: super::ServerPtrWeak,
     hash: Hash,
     read_jobs: Vec<fs::TransferJob>,
+    transfer_pacer: fs::TransferPacer,
     timer: crate::RustDeskInterval,
     file_timer: crate::RustDeskInterval,
     file_transfer: Option<(String, bool)>,
@@ -642,6 +643,7 @@ impl Connection<'_> {
             server,
             hash,
             read_jobs: Vec::new(),
+            transfer_pacer: fs::TransferPacer::new(fs::TransferNetworkProfile::WanDirect),
             timer: crate::rustdesk_interval(time::interval(SEC30)),
             file_timer: crate::rustdesk_interval(time::interval(SEC30)),
             file_transfer: None,
@@ -739,7 +741,7 @@ impl Connection<'_> {
         } else {
             fs::TransferNetworkProfile::WanDirect
         };
-        let mut transfer_pacer = fs::TransferPacer::new(transfer_profile);
+        conn.transfer_pacer.set_profile(transfer_profile);
         const FILE_LOG_INTERVAL: Duration = Duration::from_millis(200);
         let mut last_file_log = Instant::now() - FILE_LOG_INTERVAL;
         if !conn.on_open(addr).await {
@@ -748,6 +750,10 @@ impl Connection<'_> {
             sleep(1.).await;
             return (false, None);
         }
+        conn.send_to_cm(ipc::Data::FileTransferProfile {
+            conn_id: conn.inner.id(),
+            profile: transfer_profile.to_wire(),
+        });
         #[cfg(target_os = "android")]
         start_channel(rx_to_cm, tx_from_cm);
         #[cfg(target_os = "android")]
@@ -1212,7 +1218,7 @@ impl Connection<'_> {
                             last_file_log = Instant::now();
                             conn.send_to_cm(ipc::Data::FileTransferLog(("transfer".to_string(), fs::serialize_transfer_jobs(&conn.read_jobs))));
                         }
-                        match fs::handle_read_jobs_with_pacer(&mut conn.read_jobs, conn.stream, &mut transfer_pacer).await {
+                        match fs::handle_read_jobs_with_pacer(&mut conn.read_jobs, conn.stream, &mut conn.transfer_pacer).await {
                             Ok(log) => {
                                 if !log.is_empty() {
                                     conn.send_to_cm(ipc::Data::FileTransferLog(("transfer".to_string(), log)));
@@ -5450,6 +5456,19 @@ impl Connection<'_> {
                         update_viewer_wide_gamut_p3(self.inner.id(), Some(v == 2));
                         #[cfg(not(target_os = "macos"))]
                         let _ = v;
+                    } else if field_num == solunar_transport::OPTION_FILE_TRANSFER_SPEED_MODE_FIELD {
+                        if let Some(profile) = fs::TransferNetworkProfile::from_wire(v as u8) {
+                            log::info!(
+                                "Solunar file transfer speed mode set to {:?} (conn {})",
+                                profile,
+                                self.inner.id()
+                            );
+                            self.transfer_pacer.set_profile(profile);
+                            self.send_to_cm(ipc::Data::FileTransferProfile {
+                                conn_id: self.inner.id(),
+                                profile: profile.to_wire(),
+                            });
+                        }
                     }
                 }
             }
@@ -6488,9 +6507,25 @@ impl Connection<'_> {
         match self.authed_conn_type() {
             Some(AuthConnType::ViewCamera) => Self::scoped_view_camera_option(option).0,
             Some(AuthConnType::Terminal) => Self::scoped_terminal_login_option(option).0,
-            Some(AuthConnType::Remote | AuthConnType::FileTransfer | AuthConnType::PortForward)
-            | None => None,
+            Some(AuthConnType::FileTransfer) => Self::scoped_file_transfer_option(option),
+            Some(AuthConnType::Remote | AuthConnType::PortForward) | None => None,
         }
+    }
+
+    fn scoped_file_transfer_option(option: &OptionMessage) -> Option<OptionMessage> {
+        for (field_num, value) in option.special_fields.unknown_fields().iter() {
+            if field_num == solunar_transport::OPTION_FILE_TRANSFER_SPEED_MODE_FIELD {
+                if let hbb_common::protobuf::UnknownValueRef::Varint(v) = value {
+                    let mut scoped = OptionMessage::new();
+                    scoped
+                        .special_fields
+                        .mut_unknown_fields()
+                        .add_varint(field_num, v);
+                    return Some(scoped);
+                }
+            }
+        }
+        None
     }
 
     fn authed_conn_type(&self) -> Option<AuthConnType> {
@@ -6536,6 +6571,11 @@ impl Connection<'_> {
     }
 
     async fn update_scoped_login_options(&mut self) {
+        if self.authed_conn_type() == Some(AuthConnType::FileTransfer) {
+            if let Some(kcp) = self.kcp_input.as_ref() {
+                kcp.set_pacing_enabled(false);
+            }
+        }
         let Some(option) = self.options_in_login.take() else {
             return;
         };
@@ -6684,8 +6724,11 @@ impl Connection<'_> {
         if matches!(misc.union.as_ref(), Some(misc::Union::SelectedSid(_))) {
             return true;
         }
-        #[cfg(not(windows))]
-        let _ = misc;
+        if let Some(misc::Union::Option(o)) = misc.union.as_ref() {
+            if Self::scoped_file_transfer_option(o).is_some() {
+                return true;
+            }
+        }
         false
     }
 

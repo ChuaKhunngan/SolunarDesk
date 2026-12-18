@@ -77,6 +77,7 @@ class _FileManagerPageState extends State<FileManagerPage>
   final _overlayKeyState = OverlayKeyState();
   final _uniqueKey = UniqueKey();
   final _dropHoverRemote = false.obs;
+  String? _userSpeedModeOverride;
 
   late FFI _ffi;
 
@@ -349,6 +350,107 @@ class _FileManagerPageState extends State<FileManagerPage>
     );
   }
 
+  String _defaultSpeedMode(bool? direct, String netScope) {
+    if (netScope == 'relay' || direct == false) return 'eco';
+    if (netScope == 'lan') return 'full';
+    return 'smooth';
+  }
+
+  void _selectSpeedMode(String mode) {
+    if (_userSpeedModeOverride == mode) return;
+    setState(() => _userSpeedModeOverride = mode);
+    bind.sessionPeerOption(
+      sessionId: _ffi.sessionId,
+      name: 'solunar-file-transfer-speed-mode',
+      value: mode,
+    );
+  }
+
+  Widget _buildSpeedModeSelector(
+    SolunarColors c,
+    String activeMode,
+    String defaultMode,
+  ) {
+    Widget seg({
+      required String mode,
+      required String label,
+      required String tooltip,
+      required Color accent,
+      required Color accentSoft,
+    }) {
+      final selected = activeMode == mode;
+      final isDefault = defaultMode == mode;
+      final tip = isDefault ? '$tooltip · ${st('当前协议默认')}' : tooltip;
+      return Tooltip(
+        message: tip,
+        waitDuration: const Duration(milliseconds: 350),
+        child: MouseRegion(
+          cursor: SystemMouseCursors.click,
+          child: GestureDetector(
+            onTap: () => _selectSpeedMode(mode),
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 140),
+              padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3.5),
+              decoration: BoxDecoration(
+                color: selected ? accentSoft : Colors.transparent,
+                borderRadius: BorderRadius.circular(6),
+                border: Border.all(
+                  color:
+                      selected ? accent.withOpacity(0.50) : Colors.transparent,
+                ),
+              ),
+              child: Text(
+                label,
+                style: TextStyle(
+                  fontSize: 11.5,
+                  fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+                  color: selected ? accent : c.textSecondary,
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    return Container(
+      padding: const EdgeInsets.all(2),
+      decoration: BoxDecoration(
+        color: c.bgInput,
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: c.borderSubtle),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          seg(
+            mode: 'eco',
+            label: st('限速'),
+            tooltip: st('低速平稳传输，适合中继转发'),
+            accent: c.accentSolar,
+            accentSoft: c.accentSolarSoft,
+          ),
+          const SizedBox(width: 2),
+          seg(
+            mode: 'smooth',
+            label: st('普通'),
+            tooltip: st('均衡平滑传输，减少跨网限流风险'),
+            accent: c.accentPrimary,
+            accentSoft: c.accentPrimarySoft,
+          ),
+          const SizedBox(width: 2),
+          seg(
+            mode: 'full',
+            label: st('满速'),
+            tooltip: st('不限速全速传输，跑满当前链路带宽'),
+            accent: c.statusOnline,
+            accentSoft: c.statusOnlineSoft,
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildNetworkStatusBar(SolunarColors c) {
     final ffiModel = _ffi.ffiModel;
     final direct = ffiModel.direct;
@@ -360,7 +462,6 @@ class _FileManagerPageState extends State<FileManagerPage>
     Color pillBorder;
     IconData pillIcon;
     String pillText;
-    String modeDetail;
 
     if (direct == null) {
       pillBg = c.bgSurface;
@@ -368,7 +469,6 @@ class _FileManagerPageState extends State<FileManagerPage>
       pillBorder = c.borderSubtle;
       pillIcon = Icons.sync_rounded;
       pillText = st('正在建立传输通道...');
-      modeDetail = '';
     } else if (netScope == 'relay' || !direct) {
       pillBg = c.accentSolarSoft;
       pillFg = c.accentSolar;
@@ -376,7 +476,6 @@ class _FileManagerPageState extends State<FileManagerPage>
       pillIcon = Icons.warning_amber_rounded;
       final proto = streamType.isNotEmpty ? streamType : 'Relay';
       pillText = st('Relay 中继 · {proto}', {'proto': proto});
-      modeDetail = st('经中继服务器转发 · 已启用限速保护 (~4 MB/s)');
     } else if (netScope == 'lan') {
       pillBg = c.statusOnlineSoft;
       pillFg = c.statusOnline;
@@ -384,7 +483,6 @@ class _FileManagerPageState extends State<FileManagerPage>
       pillIcon = Icons.lan_rounded;
       final proto = streamType.isNotEmpty ? streamType : 'SLNP';
       pillText = st('LAN 直连 · {proto}', {'proto': proto});
-      modeDetail = st('局域网全速模式 · 无额外限速');
     } else {
       pillBg = c.accentPrimarySoft;
       pillFg = c.accentPrimary;
@@ -392,8 +490,10 @@ class _FileManagerPageState extends State<FileManagerPage>
       pillIcon = Icons.public_rounded;
       final proto = streamType.isNotEmpty ? streamType : 'P2P';
       pillText = st('跨网直连 · {proto}', {'proto': proto});
-      modeDetail = st('防 PCDN 平滑限速 (~10 MB/s)');
     }
+
+    final defaultMode = _defaultSpeedMode(direct, netScope);
+    final activeMode = _userSpeedModeOverride ?? defaultMode;
 
     return Obx(() {
       double totalSpeed = 0;
@@ -443,23 +543,11 @@ class _FileManagerPageState extends State<FileManagerPage>
                 ],
               ),
             ),
-            if (modeDetail.isNotEmpty) ...[
+            if (direct != null) ...[
               const SizedBox(width: 10),
-              Expanded(
-                child: Text(
-                  modeDetail,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 12,
-                    color: (netScope == 'relay' || direct == false)
-                        ? c.accentSolar
-                        : c.textSecondary,
-                  ),
-                ),
-              ),
-            ] else
-              const Spacer(),
+              _buildSpeedModeSelector(c, activeMode, defaultMode),
+            ],
+            const Spacer(),
             if (activeCount > 0 && totalSpeed > 0)
               Container(
                 padding:

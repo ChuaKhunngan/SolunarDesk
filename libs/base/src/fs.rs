@@ -48,9 +48,28 @@ impl TransferNetworkProfile {
     }
 
     #[inline]
+    pub fn to_wire(&self) -> u8 {
+        match self {
+            Self::Relay => 1,
+            Self::WanDirect => 2,
+            Self::LanDirect => 3,
+        }
+    }
+
+    #[inline]
+    pub fn from_wire(v: u8) -> Option<Self> {
+        match v {
+            1 => Some(Self::Relay),
+            2 => Some(Self::WanDirect),
+            3 => Some(Self::LanDirect),
+            _ => None,
+        }
+    }
+
+    #[inline]
     pub fn chunk_size(&self) -> usize {
         match self {
-            Self::LanDirect => 512 * 1024,
+            Self::LanDirect => 1024 * 1024,
             Self::WanDirect => 256 * 1024,
             Self::Relay => 128 * 1024,
         }
@@ -59,7 +78,7 @@ impl TransferNetworkProfile {
     #[inline]
     pub fn max_blocks_per_tick(&self) -> usize {
         match self {
-            Self::LanDirect => 8,
+            Self::LanDirect => 16,
             Self::WanDirect => 2,
             Self::Relay => 1,
         }

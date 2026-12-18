@@ -273,6 +273,11 @@ impl<T: InvokeUiSession> Remote<T> {
                 } else {
                     fs::TransferNetworkProfile::WanDirect
                 };
+                if conn_type == ConnType::FILE_TRANSFER {
+                    if let Some(k) = kcp.as_ref() {
+                        k.set_pacing_enabled(false);
+                    }
+                }
                 let mut transfer_pacer = fs::TransferPacer::new(transfer_profile);
                 let stream_type = if peer.webrtc_remote_ipv6().await.unwrap_or(false) {
                     "WebRTC/IPv6"
@@ -536,6 +541,13 @@ impl<T: InvokeUiSession> Remote<T> {
                                 let batch = coalesce_mouse_moves(d, &mut self.receiver);
                                 let mut stop = false;
                                 for d in batch {
+                                    if let Data::SetTransferProfile(mode) = d {
+                                        if let Some(profile) = fs::TransferNetworkProfile::from_wire(mode) {
+                                            log::info!("File transfer speed mode set locally to {:?}", profile);
+                                            transfer_pacer.set_profile(profile);
+                                        }
+                                        continue;
+                                    }
                                     if let (Data::Message(msg), Some(lane)) = (&d, input_lane.as_mut()) {
                                         if crate::kcp_input_lane::is_input(msg) {
                                             if let Err(error) = lane.send(msg).await {
@@ -1690,6 +1702,7 @@ impl<T: InvokeUiSession> Remote<T> {
                 });
                 allow_err!(peer.send(&msg).await);
             }
+            Data::SetTransferProfile(_) => {}
             _ => {}
         }
         true

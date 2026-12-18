@@ -491,6 +491,11 @@ pub enum Data {
         is_resume: bool,
         conn_id: i32,
     },
+    /// Sync active file transfer speed profile (`1`=Eco/Relay, `2`=Smooth/WAN, `3`=Full/LAN) to CM
+    FileTransferProfile {
+        conn_id: i32,
+        profile: u8,
+    },
     /// Response to ReadAllFiles: recursive directory listing
     AllFilesResult {
         id: i32,

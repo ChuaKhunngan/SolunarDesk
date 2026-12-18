@@ -23,6 +23,14 @@ pub(crate) enum KcpSibling {
     },
 }
 
+impl KcpSibling {
+    pub fn set_pacing_enabled(&self, enabled: bool) {
+        if let Self::Builtin(inner) = self {
+            inner.set_pacing_enabled(enabled);
+        }
+    }
+}
+
 /// Host transport session adapter supporting both built-in `solunar-transport` and
 /// full data-plane execution inside an external C-ABI v4 `libsolunar_net` plugin.
 pub enum KcpStream {
@@ -47,6 +55,12 @@ impl KcpStream {
     fn options() -> KcpOptions {
         let tuning = crate::net_kernel::kcp_tuning(crate::get_kcp_cc_enabled());
         KcpOptions::with_congestion_control(tuning.congestion_control != 0)
+    }
+
+    pub fn set_pacing_enabled(&self, enabled: bool) {
+        if let Self::Builtin(inner) = self {
+            inner.set_pacing_enabled(enabled);
+        }
     }
 
     pub fn peer_silent_for(&self) -> Option<std::time::Duration> {
@@ -82,6 +96,7 @@ impl KcpStream {
         init_packet: Option<BytesMut>,
         options: KcpOptions,
     ) -> ResultType<(Self, Stream)> {
+        solunar_transport::kcp_stream::tune_udp_socket_buffers(&udp_socket);
         let local_addr = udp_socket.local_addr().ok();
         let init_slice = init_packet.as_deref();
         let (session, mut tx_rx) =

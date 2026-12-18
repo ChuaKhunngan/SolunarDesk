@@ -234,8 +234,8 @@ SolunarDesk solves this **end-to-end in hardware without breaking GPU zero-copy*
 | :--- | :--- | :---: | :---: | :--- |
 | **SolunarDesk Client** | `Cargo.toml` (`solunardesk` / `libsolunardesk`) | `0.6.7` *(base `1.5.4`)* | — | Desktop Host &amp; Viewer (Windows x64 Portable/MSIX, macOS arm64) |
 | **solunar-pulse** *(Default Built-in Kernel)* | `crates/solunar-pulse` | `1.6.0` | `ABI v4 / SLNP v1` | Pure-Rust 3-Lane (`PRIMARY`/`INPUT`/`AUDIO`) + `LinkClass` BBRv3 + 1024-bit SACK + `sendmsg_x` + RLNC FEC |
-| **solunar-protocol** | `crates/solunar-protocol` | `0.2.0` | `ABI v4 / Proto v1` | Shared wire constants (`OptionMessage` fields 40–44, 16-byte `GamepadState` field 45, `wide_gamut_p3` field 46) &amp; C-ABI v4 vtable |
-| **solunar-transport** *(Host P2P &amp; Plugin Runtime)* | `crates/solunar-transport` | `0.5.0` | `ABI v4` | Multi-egress NAT traversal, Proxy TUN bypass, Ethernet-first LAN, 443-first probing, C-ABI v4 plugin loader &amp; `solunar-net-cli` |
+| **solunar-protocol** | `crates/solunar-protocol` | `0.2.1` | `ABI v4 / Proto v1` | Shared wire constants (`OptionMessage` fields 40–44, 16-byte `GamepadState` field 45, `wide_gamut_p3` field 46, `file_transfer_speed_mode` field 47) &amp; C-ABI v4 vtable |
+| **solunar-transport** *(Host P2P &amp; Plugin Runtime)* | `crates/solunar-transport` | `0.5.1` | `ABI v4` | Multi-egress NAT traversal, Proxy TUN bypass, Ethernet-first LAN, 443-first probing, C-ABI v4 plugin loader &amp; `solunar-net-cli` |
 | **solunar-hwcodec** (`hwcodec`) | `crates/solunar-hwcodec` | `0.9.2` | — | Cross-vendor VRAM zero-copy, Windows CUDA–D3D11 `4:4:4` &amp; `P010` HDR10, macOS `ScreenCaptureKit` &amp; VideoToolbox zero-copy (`4:2:0`/`4:4:4`) + VUI/NCLC color management (`sRGB`/`P3`/`PQ`) |
 | **solunar-net-plugin** *(Optional KCP Kernel)* | `crates/solunar-net-plugin` | `0.6.1` | `ABI v4` | Hot-swappable Hybrid KCP + dual-lane adaptive plugin (`libsolunar_net`) |
 | **solunar-net-rustdesk** *(Optional Compat Kernel)* | `crates/solunar-net-rustdesk` | `0.5.1` | `ABI v4` | Hot-swappable upstream RustDesk-compatible KCP plugin (`libsolunar_net_rustdesk`) |
