@@ -7871,7 +7871,7 @@ dependencies = [
 
 [[package]]
 name = "solunar-protocol"
-version = "0.2.0"
+version = "0.2.1"
 
 [[package]]
 name = "solunar-pulse"
@@ -7885,7 +7885,7 @@ dependencies = [
 
 [[package]]
 name = "solunar-transport"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "default-net",
  "dlopen",
