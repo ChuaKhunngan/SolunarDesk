@@ -264,18 +264,18 @@ pub fn encode_direct(info: &DirectInfo) -> String {
     if info.lan.is_empty() && info.egress.is_empty() && !info.hard {
         return String::new();
     }
-    let join = |addrs: &[SocketAddr]| {
+    let join = |addrs: &[SocketAddr], cap: usize| {
         addrs
             .iter()
-            .take(8)
+            .take(cap)
             .map(|addr| addr.to_string())
             .collect::<Vec<_>>()
             .join(",")
     };
     format!(
         "{}|{}|{}",
-        join(&info.lan),
-        join(&info.egress),
+        join(&info.lan, 8),
+        join(&info.egress, MAX_EGRESS_SAMPLES),
         if info.hard { "h" } else { "" }
     )
 }
@@ -384,6 +384,24 @@ pub async fn learn_egress(
     if sockets.is_empty() || host.is_empty() || ports.is_empty() {
         return Vec::new();
     }
+    // Pre-resolve the rendezvous host once and skip if it only resolves to a TUN Fake-IP
+    // (e.g. 198.18.0.0/15 from Clash/Mihomo), which would blackhole on physical-NIC sockets.
+    let resolved_ips: Vec<IpAddr> = match tokio::net::lookup_host((host, ports[0])).await {
+        Ok(addrs) => {
+            let mut ips = Vec::new();
+            for addr in addrs {
+                let ip = addr.ip();
+                if !is_fake_tun_ip(ip) && !ips.contains(&ip) {
+                    ips.push(ip);
+                }
+            }
+            ips
+        }
+        Err(_) => Vec::new(),
+    };
+    if resolved_ips.is_empty() {
+        return Vec::new();
+    }
     let mut req = TestNatRequest::default();
     write_text(&mut req, SENDER_FIELD, id);
     let mut msg = RendezvousMessage::new();
@@ -393,9 +411,11 @@ pub async fn learn_egress(
     };
     for _ in 0..2 {
         for socket in sockets {
-            for port in ports {
-                let dest = format!("{host}:{port}");
-                socket.send_to(&bytes, dest).await.ok();
+            for &ip in &resolved_ips {
+                for &port in ports {
+                    let dest = SocketAddr::new(ip, port);
+                    socket.send_to(&bytes, dest).await.ok();
+                }
             }
         }
         tokio::time::sleep(Duration::from_millis(30)).await;
@@ -413,8 +433,13 @@ pub async fn learn_egress(
             let wait = rest.min(Duration::from_millis(40));
             if let Ok(Ok((n, _))) = timeout(wait, socket.recv_from(&mut buf)).await {
                 progress = true;
-                if let Some(ip) = egress_ip_from_nat(&buf[..n]) {
-                    note_egress(ip, 1);
+                if let Some((ip, resp_port)) = egress_from_nat(&buf[..n]) {
+                    let observed_port = if resp_port > 0 {
+                        resp_port
+                    } else {
+                        socket.local_addr().map(|a| a.port()).unwrap_or(1)
+                    };
+                    note_egress(ip, observed_port);
                     if !found.contains(&ip) {
                         found.push(ip);
                     }
@@ -438,7 +463,7 @@ pub async fn learn_egress(
     found
 }
 
-fn egress_ip_from_nat(buf: &[u8]) -> Option<IpAddr> {
+fn egress_from_nat(buf: &[u8]) -> Option<(IpAddr, u16)> {
     let msg = RendezvousMessage::parse_from_bytes(buf).ok()?;
     let resp = match msg.union {
         Some(rendezvous_message::Union::TestNatResponse(resp)) => resp,
@@ -446,7 +471,8 @@ fn egress_ip_from_nat(buf: &[u8]) -> Option<IpAddr> {
     };
     let text = read_text(&resp, EGRESS_FIELD);
     let ip = text.parse::<IpAddr>().ok()?;
-    (!ip.is_unspecified() && !ip.is_loopback() && !is_lan_ip(ip)).then_some(ip)
+    let port = u16::try_from(resp.port).unwrap_or(0);
+    (!ip.is_unspecified() && !ip.is_loopback() && !is_lan_ip(ip)).then_some((ip, port))
 }
 
 const MAX_EGRESS_SAMPLES: usize = 12;
@@ -528,13 +554,20 @@ pub fn our_direct_info(udp_port: u16) -> DirectInfo {
         let mut ips = state.samples.iter().map(|sample| sample.ip);
         ips.next().map(|first| ips.any(|ip| ip != first)).unwrap_or(false)
     };
+    // Under port-preserving multi-egress NAT (common in enterprise/carrier IP pools),
+    // our primary punch socket keeps `udp_port` externally regardless of which pool IP
+    // the 5-tuple hash picks. Advertising `(egress_ip, udp_port)` for every known pool IP
+    // lets a remote Cone/Port-Restricted peer open pinholes to all of them simultaneously.
     let egress = if hard {
         state
             .samples
             .iter()
             .rev()
-            .take(8)
-            .map(|sample| SocketAddr::new(sample.ip, sample.port))
+            .take(MAX_EGRESS_SAMPLES)
+            .filter_map(|sample| {
+                let port = if udp_port > 0 { udp_port } else { sample.port };
+                (port > 0).then_some(SocketAddr::new(sample.ip, port))
+            })
             .collect()
     } else {
         Vec::new()

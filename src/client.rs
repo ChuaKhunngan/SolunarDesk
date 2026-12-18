@@ -646,39 +646,47 @@ impl Client {
                 .boxed(),
             );
         }
-        // Under multi-egress NAT (e.g. enterprise pools rotating across 4-8 public IPs),
-        // launch a staggered 2nd pure-TCP punch leg on an independent local socket so
-        // at least one leg lands on the same egress IP the remote Cone NAT punched.
+        // Under multi-egress NAT (e.g. enterprise pools rotating across 4-10 public IPs),
+        // launch staggered 2nd & 3rd pure-TCP punch legs on independent local sockets so
+        // if UDP is blocked, at least one TCP leg lands on the same egress IP the remote
+        // Cone NAT punched before the Relay fallback fires.
         if crate::direct_p2p::egress_varies() && crate::net_kernel::use_spray_candidates() {
-            let second_delay_ms = tcp_fallback_delay_ms.saturating_add(700);
-            let (fallback_peer, fallback_key, fallback_token) =
-                (peer.to_owned(), key.to_owned(), token.to_owned());
-            fallback_futs.push(
-                async move {
-                    log::info!(
-                        "p2p: scheduling 2nd pure-TCP punch leg at {}ms (multi-egress NAT)",
-                        second_delay_ms
-                    );
-                    tokio::time::sleep(Duration::from_millis(second_delay_ms)).await;
-                    Self::_start_inner(
-                        fallback_peer,
-                        fallback_key,
-                        fallback_token,
-                        conn_type,
-                        interface,
-                        (None, None),
-                        None,
-                        None,
-                        None,
-                        rendezvous_server,
-                        servers,
-                        contained,
-                        false,
-                    )
-                    .await
-                }
-                .boxed(),
-            );
+            let extra_delays = [
+                (2u8, tcp_fallback_delay_ms.saturating_add(700)),
+                (3u8, tcp_fallback_delay_ms.saturating_add(1350)),
+            ];
+            for (leg_idx, delay_ms) in extra_delays {
+                let (fallback_peer, fallback_key, fallback_token) =
+                    (peer.to_owned(), key.to_owned(), token.to_owned());
+                let fallback_interface = interface.clone();
+                let fallback_rs = rendezvous_server.clone();
+                let fallback_servers = servers.clone();
+                fallback_futs.push(
+                    async move {
+                        log::info!(
+                            "p2p: scheduling #{leg_idx} pure-TCP punch leg at {delay_ms}ms (multi-egress NAT)"
+                        );
+                        tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+                        Self::_start_inner(
+                            fallback_peer,
+                            fallback_key,
+                            fallback_token,
+                            conn_type,
+                            fallback_interface,
+                            (None, None),
+                            None,
+                            None,
+                            None,
+                            fallback_rs,
+                            fallback_servers,
+                            contained,
+                            false,
+                        )
+                        .await
+                    }
+                    .boxed(),
+                );
+            }
         }
         if has_webrtc_offerer {
             return race_transports_prefer_webrtc(
@@ -1125,7 +1133,9 @@ impl Client {
         let use_spray = crate::net_kernel::use_spray_candidates();
         if use_spray {
             if let Some(sock) = udp.0.clone() {
-                for _ in 0..2 {
+                // Open 7 extra sockets (8 total) so learn_egress samples most of a
+                // multi-egress enterprise NAT IP pool in one pass (~150ms).
+                for _ in 0..7 {
                     if let Ok(extra) = UdpSocket::bind("0.0.0.0:0").await {
                         solunar_transport::direct_p2p::bind_udp_to_physical_nic(&extra);
                         punch_extras.push(Arc::new(extra));

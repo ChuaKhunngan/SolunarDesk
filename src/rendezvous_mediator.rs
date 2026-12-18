@@ -1355,7 +1355,7 @@ impl RendezvousMediator {
         let bypassed_tun =
             solunar_transport::direct_p2p::bind_udp_to_physical_nic(&socket).is_some();
         let mut extras = Vec::new();
-        for _ in 0..2 {
+        for _ in 0..5 {
             if let Ok(extra) = hbb_common::tokio::net::UdpSocket::bind("0.0.0.0:0").await {
                 solunar_transport::direct_p2p::bind_udp_to_physical_nic(&extra);
                 extras.push(Arc::new(extra));

@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:math';
 
 import 'package:desktop_drop/desktop_drop.dart';
 import 'package:flutter/material.dart';
@@ -1299,12 +1300,89 @@ class _SolunarFilePaneState extends State<_SolunarFilePane> {
     );
   }
 
+  static const double _kFileRowHeight = 33.0;
+
+  int _pageDelta(bool down) {
+    final entries = _visibleEntries();
+    final items = selectedItems.items;
+    final index = items.isEmpty ? -1 : entries.indexOf(items.last);
+    if (!_scrollController.hasClients) {
+      return down ? 10 : -10;
+    }
+    final position = _scrollController.position;
+    final first = (position.pixels / _kFileRowHeight).ceil();
+    final last = ((position.pixels + position.viewportDimension) /
+                _kFileRowHeight)
+            .floor() -
+        1;
+    return pageDelta(
+        index >= 0 ? index : (down ? -1 : entries.length), first, last, down);
+  }
+
+  void _moveSelectionByKey(int delta, bool extend) {
+    final visible = _visibleEntries();
+    final selection =
+        navigateSelection(visible, selectedItems.items, delta, extend);
+    if (selection.isEmpty) return;
+    selectedItems.items.assignAll(selection.where((e) => !e.isDrive));
+    if (!_scrollController.hasClients) return;
+    final position = _scrollController.position;
+    final idx = visible.indexOf(selection.last);
+    if (idx < 0) return;
+    final top = idx * _kFileRowHeight;
+    final bottom = top + _kFileRowHeight;
+    if (top < position.pixels) {
+      _scrollController.jumpTo(top);
+    } else if (bottom > position.pixels + position.viewportDimension) {
+      _scrollController.jumpTo(bottom - position.viewportDimension);
+    }
+  }
+
   KeyEventResult _handleKeyEvent(FocusNode node, KeyEvent event) {
-    if (event is! KeyDownEvent) return KeyEventResult.ignored;
+    if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
+      return KeyEventResult.ignored;
+    }
     final key = event.logicalKey;
+    final isShift = HardwareKeyboard.instance.isShiftPressed;
     final isCmdOrCtrl = HardwareKeyboard.instance.isControlPressed ||
         HardwareKeyboard.instance.isMetaPressed;
 
+    if (key == LogicalKeyboardKey.arrowUp) {
+      _moveSelectionByKey(-1, isShift);
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.arrowDown) {
+      _moveSelectionByKey(1, isShift);
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.pageUp) {
+      _moveSelectionByKey(_pageDelta(false), isShift);
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.pageDown) {
+      _moveSelectionByKey(_pageDelta(true), isShift);
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.home) {
+      _moveSelectionByKey(-_visibleEntries().length, isShift);
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.end) {
+      _moveSelectionByKey(_visibleEntries().length, isShift);
+      return KeyEventResult.handled;
+    }
+
+    if (event is! KeyDownEvent) return KeyEventResult.ignored;
+
+    if ((key == LogicalKeyboardKey.enter ||
+            key == LogicalKeyboardKey.numpadEnter) &&
+        selectedItems.items.length == 1) {
+      final item = selectedItems.items.first;
+      if (item.isDirectory || item.isDrive) {
+        _handleRowDoubleTap(item);
+        return KeyEventResult.handled;
+      }
+    }
     if (isCmdOrCtrl && key == LogicalKeyboardKey.keyA) {
       selectedItems.selectAll(
         _visibleEntries().where((e) => !e.isDrive).toList(),
@@ -1686,7 +1764,7 @@ class _SolunarFilePaneState extends State<_SolunarFilePane> {
                   controller: _scrollController,
                   padding: const EdgeInsets.all(6),
                   itemCount: entries.length,
-                  itemExtent: 33,
+                  itemExtent: _kFileRowHeight,
                   itemBuilder: (context, index) {
                     final entry = entries[index];
                     final isSelected = selectedList.contains(entry);
@@ -2145,4 +2223,34 @@ class _SortHeaderCell extends StatelessWidget {
       ),
     );
   }
+}
+
+/// Selection after a navigation key moves it by [delta] rows. A shift range is
+/// returned ordered from its anchor to the moved end, so the first and last
+/// items of [selected] stand for those two ends on the next press without
+/// separate state.
+@visibleForTesting
+List<Entry> navigateSelection(
+    List<Entry> entries, List<Entry> selected, int delta, bool extend) {
+  if (entries.isEmpty) return [];
+  final current = selected.isEmpty ? -1 : entries.indexOf(selected.last);
+  // With nothing selected, moving down starts above the first row and moving
+  // up below the last one, as the Sciter grid did.
+  final lead = current >= 0 ? current : (delta > 0 ? -1 : entries.length);
+  final next = (lead + delta).clamp(0, entries.length - 1);
+  if (!extend || current < 0) return [entries[next]];
+  final first = entries.indexOf(selected.first);
+  final anchor = first < 0 ? current : first;
+  final step = next < anchor ? -1 : 1;
+  return [for (var i = anchor; i != next + step; i += step) entries[i]];
+}
+
+/// Rows a PageUp/PageDown press moves from [lead] while rows [first]..[last]
+/// are fully visible: to that edge first, then a page further, as list views
+/// do.
+@visibleForTesting
+int pageDelta(int lead, int first, int last, bool down) {
+  final page = max(1, last - first);
+  if (down) return lead < last ? last - lead : page;
+  return lead > first ? first - lead : -page;
 }
