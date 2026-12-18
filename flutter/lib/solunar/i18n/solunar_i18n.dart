@@ -1493,6 +1493,13 @@ class SolunarI18n {
       '현재 프로토콜 기본값',
       'Predeterminado para este protocolo',
     ],
+    '当前隐私屏模式不支持增删虚拟显示器': [
+      '目前隱私屏模式不支援增刪虛擬顯示器',
+      'Current privacy mode does not support adding or removing virtual displays',
+      '現在のプライバシーモードでは仮想ディスプレイの追加・削除に対応していません',
+      '현재 프라이버시 모드에서는 가상 디스플레이 추가/제거를 지원하지 않습니다',
+      'El modo de privacidad actual no admite agregar o quitar pantallas virtuales',
+    ],
     '选中文件后点击中间箭头传输，支持右键菜单与拖拽': [
       '選取檔案後點擊中間箭頭傳輸，支援右鍵選單與拖曳',
       'Select files and click center arrows, or use right-click / drag & drop',

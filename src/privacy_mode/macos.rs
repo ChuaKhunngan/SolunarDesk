@@ -44,11 +44,14 @@ impl PrivacyMode for PrivacyModeImpl {
             return Ok(true);
         }
         let wp = Config::get_option("solunar-privacy-wallpaper");
-        let wp_cstr = CString::new(wp.trim()).ok();
+        let wp_trimmed = wp.trim();
+        let wp_cstr = (!wp_trimmed.is_empty())
+            .then(|| CString::new(wp_trimmed).ok())
+            .flatten();
         let success = unsafe {
             match &wp_cstr {
-                Some(c) if !wp.trim().is_empty() => MacSetPrivacyModeWithWallpaper(true, c.as_ptr()),
-                _ => MacSetPrivacyMode(true),
+                Some(c) => MacSetPrivacyModeWithWallpaper(true, c.as_ptr()),
+                None => MacSetPrivacyModeWithWallpaper(true, std::ptr::null()),
             }
         };
         if !success {

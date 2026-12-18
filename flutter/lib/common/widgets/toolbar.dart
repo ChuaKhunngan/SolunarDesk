@@ -93,6 +93,17 @@ bool allowDisplaySwitchInPrivacyMode(PeerInfo pi, String privacyModeImpl) {
           versionCmp(pi.version, '1.4.8') >= 0);
 }
 
+/// Virtual display add/remove is safe while privacy mode is active only when
+/// privacy mode uses non-capturable per-monitor overlays that automatically
+/// rebuild on display hotplug (macOS wallpaper/ambient overlay and Windows
+/// `WDA_EXCLUDEFROMCAPTURE`). Legacy magnifier (`win_mag`) and IDD-based
+/// privacy mode (`win_virtual_display`) must remain mutually exclusive.
+bool allowVirtualDisplayInPrivacyMode(PeerInfo pi, String privacyModeImpl) {
+  return pi.platform == kPeerPlatformMacOS ||
+      (pi.platform == kPeerPlatformWindows &&
+          privacyModeImpl == kPrivacyModeImplExcludeFromCapture);
+}
+
 /// Action IDs that `toolbarControls` is the sole registrar for. Wiped on
 /// every call so stale closures don't outlive the menu entry that owned
 /// them. Actions registered by `registerSessionShortcutActions` MUST NOT

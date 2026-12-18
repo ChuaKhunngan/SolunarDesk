@@ -839,9 +839,22 @@ static bool TurnOffPrivacyModeInternal() {
 }
 
 static NSMutableArray<NSWindow *> *g_privacyWallpaperWindows = nil;
+static std::string g_privacyWallpaperPath;
+static bool g_privacyWallpaperModeActive = false;
+static id g_privacyScreenObserver = nil;
+
+static void UnregisterPrivacyScreenObserverOnMainThread() {
+    if (g_privacyScreenObserver) {
+        [[NSNotificationCenter defaultCenter] removeObserver:g_privacyScreenObserver];
+        g_privacyScreenObserver = nil;
+    }
+}
 
 static void ClosePrivacyWallpaperWindowsOnMainThread() {
     void (^cleanup)(void) = ^{
+        UnregisterPrivacyScreenObserverOnMainThread();
+        g_privacyWallpaperModeActive = false;
+        g_privacyWallpaperPath.clear();
         if (g_privacyWallpaperWindows) {
             for (NSWindow *win in g_privacyWallpaperWindows) {
                 [win orderOut:nil];
@@ -940,15 +953,9 @@ static bool ShowPrivacyWallpaperWindowsOnMainThread(const char *wallpaperPath) {
                 NSLog(@"MacSetPrivacyMode: Failed to load custom wallpaper at %@, using Soluna ambient overlay", nsPath);
             }
         }
-        if (!g_privacyWallpaperWindows) {
-            g_privacyWallpaperWindows = [[NSMutableArray alloc] init];
-        }
-        for (NSWindow *win in g_privacyWallpaperWindows) {
-            [win orderOut:nil];
-            [win close];
-        }
-        [g_privacyWallpaperWindows removeAllObjects];
-
+        // Privacy-first zero-exposure swap: create and bring ALL new overlay windows to
+        // front covering the latest [NSScreen screens] BEFORE closing any previous windows.
+        NSMutableArray<NSWindow *> *newWindows = [[NSMutableArray alloc] init];
         NSColor *bg = [NSColor colorWithSRGBRed:10.0/255.0 green:13.0/255.0 blue:22.0/255.0 alpha:1.0];
         for (NSScreen *screen in [NSScreen screens]) {
             NSWindow *win = [[NSWindow alloc]
@@ -979,9 +986,22 @@ static bool ShowPrivacyWallpaperWindowsOnMainThread(const char *wallpaperPath) {
                 [win setContentView:av];
             }
             [win orderFrontRegardless];
-            [g_privacyWallpaperWindows addObject:win];
+            [newWindows addObject:win];
         }
-        ok = ([g_privacyWallpaperWindows count] > 0);
+        if ([newWindows count] > 0) {
+            if (g_privacyWallpaperWindows) {
+                for (NSWindow *oldWin in g_privacyWallpaperWindows) {
+                    [oldWin orderOut:nil];
+                    [oldWin close];
+                }
+                [g_privacyWallpaperWindows removeAllObjects];
+            }
+            g_privacyWallpaperWindows = newWindows;
+            ok = true;
+        } else {
+            // Keep existing overlays active during transient display reconfigurations.
+            ok = (g_privacyWallpaperWindows && [g_privacyWallpaperWindows count] > 0);
+        }
     };
     if ([NSThread isMainThread]) {
         showBlock();
@@ -989,6 +1009,31 @@ static bool ShowPrivacyWallpaperWindowsOnMainThread(const char *wallpaperPath) {
         dispatch_sync(dispatch_get_main_queue(), showBlock);
     }
     return ok;
+}
+
+static void RegisterPrivacyScreenObserverOnMainThread() {
+    void (^regBlock)(void) = ^{
+        UnregisterPrivacyScreenObserverOnMainThread();
+        g_privacyScreenObserver = [[NSNotificationCenter defaultCenter]
+            addObserverForName:NSApplicationDidChangeScreenParametersNotification
+                        object:nil
+                         queue:[NSOperationQueue mainQueue]
+                    usingBlock:^(NSNotification * _Nonnull note) {
+                        (void)note;
+                        if (!g_privacyWallpaperModeActive) {
+                            return;
+                        }
+                        const char *wp = g_privacyWallpaperPath.empty()
+                            ? nullptr
+                            : g_privacyWallpaperPath.c_str();
+                        ShowPrivacyWallpaperWindowsOnMainThread(wp);
+                    }];
+    };
+    if ([NSThread isMainThread]) {
+        regBlock();
+    } else {
+        dispatch_sync(dispatch_get_main_queue(), regBlock);
+    }
 }
 
 extern "C" bool MacSetPrivacyModeWithWallpaper(bool on, const char *wallpaper_path) {
@@ -1004,10 +1049,16 @@ extern "C" bool MacSetPrivacyModeWithWallpaper(bool on, const char *wallpaper_pa
         if (!SetupEventTapOnMainThread()) {
             return false;
         }
+        g_privacyWallpaperPath = (wallpaper_path && wallpaper_path[0] != '\0')
+            ? std::string(wallpaper_path)
+            : std::string();
         if (ShowPrivacyWallpaperWindowsOnMainThread(wallpaper_path)) {
+            g_privacyWallpaperModeActive = true;
+            RegisterPrivacyScreenObserverOnMainThread();
             g_privacyModeActive = true;
             return true;
         }
+        g_privacyWallpaperPath.clear();
         TeardownEventTapOnMainThread();
     }
     return MacSetPrivacyMode(true);

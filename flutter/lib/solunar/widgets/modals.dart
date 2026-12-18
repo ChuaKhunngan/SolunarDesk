@@ -3,6 +3,7 @@ import '../i18n/solunar_i18n.dart';
 import '../state/app_state.dart';
 import '../theme/solunar_theme.dart';
 import 'common_widgets.dart';
+import 'solunar_markdown_view.dart';
 
 Future<void> showConnectModal(
   BuildContext context,
@@ -59,12 +60,14 @@ class _ModalShell extends StatelessWidget {
     required this.subtitle,
     required this.children,
     this.leading,
+    this.maxWidth = 452,
   });
 
   final String title;
   final String subtitle;
   final List<Widget> children;
   final Widget? leading;
+  final double maxWidth;
 
   @override
   Widget build(BuildContext context) {
@@ -76,7 +79,7 @@ class _ModalShell extends StatelessWidget {
         side: BorderSide(color: c.borderDefault),
       ),
       child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 452),
+        constraints: BoxConstraints(maxWidth: maxWidth),
         child: Padding(
           padding: const EdgeInsets.all(22),
           child: Column(
@@ -736,24 +739,21 @@ class _UpdateModal extends StatelessWidget {
         return _ModalShell(
           title: st('发现 SolunarDesk 新版本'),
           subtitle: 'v${SolunarAppState.appVersion}  →  ${info.tagName}',
+          maxWidth: 540,
           children: [
             Container(
-              constraints: const BoxConstraints(maxHeight: 200),
+              constraints: const BoxConstraints(maxHeight: 300),
               width: double.infinity,
-              padding: const EdgeInsets.all(12),
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
               decoration: BoxDecoration(
                 color: c.bgInput,
                 borderRadius: BorderRadius.circular(9),
                 border: Border.all(color: c.borderSubtle),
               ),
               child: SingleChildScrollView(
-                child: Text(
-                  info.notes,
-                  style: TextStyle(
-                    fontSize: 12,
-                    height: 1.5,
-                    color: c.textSecondary,
-                  ),
+                child: SolunarMarkdownView(
+                  data: info.notes,
+                  onOpenUrl: (url) => state.backend.openExternalUrl(url),
                 ),
               ),
             ),

@@ -5291,6 +5291,9 @@ impl Connection<'_> {
                         e
                     )))
                     .await;
+                } else {
+                    #[cfg(windows)]
+                    crate::privacy_mode::win_exclude_from_capture::refresh_overlays();
                 }
             }
         } else {
@@ -5301,6 +5304,9 @@ impl Connection<'_> {
                     e
                 )))
                 .await;
+            } else {
+                #[cfg(windows)]
+                crate::privacy_mode::win_exclude_from_capture::refresh_overlays();
             }
         }
     }

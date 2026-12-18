@@ -22,7 +22,7 @@ use std::{
 };
 use winapi::{
     shared::{
-        minwindef::{BOOL, LPARAM, LRESULT, TRUE, UINT, WPARAM},
+        minwindef::{BOOL, HINSTANCE, LPARAM, LRESULT, TRUE, UINT, WPARAM},
         windef::{HBRUSH, HDC, HMONITOR, HWND, LPRECT, RECT},
     },
     um::{
@@ -37,11 +37,12 @@ use winapi::{
         winuser::{
             BeginPaint, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
             DrawTextW, EndPaint, EnumDisplayMonitors, FillRect, GetClientRect, GetMessageW,
-            LoadCursorW, PostMessageW, PostQuitMessage, RegisterClassW, SetLayeredWindowAttributes,
-            SetWindowDisplayAffinity, ShowWindow, TranslateMessage, UpdateWindow, CS_HREDRAW,
-            CS_VREDRAW, DT_CENTER, DT_SINGLELINE, DT_VCENTER, HTTRANSPARENT, IDC_ARROW, LWA_ALPHA,
-            MSG, PAINTSTRUCT, SW_SHOWNOACTIVATE, WM_APP, WM_DESTROY, WM_ERASEBKGND, WM_NCHITTEST,
-            WM_PAINT, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+            LoadCursorW, PeekMessageW, PostMessageW, PostQuitMessage, RegisterClassW,
+            SetLayeredWindowAttributes, SetWindowDisplayAffinity, ShowWindow, TranslateMessage,
+            UpdateWindow, CS_HREDRAW, CS_VREDRAW, DT_CENTER, DT_SINGLELINE, DT_VCENTER,
+            HTTRANSPARENT, IDC_ARROW, LWA_ALPHA, MSG, PAINTSTRUCT, PM_REMOVE, SW_SHOWNOACTIVATE,
+            WM_APP, WM_DESTROY, WM_DISPLAYCHANGE, WM_ERASEBKGND, WM_NCHITTEST, WM_PAINT,
+            WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
             WS_EX_TRANSPARENT, WS_POPUP,
         },
     },
@@ -51,6 +52,7 @@ pub(super) const PRIVACY_MODE_IMPL: &str = super::PRIVACY_MODE_IMPL_WIN_EXCLUDE_
 
 const WDA_EXCLUDEFROMCAPTURE: u32 = 0x0000_0011;
 const WM_SOLUNAR_PRIVACY_QUIT: u32 = WM_APP + 101;
+const WM_SOLUNAR_PRIVACY_REFRESH: u32 = WM_APP + 102;
 const CLASS_NAME: &str = "SolunarPrivacyOverlayClass";
 
 struct CachedWallpaper {
@@ -102,6 +104,20 @@ fn render_soluna_ambient_bg() -> CachedWallpaper {
 lazy_static::lazy_static! {
     static ref ACTIVE_WALLPAPER: Mutex<Option<Arc<CachedWallpaper>>> = Mutex::new(None);
     static ref DEFAULT_SOLUNA_BG: CachedWallpaper = render_soluna_ambient_bg();
+    static ref OVERLAY_HWNDS: Mutex<Vec<usize>> = Mutex::new(Vec::new());
+}
+
+/// Atomically rebuilds privacy overlay windows to match the latest monitor topology
+/// (e.g. after plugging in or unplugging a virtual display) without toggling privacy
+/// mode off or exposing physical monitors.
+pub fn refresh_overlays() {
+    if let Ok(guard) = OVERLAY_HWNDS.lock() {
+        if let Some(&first) = guard.iter().find(|&&h| h != 0) {
+            unsafe {
+                PostMessageW(first as HWND, WM_SOLUNAR_PRIVACY_REFRESH, 0, 0);
+            }
+        }
+    }
 }
 
 pub(super) fn is_supported() -> bool {
@@ -336,6 +352,10 @@ unsafe extern "system" fn privacy_wnd_proc(
             EndPaint(hwnd, &ps);
             0
         }
+        WM_DISPLAYCHANGE => {
+            PostMessageW(hwnd, WM_SOLUNAR_PRIVACY_REFRESH, 0, 0);
+            0
+        }
         WM_SOLUNAR_PRIVACY_QUIT => {
             DestroyWindow(hwnd);
             PostQuitMessage(0);
@@ -359,6 +379,54 @@ unsafe extern "system" fn enum_monitors_cb(
     TRUE
 }
 
+unsafe fn create_overlays_for_current_monitors(
+    hinstance: HINSTANCE,
+    class_name: &[u16],
+    title: &[u16],
+) -> Vec<HWND> {
+    let mut rects: Vec<RECT> = Vec::new();
+    EnumDisplayMonitors(
+        null_mut(),
+        null(),
+        Some(enum_monitors_cb),
+        (&mut rects as *mut Vec<RECT>) as LPARAM,
+    );
+    let mut hwnds: Vec<HWND> = Vec::with_capacity(rects.len());
+    for r in &rects {
+        let hwnd = CreateWindowExW(
+            WS_EX_TOPMOST
+                | WS_EX_TOOLWINDOW
+                | WS_EX_NOACTIVATE
+                | WS_EX_LAYERED
+                | WS_EX_TRANSPARENT,
+            class_name.as_ptr(),
+            title.as_ptr(),
+            WS_POPUP,
+            r.left,
+            r.top,
+            r.right - r.left,
+            r.bottom - r.top,
+            null_mut(),
+            null_mut(),
+            hinstance,
+            null_mut(),
+        );
+        if hwnd.is_null() {
+            continue;
+        }
+        SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA);
+        if SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE) == 0 {
+            log::warn!("SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE) failed on monitor");
+            DestroyWindow(hwnd);
+            continue;
+        }
+        ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        UpdateWindow(hwnd);
+        hwnds.push(hwnd);
+    }
+    hwnds
+}
+
 fn run_overlay_thread(ready_tx: mpsc::Sender<ResultType<Vec<usize>>>, stop: Arc<AtomicBool>) {
     unsafe {
         let hinstance = GetModuleHandleW(null());
@@ -377,55 +445,8 @@ fn run_overlay_thread(ready_tx: mpsc::Sender<ResultType<Vec<usize>>>, stop: Arc<
         };
         RegisterClassW(&wc);
 
-        let mut rects: Vec<RECT> = Vec::new();
-        EnumDisplayMonitors(
-            null_mut(),
-            null(),
-            Some(enum_monitors_cb),
-            (&mut rects as *mut Vec<RECT>) as LPARAM,
-        );
-        if rects.is_empty() {
-            let _ = ready_tx.send(Err(hbb_common::anyhow::anyhow!(
-                "No monitors found for privacy overlay"
-            )));
-            return;
-        }
-
         let title = to_wide("SolunarDesk Privacy Overlay");
-        let mut hwnds: Vec<HWND> = Vec::with_capacity(rects.len());
-        for r in &rects {
-            let hwnd = CreateWindowExW(
-                WS_EX_TOPMOST
-                    | WS_EX_TOOLWINDOW
-                    | WS_EX_NOACTIVATE
-                    | WS_EX_LAYERED
-                    | WS_EX_TRANSPARENT,
-                class_name.as_ptr(),
-                title.as_ptr(),
-                WS_POPUP,
-                r.left,
-                r.top,
-                r.right - r.left,
-                r.bottom - r.top,
-                null_mut(),
-                null_mut(),
-                hinstance,
-                null_mut(),
-            );
-            if hwnd.is_null() {
-                continue;
-            }
-            SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA);
-            if SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE) == 0 {
-                log::warn!("SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE) failed on monitor");
-                DestroyWindow(hwnd);
-                continue;
-            }
-            ShowWindow(hwnd, SW_SHOWNOACTIVATE);
-            UpdateWindow(hwnd);
-            hwnds.push(hwnd);
-        }
-
+        let mut hwnds = create_overlays_for_current_monitors(hinstance, &class_name, &title);
         if hwnds.is_empty() {
             let _ = ready_tx.send(Err(hbb_common::anyhow::anyhow!(
                 "Failed to create exclude-from-capture privacy overlay"
@@ -434,14 +455,49 @@ fn run_overlay_thread(ready_tx: mpsc::Sender<ResultType<Vec<usize>>>, stop: Arc<
         }
 
         let raw_hwnds: Vec<usize> = hwnds.iter().map(|h| *h as usize).collect();
+        if let Ok(mut guard) = OVERLAY_HWNDS.lock() {
+            *guard = raw_hwnds.clone();
+        }
         let _ = ready_tx.send(Ok(raw_hwnds));
 
         let mut msg: MSG = zeroed();
         while !stop.load(Ordering::Relaxed) && GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
+            if msg.message == WM_SOLUNAR_PRIVACY_REFRESH {
+                // Coalesce burst WM_DISPLAYCHANGE / virtual-display refresh notifications.
+                let mut extra: MSG = zeroed();
+                while PeekMessageW(
+                    &mut extra,
+                    null_mut(),
+                    WM_SOLUNAR_PRIVACY_REFRESH,
+                    WM_SOLUNAR_PRIVACY_REFRESH,
+                    PM_REMOVE,
+                ) != 0
+                {}
+                // Privacy-first zero-exposure swap: create and show all NEW overlay windows
+                // covering the updated monitor topology BEFORE destroying any old ones.
+                let new_hwnds =
+                    create_overlays_for_current_monitors(hinstance, &class_name, &title);
+                if !new_hwnds.is_empty() {
+                    let new_raw: Vec<usize> = new_hwnds.iter().map(|h| *h as usize).collect();
+                    if let Ok(mut guard) = OVERLAY_HWNDS.lock() {
+                        *guard = new_raw;
+                    }
+                    let old_hwnds = std::mem::replace(&mut hwnds, new_hwnds);
+                    for old in old_hwnds {
+                        DestroyWindow(old);
+                    }
+                } else {
+                    log::warn!("Privacy overlay refresh returned 0 windows; keeping existing overlays active");
+                }
+                continue;
+            }
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
 
+        if let Ok(mut guard) = OVERLAY_HWNDS.lock() {
+            guard.clear();
+        }
         for h in hwnds {
             DestroyWindow(h);
         }
@@ -469,7 +525,16 @@ impl PrivacyModeImpl {
 
     fn stop_overlay(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
-        for &h in &self.hwnds {
+        let live_hwnds = OVERLAY_HWNDS
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default();
+        let targets = if !live_hwnds.is_empty() {
+            live_hwnds
+        } else {
+            self.hwnds.clone()
+        };
+        for h in targets {
             if h != 0 {
                 unsafe {
                     PostMessageW(h as HWND, WM_SOLUNAR_PRIVACY_QUIT, 0, 0);

@@ -454,22 +454,30 @@ class _SolunarDisplayPanelState extends State<SolunarDisplayPanel> {
       onTap: hasMultiDisplay ? () => _switchDisplay(kAllDisplayValue) : null,
     ));
     final privacyModeState = PrivacyModeState.find(widget.id);
+    final privacyBlocksVirtualDisplay = privacyModeState.isNotEmpty &&
+        !allowVirtualDisplayInPrivacyMode(_pi, privacyModeState.value);
     final canVirtualDisplay = showVirtualDisplayMenu(widget.ffi) &&
         widget.ffi.connType == ConnType.defaultConn &&
         !viewOnly &&
-        privacyModeState.isEmpty;
+        !privacyBlocksVirtualDisplay;
     final virtualCount = _pi.isAmyuniIdd
         ? _pi.amyuniVirtualDisplayCount
         : (_pi.isRustDeskIdd ? _pi.RustDeskVirtualDisplays.length : 0);
 
-    gridTiles.add(_displayTile(
+    final addVirtualTile = _displayTile(
       label: st('+ 虚拟显示器'),
       selected: virtualCount > 0,
       enabled: canVirtualDisplay && virtualCount < 4,
       badge: virtualCount > 0 ? '+$virtualCount' : null,
       accent: accent,
       onTap: canVirtualDisplay && virtualCount < 4 ? _addVirtualDisplay : null,
-    ));
+    );
+    gridTiles.add(privacyBlocksVirtualDisplay
+        ? Tooltip(
+            message: st('当前隐私屏模式不支持增删虚拟显示器'),
+            child: addVirtualTile,
+          )
+        : addVirtualTile);
     if (canVirtualDisplay && virtualCount > 0) {
       gridTiles.add(_displayTile(
         label: st('移除虚拟屏'),
