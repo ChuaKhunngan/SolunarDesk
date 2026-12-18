@@ -330,6 +330,10 @@ struct DisplaySessionInfo {
 struct VideoRenderer {
     is_support_multi_ui_session: bool,
     map_display_sessions: Arc<RwLock<HashMap<usize, DisplaySessionInfo>>>,
+    /// Displays that dropped at least one decoded frame before their Flutter
+    /// texture pointer finished async registration; triggers a keyframe refresh
+    /// once registration completes so static screens never stay black.
+    dropped_before_register: Arc<RwLock<HashSet<usize>>>,
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     on_rgba_func: Option<Symbol<'static, FlutterRgbaRendererPluginOnRgba>>,
     #[cfg(any(feature = "vram", target_os = "macos"))]
@@ -430,6 +434,7 @@ impl Default for VideoRenderer {
 
         Self {
             map_display_sessions: Default::default(),
+            dropped_before_register: Default::default(),
             is_support_multi_ui_session: false,
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             on_rgba_func,
@@ -462,7 +467,7 @@ impl VideoRenderer {
         }
     }
 
-    fn register_pixelbuffer_texture(&self, display: usize, ptr: usize) {
+    fn register_pixelbuffer_texture(&self, display: usize, ptr: usize) -> bool {
         let mut sessions_lock = self.map_display_sessions.write().unwrap();
         if ptr == 0 {
             if let Some(info) = sessions_lock.get_mut(&display) {
@@ -471,10 +476,11 @@ impl VideoRenderer {
                 }
                 #[cfg(any(feature = "vram", target_os = "macos"))]
                 if info.gpu_output_ptr != usize::default() {
-                    return;
+                    return false;
                 }
             }
             sessions_lock.remove(&display);
+            false
         } else {
             if let Some(info) = sessions_lock.get_mut(&display) {
                 if info.texture_rgba_ptr != usize::default()
@@ -502,11 +508,12 @@ impl VideoRenderer {
                     );
                 }
             }
+            self.dropped_before_register.write().unwrap().remove(&display)
         }
     }
 
     #[cfg(any(feature = "vram", target_os = "macos"))]
-    pub fn register_gpu_output(&self, display: usize, ptr: usize) {
+    pub fn register_gpu_output(&self, display: usize, ptr: usize) -> bool {
         let mut sessions_lock = self.map_display_sessions.write().unwrap();
         if ptr == 0 {
             if let Some(info) = sessions_lock.get_mut(&display) {
@@ -514,10 +521,11 @@ impl VideoRenderer {
                     info.gpu_output_ptr = usize::default();
                 }
                 if info.texture_rgba_ptr != usize::default() {
-                    return;
+                    return false;
                 }
             }
             sessions_lock.remove(&display);
+            false
         } else {
             if let Some(info) = sessions_lock.get_mut(&display) {
                 if info.gpu_output_ptr != usize::default() && info.gpu_output_ptr != ptr {
@@ -542,6 +550,7 @@ impl VideoRenderer {
                     );
                 }
             }
+            self.dropped_before_register.write().unwrap().remove(&display)
         }
     }
 
@@ -554,9 +563,11 @@ impl VideoRenderer {
             write_lock.get_mut(&display)
         };
         let Some(info) = opt_info else {
+            self.dropped_before_register.write().unwrap().insert(display);
             return false;
         };
         if info.texture_rgba_ptr == usize::default() {
+            self.dropped_before_register.write().unwrap().insert(display);
             return false;
         }
 
@@ -603,9 +614,11 @@ impl VideoRenderer {
             write_lock.get_mut(&display)
         };
         let Some(info) = opt_info else {
+            self.dropped_before_register.write().unwrap().insert(display);
             return false;
         };
         if info.gpu_output_ptr == usize::default() {
+            self.dropped_before_register.write().unwrap().insert(display);
             return false;
         }
         if let Some(func) = &self.on_texture_func {
@@ -1930,14 +1943,22 @@ pub fn session_set_size(session_id: SessionID, display: usize, width: usize, hei
 #[inline]
 pub fn session_register_pixelbuffer_texture(session_id: SessionID, display: usize, ptr: usize) {
     for s in sessions::get_sessions() {
-        if let Some(h) = s
-            .ui_handler
-            .session_handlers
-            .read()
-            .unwrap()
-            .get(&session_id)
-        {
-            h.renderer.register_pixelbuffer_texture(display, ptr);
+        let need_refresh = {
+            let handlers = s.ui_handler.session_handlers.read().unwrap();
+            if let Some(h) = handlers.get(&session_id) {
+                Some(h.renderer.register_pixelbuffer_texture(display, ptr))
+            } else {
+                None
+            }
+        };
+        if let Some(refresh) = need_refresh {
+            if refresh {
+                log::info!(
+                    "Pixelbuffer texture registered after dropped frame on display {}, requesting refresh",
+                    display
+                );
+                s.refresh_video(display as i32);
+            }
             break;
         }
     }
@@ -1947,14 +1968,22 @@ pub fn session_register_pixelbuffer_texture(session_id: SessionID, display: usiz
 pub fn session_register_gpu_texture(_session_id: SessionID, _display: usize, _output_ptr: usize) {
     #[cfg(any(feature = "vram", target_os = "macos"))]
     for s in sessions::get_sessions() {
-        if let Some(h) = s
-            .ui_handler
-            .session_handlers
-            .read()
-            .unwrap()
-            .get(&_session_id)
-        {
-            h.renderer.register_gpu_output(_display, _output_ptr);
+        let need_refresh = {
+            let handlers = s.ui_handler.session_handlers.read().unwrap();
+            if let Some(h) = handlers.get(&_session_id) {
+                Some(h.renderer.register_gpu_output(_display, _output_ptr))
+            } else {
+                None
+            }
+        };
+        if let Some(refresh) = need_refresh {
+            if refresh {
+                log::info!(
+                    "GPU texture registered after dropped frame on display {}, requesting refresh",
+                    _display
+                );
+                s.refresh_video(_display as i32);
+            }
             break;
         }
     }

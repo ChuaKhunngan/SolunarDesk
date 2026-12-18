@@ -179,6 +179,9 @@ class _RemotePageState extends State<RemotePage>
         registerToolbarShortcuts(context, widget.id, _ffi);
         // Auto-enable Privacy Mode if persisted in Settings -> Security -> Privacy Mode
         // (personal preference, never overwritten by Smart Auto Mode).
+        // Wait briefly after the first decoded frame is bound so Flutter paints
+        // the live desktop before privacy mode activates (and before the "Enter
+        // privacy mode" dialog is shown).
         Future<void>(() async {
           final wantPrivacy =
               await bind.mainGetUserDefaultOption(key: 'privacy_mode');
@@ -187,6 +190,8 @@ class _RemotePageState extends State<RemotePage>
               _ffi.ffiModel.permissions['privacy_mode'] == false) {
             return;
           }
+          await Future.delayed(const Duration(milliseconds: 200));
+          if (!mounted) return;
           final privacyState = PrivacyModeState.find(widget.id);
           if (privacyState.value.isNotEmpty) return;
           final items =

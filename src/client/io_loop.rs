@@ -2021,6 +2021,11 @@ impl<T: InvokeUiSession> Remote<T> {
                         self.handler.close_success();
                         self.handler.adapt_size();
                         self.send_toggle_virtual_display_msg(peer).await;
+                        // In Flutter builds, auto-enabling persisted privacy mode is handled
+                        // in RemotePage after the first decoded frame is actually bound and
+                        // painted, avoiding a race with async texture registration / display
+                        // switching that can leave the viewer stuck on a black screen.
+                        #[cfg(not(feature = "flutter"))]
                         self.send_toggle_privacy_mode_msg(peer).await;
                     }
                     self.video_format = CodecFormat::from(&vf);

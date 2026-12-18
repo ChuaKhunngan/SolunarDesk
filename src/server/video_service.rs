@@ -901,7 +901,7 @@ fn run(vs: VideoService) -> ResultType<()> {
             }
         }
         if vs.source.is_monitor() {
-            check_privacy_mode_changed(&sp, display_idx, &c)?;
+            check_privacy_mode_changed(&sp, display_idx, &mut c)?;
         }
         #[cfg(windows)]
         {
@@ -1195,7 +1195,7 @@ fn run(vs: VideoService) -> ResultType<()> {
         let wait_begin = Instant::now();
         while wait_begin.elapsed().as_millis() < timeout_millis as _ {
             if vs.source.is_monitor() {
-                check_privacy_mode_changed(&sp, display_idx, &c)?;
+                check_privacy_mode_changed(&sp, display_idx, &mut c)?;
             }
             frame_controller.try_wait_next(&mut fetched_conn_ids, 300);
             // break if all connections have received current frame
@@ -1509,7 +1509,7 @@ fn check_change_scale(hardware: bool) -> ResultType<()> {
 fn check_privacy_mode_changed(
     sp: &GenericService,
     display_idx: usize,
-    ci: &CapturerInfo,
+    ci: &mut CapturerInfo,
 ) -> ResultType<()> {
     let privacy_mode_id_2 = get_privacy_mode_conn_id().unwrap_or(INVALID_PRIVACY_MODE_CONN_ID);
     if ci.privacy_mode_id != privacy_mode_id_2 {
@@ -1520,6 +1520,32 @@ fn check_privacy_mode_changed(
             );
             sp.send_to_others(msg_out, privacy_mode_id_2);
         }
+        // Only privacy implementations that swap the capture backend (legacy
+        // Windows Magnifier) or alter active displays (Windows Virtual Display)
+        // need a full capturer/encoder restart. Overlay/gamma-based modes
+        // (Windows WDA_EXCLUDEFROMCAPTURE and macOS) keep the exact same
+        // capturer; tearing down DXGI/SCK mid-startup on a static screen can
+        // stall on WouldBlock / GDI fallback and leave the viewer black.
+        #[cfg(windows)]
+        let need_switch = !is_current_privacy_mode_impl(
+            crate::privacy_mode::PRIVACY_MODE_IMPL_WIN_EXCLUDE_FROM_CAPTURE,
+        );
+        #[cfg(target_os = "macos")]
+        let need_switch = false;
+        #[cfg(not(any(windows, target_os = "macos")))]
+        let need_switch = true;
+
+        if !need_switch {
+            log::info!(
+                "privacy mode changed ({} -> {}) without capturer switch",
+                ci.privacy_mode_id,
+                privacy_mode_id_2
+            );
+            ci.privacy_mode_id = privacy_mode_id_2;
+            ci._capturer_privacy_mode_id = privacy_mode_id_2;
+            return Ok(());
+        }
+
         log::info!("switch due to privacy mode changed");
         try_broadcast_display_changed(&sp, display_idx, ci, true).ok();
         bail!("SWITCH");
