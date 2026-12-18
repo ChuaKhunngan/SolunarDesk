@@ -42,4 +42,31 @@ class RdPlatformChannel {
     assert(isMacOS);
     return _hostMethodChannel.invokeMethod("terminate");
   }
+
+  /// Returns global cursor position relative to the current Flutter window's
+  /// top-left corner in logical pixels: `{dx, dy, width, height}`, or null
+  /// when unsupported on the current platform.
+  Future<Map<String, double>?> getCursorRelativeToWindow() async {
+    if (!isMacOS && !isWindows) return null;
+    try {
+      final raw = await _hostMethodChannel
+          .invokeMethod<Map<dynamic, dynamic>>("getCursorRelativeToWindow");
+      if (raw == null) return null;
+      final dx = (raw['dx'] as num?)?.toDouble();
+      final dy = (raw['dy'] as num?)?.toDouble();
+      final width = (raw['width'] as num?)?.toDouble();
+      final height = (raw['height'] as num?)?.toDouble();
+      if (dx == null || dy == null || width == null || height == null) {
+        return null;
+      }
+      return {
+        'dx': dx,
+        'dy': dy,
+        'width': width,
+        'height': height,
+      };
+    } catch (_) {
+      return null;
+    }
+  }
 }

@@ -325,10 +325,47 @@ class ConnectionManagerState extends State<ConnectionManager>
       final client = _activeClient(serverModel)!;
 
       if (docked) {
-        return _EdgeDockedHandle(
+        return _EdgeSunriseAura(
           serverModel: serverModel,
           activeClient: client,
-          onExpand: () => serverModel.setCmDocked(false),
+          onExpand: () {
+            serverModel.clearChatActivityPulse();
+            final incomingVoice = serverModel.clients.firstWhereOrNull(
+                (c) => !c.disconnected && c.incomingVoiceCall);
+            if (incomingVoice != null) {
+              serverModel.jumpTo(incomingVoice.id);
+              serverModel.cmActiveTab.value = 'control';
+            } else {
+              final unreadChat = serverModel.clients.firstWhereOrNull((c) =>
+                  !c.disconnected &&
+                  c.type_() != ClientType.file &&
+                  c.unreadChatMessageCount.value > 0);
+              if (unreadChat != null) {
+                serverModel.jumpTo(unreadChat.id);
+                unreadChat.unreadChatMessageCount.value = 0;
+                gFFI.chatModel.changeCurrentKey(
+                    MessageKey(unreadChat.peerId, unreadChat.id));
+                serverModel.cmActiveTab.value = 'chat';
+                gFFI.chatModel.requestChatInputFocus();
+              } else {
+                final terminalClient = serverModel.clients.firstWhereOrNull(
+                    (c) => !c.disconnected && c.type_() == ClientType.terminal);
+                final fileClient = serverModel.clients.firstWhereOrNull(
+                    (c) => !c.disconnected && c.type_() == ClientType.file);
+                if (terminalClient != null) {
+                  serverModel.jumpTo(terminalClient.id);
+                  serverModel.cmActiveTab.value = 'control';
+                } else if (fileClient != null) {
+                  serverModel.jumpTo(fileClient.id);
+                  gFFI.cmFileModel.updateCurrentClientId(fileClient.id);
+                  serverModel.cmActiveTab.value = 'file';
+                } else if (gFFI.cmFileModel.activeTransferCount.value > 0) {
+                  serverModel.cmActiveTab.value = 'file';
+                }
+              }
+            }
+            serverModel.setCmDocked(false);
+          },
         );
       }
 
@@ -535,11 +572,33 @@ class ConnectionManagerState extends State<ConnectionManager>
   }
 }
 
-/// Right-edge collapsed safety handle (`36 x 148`).
-/// Stays flush against the screen edge during active sessions so the local user
-/// always retains visual awareness and 1-click access without blocking desktop work.
-class _EdgeDockedHandle extends StatefulWidget {
-  const _EdgeDockedHandle({
+enum _AuraAlertMode {
+  none,
+  /// Incoming voice call ringing — radiant coral-rose crimson gradient pulse.
+  voiceIncoming,
+  /// Unread/recent chat message or active voice call — aurora emerald-teal gradient pulse.
+  chatOrVoiceActive,
+  /// Active remote terminal session — solar amber-violet gradient pulse.
+  terminalActive,
+  /// Active file transfer session or in-progress transfer job — celestial cyan-sapphire gradient pulse.
+  fileTransferActive,
+}
+
+/// Invisible right-edge sunrise aura (`76 x 220` transparent canvas).
+///
+/// - **Idle & cursor far**: 100% invisible (`opacity = 0`) and click-through
+///   (`ignoreMouseEvents = true`), preserving full-screen remote desktop integrity.
+/// - **Cursor approaching right edge**: Soft concentric sunrise halo (warm dawn
+///   gold + iridescent Solunar violet/indigo) blooms progressively from the edge;
+///   clicking the glowing core expands the full `348 x 490` Security Drawer.
+/// - **Alerts**: Gently pulses in distinct Solunar gradient palettes so a local
+///   host user immediately notices high-attention activity and can click to view:
+///   - Incoming voice call: coral-rose crimson
+///   - Chat send/receive & active mic: aurora emerald-teal
+///   - Remote terminal mode: solar amber-violet
+///   - File transfer mode / active transfer: celestial cyan-sapphire
+class _EdgeSunriseAura extends StatefulWidget {
+  const _EdgeSunriseAura({
     required this.serverModel,
     required this.activeClient,
     required this.onExpand,
@@ -550,137 +609,518 @@ class _EdgeDockedHandle extends StatefulWidget {
   final VoidCallback onExpand;
 
   @override
-  State<_EdgeDockedHandle> createState() => _EdgeDockedHandleState();
+  State<_EdgeSunriseAura> createState() => _EdgeSunriseAuraState();
 }
 
-class _EdgeDockedHandleState extends State<_EdgeDockedHandle> {
-  bool _hovered = false;
+class _EdgeSunriseAuraState extends State<_EdgeSunriseAura>
+    with TickerProviderStateMixin {
+  late final AnimationController _proximityCtrl;
+  late final AnimationController _pulseCtrl;
+
+  Timer? _pollTimer;
+  bool _polling = false;
+  bool _fallbackHoverMode = false;
+  bool _inClickableCore = false;
+  bool _windowVisible = true;
+  bool _ignoringMouse = true;
+  double _targetProximity = 0.0;
+  _AuraAlertMode _lastAlertMode = _AuraAlertMode.none;
+
+  static const double _senseRadius = 165.0;
+  static const double _coreMaxDistX = 44.0;
+  static const double _coreMaxDistY = 68.0;
+
+  @override
+  void initState() {
+    super.initState();
+    _proximityCtrl = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 140),
+      value: 0.0,
+    )..addStatusListener(_handleProximityAnimStatus);
+
+    _pulseCtrl = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 2200),
+    );
+
+    _initWindowState();
+    _schedulePoll(const Duration(milliseconds: 50));
+  }
+
+  Future<void> _initWindowState() async {
+    final alert = _computeAlertMode();
+    _syncPulseController(alert);
+    if (alert == _AuraAlertMode.none) {
+      await _setWindowVisible(false);
+    } else {
+      await _setWindowVisible(true);
+    }
+    await _setIgnoreMouse(true);
+  }
+
+  @override
+  void dispose() {
+    _pollTimer?.cancel();
+    _proximityCtrl.removeStatusListener(_handleProximityAnimStatus);
+    _proximityCtrl.dispose();
+    _pulseCtrl.dispose();
+    super.dispose();
+  }
+
+  _AuraAlertMode _computeAlertMode() {
+    final activeClients = widget.serverModel.clients
+        .where((e) => !e.disconnected)
+        .toList(growable: false);
+    if (activeClients.any((e) => e.incomingVoiceCall)) {
+      return _AuraAlertMode.voiceIncoming;
+    }
+    final unreadChat = activeClients
+        .where((e) => e.type_() != ClientType.file)
+        .fold<int>(0, (sum, e) => sum + e.unreadChatMessageCount.value);
+    final anyInVoice = activeClients.any((e) => e.inVoiceCall);
+    final recentChat = widget.serverModel.cmRecentChatActivity.value;
+    if (unreadChat > 0 || anyInVoice || recentChat) {
+      return _AuraAlertMode.chatOrVoiceActive;
+    }
+    if (activeClients.any((e) => e.type_() == ClientType.terminal)) {
+      return _AuraAlertMode.terminalActive;
+    }
+    if (activeClients.any((e) => e.type_() == ClientType.file) ||
+        gFFI.cmFileModel.activeTransferCount.value > 0) {
+      return _AuraAlertMode.fileTransferActive;
+    }
+    return _AuraAlertMode.none;
+  }
+
+  void _syncPulseController(_AuraAlertMode mode) {
+    if (mode != _lastAlertMode) {
+      _lastAlertMode = mode;
+      if (mode == _AuraAlertMode.none) {
+        _pulseCtrl.stop();
+        _pulseCtrl.value = 0.0;
+        if (_targetProximity <= 0.005 && _proximityCtrl.value <= 0.005) {
+          _setWindowVisible(false);
+        }
+      } else {
+        switch (mode) {
+          case _AuraAlertMode.voiceIncoming:
+            _pulseCtrl.duration = const Duration(milliseconds: 1600);
+            break;
+          case _AuraAlertMode.chatOrVoiceActive:
+            _pulseCtrl.duration = const Duration(milliseconds: 2300);
+            break;
+          case _AuraAlertMode.terminalActive:
+            _pulseCtrl.duration = const Duration(milliseconds: 2400);
+            break;
+          case _AuraAlertMode.fileTransferActive:
+            _pulseCtrl.duration = const Duration(milliseconds: 2500);
+            break;
+          case _AuraAlertMode.none:
+            break;
+        }
+        _setWindowVisible(true);
+        if (!_pulseCtrl.isAnimating) {
+          _pulseCtrl.repeat();
+        }
+      }
+    }
+  }
+
+  void _handleProximityAnimStatus(AnimationStatus status) {
+    if (!mounted) return;
+    if (status == AnimationStatus.dismissed &&
+        _targetProximity <= 0.005 &&
+        _computeAlertMode() == _AuraAlertMode.none) {
+      _setWindowVisible(false);
+    }
+  }
+
+  Future<void> _setWindowVisible(bool visible) async {
+    if (_windowVisible == visible) return;
+    _windowVisible = visible;
+    try {
+      await windowManager.setOpacity(visible ? 1.0 : 0.0);
+    } catch (_) {}
+  }
+
+  Future<void> _setIgnoreMouse(bool ignore) async {
+    if (_fallbackHoverMode) ignore = false;
+    if (_ignoringMouse == ignore) return;
+    _ignoringMouse = ignore;
+    try {
+      await windowManager.setIgnoreMouseEvents(ignore);
+    } catch (_) {}
+  }
+
+  void _schedulePoll(Duration delay) {
+    _pollTimer?.cancel();
+    _pollTimer = Timer(delay, _pollCursor);
+  }
+
+  Future<void> _pollCursor() async {
+    if (!mounted || _polling) return;
+    _polling = true;
+    Duration nextDelay = const Duration(milliseconds: 55);
+    try {
+      final pos = await RdPlatformChannel.instance.getCursorRelativeToWindow();
+      if (!mounted) return;
+      if (pos == null) {
+        if (!_fallbackHoverMode) {
+          _fallbackHoverMode = true;
+          await _setIgnoreMouse(false);
+          await _setWindowVisible(true);
+        }
+        return;
+      }
+
+      final dx = pos['dx']!;
+      final dy = pos['dy']!;
+      final width = pos['width']!;
+      final height = pos['height']!;
+
+      // Distance from the right screen edge anchor `(width, height / 2)`.
+      final distX = (width - dx).abs();
+      final distY = (dy - height / 2.0).abs();
+      final dist = sqrt(distX * distX + (distY * 0.78) * (distY * 0.78));
+
+      final rawProx = (1.0 - dist / _senseRadius).clamp(0.0, 1.0);
+      final curvedProx = pow(rawProx, 1.45).toDouble();
+      final inCore = distX <= _coreMaxDistX && distY <= _coreMaxDistY;
+
+      final alert = _computeAlertMode();
+      _syncPulseController(alert);
+
+      if ((curvedProx - _targetProximity).abs() > 0.008) {
+        _targetProximity = curvedProx;
+        if (curvedProx > 0.005) {
+          await _setWindowVisible(true);
+        }
+        _proximityCtrl.animateTo(
+          curvedProx,
+          duration: Duration(
+              milliseconds: curvedProx > _proximityCtrl.value ? 110 : 180),
+          curve: Curves.easeOutCubic,
+        );
+      } else if (curvedProx <= 0.005 &&
+          _proximityCtrl.value <= 0.005 &&
+          alert == _AuraAlertMode.none) {
+        await _setWindowVisible(false);
+      }
+
+      if (inCore != _inClickableCore) {
+        setState(() => _inClickableCore = inCore);
+      }
+      await _setIgnoreMouse(!inCore);
+
+      if (dist < _senseRadius + 40.0) {
+        nextDelay = const Duration(milliseconds: 24);
+      }
+    } finally {
+      _polling = false;
+      if (mounted && !_fallbackHoverMode) {
+        _schedulePoll(nextDelay);
+      }
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
     final c = context.solunar;
-    final clients = widget.serverModel.clients;
-    final anyWaiting = clients.any((e) => !e.authorized || e.incomingVoiceCall);
-    final totalUnread = clients.fold<int>(
-        0, (sum, e) => sum + e.unreadChatMessageCount.value);
-    final canElevate = bind.cmCanElevate() &&
-        widget.serverModel.showElevation &&
-        clients.any((e) => e.type_() == ClientType.remote && !e.disconnected);
+    return Obx(() {
+      // Subscribe to reactive unread counts, recent chat pulse & active file transfers.
+      for (final client in widget.serverModel.clients) {
+        client.unreadChatMessageCount.value;
+      }
+      widget.serverModel.cmRecentChatActivity.value;
+      gFFI.cmFileModel.activeTransferCount.value;
 
-    final statusColor = anyWaiting
-        ? c.accentSolar
-        : (widget.activeClient.disconnected ? c.statusOffline : c.statusOnline);
-    final peerLabel = widget.activeClient.name.isNotEmpty
-        ? widget.activeClient.name
-        : widget.activeClient.peerId;
+      final alertMode = _computeAlertMode();
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _syncPulseController(alertMode);
+      });
 
-    return Tooltip(
-      message: '$peerLabel · ${st('点击展开被控控制面板')}',
-      waitDuration: const Duration(milliseconds: 250),
-      child: MouseRegion(
-        cursor: SystemMouseCursors.click,
-        onEnter: (_) => setState(() => _hovered = true),
-        onExit: (_) => setState(() => _hovered = false),
+      return MouseRegion(
+        cursor: _inClickableCore || _fallbackHoverMode
+            ? SystemMouseCursors.click
+            : SystemMouseCursors.basic,
+        onEnter: _fallbackHoverMode
+            ? (_) {
+                setState(() => _inClickableCore = true);
+                _targetProximity = 1.0;
+                _proximityCtrl.animateTo(1.0,
+                    duration: const Duration(milliseconds: 160),
+                    curve: Curves.easeOutCubic);
+              }
+            : null,
+        onExit: _fallbackHoverMode
+            ? (_) {
+                setState(() => _inClickableCore = false);
+                _targetProximity = 0.0;
+                _proximityCtrl.animateTo(0.0,
+                    duration: const Duration(milliseconds: 200),
+                    curve: Curves.easeOutCubic);
+              }
+            : null,
         child: GestureDetector(
-          onTap: widget.onExpand,
-          child: AnimatedContainer(
-            duration: const Duration(milliseconds: 140),
-            curve: Curves.easeOutCubic,
-            decoration: BoxDecoration(
-              color: _hovered ? c.bgSurfaceHover : c.bgSurface,
-              borderRadius:
-                  const BorderRadius.horizontal(left: Radius.circular(14)),
-              border: Border.all(
-                color: anyWaiting || canElevate
-                    ? c.accentSolar
-                    : (_hovered ? c.accentPrimary : c.borderDefault),
-                width: anyWaiting || canElevate ? 1.5 : 1,
-              ),
-              gradient: LinearGradient(
-                begin: Alignment.topLeft,
-                end: Alignment.bottomRight,
-                colors: [
-                  statusColor.withOpacity(c.isDark ? 0.16 : 0.10),
-                  _hovered ? c.bgSurfaceHover : c.bgSurface,
-                ],
-              ),
-            ),
-            child: Column(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                Container(
-                  width: 8,
-                  height: 8,
-                  decoration: BoxDecoration(
-                    shape: BoxShape.circle,
-                    color: statusColor,
-                    boxShadow: [
-                      BoxShadow(
-                        color: statusColor.withOpacity(0.55),
-                        blurRadius: 6,
-                      ),
-                    ],
-                  ),
+          behavior: HitTestBehavior.translucent,
+          onTap: () {
+            if (_inClickableCore || _fallbackHoverMode) {
+              widget.onExpand();
+            }
+          },
+          child: AnimatedBuilder(
+            animation: Listenable.merge([_proximityCtrl, _pulseCtrl]),
+            builder: (context, _) {
+              final prox = _proximityCtrl.value;
+              final pulsePhase = _pulseCtrl.value;
+              final hasAlert = alertMode != _AuraAlertMode.none;
+              if (prox <= 0.002 && !hasAlert) {
+                return const SizedBox.expand();
+              }
+              return CustomPaint(
+                size: Size.infinite,
+                painter: _SunriseAuraPainter(
+                  proximity: prox,
+                  pulsePhase: pulsePhase,
+                  alertMode: alertMode,
+                  isDark: c.isDark,
+                  hoverCore: _inClickableCore,
                 ),
-                const SizedBox(height: 10),
-                const SolunarBrandMark(size: 18),
-                const SizedBox(height: 8),
-                Icon(
-                  Icons.chevron_left_rounded,
-                  size: 18,
-                  color: _hovered ? c.accentPrimary : c.textSecondary,
-                ),
-                if (canElevate) ...[
-                  const SizedBox(height: 6),
-                  Icon(
-                    Icons.security_rounded,
-                    size: 13,
-                    color: c.accentSolar,
-                  ),
-                ],
-                if (totalUnread > 0) ...[
-                  const SizedBox(height: 6),
-                  Container(
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
-                    decoration: BoxDecoration(
-                      color: c.statusDanger,
-                      borderRadius: BorderRadius.circular(99),
-                    ),
-                    child: Text(
-                      totalUnread > 9 ? '9+' : '$totalUnread',
-                      style: const TextStyle(
-                        fontSize: 9.5,
-                        fontWeight: FontWeight.w700,
-                        color: Colors.white,
-                      ),
-                    ),
-                  ),
-                ] else if (clients.length > 1) ...[
-                  const SizedBox(height: 6),
-                  Container(
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
-                    decoration: BoxDecoration(
-                      color: c.accentPrimarySoft,
-                      borderRadius: BorderRadius.circular(99),
-                    ),
-                    child: Text(
-                      '${clients.length}',
-                      style: TextStyle(
-                        fontSize: 9.5,
-                        fontWeight: FontWeight.w700,
-                        color: c.accentPrimary,
-                      ),
-                    ),
-                  ),
-                ],
-              ],
-            ),
+              );
+            },
           ),
         ),
+      );
+    });
+  }
+}
+
+class _SunriseAuraPainter extends CustomPainter {
+  _SunriseAuraPainter({
+    required this.proximity,
+    required this.pulsePhase,
+    required this.alertMode,
+    required this.isDark,
+    required this.hoverCore,
+  });
+
+  final double proximity;
+  final double pulsePhase;
+  final _AuraAlertMode alertMode;
+  final bool isDark;
+  final bool hoverCore;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final bool hasAlert = alertMode != _AuraAlertMode.none;
+    // Smooth sine breathing wave [0.0 .. 1.0] when an alert is active.
+    final double pulseWave =
+        hasAlert ? (0.5 - 0.5 * cos(pulsePhase * 2 * pi)) : 0.0;
+
+    // Elevated breathing baseline so alerts remain clearly legible on both dark & light desktops.
+    final double alertMin = isDark ? 0.40 : 0.52;
+    final double alertSpan = isDark ? 0.44 : 0.42;
+    final double alertStrength =
+        hasAlert ? (alertMin + alertSpan * pulseWave) : 0.0;
+    final double strength = max(proximity, alertStrength).clamp(0.0, 1.0);
+    if (strength <= 0.004) return;
+
+    // Select Solunar-aligned iridescent palettes.
+    // Light mode uses deeper, higher-chroma jewel tones so the glow stays vivid on pure white.
+    late final Color coreTint;
+    late final Color innerRingTint;
+    late final Color midRingTint;
+    late final Color outerMistTint;
+
+    switch (alertMode) {
+      case _AuraAlertMode.voiceIncoming:
+        // Radiant coral-rose crimson sunrise (incoming voice call).
+        coreTint = isDark ? const Color(0xFFFFD6DF) : const Color(0xFFFB7185);
+        innerRingTint =
+            isDark ? const Color(0xFFFB7185) : const Color(0xFFE11D48);
+        midRingTint =
+            isDark ? const Color(0xFFF43F5E) : const Color(0xFFBE123C);
+        outerMistTint =
+            isDark ? const Color(0xFFF59E0B) : const Color(0xFFEA580C);
+        break;
+      case _AuraAlertMode.chatOrVoiceActive:
+        // Aurora emerald-teal sunrise (chat message / active mic).
+        coreTint = isDark ? const Color(0xFFD1FAE5) : const Color(0xFF10B981);
+        innerRingTint =
+            isDark ? const Color(0xFF34D399) : const Color(0xFF059669);
+        midRingTint =
+            isDark ? const Color(0xFF2DD4BF) : const Color(0xFF0D9488);
+        outerMistTint =
+            isDark ? const Color(0xFF7C8CFF) : const Color(0xFF4F46E5);
+        break;
+      case _AuraAlertMode.terminalActive:
+        // Electric orchid-violet sunrise (active remote terminal session).
+        coreTint = isDark ? const Color(0xFFF5D0FE) : const Color(0xFFD946EF);
+        innerRingTint =
+            isDark ? const Color(0xFFE879F9) : const Color(0xFFC026D3);
+        midRingTint =
+            isDark ? const Color(0xFFA855F7) : const Color(0xFF9333EA);
+        outerMistTint =
+            isDark ? const Color(0xFF6366F1) : const Color(0xFF4F46E5);
+        break;
+      case _AuraAlertMode.fileTransferActive:
+        // Celestial cyan-sapphire sunrise (file transfer mode / active transfer).
+        coreTint = isDark ? const Color(0xFFCCF2FF) : const Color(0xFF0EA5E9);
+        innerRingTint =
+            isDark ? const Color(0xFF38BDF8) : const Color(0xFF0284C7);
+        midRingTint =
+            isDark ? const Color(0xFF60A5FA) : const Color(0xFF2563EB);
+        outerMistTint =
+            isDark ? const Color(0xFF818CF8) : const Color(0xFF4F46E5);
+        break;
+      case _AuraAlertMode.none:
+        // Solunar dawn: warm sunlight core + iridescent violet + celestial indigo.
+        coreTint = isDark ? const Color(0xFFFFE5B8) : const Color(0xFFF59E0B);
+        innerRingTint =
+            isDark ? const Color(0xFFF5B963) : const Color(0xFFD97706);
+        midRingTint =
+            isDark ? const Color(0xFFA47CFF) : const Color(0xFF7C3AED);
+        outerMistTint =
+            isDark ? const Color(0xFF7C8CFF) : const Color(0xFF4338CA);
+        break;
+    }
+
+    // Center slightly behind the right edge so the light emerges organically like a sunrise.
+    final Offset origin = Offset(size.width + 5.0, size.height * 0.5);
+    final double maxRadius = (size.width - 3.0) * (0.68 + 0.32 * strength);
+
+    // Boosted translucency on light desktops so soft glows never wash out against white.
+    final double alphaScale = isDark ? (hasAlert ? 1.0 : 0.94) : 1.0;
+    final double washInnerOp = isDark ? 0.34 : 0.48;
+    final double washMidOp = isDark ? 0.23 : 0.34;
+    final double washOuterOp = isDark ? 0.10 : 0.16;
+
+    // 1. Wide outer atmospheric wash (fades smoothly to 0 well before canvas edges).
+    final Rect washRect = Rect.fromCircle(center: origin, radius: maxRadius);
+    final Paint washPaint = Paint()
+      ..shader = RadialGradient(
+        colors: [
+          innerRingTint
+              .withOpacity((washInnerOp * strength * alphaScale).clamp(0.0, 0.92)),
+          midRingTint
+              .withOpacity((washMidOp * strength * alphaScale).clamp(0.0, 0.92)),
+          outerMistTint
+              .withOpacity((washOuterOp * strength * alphaScale).clamp(0.0, 0.92)),
+          outerMistTint.withOpacity(0.0),
+        ],
+        stops: const [0.0, 0.38, 0.72, 1.0],
+      ).createShader(washRect)
+      ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 11);
+    canvas.drawCircle(origin, maxRadius, washPaint);
+
+    // 2. Three concentric sunrise corona rings ("一圈一圈" optical light ripples).
+    final double rippleExpand =
+        hasAlert ? (pulseWave * 8.0) : (proximity * 5.5);
+    final List<
+            ({double ratio, double width, double opacity, Color color, double blur})>
+        rings = [
+      (
+        ratio: 0.31,
+        width: isDark ? 2.4 : 2.7,
+        opacity: isDark ? 0.64 : 0.82,
+        color: innerRingTint,
+        blur: isDark ? 1.2 : 1.0,
       ),
-    );
+      (
+        ratio: 0.55,
+        width: isDark ? 1.9 : 2.1,
+        opacity: isDark ? 0.46 : 0.62,
+        color: midRingTint,
+        blur: isDark ? 1.8 : 1.5,
+      ),
+      (
+        ratio: 0.79,
+        width: isDark ? 1.4 : 1.6,
+        opacity: isDark ? 0.28 : 0.40,
+        color: outerMistTint,
+        blur: isDark ? 2.4 : 2.1,
+      ),
+    ];
+
+    for (final ring in rings) {
+      final double r = maxRadius * ring.ratio + rippleExpand * ring.ratio;
+      if (r <= 4.0) continue;
+      final Rect arcRect = Rect.fromCircle(center: origin, radius: r);
+      final double ringAlpha =
+          (ring.opacity * strength * alphaScale).clamp(0.0, 0.95);
+      final Paint ringPaint = Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = ring.width
+        ..strokeCap = StrokeCap.round
+        ..shader = LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: [
+            ring.color.withOpacity(0.0),
+            ring.color.withOpacity(ringAlpha),
+            ring.color.withOpacity(0.0),
+          ],
+          stops: const [0.06, 0.5, 0.94],
+        ).createShader(arcRect)
+        ..maskFilter = MaskFilter.blur(BlurStyle.normal, ring.blur);
+
+      // Left-facing semicircle emerging from the right screen edge.
+      canvas.drawArc(arcRect, pi * 0.56, pi * 0.88, false, ringPaint);
+    }
+
+    // 3. Luminous inner sunrise core hugging the horizon edge.
+    final double coreRadius = 16.0 + 12.0 * strength;
+    final Rect coreRect = Rect.fromCircle(center: origin, radius: coreRadius);
+    final Paint corePaint = Paint()
+      ..shader = RadialGradient(
+        colors: [
+          coreTint.withOpacity(
+              ((isDark ? 0.66 : 0.82) * strength * alphaScale).clamp(0.0, 0.95)),
+          innerRingTint.withOpacity(
+              ((isDark ? 0.40 : 0.56) * strength * alphaScale).clamp(0.0, 0.92)),
+          midRingTint.withOpacity(0.0),
+        ],
+        stops: const [0.0, 0.48, 1.0],
+      ).createShader(coreRect)
+      ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 6.5);
+    canvas.drawCircle(origin, coreRadius, corePaint);
+
+    // 4. Crisp-soft interactive horizon rim when the cursor is over the clickable core.
+    if (hoverCore) {
+      final double cueHalfH = 16.0 + 5.0 * proximity;
+      final Color cueColor = isDark ? coreTint : innerRingTint;
+      final Rect cueRect = Rect.fromLTRB(
+        size.width - 5.5,
+        size.height * 0.5 - cueHalfH,
+        size.width - 2.5,
+        size.height * 0.5 + cueHalfH,
+      );
+      final Paint cuePaint = Paint()
+        ..shader = LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: [
+            cueColor.withOpacity(0.0),
+            cueColor.withOpacity(isDark ? 0.78 : 0.88),
+            cueColor.withOpacity(0.0),
+          ],
+        ).createShader(cueRect)
+        ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 1.3);
+      canvas.drawRRect(
+        RRect.fromRectAndRadius(cueRect, const Radius.circular(99)),
+        cuePaint,
+      );
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _SunriseAuraPainter oldDelegate) {
+    return oldDelegate.proximity != proximity ||
+        oldDelegate.pulsePhase != pulsePhase ||
+        oldDelegate.alertMode != alertMode ||
+        oldDelegate.isDark != isDark ||
+        oldDelegate.hoverCore != hoverCore;
   }
 }
 

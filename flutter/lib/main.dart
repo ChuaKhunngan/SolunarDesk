@@ -320,9 +320,11 @@ void runConnectionManagerScreen() async {
 }
 
 bool _isCmReadyToShow = false;
+bool _cmWindowHidden = false;
 
 showCmWindow({bool isStartup = false}) async {
-  final targetSize = gFFI.serverModel.cmDocked.value
+  final docked = gFFI.serverModel.cmDocked.value;
+  final targetSize = docked
       ? kConnectionManagerWindowSizeDocked
       : kConnectionManagerWindowSizeClosedChat;
   if (isStartup) {
@@ -337,9 +339,22 @@ showCmWindow({bool isStartup = false}) async {
       windowManager.setOpacity(1)
     ]);
     await applyCmWindowBounds(targetSize);
+    _cmWindowHidden = false;
     _isCmReadyToShow = true;
   } else if (_isCmReadyToShow) {
-    if (await windowManager.getOpacity() != 1) {
+    if (docked) {
+      // When docked to the right edge, `_EdgeSunriseAura` owns opacity (0 when
+      // completely hidden, 1 when fading in on cursor proximity or alerts) and
+      // mouse passthrough. Only restore the window if it was previously hidden.
+      if (_cmWindowHidden) {
+        _cmWindowHidden = false;
+        await windowManager.show();
+        await applyCmWindowBounds(targetSize);
+      }
+      return;
+    }
+    if (_cmWindowHidden || await windowManager.getOpacity() != 1) {
+      _cmWindowHidden = false;
       await windowManager.setOpacity(1);
       await windowManager.show();
       await windowManager.focus();
@@ -358,9 +373,11 @@ hideCmWindow({bool isStartup = false}) async {
     bind.mainHideDock();
     await windowManager.minimize();
     await windowManager.hide();
+    _cmWindowHidden = true;
     _isCmReadyToShow = true;
   } else if (_isCmReadyToShow) {
-    if (await windowManager.getOpacity() != 0) {
+    if (!_cmWindowHidden || await windowManager.getOpacity() != 0) {
+      _cmWindowHidden = true;
       await windowManager.setOpacity(0);
       bind.mainHideDock();
       await windowManager.minimize();

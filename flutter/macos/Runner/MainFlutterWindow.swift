@@ -1486,6 +1486,23 @@ class MainFlutterWindow: NSWindow {
                     }
                     result([Double(size.width), Double(size.height)])
 
+                case "getCursorRelativeToWindow":
+                    guard let window = registrar.view?.window else {
+                        result(nil)
+                        break
+                    }
+                    let mouse = NSEvent.mouseLocation
+                    let frame = window.frame
+                    // Cocoa Y is bottom-up; convert to Flutter top-down logical coordinates.
+                    let dx = Double(mouse.x - frame.origin.x)
+                    let dy = Double((frame.origin.y + frame.size.height) - mouse.y)
+                    result([
+                        "dx": dx,
+                        "dy": dy,
+                        "width": Double(frame.size.width),
+                        "height": Double(frame.size.height),
+                    ])
+
                 default:
                     result(FlutterMethodNotImplemented)
                 }

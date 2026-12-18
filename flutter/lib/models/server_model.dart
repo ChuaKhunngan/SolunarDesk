@@ -48,17 +48,59 @@ class ServerModel with ChangeNotifier {
 
   final List<Client> _clients = [];
 
-  /// Whether the desktop `--cm` window is collapsed into its right-edge safety handle.
+  /// Whether the desktop `--cm` window is collapsed into its invisible right-edge sunrise aura.
   final RxBool cmDocked = false.obs;
 
   /// Active inner tab inside the expanded `--cm` drawer: 'control' | 'chat' | 'file'.
   final RxString cmActiveTab = 'control'.obs;
 
+  /// Timestamp until which recent chat send/receive activity keeps the docked aura pulsing.
+  DateTime? _cmChatActivityUntil;
+  Timer? _cmChatActivityClearTimer;
+  final RxBool cmRecentChatActivity = false.obs;
+
   bool _dockTransitioning = false;
 
   Timer? cmHiddenTimer;
 
-  Future<void> setCmDocked(bool docked) async {
+  void notifyChatActivity({bool isIncoming = false}) {
+    if (desktopType != DesktopType.cm) return;
+    final duration = isIncoming
+        ? const Duration(seconds: 14)
+        : const Duration(seconds: 8);
+    _cmChatActivityUntil = DateTime.now().add(duration);
+    cmRecentChatActivity.value = true;
+    _cmChatActivityClearTimer?.cancel();
+    _cmChatActivityClearTimer = Timer(duration, () {
+      if (_cmChatActivityUntil == null ||
+          DateTime.now().isAfter(_cmChatActivityUntil!)) {
+        cmRecentChatActivity.value = false;
+      }
+    });
+  }
+
+  void clearChatActivityPulse() {
+    _cmChatActivityUntil = null;
+    _cmChatActivityClearTimer?.cancel();
+    _cmChatActivityClearTimer = null;
+    cmRecentChatActivity.value = false;
+  }
+
+  void scheduleAutoDock({Duration delay = const Duration(seconds: 5)}) {
+    if (!isDesktop || desktopType != DesktopType.cm) return;
+    cmHiddenTimer?.cancel();
+    cmHiddenTimer = Timer(delay, () {
+      cmHiddenTimer = null;
+      if (!hideCm &&
+          !cmDocked.value &&
+          _clients.isNotEmpty &&
+          _clients.every((c) => c.authorized && !c.incomingVoiceCall)) {
+        setCmDocked(true);
+      }
+    });
+  }
+
+  Future<void> setCmDocked(bool docked, {bool autoDockAfter = false}) async {
     if (desktopType != DesktopType.cm) return;
     if (!docked) {
       cmHiddenTimer?.cancel();
@@ -68,6 +110,9 @@ class ServerModel with ChangeNotifier {
       if (!docked && !hideCm) {
         await showCmWindow();
         windowOnTop(null);
+        if (autoDockAfter) {
+          scheduleAutoDock();
+        }
       }
       return;
     }
@@ -78,12 +123,34 @@ class ServerModel with ChangeNotifier {
       final targetSize = docked
           ? kConnectionManagerWindowSizeDocked
           : kConnectionManagerWindowSizeClosedChat;
-      await windowManager.setOpacity(1);
-      await windowManager.show();
-      await applyCmWindowBounds(targetSize);
-      if (!docked) {
+      if (docked) {
+        cmHiddenTimer?.cancel();
+        cmHiddenTimer = null;
+        try {
+          await windowManager.setHasShadow(false);
+        } catch (_) {}
+        try {
+          await windowManager.setIgnoreMouseEvents(true);
+        } catch (_) {}
+        await windowManager.show();
+        await applyCmWindowBounds(targetSize);
+        // `_EdgeSunriseAura` immediately sets opacity to 0 when idle (no alert &
+        // cursor far) and fades to 1 smoothly when cursor approaches or alert fires.
+      } else {
+        try {
+          await windowManager.setIgnoreMouseEvents(false);
+        } catch (_) {}
+        try {
+          await windowManager.setHasShadow(true);
+        } catch (_) {}
+        await windowManager.setOpacity(1);
+        await windowManager.show();
+        await applyCmWindowBounds(targetSize);
         await windowManager.focus();
         windowOnTop(null);
+        if (autoDockAfter) {
+          scheduleAutoDock();
+        }
       }
     } catch (e) {
       debugPrint('setCmDocked($docked) failed: $e');
@@ -564,10 +631,13 @@ class ServerModel with ChangeNotifier {
         cmDocked.value = false;
         hideCmWindow();
       } else if (!hideCm) {
-        if (_clients.any((c) => !c.authorized || c.incomingVoiceCall)) {
+        if (_clients.any((c) => !c.authorized)) {
           await setCmDocked(false);
         } else {
           showCmWindow();
+          if (oldClientLenght == 0 && !cmDocked.value && cmHiddenTimer == null) {
+            scheduleAutoDock();
+          }
         }
       }
     }
@@ -617,8 +687,9 @@ class ServerModel with ChangeNotifier {
         } else {
           cmActiveTab.value = 'control';
         }
-        // Always wake expanded when a new incoming connection arrives for security visibility.
-        setCmDocked(false);
+        // Always wake expanded when a new incoming connection arrives so the local
+        // host immediately notices control began, then auto-dock after 5s if idle.
+        setCmDocked(false, autoDockAfter: client.authorized);
         showCmWindow();
       }
       scrollToBottom();
@@ -638,22 +709,8 @@ class ServerModel with ChangeNotifier {
         onTap: () {},
         page: desktop.buildConnectionCard(client)));
     Future.delayed(Duration.zero, () async {
-      if (!hideCm) windowOnTop(null);
+      if (!hideCm && !cmDocked.value) windowOnTop(null);
     });
-    // Auto-dock to the right edge after 4s for already-authorized sessions
-    // (cancels automatically if the user interacts with the panel).
-    cmHiddenTimer?.cancel();
-    cmHiddenTimer = null;
-    if (client.authorized && isDesktop && desktopType == DesktopType.cm) {
-      cmHiddenTimer = Timer(const Duration(seconds: 4), () {
-        if (!hideCm &&
-            _clients.isNotEmpty &&
-            _clients.every((c) => c.authorized && !c.incomingVoiceCall)) {
-          setCmDocked(true);
-        }
-        cmHiddenTimer = null;
-      });
-    }
     parent.target?.chatModel
         .updateConnIdOfKey(MessageKey(client.peerId, client.id));
   }
@@ -827,12 +884,13 @@ class ServerModel with ChangeNotifier {
           if (isAndroid) {
             showVoiceCallDialog(client);
           } else {
-            // Has incoming voice call: wake expanded and bring on top.
+            // When already docked, keep docked and let the pulsing coral-red
+            // sunrise aura alert the host without interrupting full-screen remote
+            // view; if already expanded, bring the drawer on top.
             Future.delayed(Duration.zero, () async {
-              if (desktopType == DesktopType.cm) {
-                await setCmDocked(false);
+              if (desktopType != DesktopType.cm || !cmDocked.value) {
+                windowOnTop(null);
               }
-              windowOnTop(null);
             });
           }
         }

@@ -384,7 +384,9 @@ class ChatModel with ChangeNotifier {
       return;
     }
     if (text.isEmpty) return;
-    if (desktopType == DesktopType.cm) {
+    final cmIsDocked =
+        desktopType == DesktopType.cm && session.serverModel.cmDocked.value;
+    if (desktopType == DesktopType.cm && !cmIsDocked) {
       await showCmWindow();
     }
     String? peerId;
@@ -406,8 +408,11 @@ class ChatModel with ChangeNotifier {
     if (!isDesktop && chatIconOverlayEntry == null) {
       showChatIconOverlay();
     }
-    // show chat page
-    await showChatPage(messagekey);
+    // When CM is docked to the right edge, keep it docked and pulse the
+    // sunrise aura instead of popping open the full drawer over the desktop.
+    if (!cmIsDocked) {
+      await showChatPage(messagekey);
+    }
     late final ChatUser chatUser;
     if (id == clientModeID) {
       chatUser = ChatUser(
@@ -445,14 +450,19 @@ class ChatModel with ChangeNotifier {
         return;
       }
       if (isDesktop) {
-        windowOnTop(null);
-        // disable auto jumpTo other tab when hasFocus, and mark unread message
-        final currentSelectedTab =
-            session.serverModel.tabController.state.value.selectedTabInfo;
-        if (currentSelectedTab.key != id.toString() && inputNode.hasFocus) {
+        session.serverModel.notifyChatActivity(isIncoming: true);
+        if (cmIsDocked) {
           client.unreadChatMessageCount.value += 1;
         } else {
-          parent.target?.serverModel.jumpTo(id);
+          windowOnTop(null);
+          // disable auto jumpTo other tab when hasFocus, and mark unread message
+          final currentSelectedTab =
+              session.serverModel.tabController.state.value.selectedTabInfo;
+          if (currentSelectedTab.key != id.toString() && inputNode.hasFocus) {
+            client.unreadChatMessageCount.value += 1;
+          } else {
+            parent.target?.serverModel.jumpTo(id);
+          }
         }
       } else {
         if (_currentKey != messagekey) {
@@ -498,6 +508,9 @@ class ChatModel with ChangeNotifier {
       bind.sessionSendChat(sessionId: sessionId, text: message.text);
     } else {
       bind.cmSendChat(connId: _currentKey.connId, msg: message.text);
+      if (isConnManager) {
+        parent.target?.serverModel.notifyChatActivity(isIncoming: false);
+      }
     }
 
     notifyListeners();

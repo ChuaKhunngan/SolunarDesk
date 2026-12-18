@@ -109,8 +109,9 @@ bool FlutterWindow::OnCreate() {
     "org.rustdesk.rustdesk/host",
     &flutter::StandardMethodCodec::GetInstance());
 
+  HWND hwnd = GetHandle();
   channel.SetMethodCallHandler(
-    [](const flutter::MethodCall<>& call, std::unique_ptr<flutter::MethodResult<>> result) {
+    [hwnd](const flutter::MethodCall<>& call, std::unique_ptr<flutter::MethodResult<>> result) {
       if (call.method_name() == "bumpMouse") {
         auto arguments = call.arguments();
 
@@ -142,6 +143,28 @@ bool FlutterWindow::OnCreate() {
         bool succeeded = Win32Desktop::BumpMouse(dx, dy);
 
         result->Success(succeeded);
+      } else if (call.method_name() == "getCursorRelativeToWindow") {
+        POINT pt;
+        RECT rect;
+        if (hwnd && GetCursorPos(&pt) && GetWindowRect(hwnd, &rect)) {
+          HMONITOR monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+          UINT dpi = monitor ? FlutterDesktopGetDpiForMonitor(monitor) : 96;
+          double scale = dpi > 0 ? static_cast<double>(dpi) / 96.0 : 1.0;
+          flutter::EncodableMap resp;
+          resp[flutter::EncodableValue("dx")] =
+              flutter::EncodableValue(static_cast<double>(pt.x - rect.left) / scale);
+          resp[flutter::EncodableValue("dy")] =
+              flutter::EncodableValue(static_cast<double>(pt.y - rect.top) / scale);
+          resp[flutter::EncodableValue("width")] =
+              flutter::EncodableValue(static_cast<double>(rect.right - rect.left) / scale);
+          resp[flutter::EncodableValue("height")] =
+              flutter::EncodableValue(static_cast<double>(rect.bottom - rect.top) / scale);
+          result->Success(flutter::EncodableValue(resp));
+        } else {
+          result->Success();
+        }
+      } else {
+        result->NotImplemented();
       }
     });
 

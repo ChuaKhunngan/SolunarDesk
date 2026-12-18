@@ -12,10 +12,25 @@ class CmFileModel {
   final WeakReference<FFI> parent;
   final currentJobTable = RxList<CmFileLog>();
   final _jobTables = HashMap<int, RxList<CmFileLog>>.fromEntries([]);
+  final activeTransferCount = 0.obs;
   Stopwatch stopwatch = Stopwatch();
   int _lastElapsed = 0;
 
   CmFileModel(this.parent);
+
+  void _recountActiveTransfers() {
+    var count = 0;
+    for (final table in _jobTables.values) {
+      for (final job in table) {
+        if (job.state == JobState.inProgress) {
+          count++;
+        }
+      }
+    }
+    if (activeTransferCount.value != count) {
+      activeTransferCount.value = count;
+    }
+  }
 
   void updateCurrentClientId(int id) {
     if (_jobTables[id] == null) {
@@ -103,6 +118,7 @@ class CmFileModel {
       job.lastTransferredSize = data.transferred;
     }
     jobTable.refresh();
+    _recountActiveTransfers();
   }
 
   _onFileRemove(dynamic log) {
