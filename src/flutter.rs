@@ -809,13 +809,15 @@ impl InvokeUiSession for FlutterHandler {
             Some(true) => "true",
             Some(false) => "false",
             None => "",
-        };
+        }
+        .to_owned();
         let congestion_level = match status.congestion_level {
             Some(l) if l >= solunar_transport::CONGESTION_LEVEL_CONGESTED => "congested",
             Some(l) if l >= solunar_transport::CONGESTION_LEVEL_ELEVATED => "elevated",
             Some(_) => "normal",
             None => "",
-        };
+        }
+        .to_owned();
         let congestion_target_kbps = status
             .congestion_target_kbps
             .map(|v| v.to_string())
@@ -850,8 +852,8 @@ impl InvokeUiSession for FlutterHandler {
                 ("encode_ms", &encode_ms),
                 ("decode_ms", &decode_ms),
                 ("render_ms", &render_ms),
-                ("hdr10", hdr10),
-                ("congestion_level", congestion_level),
+                ("hdr10", &hdr10),
+                ("congestion_level", &congestion_level),
                 ("congestion_target_kbps", &congestion_target_kbps),
                 ("loss_permille", &loss_permille),
                 ("video_drop_count", &video_drop_count),
