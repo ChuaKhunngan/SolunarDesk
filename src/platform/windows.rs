@@ -92,8 +92,8 @@ use windows::Win32::{
 use windows_service::{
     define_windows_service,
     service::{
-        ServiceAccess, ServiceControl, ServiceControlAccept, ServiceExitCode, ServiceState,
-        ServiceStatus, ServiceType,
+        ServiceAccess, ServiceControl, ServiceControlAccept, ServiceExitCode, ServiceStartType,
+        ServiceState, ServiceStatus, ServiceType,
     },
     service_control_handler::{self, ServiceControlHandlerResult},
     service_manager::{ServiceManager, ServiceManagerAccess},
@@ -4630,6 +4630,65 @@ pub fn is_installed_daemon() -> bool {
             true
         }
     }
+}
+
+pub fn is_start_on_boot_enabled() -> bool {
+    let service_name = crate::get_app_name();
+    match ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT)
+        .and_then(|manager| manager.open_service(&service_name, ServiceAccess::QUERY_CONFIG))
+        .and_then(|svc| svc.query_config())
+    {
+        Ok(cfg) => cfg.start_type == ServiceStartType::AutoStart,
+        Err(err) => {
+            log::debug!(
+                "Failed to query service start type for {}: {:?}",
+                service_name,
+                err
+            );
+            true
+        }
+    }
+}
+
+pub fn set_start_on_boot(enable: bool) -> ResultType<()> {
+    let app_name = crate::get_app_name();
+    validate_install_app_name(&app_name)?;
+    let (_, path, _, exe) = get_install_info();
+    if enable {
+        let (tray_shortcut_section, files) = if is_msix_packaged() || config::is_outgoing_only() {
+            (String::new(), vec![])
+        } else {
+            validate_install_value(&path)?;
+            validate_install_value(&exe)?;
+            let shortcut_icon_location = get_custom_icon(&path, &exe);
+            if let Some(icon) = shortcut_icon_location.as_deref() {
+                validate_install_value(icon)?;
+            }
+            let (tray_shortcut_commands, tray_shortcut_file) =
+                staged_tray_shortcut_commands(&app_name, &exe, shortcut_icon_location.as_deref())?;
+            (
+                format!(
+                    "{tray_shortcut_commands}\ncopy /Y \"%RUSTDESK_OUTPUT_DIR%\\{app_name} Tray.lnk\" \"%PROGRAMDATA%\\Microsoft\\Windows\\Start Menu\\Programs\\Startup\\\""
+                ),
+                vec![tray_shortcut_file],
+            )
+        };
+        let script = format!(
+            "chcp 65001\nsc config {app_name} start= auto\n{tray_shortcut_section}"
+        );
+        run_cmds(InstallCommands { script, files }, false, "start_on_boot")?;
+    } else {
+        let tray_del = if is_msix_packaged() {
+            String::new()
+        } else {
+            format!(
+                "if exist \"%PROGRAMDATA%\\Microsoft\\Windows\\Start Menu\\Programs\\Startup\\{app_name} Tray.lnk\" del /f /q \"%PROGRAMDATA%\\Microsoft\\Windows\\Start Menu\\Programs\\Startup\\{app_name} Tray.lnk\""
+            )
+        };
+        let script = format!("chcp 65001\nsc config {app_name} start= demand\n{tray_del}");
+        run_cmds(script, false, "start_on_boot")?;
+    }
+    Ok(())
 }
 
 pub fn is_x64() -> bool {

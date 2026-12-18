@@ -310,6 +310,81 @@ pub fn is_installed_daemon(prompt: bool) -> bool {
     false
 }
 
+fn is_launchctl_disabled(domain: &str, label: &str) -> bool {
+    let Ok(output) = Command::new("/bin/launchctl")
+        .args(["print-disabled", domain])
+        .output()
+    else {
+        return false;
+    };
+    if !output.status.success() {
+        return false;
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    stdout.contains(&format!("\"{}\" => disabled", label))
+        || stdout.contains(&format!("\"{}\" => true", label))
+}
+
+pub fn is_start_on_boot_enabled() -> bool {
+    let full_name = crate::get_full_name();
+    let daemon_label = format!("{}_service", full_name);
+    if is_launchctl_disabled("system", &daemon_label) {
+        return false;
+    }
+    let uid = get_active_userid();
+    if !uid.is_empty() && uid != "0" {
+        let agent_label = format!("{}_server", full_name);
+        if is_launchctl_disabled(&format!("gui/{}", uid), &agent_label) {
+            return false;
+        }
+    }
+    true
+}
+
+pub fn set_start_on_boot(enable: bool) -> ResultType<()> {
+    validate_install_app_name(&crate::get_app_name())?;
+    let full_name = crate::get_full_name();
+    let daemon_label = format!("{}_service", full_name);
+    let agent_label = format!("{}_server", full_name);
+    let is_safe_label = |s: &str| {
+        !s.is_empty()
+            && s.chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+    };
+    if !is_safe_label(&daemon_label) || !is_safe_label(&agent_label) {
+        bail!("Invalid launchd service label");
+    }
+    let action = if enable { "enable" } else { "disable" };
+    let mut shell_cmd = format!("/bin/launchctl {} system/{}", action, daemon_label);
+    if let Ok(uid) = get_active_userid().parse::<u32>() {
+        if uid != 0 {
+            shell_cmd.push_str(&format!(
+                "; /bin/launchctl {} gui/{}/{} || true",
+                action, uid, agent_label
+            ));
+        }
+    }
+    let output = Command::new("osascript")
+        .args([
+            "-e",
+            "on run argv",
+            "-e",
+            "do shell script (item 1 of argv) with administrator privileges",
+            "-e",
+            "end run",
+            "--",
+            &shell_cmd,
+        ])
+        .output()?;
+    if !output.status.success() {
+        bail!(
+            "Failed to set start on boot: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+    }
+    Ok(())
+}
+
 enum UpdateSource {
     AppDir(String),
     VerifiedDmg {

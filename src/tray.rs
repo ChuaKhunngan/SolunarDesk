@@ -13,7 +13,8 @@ struct TrayState {
     session_count: usize,
     online: bool,
     id: String,
-    has_temp_password: bool,
+    #[cfg(any(windows, target_os = "macos"))]
+    start_on_boot: bool,
 }
 
 fn format_device_id(id: &str) -> String {
@@ -32,24 +33,6 @@ fn format_device_id(id: &str) -> String {
     parts.join(" ")
 }
 
-fn copy_text_to_clipboard(text: String) {
-    if text.is_empty() {
-        return;
-    }
-    std::thread::spawn(move || {
-        match arboard::Clipboard::new() {
-            Ok(mut board) => {
-                if let Err(err) = board.set_formats(&[arboard::ClipboardData::Text(text)]) {
-                    log::warn!("Tray failed to copy text to clipboard: {}", err);
-                }
-            }
-            Err(err) => {
-                log::warn!("Tray failed to open clipboard: {}", err);
-            }
-        }
-    });
-}
-
 fn build_status_label(state: &TrayState) -> String {
     let app = crate::get_app_name();
     if state.session_count > 0 {
@@ -62,16 +45,6 @@ fn build_status_label(state: &TrayState) -> String {
         format!("{} · {}", app, translate("Ready".to_owned()))
     } else {
         format!("{} · {}", app, translate("Service is running".to_owned()))
-    }
-}
-
-fn build_copy_id_label(id: &str) -> String {
-    let base = translate("Copy ID".to_owned());
-    let formatted = format_device_id(id);
-    if formatted.is_empty() {
-        base
-    } else {
-        format!("{} ({})", base, formatted)
     }
 }
 
@@ -102,6 +75,8 @@ fn make_tray() -> hbb_common::ResultType<()> {
     // https://github.com/tauri-apps/tray-icon/blob/dev/examples/tao.rs
     use hbb_common::anyhow::Context;
     use tao::event_loop::{ControlFlow, EventLoopBuilder};
+    #[cfg(any(windows, target_os = "macos"))]
+    use tray_icon::menu::CheckMenuItem;
     use tray_icon::{
         menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem},
         TrayIcon, TrayIconBuilder, TrayIconEvent as TrayEvent,
@@ -147,7 +122,10 @@ fn make_tray() -> hbb_common::ResultType<()> {
         session_count: 0,
         online: false,
         id: hbb_common::config::Config::get_id(),
-        has_temp_password: !hbb_common::password_security::temporary_password().is_empty(),
+        #[cfg(windows)]
+        start_on_boot: crate::platform::windows::is_start_on_boot_enabled(),
+        #[cfg(target_os = "macos")]
+        start_on_boot: crate::platform::macos::is_start_on_boot_enabled(),
     };
 
     let tray_menu = Menu::new();
@@ -158,17 +136,13 @@ fn make_tray() -> hbb_common::ResultType<()> {
     let status_i = MenuItem::new(build_status_label(&current_state), false, None);
     let sep_top = PredefinedMenuItem::separator();
     let open_i = MenuItem::new(translate("Open".to_owned()), true, None);
-    let copy_id_i = MenuItem::new(
-        build_copy_id_label(&current_state.id),
-        !current_state.id.is_empty(),
+    #[cfg(any(windows, target_os = "macos"))]
+    let start_on_boot_i = CheckMenuItem::new(
+        translate("Start on boot".to_owned()),
+        true,
+        current_state.start_on_boot,
         None,
     );
-    let copy_pwd_i = MenuItem::new(
-        translate("Copy Password".to_owned()),
-        current_state.has_temp_password,
-        None,
-    );
-    let refresh_pwd_i = MenuItem::new(translate("Refresh Password".to_owned()), true, None);
     let sep_bottom = PredefinedMenuItem::separator();
     let disconnect_all_i = MenuItem::new(
         build_disconnect_all_label(current_state.session_count),
@@ -183,33 +157,57 @@ fn make_tray() -> hbb_common::ResultType<()> {
         None
     };
 
-    if let Some(quit_i) = &quit_i {
-        tray_menu
-            .append_items(&[
-                &status_i,
-                &sep_top,
-                &open_i,
-                &copy_id_i,
-                &copy_pwd_i,
-                &refresh_pwd_i,
-                &sep_bottom,
-                &disconnect_all_i,
-                quit_i,
-            ])
-            .ok();
-    } else {
-        tray_menu
-            .append_items(&[
-                &status_i,
-                &sep_top,
-                &open_i,
-                &copy_id_i,
-                &copy_pwd_i,
-                &refresh_pwd_i,
-                &sep_bottom,
-                &disconnect_all_i,
-            ])
-            .ok();
+    #[cfg(any(windows, target_os = "macos"))]
+    {
+        if let Some(quit_i) = &quit_i {
+            tray_menu
+                .append_items(&[
+                    &status_i,
+                    &sep_top,
+                    &open_i,
+                    &start_on_boot_i,
+                    &sep_bottom,
+                    &disconnect_all_i,
+                    quit_i,
+                ])
+                .ok();
+        } else {
+            tray_menu
+                .append_items(&[
+                    &status_i,
+                    &sep_top,
+                    &open_i,
+                    &start_on_boot_i,
+                    &sep_bottom,
+                    &disconnect_all_i,
+                ])
+                .ok();
+        }
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        if let Some(quit_i) = &quit_i {
+            tray_menu
+                .append_items(&[
+                    &status_i,
+                    &sep_top,
+                    &open_i,
+                    &sep_bottom,
+                    &disconnect_all_i,
+                    quit_i,
+                ])
+                .ok();
+        } else {
+            tray_menu
+                .append_items(&[
+                    &status_i,
+                    &sep_top,
+                    &open_i,
+                    &sep_bottom,
+                    &disconnect_all_i,
+                ])
+                .ok();
+        }
     }
 
     let tooltip = |state: &TrayState| {
@@ -244,6 +242,8 @@ fn make_tray() -> hbb_common::ResultType<()> {
     let menu_channel = MenuEvent::receiver();
     let tray_channel = TrayEvent::receiver();
     let (state_sender, state_receiver) = std::sync::mpsc::channel::<TrayState>();
+    #[cfg(any(windows, target_os = "macos"))]
+    let (boot_sender, boot_receiver) = std::sync::mpsc::channel::<bool>();
 
     let open_func = move || {
         if cfg!(not(feature = "flutter")) {
@@ -359,43 +359,6 @@ fn make_tray() -> hbb_common::ResultType<()> {
                     .map(|t| t.set_visible(true));
             } else if event.id == open_i.id() {
                 open_func();
-            } else if event.id == copy_id_i.id() {
-                let id = current_state.id.clone();
-                if !id.is_empty() {
-                    copy_text_to_clipboard(id);
-                } else {
-                    std::thread::spawn(|| {
-                        let id = crate::ipc::get_id();
-                        if !id.is_empty() {
-                            copy_text_to_clipboard(id);
-                        }
-                    });
-                }
-            } else if event.id == copy_pwd_i.id() {
-                #[cfg(windows)]
-                std::thread::spawn(|| {
-                    if let Ok(Some(pwd)) = crate::ipc::get_config("temporary-password") {
-                        if !pwd.is_empty() {
-                            copy_text_to_clipboard(pwd);
-                        }
-                    }
-                });
-                #[cfg(not(windows))]
-                {
-                    let pwd = hbb_common::password_security::temporary_password();
-                    if !pwd.is_empty() {
-                        copy_text_to_clipboard(pwd);
-                    }
-                }
-            } else if event.id == refresh_pwd_i.id() {
-                #[cfg(windows)]
-                std::thread::spawn(|| {
-                    allow_err!(crate::ipc::update_temporary_password());
-                });
-                #[cfg(not(windows))]
-                {
-                    hbb_common::password_security::update_temporary_password();
-                }
             } else if event.id == disconnect_all_i.id() {
                 #[cfg(windows)]
                 std::thread::spawn(|| {
@@ -404,6 +367,36 @@ fn make_tray() -> hbb_common::ResultType<()> {
                 #[cfg(not(windows))]
                 {
                     crate::Connection::disconnect_all_authed_conns();
+                }
+            } else {
+                #[cfg(any(windows, target_os = "macos"))]
+                if event.id == start_on_boot_i.id() {
+                    let target = start_on_boot_i.is_checked();
+                    let tx = boot_sender.clone();
+                    std::thread::spawn(move || {
+                        #[cfg(windows)]
+                        {
+                            if let Err(err) = crate::platform::windows::set_start_on_boot(target) {
+                                log::warn!(
+                                    "Tray failed to set start on boot ({}): {}",
+                                    target,
+                                    err
+                                );
+                            }
+                            let _ = tx.send(crate::platform::windows::is_start_on_boot_enabled());
+                        }
+                        #[cfg(target_os = "macos")]
+                        {
+                            if let Err(err) = crate::platform::macos::set_start_on_boot(target) {
+                                log::warn!(
+                                    "Tray failed to set start on boot ({}): {}",
+                                    target,
+                                    err
+                                );
+                            }
+                            let _ = tx.send(crate::platform::macos::is_start_on_boot_enabled());
+                        }
+                    });
                 }
             }
         }
@@ -430,6 +423,18 @@ fn make_tray() -> hbb_common::ResultType<()> {
             }
         }
 
+        #[cfg(any(windows, target_os = "macos"))]
+        {
+            let mut latest_boot: Option<bool> = None;
+            while let Ok(enabled) = boot_receiver.try_recv() {
+                latest_boot = Some(enabled);
+            }
+            if let Some(enabled) = latest_boot {
+                current_state.start_on_boot = enabled;
+                start_on_boot_i.set_checked(enabled);
+            }
+        }
+
         let mut latest_state: Option<TrayState> = None;
         while let Ok(state) = state_receiver.try_recv() {
             latest_state = Some(state);
@@ -438,9 +443,8 @@ fn make_tray() -> hbb_common::ResultType<()> {
             if state != current_state {
                 current_state = state;
                 status_i.set_text(build_status_label(&current_state));
-                copy_id_i.set_text(build_copy_id_label(&current_state.id));
-                copy_id_i.set_enabled(!current_state.id.is_empty());
-                copy_pwd_i.set_enabled(current_state.has_temp_password);
+                #[cfg(any(windows, target_os = "macos"))]
+                start_on_boot_i.set_checked(current_state.start_on_boot);
                 disconnect_all_i.set_text(build_disconnect_all_label(current_state.session_count));
                 disconnect_all_i.set_enabled(current_state.session_count > 0);
                 let _ = _tray_icon
@@ -456,8 +460,12 @@ fn make_tray() -> hbb_common::ResultType<()> {
 #[cfg(windows)]
 #[tokio::main(flavor = "current_thread")]
 async fn start_query_tray_state_windows(sender: std::sync::mpsc::Sender<TrayState>) {
-    let mut state = TrayState::default();
+    let mut state = TrayState {
+        start_on_boot: crate::platform::windows::is_start_on_boot_enabled(),
+        ..Default::default()
+    };
     let mut last_sent = TrayState::default();
+    let mut tick_count: u64 = 0;
     loop {
         if let Ok(mut c) = crate::ipc::connect(1000, "").await {
             let mut timer =
@@ -483,10 +491,6 @@ async fn start_query_tray_state_windows(sender: std::sync::mpsc::Sender<TrayStat
                                             state.id = v;
                                         }
                                     }
-                                } else if name == "temporary-password" {
-                                    state.has_temp_password = value
-                                        .as_deref()
-                                        .is_some_and(|v| !v.is_empty());
                                 }
                             }
                             _ => {}
@@ -500,10 +504,19 @@ async fn start_query_tray_state_windows(sender: std::sync::mpsc::Sender<TrayStat
                     }
 
                     _ = timer.tick() => {
+                        if tick_count % 2 == 0 {
+                            state.start_on_boot = crate::platform::windows::is_start_on_boot_enabled();
+                            if state != last_sent {
+                                last_sent = state.clone();
+                                if sender.send(state.clone()).is_err() {
+                                    return;
+                                }
+                            }
+                        }
+                        tick_count = tick_count.wrapping_add(1);
                         c.send(&Data::ControlledSessionCount(0)).await.ok();
                         c.send(&Data::OnlineStatus(None)).await.ok();
                         c.send(&Data::Config(("id".to_owned(), None))).await.ok();
-                        c.send(&Data::Config(("temporary-password".to_owned(), None))).await.ok();
                     }
                 }
             }
@@ -515,12 +528,24 @@ async fn start_query_tray_state_windows(sender: std::sync::mpsc::Sender<TrayStat
 #[cfg(not(windows))]
 fn start_query_tray_state_local(sender: std::sync::mpsc::Sender<TrayState>) {
     let mut last_sent = TrayState::default();
+    #[cfg(target_os = "macos")]
+    let mut start_on_boot = crate::platform::macos::is_start_on_boot_enabled();
+    #[cfg(target_os = "macos")]
+    let mut tick_count: u64 = 0;
     loop {
+        #[cfg(target_os = "macos")]
+        {
+            if tick_count % 2 == 0 {
+                start_on_boot = crate::platform::macos::is_start_on_boot_enabled();
+            }
+            tick_count = tick_count.wrapping_add(1);
+        }
         let state = TrayState {
             session_count: crate::Connection::alive_conns().len(),
             online: hbb_common::config::get_online_state() > 0,
             id: hbb_common::config::Config::get_id(),
-            has_temp_password: !hbb_common::password_security::temporary_password().is_empty(),
+            #[cfg(target_os = "macos")]
+            start_on_boot,
         };
         if state != last_sent {
             last_sent = state.clone();
