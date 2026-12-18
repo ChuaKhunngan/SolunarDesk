@@ -18,7 +18,7 @@ on:
       build_msix:
         description: "Build Windows MSIX package for Microsoft Store (requires build_windows)"
         type: boolean
-        default: false
+        default: true
       build_linux:
         description: "Build Linux x86_64 client"
         type: boolean

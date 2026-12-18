@@ -45,6 +45,10 @@ pub mod fields {
     pub const OPTION_SCENE_POLICY_FIELD: u32 = 44;
     /// Length-delimited 16-byte XInput/DualSense gamepad state payload on `Message` (routed on Priority-0 `LANE_INPUT`).
     pub const GAMEPAD_STATE_FIELD: u32 = 45;
+    /// Custom varint unknown field on `TestDelay`: host screen capture + prep EMA latency in microseconds.
+    pub const TEST_DELAY_CAPTURE_US_FIELD: u32 = 50;
+    /// Custom varint unknown field on `TestDelay`: host video encode + packetize EMA latency in microseconds.
+    pub const TEST_DELAY_ENCODE_US_FIELD: u32 = 51;
 }
 
 /// Default rendezvous and relay port groups probed when no explicit port is configured.

@@ -352,7 +352,11 @@ fn run_net_server(bind_addr: &str, fps: u64, mbps: u64, secs: u64, adaptive: boo
         }
     });
     let deadline = start + Duration::from_secs(secs);
-    let mut cur_kbps = (mbps * 1000) as u32;
+    let mut cur_kbps = if adaptive {
+        ((mbps * 1000) as u32).min(25_000)
+    } else {
+        (mbps * 1000) as u32
+    };
     let mut last_qos_at = start;
     for i in 0..total_frames {
         if Instant::now() >= deadline {

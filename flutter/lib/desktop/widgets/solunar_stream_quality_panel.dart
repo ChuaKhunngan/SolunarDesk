@@ -160,7 +160,7 @@ class _SolunarStreamQualityPanelState extends State<SolunarStreamQualityPanel> {
   }
 
   String? get _activePreset {
-    if (_fpsMode == 'vfr' && _fpsCap == 60 && _bitrateMbps == 15 && !_i444) {
+    if (_fpsMode == 'vfr' && _fpsCap == 30 && _bitrateMbps == 15 && !_i444) {
       return 'office';
     }
     if (_fpsMode == 'vfr' && _fpsCap == 60 && _bitrateMbps == 30 && !_i444) {
@@ -169,7 +169,7 @@ class _SolunarStreamQualityPanelState extends State<SolunarStreamQualityPanel> {
     if (_fpsMode == 'vfr' && _fpsCap == 60 && _bitrateMbps == 60 && _i444) {
       return 'editing';
     }
-    if (_fpsMode == 'cfr' && _fpsCap == 120 && _bitrateMbps == 60 && !_i444) {
+    if (_fpsMode == 'cfr' && _fpsCap == 120 && _bitrateMbps == 150 && !_i444) {
       return 'gaming';
     }
     return null;
@@ -187,7 +187,7 @@ class _SolunarStreamQualityPanelState extends State<SolunarStreamQualityPanel> {
       case 'office':
         // Crisp text + near-zero idle bandwidth via VFR + StaticRefresh + Balanced QP.
         fpsMode = 'vfr';
-        fpsCap = 60;
+        fpsCap = 30;
         bitrateMbps = 15;
         wantI444 = false;
         wantQuality = kRemoteImageQualityBalanced;
@@ -210,10 +210,10 @@ class _SolunarStreamQualityPanelState extends State<SolunarStreamQualityPanel> {
         wantCodec = 'auto';
         break;
       case 'gaming':
-        // Lowest end-to-end MTP latency: 4:2:0 HW codec + CFR 120fps + Wi-Fi/LAN sweet-spot cap.
+        // Lowest end-to-end MTP latency: 4:2:0 HW codec + CFR 120fps + Moonlight-class 150 Mbps cap.
         fpsMode = 'cfr';
         fpsCap = 120;
-        bitrateMbps = 60;
+        bitrateMbps = 150;
         wantI444 = false;
         wantQuality = kRemoteImageQualityBalanced;
         if (_codecSupport['h265'] == true) {
@@ -254,6 +254,7 @@ class _SolunarStreamQualityPanelState extends State<SolunarStreamQualityPanel> {
     }
     if (needToggleI444) {
       await bind.sessionToggleOption(sessionId: _sessionId, value: 'i444');
+      widget.ffi.qualityMonitorModel.setI444(wantI444);
     }
     if (wantCodec != null || needToggleI444) {
       await bind.sessionChangePreferCodec(sessionId: _sessionId);
@@ -291,6 +292,7 @@ class _SolunarStreamQualityPanelState extends State<SolunarStreamQualityPanel> {
 
   Future<void> _toggleHdr10(bool value) async {
     setState(() => _hdr10 = value);
+    widget.ffi.qualityMonitorModel.setHdr10(value);
     await bind.sessionPeerOption(
       sessionId: _sessionId,
       name: 'solunar-hdr10',
@@ -301,6 +303,7 @@ class _SolunarStreamQualityPanelState extends State<SolunarStreamQualityPanel> {
   Future<void> _toggleI444(bool value) async {
     if (_i444 == value) return;
     setState(() => _i444 = value);
+    widget.ffi.qualityMonitorModel.setI444(value);
     await bind.sessionToggleOption(sessionId: _sessionId, value: 'i444');
     await bind.sessionChangePreferCodec(sessionId: _sessionId);
   }

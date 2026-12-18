@@ -348,10 +348,35 @@ private:
             continue;
           }
 
-          // Non-NV12/P010/BGRA VideoToolbox formats (such as Apple Silicon HEVC 4:4:4
-          // bi-planar '444v'/'444f') are not sampleable by Flutter's FlutterTexture
-          // directly. Convert on GPU via VTPixelTransferSession into a pooled
-          // IOSurface-backed 32BGRA CVPixelBuffer (zero CPU readback).
+          bool is_biplanar_444 =
+              cv_fmt == (OSType)0x34343476 || // '444v' kCVPixelFormatType_444YpCbCr8BiPlanarVideoRange
+              cv_fmt == (OSType)0x34343466;   // '444f' kCVPixelFormatType_444YpCbCr8BiPlanarFullRange
+          if (is_biplanar_444) {
+            if (last_logged_cv_fmt_ != (uint32_t)cv_fmt) {
+              last_logged_cv_fmt_ = (uint32_t)cv_fmt;
+              char fcc[5] = {(char)((cv_fmt >> 24) & 0xFF),
+                             (char)((cv_fmt >> 16) & 0xFF),
+                             (char)((cv_fmt >> 8) & 0xFF),
+                             (char)(cv_fmt & 0xFF), '\0'};
+              char msg[180];
+              snprintf(msg, sizeof(msg),
+                       "VideoToolbox direct 4:4:4 CVPixelBuffer active: %dx%d fourcc='%s'",
+                       frame_->width, frame_->height, fcc);
+              LOG_INFO(std::string(msg));
+            }
+            // Zero-copy bi-planar 4:4:4 CVPixelBufferRef path on macOS:
+            // MainFlutterWindow.swift samples '444v'/'444f' directly in Metal
+            // (both fullscreen CAMetalLayer direct-out and windowed Metal pass),
+            // avoiding synchronous VTPixelTransfer 32BGRA conversion on the decode thread.
+            decoded = true;
+            callback_(obj, frame_->width, frame_->height,
+                      (AVPixelFormat)1001, frame_->linesize,
+                      frame_->data, key_frame);
+            continue;
+          }
+
+          // Other non-NV12/P010/BGRA/444v VideoToolbox formats: fall back to GPU
+          // VTPixelTransferSession into a pooled IOSurface-backed 32BGRA CVPixelBuffer.
           CVPixelBufferRef bgra_pb = convert_cv_to_bgra(pb, frame_->width, frame_->height);
           if (bgra_pb != NULL) {
             if (last_logged_cv_fmt_ != (uint32_t)cv_fmt) {

@@ -797,6 +797,14 @@ impl InvokeUiSession for FlutterHandler {
 
     fn update_quality_status(&self, status: QualityStatus) {
         const NULL: String = String::new();
+        let fmt_ms = |us: Option<u32>| -> String {
+            us.map(|v| format!("{:.1}", v as f64 / 1000.0))
+                .unwrap_or_default()
+        };
+        let capture_ms = fmt_ms(status.capture_us);
+        let encode_ms = fmt_ms(status.encode_us);
+        let decode_ms = fmt_ms(status.decode_us);
+        let render_ms = fmt_ms(status.render_us);
         self.push_event(
             "update_quality_status",
             &[
@@ -815,6 +823,10 @@ impl InvokeUiSession for FlutterHandler {
                     &status.codec_format.map_or(NULL, |it| it.to_string()),
                 ),
                 ("chroma", &status.chroma.map_or(NULL, |it| it.to_string())),
+                ("capture_ms", &capture_ms),
+                ("encode_ms", &encode_ms),
+                ("decode_ms", &decode_ms),
+                ("render_ms", &render_ms),
             ],
             &[],
         );

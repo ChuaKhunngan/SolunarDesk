@@ -463,7 +463,8 @@ pub fn set_options(m: HashMap<String, String>) {
     hbb_common::allow_err!(try_set_options(m));
 }
 
-pub fn try_set_options(m: HashMap<String, String>) -> hbb_common::ResultType<()> {
+pub fn try_set_options(mut m: HashMap<String, String>) -> hbb_common::ResultType<()> {
+    crate::net_kernel::strip_readonly_options(&mut m);
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     {
         if !crate::trusted_devices::config::changes_authentication(&m) {
@@ -504,17 +505,35 @@ pub fn set_option(key: String, value: String) {
         return;
     }
     if key == crate::net_kernel::OPTION_NET_PLUGIN_PATH {
-        if let Err(err) = crate::net_kernel::reload_net_plugin(&value) {
-            log::warn!("Failed to reload net-kernel plugin `{}`: {}", value, err);
-        }
+        let reload_ok = match crate::net_kernel::reload_net_plugin(&value) {
+            Ok(_) => true,
+            Err(err) => {
+                log::warn!("Failed to reload net-kernel plugin `{}`: {}", value, err);
+                false
+            }
+        };
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         {
             let trimmed = value.trim();
             let mut options = OPTIONS.lock().unwrap();
             if trimmed.is_empty() {
                 options.remove(&key);
+                if options.get(crate::net_kernel::OPTION_NET_PROFILE).map(String::as_str)
+                    == Some(crate::net_kernel::NET_PROFILE_PLUGIN)
+                {
+                    options.insert(
+                        crate::net_kernel::OPTION_NET_PROFILE.to_owned(),
+                        crate::net_kernel::NET_PROFILE_SOLUNAR.to_owned(),
+                    );
+                }
             } else {
                 options.insert(key, trimmed.to_owned());
+                if reload_ok {
+                    options.insert(
+                        crate::net_kernel::OPTION_NET_PROFILE.to_owned(),
+                        crate::net_kernel::NET_PROFILE_PLUGIN.to_owned(),
+                    );
+                }
             }
             ipc::set_options(options.clone()).ok();
         }

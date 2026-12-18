@@ -1283,23 +1283,34 @@ impl Connection<'_> {
                     let (min_drop_ms, max_drop_ms) = video_service::VIDEO_QOS
                         .lock()
                         .map(|q| q.effective_scene_policy().video_drop_deadline_bounds_ms())
-                        .unwrap_or((400, 700));
+                        .unwrap_or((1500, 2200));
                     let send_timeout_ms = crate::net_kernel::congestion_drop_video_after_ms()
-                        .unwrap_or(400)
+                        .unwrap_or(1500)
                         .clamp(min_drop_ms, max_drop_ms) as u64;
+                    let send_begin = std::time::Instant::now();
                     match hbb_common::tokio::time::timeout(
                         std::time::Duration::from_millis(send_timeout_ms),
                         conn.stream.send(&value as &Message),
                     )
                     .await
                     {
-                        Ok(Ok(())) => {}
+                        Ok(Ok(())) => {
+                            let send_ms = send_begin.elapsed().as_millis() as u32;
+                            if send_ms >= 80 && video_meta.is_some() {
+                                if let Ok(mut qos) = video_service::VIDEO_QOS.lock() {
+                                    qos.record_video_send_stall(send_ms);
+                                }
+                            }
+                        }
                         Ok(Err(err)) => {
                             conn.on_close(&err.to_string(), false).await;
                             break;
                         }
                         Err(_) => {
                             crate::net_kernel::record_video_drop();
+                            if let Ok(mut qos) = video_service::VIDEO_QOS.lock() {
+                                qos.record_video_send_stall(send_timeout_ms as u32);
+                            }
                             if let Some((display, _)) = video_meta {
                                 skip_until_keyframe.insert(display, true);
                                 conn.refresh_video_display(Some(display));
@@ -1445,11 +1456,26 @@ impl Connection<'_> {
                     if conn.last_test_delay.is_none() && !(conn.port_forward_socket.is_some() && conn.authorized) {
                         conn.last_test_delay = Some(Instant::now());
                         let mut msg_out = Message::new();
-                        msg_out.set_test_delay(TestDelay{
+                        let mut td = TestDelay {
                             last_delay: conn.network_delay,
                             target_bitrate: video_service::VIDEO_QOS.lock().unwrap().bitrate(),
                             ..Default::default()
-                        });
+                        };
+                        let cap_us = video_service::last_capture_us();
+                        if cap_us > 0 {
+                            td.special_fields.mut_unknown_fields().add_varint(
+                                solunar_transport::TEST_DELAY_CAPTURE_US_FIELD,
+                                cap_us as u64,
+                            );
+                        }
+                        let enc_us = video_service::last_encode_us();
+                        if enc_us > 0 {
+                            td.special_fields.mut_unknown_fields().add_varint(
+                                solunar_transport::TEST_DELAY_ENCODE_US_FIELD,
+                                enc_us as u64,
+                            );
+                        }
+                        msg_out.set_test_delay(td);
                         // Decouple TestDelay RTT probes from the video stream onto the
                         // dedicated sibling input_lane whenever active (P0-3) so video
                         // burst queueing never pollutes RTT / congestion measurements.

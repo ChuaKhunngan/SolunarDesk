@@ -71,6 +71,10 @@ pub trait EncoderApi {
 
     fn set_quality(&mut self, ratio: f32) -> ResultType<()>;
 
+    fn set_framerate(&mut self, _fps: u32) -> ResultType<()> {
+        Ok(())
+    }
+
     fn bitrate(&self) -> u32;
 
     fn support_changing_quality(&self) -> bool;

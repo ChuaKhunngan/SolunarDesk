@@ -579,6 +579,24 @@ impl PulseSession {
             let mut last_fec_flush_at = epoch;
             let mut last_primary_rto_probe_at = epoch;
             let mut dup_input_queue: VecDeque<(Instant, Vec<u8>)> = VecDeque::new();
+            let tune_log_path: Option<std::path::PathBuf> =
+                std::env::var("SOLUNAR_TUNING_LOG").ok().and_then(|v| {
+                    let t = v.trim();
+                    if t.is_empty() || t == "0" || t.eq_ignore_ascii_case("false") {
+                        None
+                    } else if t == "1" || t.eq_ignore_ascii_case("true") {
+                        Some(std::env::temp_dir().join("solunar_pulse_tune.log"))
+                    } else {
+                        Some(std::path::PathBuf::from(t))
+                    }
+                });
+            let mut last_tune_log_at = epoch;
+            let mut prev_tx_pkts = 0u64;
+            let mut prev_retx_nack = 0u64;
+            let mut prev_retx_fast = 0u64;
+            let mut prev_retx_rto = 0u64;
+            let mut prev_fec_tx = 0u64;
+            let mut prev_fec_rec = 0u64;
 
             let now_us = |ep: Instant| -> u32 { (ep.elapsed().as_micros() & 0xFFFF_FFFF) as u32 };
 
@@ -594,7 +612,8 @@ impl PulseSession {
                                     peer_ext_sack: bool,
                                     now: Instant| {
                 let (fec_k, fec_m, inflight_cap, pacing_kbps, is_wired, max_sack_span) = {
-                    let bbr = bbr_shared.lock().unwrap();
+                    let mut bbr = bbr_shared.lock().unwrap();
+                    bbr.live_inflight_bytes = primary_tx.inflight_bytes;
                     let (fk, fm) = bbr.fec_params();
                     let (pk, _mb) = bbr.pacing_params();
                     (
@@ -876,7 +895,7 @@ impl PulseSession {
                                 peer_audio_cap = (hdr.flags & HELLO_FLAG_AUDIO_LANE) != 0;
                                 let rtt_us = now_us(epoch).wrapping_sub(hdr.ts_us);
                                 if let Ok(mut bbr) = bbr_shared.lock() {
-                                    bbr.on_rtt_sample_us(rtt_us, now);
+                                    bbr.on_probe_rtt_us(rtt_us, now);
                                     stats_c.rtprop_us.store(bbr.rtprop_us, Ordering::Relaxed);
                                 }
                                 if !handshake_done {
@@ -929,7 +948,7 @@ impl PulseSession {
                             PKT_PONG => {
                                 let rtt_us = now_us(epoch).wrapping_sub(hdr.ts_us);
                                 if let Ok(mut bbr) = bbr_shared.lock() {
-                                    bbr.on_rtt_sample_us(rtt_us, now);
+                                    bbr.on_probe_rtt_us(rtt_us, now);
                                     stats_c.rtprop_us.store(bbr.rtprop_us, Ordering::Relaxed);
                                 }
                             }
@@ -980,6 +999,7 @@ impl PulseSession {
                                     if hdr.lane_id == LANE_PRIMARY {
                                         stats_c.rx_sacks.fetch_add(1, Ordering::Relaxed);
                                         if let Ok(mut bbr) = bbr_shared.lock() {
+                                            bbr.live_inflight_bytes = tx_lane.inflight_bytes;
                                             if sack.echo_ts_us != 0 {
                                                 bbr.on_rtt_sample_us(rtt_us, now);
                                             }
@@ -1025,13 +1045,14 @@ impl PulseSession {
                                 // - LANE_INPUT: immediate ACK (low-rate cursor/key events)
                                 // - LANE_AUDIO: coalesced every 4 pkts or 20ms (avoids 50/s Wi-Fi ACK collisions)
                                 // - Wired Gigabit (<1.5ms sustained): every 16 pkts or 2ms (with 1024-bit SACK!)
-                                // - Half-duplex Wi-Fi: every 32 pkts or 8ms
+                                // - Strong Wi-Fi / Wired+Wi-Fi (<=6ms RTprop): every 16 pkts or 3ms (with 1024-bit SACK!)
+                                // - Weak Wi-Fi: every 16 pkts or 5ms
                                 // - WAN: every 16 pkts or 6ms
                                 let (ack_pkts, ack_delay, use_ext_sack) = bbr_shared
                                     .lock()
                                     .map(|b| {
                                         let (p, d) = b.ack_cadence();
-                                        (p, d, peer_ext_sack && b.is_wired_gigabit())
+                                        (p, d, peer_ext_sack && b.supports_ext_sack())
                                     })
                                     .unwrap_or((32, Duration::from_millis(8), false));
                                 let send_ack = if is_input {
@@ -1161,8 +1182,18 @@ impl PulseSession {
                             continue;
                         }
 
-                        // Periodic keepalive + RTT probe (every 250ms).
-                        if now.duration_since(last_ping_at) >= Duration::from_millis(250) {
+                        // Periodic keepalive + pure physical-link RTT probe:
+                        // 100ms during initial 8-sample warmup (~0.8s convergence), 250ms steady-state.
+                        let ping_interval = if bbr_shared
+                            .lock()
+                            .map(|b| b.probe_rtt_samples_len() < 8)
+                            .unwrap_or(false)
+                        {
+                            Duration::from_millis(100)
+                        } else {
+                            Duration::from_millis(250)
+                        };
+                        if now.duration_since(last_ping_at) >= ping_interval {
                             let ping = SlnpHeader {
                                 pkt_type: PKT_PING,
                                 lane_id: LANE_PRIMARY,
@@ -1184,6 +1215,64 @@ impl PulseSession {
                                 }
                                 primary_tx.window_tx = 0;
                                 primary_tx.window_retrans = 0;
+                            }
+                        }
+
+                        if let Some(ref path) = tune_log_path {
+                            if now.duration_since(last_tune_log_at) >= Duration::from_secs(1) {
+                                last_tune_log_at = now;
+                                let snap = stats_c.snapshot();
+                                let d_tx = snap.tx_data_pkts.saturating_sub(prev_tx_pkts);
+                                let d_nack = snap.retx_nack.saturating_sub(prev_retx_nack);
+                                let d_fast = snap.retx_fast.saturating_sub(prev_retx_fast);
+                                let d_rto = snap.retx_rto.saturating_sub(prev_retx_rto);
+                                let d_fec_tx = snap.tx_fec_pkts.saturating_sub(prev_fec_tx);
+                                let d_fec_rec = snap.rx_fec_recovered.saturating_sub(prev_fec_rec);
+                                prev_tx_pkts = snap.tx_data_pkts;
+                                prev_retx_nack = snap.retx_nack;
+                                prev_retx_fast = snap.retx_fast;
+                                prev_retx_rto = snap.retx_rto;
+                                prev_fec_tx = snap.tx_fec_pkts;
+                                prev_fec_rec = snap.rx_fec_recovered;
+                                if let Ok(bbr) = bbr_shared.lock() {
+                                    let queue_us = bbr.srtt_us.saturating_sub(bbr.rtprop_us);
+                                    let (pace_kbps, _) = bbr.pacing_params();
+                                    let line = format!(
+                                        "[TUNE_PULSE] t={}ms role={} link={:?} rtprop={:.1}ms srtt={:.1}ms rttvar={:.1}ms q={:.1}ms btlbw={} safe={} rx={} tgt={:.0} ceil={:?} pace={} inflight={}/{} span={} loss_pm={} d_tx={} d_nack={} d_fast={} d_rto={} d_fec={}/{} rx_local={}\n",
+                                        epoch.elapsed().as_millis(),
+                                        if is_server_role { "srv" } else { "cli" },
+                                        bbr.link_class(),
+                                        bbr.rtprop_us as f64 / 1000.0,
+                                        bbr.srtt_us as f64 / 1000.0,
+                                        bbr.rttvar_us as f64 / 1000.0,
+                                        queue_us as f64 / 1000.0,
+                                        bbr.btlbw_kbps,
+                                        bbr.safe_bw_kbps,
+                                        bbr.last_rx_kbps,
+                                        bbr.target_bitrate_kbps,
+                                        bbr.congested_ceiling_kbps.map(|v| v.round() as u32),
+                                        pace_kbps,
+                                        primary_tx.inflight_bytes,
+                                        bbr.inflight_cap_bytes(),
+                                        snap.sack_span,
+                                        bbr.loss_permille,
+                                        d_tx,
+                                        d_nack,
+                                        d_fast,
+                                        d_rto,
+                                        d_fec_tx,
+                                        d_fec_rec,
+                                        primary_rx.last_rx_kbps,
+                                    );
+                                    if let Ok(mut f) = std::fs::OpenOptions::new()
+                                        .create(true)
+                                        .append(true)
+                                        .open(path)
+                                    {
+                                        use std::io::Write;
+                                        let _ = f.write_all(line.as_bytes());
+                                    }
+                                }
                             }
                         }
 
@@ -1214,10 +1303,10 @@ impl PulseSession {
                             let _ = send_datagram(&nack_hdr.encode_with_payload(&nack_pay));
                         }
 
-                        // Flush delayed ACKs using LinkClass cadence (2ms Wired, 8ms Wi-Fi, 6ms WAN).
+                        // Flush delayed ACKs using LinkClass cadence (2ms Wired, 3ms WiFiStrong, 5ms WiFi, 6ms WAN).
                         let (max_ack_delay, use_ext_sack) = bbr_shared
                             .lock()
-                            .map(|b| (b.ack_cadence().1, peer_ext_sack && b.is_wired_gigabit()))
+                            .map(|b| (b.ack_cadence().1, peer_ext_sack && b.supports_ext_sack()))
                             .unwrap_or((Duration::from_millis(6), false));
                         for (lane_id, rx_lane) in [
                             (LANE_PRIMARY, &mut primary_rx),

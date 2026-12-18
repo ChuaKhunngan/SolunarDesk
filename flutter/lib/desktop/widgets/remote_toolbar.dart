@@ -514,6 +514,10 @@ class _RemoteToolbarState extends State<RemoteToolbar> {
   // the user has opted into multi-edge docking with nearest-edge snap.
   // Kept in sync after settings-triggered rebuilds.
   final _multiEdgeEnabled = false.obs;
+  final _collapseEdgeHideEnabled = false.obs;
+  final _collapsedEdgeHovered = false.obs;
+  Timer? _edgeHideTimer;
+  Worker? _collapseResetWorker;
   final _dockingOptionsInitialized = false.obs;
   bool _pendingDockingOptionSync = false;
   int _dockingOptionSyncSerial = 0;
@@ -552,6 +556,8 @@ class _RemoteToolbarState extends State<RemoteToolbar> {
     // diverge from how _OptionCheckBox displays the same key.
     final multiEdgeEnabled =
         mainGetLocalBoolOptionSync(kOptionAllowMultiEdgeToolbarDock);
+    _collapseEdgeHideEnabled.value =
+        mainGetLocalBoolOptionSync(kOptionAllowToolbarCollapseEdgeHide);
     final cached = _cachedToolbarDockingOptions(widget.ffi.sessionId);
     if (cached == null && pi.isSet.isFalse) {
       return;
@@ -666,6 +672,14 @@ class _RemoteToolbarState extends State<RemoteToolbar> {
     final cached = _cachedToolbarDockingOptions(widget.ffi.sessionId);
     final multiEdgeEnabled =
         mainGetLocalBoolOptionSync(kOptionAllowMultiEdgeToolbarDock);
+    _collapseEdgeHideEnabled.value =
+        mainGetLocalBoolOptionSync(kOptionAllowToolbarCollapseEdgeHide);
+    _collapseResetWorker = ever<bool>(collapse, (isCollapsed) {
+      _edgeHideTimer?.cancel();
+      if (!isCollapsed) {
+        _collapsedEdgeHovered.value = false;
+      }
+    });
     final shouldResetToTop =
         cached != null && cached.multiEdgeEnabled && !multiEdgeEnabled;
     if (cached != null && !shouldResetToTop) {
@@ -714,6 +728,8 @@ class _RemoteToolbarState extends State<RemoteToolbar> {
   @override
   dispose() {
     ++_dockingOptionSyncSerial;
+    _edgeHideTimer?.cancel();
+    _collapseResetWorker?.dispose();
     widget.onEnterOrLeaveImageCleaner(identityHashCode(this));
     super.dispose();
   }
@@ -798,12 +814,84 @@ class _RemoteToolbarState extends State<RemoteToolbar> {
     );
   }
 
+  void _onCollapsedEdgeEnter() {
+    _edgeHideTimer?.cancel();
+    if (!_collapsedEdgeHovered.value) {
+      _collapsedEdgeHovered.value = true;
+    }
+  }
+
+  void _onCollapsedEdgeExit() {
+    _edgeHideTimer?.cancel();
+    _edgeHideTimer = Timer(const Duration(milliseconds: 300), () {
+      if (mounted && _dragging.isFalse) {
+        _collapsedEdgeHovered.value = false;
+      }
+    });
+  }
+
+  Widget _buildEdgeTuckStrip(_ToolbarEdge edge, bool isHorizontal) {
+    final Alignment barAlignment;
+    switch (edge) {
+      case _ToolbarEdge.top:
+        barAlignment = Alignment.topCenter;
+        break;
+      case _ToolbarEdge.bottom:
+        barAlignment = Alignment.bottomCenter;
+        break;
+      case _ToolbarEdge.left:
+        barAlignment = Alignment.centerLeft;
+        break;
+      case _ToolbarEdge.right:
+        barAlignment = Alignment.centerRight;
+        break;
+    }
+    return MouseRegion(
+      onEnter: (_) => _onCollapsedEdgeEnter(),
+      onExit: (_) => _onCollapsedEdgeExit(),
+      cursor: SystemMouseCursors.click,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: _onCollapsedEdgeEnter,
+        child: Container(
+          width: isHorizontal ? 120 : 12,
+          height: isHorizontal ? 12 : 96,
+          alignment: barAlignment,
+          padding: EdgeInsets.only(
+            top: edge == _ToolbarEdge.top ? 2 : 0,
+            bottom: edge == _ToolbarEdge.bottom ? 2 : 0,
+            left: edge == _ToolbarEdge.left ? 2 : 0,
+            right: edge == _ToolbarEdge.right ? 2 : 0,
+          ),
+          child: Container(
+            width: isHorizontal ? 44 : 3,
+            height: isHorizontal ? 3 : 44,
+            decoration: BoxDecoration(
+              color: Colors.white.withOpacity(0.26),
+              borderRadius: BorderRadius.circular(99),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _buildDraggableCollapse(
       BuildContext context, _ToolbarEdge edge, bool isHorizontal) {
     return Obx(() {
       if (collapse.isFalse && _dragging.isFalse) {
         triggerAutoHide();
       }
+      final _ = _collapseEdgeHideEnabled.value;
+      final edgeAutoHide = collapse.isTrue &&
+          mainGetLocalBoolOptionSync(kOptionAllowToolbarCollapseEdgeHide);
+      if (edgeAutoHide && _collapsedEdgeHovered.isFalse && _dragging.isFalse) {
+        return Offstage(
+          offstage: _dragging.isTrue,
+          child: _buildEdgeTuckStrip(edge, isHorizontal),
+        );
+      }
+
       final isCollapsedHorizontal = collapse.isTrue && isHorizontal;
       final borderRadius = isCollapsedHorizontal
           ? BorderRadius.circular(99.0)
@@ -829,54 +917,49 @@ class _RemoteToolbarState extends State<RemoteToolbar> {
         borderRadius: borderRadius,
       );
 
+      final Widget content;
       if (isCollapsedHorizontal) {
-        return Offstage(
-          offstage: _dragging.isTrue,
-          child: Padding(
-            padding: EdgeInsets.only(
-              top: edge == _ToolbarEdge.top ? 10 : 0,
-              bottom: edge == _ToolbarEdge.bottom ? 10 : 0,
+        content = Padding(
+          padding: EdgeInsets.only(
+            top: edge == _ToolbarEdge.top ? 10 : 0,
+            bottom: edge == _ToolbarEdge.bottom ? 10 : 0,
+          ),
+          child: Container(
+            decoration: BoxDecoration(
+              borderRadius: borderRadius,
+              boxShadow: [
+                BoxShadow(
+                  color: Colors.black.withOpacity(0.45),
+                  blurRadius: 20,
+                  offset: const Offset(0, 6),
+                ),
+              ],
             ),
-            child: Container(
-              decoration: BoxDecoration(
-                borderRadius: borderRadius,
-                boxShadow: [
-                  BoxShadow(
-                    color: Colors.black.withOpacity(0.45),
-                    blurRadius: 20,
-                    offset: const Offset(0, 6),
-                  ),
-                ],
-              ),
-              child: ClipRRect(
-                borderRadius: borderRadius,
-                child: BackdropFilter(
-                  filter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
-                  child: Material(
-                    elevation: 0,
-                    color: const Color(0xEB0E121D),
-                    borderRadius: borderRadius,
-                    child: Container(
-                      decoration: BoxDecoration(
-                        borderRadius: borderRadius,
-                        border: Border.all(
-                          color: Colors.white.withOpacity(0.14),
-                          width: 1,
-                        ),
+            child: ClipRRect(
+              borderRadius: borderRadius,
+              child: BackdropFilter(
+                filter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
+                child: Material(
+                  elevation: 0,
+                  color: const Color(0xEB0E121D),
+                  borderRadius: borderRadius,
+                  child: Container(
+                    decoration: BoxDecoration(
+                      borderRadius: borderRadius,
+                      border: Border.all(
+                        color: Colors.white.withOpacity(0.14),
+                        width: 1,
                       ),
-                      child: handleWidget,
                     ),
+                    child: handleWidget,
                   ),
                 ),
               ),
             ),
           ),
         );
-      }
-
-      return Offstage(
-        offstage: _dragging.isTrue,
-        child: Material(
+      } else {
+        content = Material(
           elevation: 0,
           color: const Color(0xEB0E121D),
           borderRadius: borderRadius,
@@ -887,7 +970,18 @@ class _RemoteToolbarState extends State<RemoteToolbar> {
             ),
             child: handleWidget,
           ),
-        ),
+        );
+      }
+
+      return Offstage(
+        offstage: _dragging.isTrue,
+        child: edgeAutoHide
+            ? MouseRegion(
+                onEnter: (_) => _onCollapsedEdgeEnter(),
+                onExit: (_) => _onCollapsedEdgeExit(),
+                child: content,
+              )
+            : content,
       );
     });
   }
@@ -1092,6 +1186,8 @@ class _RemoteToolbarState extends State<RemoteToolbar> {
                       style: _ToolbarTheme.transparentMenuBarStyle,
                       children: [
                         SubmenuButton(
+                          alignmentOffset:
+                              Offset(0, edge == _ToolbarEdge.bottom ? -12 : 12),
                           onOpen: RemoteToolbar.onToolbarMenuOpened,
                           onClose: RemoteToolbar.onToolbarMenuClosed,
                           menuStyle: _ToolbarTheme.defaultMenuStyle(context)
@@ -4632,6 +4728,7 @@ class _IconSubmenuButtonState extends State<_IconSubmenuButton> {
       final fg = hover ? const Color(0xFFFFFFFF) : const Color(0xFFE2E6F3);
       final bg = hover ? Colors.white.withOpacity(0.10) : Colors.transparent;
       final button = SubmenuButton(
+        alignmentOffset: const Offset(0, 12),
         onOpen: RemoteToolbar.onToolbarMenuOpened,
         onClose: RemoteToolbar.onToolbarMenuClosed,
         menuStyle: widget.menuStyle ?? _ToolbarTheme.defaultMenuStyle(context),

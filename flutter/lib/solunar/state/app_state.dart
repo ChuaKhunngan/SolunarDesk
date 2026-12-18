@@ -118,7 +118,7 @@ class SolunarAppState extends ChangeNotifier {
 
   /// Real backend runtime status (-1 connecting, 0 offline, 1 ready).
   int serverConnectStatus = 0;
-  String kernelLabel = '内置内核 solunar-pulse v1.4.1';
+  String kernelLabel = '内置内核 solunar-pulse';
   bool isLiveBackend = false;
 
   /// Unified single-window embedded session tabs (live backend).
@@ -207,6 +207,7 @@ class SolunarAppState extends ChangeNotifier {
   static const Map<String, ({String key, bool defaultTrue})> _generalOptionKeys = {
     '关闭多个标签页前确认': (key: 'enable-confirm-closing-tabs', defaultTrue: true),
     '允许远程工具栏停靠到任意窗口边缘': (key: 'allow-multi-edge-toolbar-dock', defaultTrue: false),
+    '折叠工具栏时自动贴边隐藏': (key: 'allow-toolbar-collapse-edge-hide', defaultTrue: false),
     '自适应码率': (key: 'enable-abr', defaultTrue: true),
     '在新标签页中打开连接': (key: 'enable-open-new-connections-in-tabs', defaultTrue: true),
     '端口转发复用同一连接': (key: 'enable-port-forward-mux', defaultTrue: true),
@@ -704,6 +705,7 @@ class SolunarAppState extends ChangeNotifier {
   final Map<String, bool> generalOtherOptions = {
     '关闭多个标签页前确认': true,
     '允许远程工具栏停靠到任意窗口边缘': false,
+    '折叠工具栏时自动贴边隐藏': false,
     '自适应码率': true,
     '在新标签页中打开连接': true,
     '端口转发复用同一连接': true,
@@ -2013,11 +2015,11 @@ class SolunarAppState extends ChangeNotifier {
     switch (preset) {
       case StreamPreset.office:
         fpsMode = FpsMode.vfr;
-        targetFps = 60;
+        targetFps = 30;
         maxBitrateMbps = 15;
         hdr10Enabled = false;
         chroma444Enabled = false;
-        showToast(st('已切换「办公节能」：VFR · 60fps · 15Mbps'));
+        showToast(st('已切换「办公节能」：VFR · 30fps · 15Mbps'));
       case StreamPreset.balanced:
         fpsMode = FpsMode.vfr;
         targetFps = 60;
@@ -2035,10 +2037,10 @@ class SolunarAppState extends ChangeNotifier {
       case StreamPreset.gaming:
         fpsMode = FpsMode.cfr;
         targetFps = 120;
-        maxBitrateMbps = 60;
+        maxBitrateMbps = 150;
         hdr10Enabled = true;
         chroma444Enabled = false;
-        showToast(st('已切换「游戏低延迟」：CFR · 120fps · 60Mbps'));
+        showToast(st('已切换「游戏低延迟」：CFR · 120fps · 150Mbps'));
     }
   }
 

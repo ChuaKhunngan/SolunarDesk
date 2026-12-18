@@ -25,6 +25,7 @@ class _SolunarTelemetryPanelState extends State<SolunarTelemetryPanel> {
   String _fpsMode = 'vfr';
   int _fpsCap = 60;
   int _bitrateCapMbps = 0;
+  bool _hdr10Enabled = true;
   bool _hudEnabled = false;
   String _congestionLevel = 'normal';
   String _activeProfile = 'solunar';
@@ -42,7 +43,10 @@ class _SolunarTelemetryPanelState extends State<SolunarTelemetryPanel> {
     _pollNetKernelTelemetry();
     _kernelPollTimer = Timer.periodic(
       const Duration(milliseconds: 1500),
-      (_) => _pollNetKernelTelemetry(),
+      (_) {
+        _pollNetKernelTelemetry();
+        _loadOptions();
+      },
     );
   }
 
@@ -97,16 +101,35 @@ class _SolunarTelemetryPanelState extends State<SolunarTelemetryPanel> {
       final bitrateRaw = (peerBitrate != null && peerBitrate.isNotEmpty)
           ? peerBitrate
           : await bind.mainGetOption(key: 'solunar-max-bitrate-kbps');
+      final hdr10Raw = await bind.sessionGetOption(
+          sessionId: _sessionId, arg: 'solunar-hdr10');
+      final hdr10 = hdr10Raw == null || hdr10Raw.isEmpty
+          ? true
+          : (hdr10Raw == 'Y' || hdr10Raw.toLowerCase() == 'true');
       final showHud = bind.sessionGetToggleOptionSync(
           sessionId: _sessionId, arg: 'show-quality-monitor');
+      final i444 = bind.sessionGetToggleOptionSync(
+          sessionId: _sessionId, arg: 'i444');
+      widget.ffi.qualityMonitorModel.setHdr10(hdr10);
+      widget.ffi.qualityMonitorModel.setI444(i444);
+      final nextFpsMode = (fpsModeRaw?.toLowerCase() == 'cfr') ? 'cfr' : 'vfr';
+      final nextFpsCap = int.tryParse(fpsRaw ?? '') ?? 60;
+      final kbps = int.tryParse(bitrateRaw ?? '') ?? 0;
+      final nextBitrateCapMbps = kbps > 0 ? (kbps / 1000).round() : 0;
       if (!mounted) return;
-      setState(() {
-        _fpsMode = (fpsModeRaw?.toLowerCase() == 'cfr') ? 'cfr' : 'vfr';
-        _fpsCap = int.tryParse(fpsRaw ?? '') ?? 60;
-        final kbps = int.tryParse(bitrateRaw ?? '') ?? 0;
-        _bitrateCapMbps = kbps > 0 ? (kbps / 1000).round() : 0;
-        _hudEnabled = showHud;
-      });
+      if (nextFpsMode != _fpsMode ||
+          nextFpsCap != _fpsCap ||
+          nextBitrateCapMbps != _bitrateCapMbps ||
+          hdr10 != _hdr10Enabled ||
+          showHud != _hudEnabled) {
+        setState(() {
+          _fpsMode = nextFpsMode;
+          _fpsCap = nextFpsCap;
+          _bitrateCapMbps = nextBitrateCapMbps;
+          _hdr10Enabled = hdr10;
+          _hudEnabled = showHud;
+        });
+      }
     } catch (_) {}
   }
 
@@ -300,7 +323,17 @@ class _SolunarTelemetryPanelState extends State<SolunarTelemetryPanel> {
                     ),
                   ],
                 ),
-                const SizedBox(height: 12),
+                const SizedBox(height: 10),
+
+                // True per-stage photon pipeline latency breakdown
+                _pipelineLatencyCard(
+                  qm.data,
+                  green: green,
+                  accent: accent,
+                  mutedText: mutedText,
+                  primaryText: primaryText,
+                ),
+                const SizedBox(height: 10),
 
                 // Detail rows
                 _infoRow(
@@ -322,6 +355,14 @@ class _SolunarTelemetryPanelState extends State<SolunarTelemetryPanel> {
                   label: st('视频编码 / 色度'),
                   value: '$codec · $chroma',
                   valueColor: chroma == '4:4:4' ? green : primaryText,
+                  mutedText: mutedText,
+                ),
+                _infoRow(
+                  label: st('动态范围 (HDR)'),
+                  value: _hdr10Enabled ? 'HDR10' : 'SDR',
+                  valueColor: _hdr10Enabled
+                      ? const Color(0xFFFBBF24)
+                      : mutedText,
                   mutedText: mutedText,
                 ),
                 _infoRow(
@@ -408,6 +449,100 @@ class _SolunarTelemetryPanelState extends State<SolunarTelemetryPanel> {
     if (_lossPermille >= 30 || _videoDropCount > 0) return const Color(0xFFF87171);
     if (_lossPermille >= 10) return const Color(0xFFFBBF24);
     return green;
+  }
+
+  String _fmtStageMs(double? ms) {
+    if (ms == null) return '—';
+    return '${ms.toStringAsFixed(1)}ms';
+  }
+
+  Color _pipelineLatencyColor(double? ms, Color green, Color primaryText) {
+    if (ms == null) return primaryText;
+    if (ms < 25) return green;
+    if (ms < 50) return const Color(0xFFFBBF24);
+    return const Color(0xFFF87171);
+  }
+
+  Widget _pipelineLatencyCard(
+    QualityMonitorData d, {
+    required Color green,
+    required Color accent,
+    required Color mutedText,
+    required Color primaryText,
+  }) {
+    final e2e = d.totalPipelineMs;
+    final net1w = d.netOneWayMs;
+    final e2eColor = _pipelineLatencyColor(e2e, green, primaryText);
+
+    return Container(
+      padding: const EdgeInsets.fromLTRB(10, 8, 10, 8),
+      decoration: BoxDecoration(
+        color: const Color(0xFF0C101B),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: Colors.white.withOpacity(0.07)),
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Row(
+            children: [
+              Text(
+                st('端到端延迟'),
+                style: TextStyle(fontSize: 11, color: mutedText),
+              ),
+              const Spacer(),
+              Text(
+                e2e != null ? '${e2e.toStringAsFixed(1)} ms' : '—',
+                style: TextStyle(
+                  fontFamily: 'monospace',
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w600,
+                  color: e2eColor,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 7),
+          Row(
+            children: [
+              _stageCell(st('采集'), _fmtStageMs(d.captureMs), primaryText, mutedText),
+              _stageCell(st('编码'), _fmtStageMs(d.encodeMs), primaryText, mutedText),
+              _stageCell(st('网络'), _fmtStageMs(net1w), green, mutedText),
+              _stageCell(st('解码'), _fmtStageMs(d.decodeMs), primaryText, mutedText),
+              _stageCell(st('渲染'), _fmtStageMs(d.renderMs), primaryText, mutedText),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _stageCell(String label, String value, Color valueColor, Color mutedText) {
+    return Expanded(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(
+            label,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(fontSize: 9.5, color: mutedText),
+          ),
+          const SizedBox(height: 2),
+          Text(
+            value,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              fontFamily: 'monospace',
+              fontSize: 10.5,
+              fontWeight: FontWeight.w600,
+              color: valueColor,
+            ),
+          ),
+        ],
+      ),
+    );
   }
 
   Widget _metricTile({

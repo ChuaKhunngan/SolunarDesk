@@ -66,6 +66,33 @@ pub const OPTION_REFRESH: &'static str = "refresh";
 
 mod static_refresh;
 
+static HOST_CAPTURE_US: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+static HOST_ENCODE_US: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+#[inline]
+fn update_ema_us(atom: &std::sync::atomic::AtomicU32, sample_us: u32) {
+    let clamped = sample_us.clamp(1, 250_000);
+    let prev = atom.load(std::sync::atomic::Ordering::Relaxed);
+    let next = if prev == 0 {
+        clamped
+    } else {
+        (prev.saturating_mul(7).saturating_add(clamped)) / 8
+    };
+    atom.store(next, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Latest lock-free EMA of host screen capture + color prep latency in microseconds.
+#[inline]
+pub fn last_capture_us() -> u32 {
+    HOST_CAPTURE_US.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Latest lock-free EMA of host video encode + packetize latency in microseconds.
+#[inline]
+pub fn last_encode_us() -> u32 {
+    HOST_ENCODE_US.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 #[cfg(windows)]
 const DXGI_RECOVERY_LIMIT: usize = 3;
 #[cfg(windows)]
@@ -874,6 +901,7 @@ fn run(vs: VideoService) -> ResultType<()> {
         } else {
             spf
         };
+        let cap_begin = Instant::now();
         let res = match c.frame(capture_timeout) {
             Ok(frame) => {
                 repeat_encode_counter = 0;
@@ -925,7 +953,18 @@ fn run(vs: VideoService) -> ResultType<()> {
                         }
                     }
 
+                    let prep_begin = Instant::now();
                     let frame = frame.to(encoder.yuvfmt(), &mut yuv, &mut mid_data)?;
+                    let cap_raw_us = cap_begin.elapsed().as_micros().min(u32::MAX as u128) as u32;
+                    let prep_us = prep_begin.elapsed().as_micros().min(u32::MAX as u128) as u32;
+                    // In CFR mode capture_timeout is ZERO (no VSync idle wait), so cap_raw_us is pure
+                    // capture+prep latency. In VFR mode c.frame(spf) may block waiting for screen change,
+                    // so ignore long idle waits and fall back to active prep time.
+                    let effective_cap_us = if capture_timeout.is_zero() || cap_raw_us <= 4_000 {
+                        cap_raw_us
+                    } else {
+                        prep_us.max(500)
+                    };
                     static_refresh.on_frame(&frame);
                     let enc_begin = Instant::now();
                     let result = handle_one_frame(
@@ -941,8 +980,12 @@ fn run(vs: VideoService) -> ResultType<()> {
                         capture_width,
                         capture_height,
                     )?;
-                    let enc_ms = enc_begin.elapsed().as_millis() as u32;
+                    let enc_elapsed = enc_begin.elapsed();
+                    let enc_us = enc_elapsed.as_micros().min(u32::MAX as u128) as u32;
+                    let enc_ms = enc_elapsed.as_millis() as u32;
                     if !result.send_conn_ids.is_empty() {
+                        update_ema_us(&HOST_CAPTURE_US, effective_cap_us);
+                        update_ema_us(&HOST_ENCODE_US, enc_us);
                         VIDEO_QOS.lock().unwrap().record_encode_time_ms(enc_ms);
                     }
                     static_refresh.on_frame_encoded(&result);
@@ -1661,6 +1704,7 @@ fn check_qos(
 ) -> ResultType<()> {
     let mut video_qos = VIDEO_QOS.lock().unwrap();
     *spf = video_qos.spf();
+    allow_err!(encoder.set_framerate(video_qos.fps()));
     if *ratio != video_qos.ratio() {
         *ratio = video_qos.ratio();
         if encoder.support_changing_quality() {

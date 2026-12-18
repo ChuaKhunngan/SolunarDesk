@@ -114,14 +114,15 @@ impl ScenePolicy {
     }
 
     /// Scene-specific video send stall timeout `(min_ms, max_ms)`:
-    /// Must stay safely above normal 150-250ms Wi-Fi AWDL pauses so transient
-    /// jitter NEVER triggers `conn.refresh_video_display()` -> `SWITCH` encoder
-    /// teardown (which causes a 700-1000ms freeze!).
+    /// Must stay safely above 350-500ms competing-traffic Wi-Fi bursts so transient
+    /// airtime pauses NEVER trigger `conn.refresh_video_display()` -> `SWITCH` encoder
+    /// teardown (which causes a 700-1000ms freeze!). Slow sends >= 80ms instead feed
+    /// immediate backpressure into `VideoQoS::record_video_send_stall()`.
     pub fn video_drop_deadline_bounds_ms(self) -> (u32, u32) {
         match self {
-            Self::Gaming => (300, 500),
-            Self::Editing => (600, 1000),
-            Self::Office | Self::Balanced => (400, 700),
+            Self::Gaming => (1200, 1800),
+            Self::Editing => (2000, 3000),
+            Self::Office | Self::Balanced => (1500, 2200),
         }
     }
 }
@@ -372,6 +373,8 @@ pub struct VideoQoS {
     bitrate_store_ratio: f32,
     adjust_ratio_instant: Instant,
     last_pulse_adjust_instant: Instant,
+    last_backpressure_cut_instant: Option<Instant>,
+    transport_backpressure_until: Option<Instant>,
     encode_ewma_ms: f32,
     encode_overload_streak: u8,
     hw_fps_cap: Option<u32>,
@@ -392,6 +395,8 @@ impl Default for VideoQoS {
             bitrate_store_ratio: BR_BALANCED,
             adjust_ratio_instant: Instant::now(),
             last_pulse_adjust_instant: Instant::now(),
+            last_backpressure_cut_instant: None,
+            transport_backpressure_until: None,
             encode_ewma_ms: 0.0,
             encode_overload_streak: 0,
             hw_fps_cap: None,
@@ -450,8 +455,23 @@ impl VideoQoS {
             self.bitrate_store_ratio = self.ratio;
         }
         if was_uninitialized && bitrate > 0 && self.ratio > 0.0 {
-            if let Some(cap_kbps) = self.effective_max_bitrate_kbps() {
-                if let Some(cap_ratio) = self.ratio_for_kbps(cap_kbps) {
+            #[cfg(test)]
+            let is_virtual_test = self.test_now.is_some();
+            #[cfg(not(test))]
+            let is_virtual_test = false;
+            let safe_start_kbps = if is_virtual_test {
+                u32::MAX
+            } else {
+                crate::net_kernel::congestion_target_bitrate_kbps()
+                    .unwrap_or(16_000)
+                    .clamp(10_000, 500_000)
+            };
+            let desired_kbps = match self.effective_max_bitrate_kbps() {
+                Some(cap_kbps) => cap_kbps.min(safe_start_kbps),
+                None => safe_start_kbps,
+            };
+            if desired_kbps < bitrate {
+                if let Some(cap_ratio) = self.ratio_for_kbps(desired_kbps) {
                     self.ratio = cap_ratio;
                 }
             }
@@ -602,12 +622,46 @@ impl VideoQoS {
         }
     }
 
+    /// Immediate transport backpressure signal from `connection.rs` when `stream.send()`
+    /// takes >= 80ms (e.g. weak Dual-Wi-Fi competing traffic saturating the send channel
+    /// even while PulseEngine's bounded inflight keeps wire queue < 28ms).
+    pub fn record_video_send_stall(&mut self, send_ms: u32) {
+        if !self.in_vbr_state() || self.bitrate_store == 0 || self.ratio <= 0.0 {
+            return;
+        }
+        let now = self.now();
+        self.transport_backpressure_until = Some(now + Duration::from_secs(3));
+        // Rate-limit trims to at most once per 900ms so a multi-frame burst never compounds.
+        if self
+            .last_backpressure_cut_instant
+            .is_some_and(|t| now.saturating_duration_since(t) < Duration::from_millis(900))
+        {
+            return;
+        }
+        self.last_backpressure_cut_instant = Some(now);
+        let factor = if send_ms >= 200 { 0.82 } else { 0.88 };
+        let floor_ratio = self
+            .ratio_for_kbps(6_000)
+            .unwrap_or(self.min_ratio())
+            .max(self.min_ratio());
+        let next = (self.ratio * factor).max(floor_ratio);
+        if next < self.ratio {
+            self.ratio = next;
+        }
+    }
+
     pub fn user_max_bitrate_kbps(&mut self, id: i32, kbps: Option<u32>) {
         if let Some(user) = self.users.get_mut(&id) {
             user.max_bitrate_kbps = kbps.filter(|&v| v >= 400);
         }
         if let Some(cap_kbps) = self.effective_max_bitrate_kbps() {
-            if let Some(desired_ratio) = self.ratio_for_kbps(cap_kbps) {
+            // Never slam NVENC straight to 60M/500M on a preset or slider change before
+            // Pulse BBR confirms the link can carry it; start at min(cap, live_target_or_25M).
+            let safe_start_kbps = crate::net_kernel::congestion_target_bitrate_kbps()
+                .unwrap_or(25_000)
+                .max(12_000);
+            let desired_kbps = cap_kbps.min(safe_start_kbps);
+            if let Some(desired_ratio) = self.ratio_for_kbps(desired_kbps) {
                 self.ratio = desired_ratio;
             }
         } else {
@@ -908,6 +962,25 @@ impl VideoQoS {
         self.adjust_fps();
         let abr_enabled = self.in_vbr_state();
         if abr_enabled {
+            // Detect send-channel backpressure ahead of PulseEngine when GPU encode is fast
+            // (`enc_ms < 14ms`) but either CFR `send_fps` is throttled below 85% of target
+            // or `TestDelay` excess delay has climbed >= 80ms.
+            let max_excess_delay = self
+                .users
+                .values()
+                .map(|u| u.delay.avg_delay())
+                .max()
+                .unwrap_or(0);
+            let cfr_stalled = self.effective_fps_mode() == FpsMode::Cfr
+                && self.fps() >= 30
+                && send_counter > 0
+                && send_counter < (self.fps() as usize * 85 / 100);
+            let delay_building = max_excess_delay >= 60;
+            if self.encode_ewma_ms < 14.0 && (cfr_stalled || delay_building) && self.bitrate_store > 6_000 {
+                let severe = max_excess_delay >= 120
+                    || (cfr_stalled && send_counter < (self.fps() as usize * 70 / 100));
+                self.record_video_send_stall(if severe { 220 } else { 100 });
+            }
             // Fast 500ms Pulse congestion closed-loop: track `solunar-pulse` BBRv3
             // target bitrate in real time instead of waiting 3 full seconds!
             if self.since(self.last_pulse_adjust_instant) >= Duration::from_millis(500) {
@@ -922,6 +995,46 @@ impl VideoQoS {
             }
         } else {
             self.ratio = self.latest_quality().ratio();
+        }
+        if std::env::var("SOLUNAR_TUNING_LOG")
+            .map(|v| {
+                let t = v.trim();
+                !t.is_empty() && t != "0" && !t.eq_ignore_ascii_case("false")
+            })
+            .unwrap_or(false)
+        {
+            let max_delay = self
+                .users
+                .values()
+                .map(|u| u.delay.avg_delay())
+                .max()
+                .unwrap_or(0);
+            let min_base = self
+                .users
+                .values()
+                .filter_map(|u| u.delay.rtt_calculator.get_rtt())
+                .min()
+                .unwrap_or(0);
+            let info = crate::net_kernel::get_net_kernel_info();
+            log::info!(
+                "[TUNE_QOS] disp={} policy={:?} mode={:?} fps={}/{} send_fps={} enc_ms={:.1} br_store={} ratio={:.2} user_max={:?} pulse_tgt={} lvl={} tx_kbps={} drops={} delay={} base={}",
+                video_service_name,
+                self.effective_scene_policy(),
+                self.effective_fps_mode(),
+                self.fps(),
+                self.target_fps_cap(),
+                send_counter,
+                self.encode_ewma_ms,
+                self.bitrate_store,
+                self.ratio,
+                self.effective_max_bitrate_kbps(),
+                info.congestion_target_kbps,
+                info.congestion_level,
+                info.tx_kbps,
+                info.video_drop_count,
+                max_delay,
+                min_base,
+            );
         }
     }
 
@@ -1021,12 +1134,20 @@ impl VideoQoS {
                 max = max.max(cap_ratio);
             }
         }
-        let is_gaming = self.effective_scene_policy() == ScenePolicy::Gaming;
+        let policy = self.effective_scene_policy();
+        let is_gaming = policy == ScenePolicy::Gaming;
+        let is_high_hz = self.fps() >= 90;
         let effective_plugin_kbps = if is_gaming {
-            // Gaming mode prioritizes rock-solid frame pacing over bitrate:
+            // Gaming mode prioritizes rock-solid 120Hz frame pacing over bitrate:
             // reserve 20% link headroom so weak Wi-Fi never saturates TX queues.
             (plugin_target_kbps as u64 * 80 / 100).max(2_000) as u32
+        } else if is_high_hz || plugin_target_kbps < 120_000 {
+            // Non-Gaming high-Hz (120Hz+) and Wi-Fi/WAN 30/60Hz (where each frame is
+            // 2-4x larger than at 120Hz): reserve 12% link headroom against bounded
+            // inflight caps. Wired Gigabit/2.5G (>= 120 Mbps) stays at 100%.
+            (plugin_target_kbps as u64 * 88 / 100).max(2_000) as u32
         } else {
+            // Wired Gigabit / 2.5G LAN 60Hz: use full uncapped BBR target.
             plugin_target_kbps
         };
         let desired_kbps = match self.effective_max_bitrate_kbps() {
@@ -1036,36 +1157,42 @@ impl VideoQoS {
         let Some(target_ratio) = self.ratio_for_kbps(desired_kbps) else {
             return;
         };
+        let in_backpressure_hold = self
+            .transport_backpressure_until
+            .is_some_and(|u| self.now() < u);
         if is_gaming {
             if level >= solunar_transport::CONGESTION_LEVEL_CONGESTED {
-                let shed = (target_ratio * 0.50).min(self.ratio * 0.65);
-                self.ratio = shed.clamp(min, max);
+                // Pull down toward 85% of BBR target, NEVER compounding below it to 500 kbps!
+                let floor_ratio = target_ratio * 0.85;
+                if self.ratio > floor_ratio {
+                    let shed = (self.ratio * 0.75).max(floor_ratio);
+                    self.ratio = shed.clamp(min, max);
+                }
             } else if level >= solunar_transport::CONGESTION_LEVEL_ELEVATED {
-                let shed = (target_ratio * 0.70).min(self.ratio * 0.80);
-                self.ratio = shed.clamp(min, max);
+                if self.ratio > target_ratio {
+                    let shed = (self.ratio * 0.85).max(target_ratio);
+                    self.ratio = shed.clamp(min, max);
+                }
             } else if target_ratio < self.ratio {
                 // Proactively pull bitrate down to stay inside 80% of live BBR bandwidth
-                // even before congestion triggers, preventing 60M overshoots on weak Wi-Fi.
+                // even before congestion triggers, preventing 60M/500M overshoots on weak Wi-Fi.
                 self.ratio = target_ratio.clamp(min, max);
-            } else if target_ratio > self.ratio
-                && self.ratio < max
-                && self
-                    .users
-                    .values()
-                    .all(|u| u.delay.avg_delay() < DELAY_THRESHOLD_150MS)
-            {
-                let step = (self.ratio * 1.08).min(target_ratio);
+            } else if !in_backpressure_hold && target_ratio > self.ratio && self.ratio < max {
+                // Trust PulseEngine's live NORMAL signal to recover briskly once
+                // send-channel backpressure has cleared.
+                let step = (self.ratio * 1.12).min(target_ratio);
                 self.ratio = step.clamp(min, max);
             }
         } else if level >= solunar_transport::CONGESTION_LEVEL_ELEVATED && target_ratio < self.ratio {
             self.ratio = target_ratio.clamp(min, max);
-        } else if level == solunar_transport::CONGESTION_LEVEL_NORMAL
+        } else if target_ratio < self.ratio {
+            // Proactively converge toward BBR's live Wi-Fi ceiling before queue buildup.
+            let stepped = (self.ratio * 0.90).max(target_ratio);
+            self.ratio = stepped.clamp(min, max);
+        } else if !in_backpressure_hold
+            && level == solunar_transport::CONGESTION_LEVEL_NORMAL
             && target_ratio > self.ratio
             && self.ratio < max
-            && self
-                .users
-                .values()
-                .all(|u| u.delay.avg_delay() < DELAY_THRESHOLD_150MS)
         {
             let stepped = target_ratio.min(self.ratio * 1.12);
             self.ratio = stepped.clamp(min, max);
@@ -1356,7 +1483,7 @@ mod tests {
         qos.user_custom_fps(1, 120);
         qos.user_fps_mode(1, FpsMode::Cfr);
         qos.user_scene_policy(1, ScenePolicy::Gaming);
-        assert_eq!(qos.effective_scene_policy().video_drop_deadline_bounds_ms(), (300, 500));
+        assert_eq!(qos.effective_scene_policy().video_drop_deadline_bounds_ms(), (1200, 1800));
         assert_eq!(qos.fps(), 120);
 
         // Normal 12ms hardware variation must NEVER throttle 120fps.
@@ -1382,7 +1509,7 @@ mod tests {
         assert_eq!(qos.fps(), 120, "recovered encoder should restore 120fps");
 
         qos.user_scene_policy(1, ScenePolicy::Editing);
-        assert_eq!(qos.effective_scene_policy().video_drop_deadline_bounds_ms(), (600, 1000));
+        assert_eq!(qos.effective_scene_policy().video_drop_deadline_bounds_ms(), (2000, 3000));
         assert!(qos.min_ratio() >= BR_BALANCED * 0.75);
 
         // Regression test: repeated kbps -> ratio conversions between encoder refreshes

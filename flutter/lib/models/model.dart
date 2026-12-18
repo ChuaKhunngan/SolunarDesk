@@ -3957,6 +3957,39 @@ class QualityMonitorData {
   String? targetBitrate;
   String? codecFormat;
   String? chroma;
+  double? captureMs;
+  double? encodeMs;
+  double? decodeMs;
+  double? renderMs;
+
+  double? get netRttMs => double.tryParse((delay ?? '').trim());
+
+  double? get netOneWayMs {
+    final rtt = netRttMs;
+    return rtt == null ? null : rtt / 2.0;
+  }
+
+  /// Sum of non-network host+client processing stages (capture + encode + decode + render).
+  double? get processingMs {
+    if (captureMs == null &&
+        encodeMs == null &&
+        decodeMs == null &&
+        renderMs == null) {
+      return null;
+    }
+    return (captureMs ?? 0) +
+        (encodeMs ?? 0) +
+        (decodeMs ?? 0) +
+        (renderMs ?? 0);
+  }
+
+  /// Estimated end-to-end photon pipeline latency (processing + one-way network).
+  double? get totalPipelineMs {
+    final proc = processingMs;
+    final net = netOneWayMs;
+    if (proc == null && net == null) return null;
+    return (proc ?? 0) + (net ?? 0);
+  }
 }
 
 class QualityMonitorModel with ChangeNotifier {
@@ -3965,9 +3998,90 @@ class QualityMonitorModel with ChangeNotifier {
   QualityMonitorModel(this.parent);
   var _show = false;
   final _data = QualityMonitorData();
+  bool _hdr10Enabled = true;
+  bool _i444Preferred = false;
 
   bool get show => _show;
   QualityMonitorData get data => _data;
+  bool get hdr10Enabled => _hdr10Enabled;
+  String get hdrLabel => _hdr10Enabled ? 'HDR10' : 'SDR';
+
+  String get chromaLabel {
+    final raw = (_data.chroma ?? '').trim().toUpperCase();
+    if (raw.contains('444')) return '4:4:4';
+    if (raw.contains('420')) return '4:2:0';
+    return _i444Preferred ? '4:4:4' : '4:2:0';
+  }
+
+  String get codecLabel {
+    final raw = (_data.codecFormat ?? '').trim().toUpperCase();
+    if (raw.isEmpty || raw == '-' || raw == 'UNKNOWN') return '';
+    if (raw == 'H265' || raw == 'HEVC') return 'H.265';
+    if (raw == 'H264' || raw == 'AVC') return 'H.264';
+    return raw;
+  }
+
+  void setHdr10(bool enabled) {
+    if (_hdr10Enabled != enabled) {
+      _hdr10Enabled = enabled;
+      notifyListeners();
+    }
+  }
+
+  void setI444(bool enabled) {
+    if (_i444Preferred != enabled) {
+      _i444Preferred = enabled;
+      notifyListeners();
+    }
+  }
+
+  Future<void> refreshDisplayOptions(SessionID sessionId) async {
+    final rawHdr = await bind.sessionGetOption(
+        sessionId: sessionId, arg: 'solunar-hdr10');
+    final hdr = rawHdr == null || rawHdr.isEmpty
+        ? true
+        : (rawHdr == 'Y' || rawHdr.toLowerCase() == 'true');
+    final i444 = bind.sessionGetToggleOptionSync(
+        sessionId: sessionId, arg: 'i444');
+    var changed = false;
+    if (_hdr10Enabled != hdr) {
+      _hdr10Enabled = hdr;
+      changed = true;
+    }
+    if (_i444Preferred != i444) {
+      _i444Preferred = i444;
+      changed = true;
+    }
+    if (changed) {
+      notifyListeners();
+    }
+  }
+
+  String? get resolutionLabel {
+    try {
+      final pi = parent.target?.ffiModel.pi;
+      if (pi != null && pi.displays.isNotEmpty) {
+        final idx = (pi.currentDisplay >= 0 &&
+                pi.currentDisplay < pi.displays.length)
+            ? pi.currentDisplay
+            : 0;
+        final d = pi.displays[idx];
+        if (d.width > 0 && d.height > 0) {
+          return '${d.width}×${d.height}';
+        }
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  String? get transportLabel {
+    final fm = parent.target?.ffiModel;
+    if (fm == null) return null;
+    final direct = fm.direct;
+    if (direct == true) return 'Direct';
+    if (direct == false) return 'Relay';
+    return null;
+  }
 
   // Only a WebRTC session on the web names its transport here: web has no
   // session tab to show it on (the desktop tab's tooltip already does), and
@@ -3985,6 +4099,7 @@ class QualityMonitorModel with ChangeNotifier {
     final show = await bind.sessionGetToggleOption(
             sessionId: sessionId, arg: 'show-quality-monitor') ==
         true;
+    await refreshDisplayOptions(sessionId);
     if (_show != show) {
       _show = show;
       notifyListeners();
@@ -4030,6 +4145,22 @@ class QualityMonitorModel with ChangeNotifier {
       }
       if (evt.containsKey('chroma') && (evt['chroma'] as String).isNotEmpty) {
         _data.chroma = evt['chroma'];
+      }
+      if (evt.containsKey('capture_ms') &&
+          (evt['capture_ms'] as String).isNotEmpty) {
+        _data.captureMs = double.tryParse(evt['capture_ms']);
+      }
+      if (evt.containsKey('encode_ms') &&
+          (evt['encode_ms'] as String).isNotEmpty) {
+        _data.encodeMs = double.tryParse(evt['encode_ms']);
+      }
+      if (evt.containsKey('decode_ms') &&
+          (evt['decode_ms'] as String).isNotEmpty) {
+        _data.decodeMs = double.tryParse(evt['decode_ms']);
+      }
+      if (evt.containsKey('render_ms') &&
+          (evt['render_ms'] as String).isNotEmpty) {
+        _data.renderMs = double.tryParse(evt['render_ms']);
       }
       notifyListeners();
     } catch (e) {

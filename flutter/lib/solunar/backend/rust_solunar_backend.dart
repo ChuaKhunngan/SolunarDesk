@@ -152,6 +152,7 @@ class RustSolunarBackend extends SolunarBackend {
     'enable-confirm-closing-tabs',
     'enable-open-new-connections-in-tabs',
     'allow-multi-edge-toolbar-dock',
+    'allow-toolbar-collapse-edge-hide',
     'allow-monitor-switch-main-toolbar',
     'use-texture-render',
     'enable-check-update',
@@ -253,6 +254,8 @@ class RustSolunarBackend extends SolunarBackend {
         }
       }
 
+      opts.remove('solunar-net-kernel-info');
+      opts.remove('solunar-net-kernels');
       opts['solunar-net-profile'] = _normalizeProfile(config.activeModuleId);
       opts['solunar-auto-mode'] = config.autoMode ? 'Y' : 'N';
       setOrRemove('custom-rendezvous-server', config.idServer);
@@ -303,7 +306,7 @@ class RustSolunarBackend extends SolunarBackend {
     return const {
       'mode': 'builtin',
       'name': 'solunar-pulse',
-      'version': '1.4.1',
+      'version': '',
       'abi_version': 4,
       'protocol_version': 1,
       'path': '',
@@ -618,14 +621,15 @@ class RustSolunarBackend extends SolunarBackend {
               await bind.mainGetOption(key: 'solunar-net-profile'))
           .toString();
       final name = (kernelInfo['name'] ?? 'solunar-pulse').toString();
-      final ver = (kernelInfo['version'] ?? '1.4.1').toString();
+      final ver = (kernelInfo['version'] ?? '').toString().trim();
       final sha = (kernelInfo['sha256'] ?? '').toString();
       final shortSha = sha.length >= 12 ? ' · sha256:${sha.substring(0, 12)}' : '';
+      final verSuffix = ver.isNotEmpty ? ' v$ver' : '';
       final kernelLabel = mode == 'plugin'
-          ? '${st('外部插件 {name} v{ver}', {'name': name, 'ver': ver})}$shortSha'
+          ? '${st('外部插件 {name}', {'name': '$name$verSuffix'})}$shortSha'
           : (profile == 'rustdesk-native'
               ? st('原版 RustDesk 内核')
-              : st('内置内核 {name} v{ver}', {'name': name, 'ver': ver}));
+              : st('内置内核 {name}', {'name': '$name$verSuffix'}));
 
       await bind.mainLoadRecentPeers();
       await bind.mainLoadFavPeers();
