@@ -458,14 +458,23 @@ impl Client {
         }
         // to-do: remember the port for each peer, so that we can retry easier
         if hbb_common::is_ip_str(peer) {
+            let target = check_port(peer, RELAY_PORT + 1);
+            let path_label = if target
+                .parse::<SocketAddr>()
+                .map(|a| base::fs::is_lan_ip(a.ip()))
+                .unwrap_or(false)
+            {
+                "LAN/TCP"
+            } else {
+                "TCP"
+            };
             return Ok((
                 (
-                    connect_tcp_local(check_port(peer, RELAY_PORT + 1), None, CONNECT_TIMEOUT)
-                        .await?,
+                    connect_tcp_local(target, None, CONNECT_TIMEOUT).await?,
                     true,
                     None,
                     None,
-                    "TCP",
+                    path_label,
                 ),
                 (0, "".to_owned()),
                 false,
@@ -1863,7 +1872,9 @@ impl Client {
         // hijack the P2P race and cancel UDP (`SLNP`) punch / real TCP punch / Relay.
         let verify_tcp_first_byte = !signed_id_pk.is_empty();
         if allow_tcp_punch {
-            let tcp_label = if peer_upnp_port > 0 && peer.port() == peer_upnp_port {
+            let tcp_label = if base::fs::is_lan_ip(peer.ip()) {
+                "LAN/TCP"
+            } else if peer_upnp_port > 0 && peer.port() == peer_upnp_port {
                 "UPnP"
             } else {
                 "TCP"
@@ -1966,7 +1977,12 @@ impl Client {
                     sock.connect(win.peer).await?;
                     let (conn, kcp, _) = kcp_connect_only(sock, connect_timeout).await?;
                     udp_guard.disarm();
-                    Ok((conn, kcp, win.path, true))
+                    let path_label = if base::fs::is_lan_ip(win.peer.ip()) {
+                        "LAN"
+                    } else {
+                        win.path
+                    };
+                    Ok((conn, kcp, path_label, true))
                 }
                 .boxed(),
             );
@@ -1985,7 +2001,15 @@ impl Client {
                     let (conn, kcp, typ) =
                         udp_nat_connect(udp_socket_v6, "IPv6", connect_timeout).await?;
                     log::info!("p2p: won IPv6 UDP");
-                    Ok((conn, kcp, typ, true))
+                    let path_label = if v6_peer
+                        .map(|a| base::fs::is_lan_ip(a.ip()))
+                        .unwrap_or(false)
+                    {
+                        "LAN/IPv6"
+                    } else {
+                        typ
+                    };
+                    Ok((conn, kcp, path_label, true))
                 }
                 .boxed(),
             );

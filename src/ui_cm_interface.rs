@@ -488,14 +488,16 @@ impl<T: InvokeUiCM> IpcTaskRunner<T> {
         use hbb_common::config::LocalConfig;
         use hbb_common::tokio::time::{self, Duration, Instant};
 
-        const MILLI5: Duration = Duration::from_millis(5);
+        const MILLI1: Duration = Duration::from_millis(1);
         const SEC30: Duration = Duration::from_secs(30);
+        const FILE_LOG_INTERVAL: Duration = Duration::from_millis(200);
 
         // for tmp use, without real conn id
         let mut write_jobs: Vec<fs::TransferJob> = Vec::new();
         // File timer for processing read_jobs
         let mut file_timer =
             crate::rustdesk_interval(time::interval_at(Instant::now() + SEC30, SEC30));
+        let mut last_file_log = Instant::now() - FILE_LOG_INTERVAL;
 
         #[cfg(target_os = "windows")]
         let is_authorized = self.cm.is_authorized(self.conn_id);
@@ -617,10 +619,13 @@ impl<T: InvokeUiCM> IpcTaskRunner<T> {
                                     // This ensures new jobs start processing without waiting for the slow 30s timer.
                                     // Deactivation (back to 30s) happens in tick handler when jobs are exhausted.
                                     if !self.read_jobs.is_empty() {
-                                        file_timer = crate::rustdesk_interval(time::interval(MILLI5));
+                                        file_timer = crate::rustdesk_interval(time::interval(MILLI1));
                                     }
-                                    let log = fs::serialize_transfer_jobs(&write_jobs);
-                                    self.cm.ui_handler.file_transfer_log("transfer", &log);
+                                    if write_jobs.is_empty() || last_file_log.elapsed() >= FILE_LOG_INTERVAL {
+                                        last_file_log = Instant::now();
+                                        let log = fs::serialize_transfer_jobs(&write_jobs);
+                                        self.cm.ui_handler.file_transfer_log("transfer", &log);
+                                    }
                                 }
                                 Data::FileTransferLog((action, log)) => {
                                     self.cm.ui_handler.file_transfer_log(&action, &log);
@@ -802,8 +807,11 @@ impl<T: InvokeUiCM> IpcTaskRunner<T> {
                         if let Err(e) = handle_read_jobs_tick(&mut self.read_jobs, &self.tx, conn_id).await {
                             log::error!("Error processing read jobs: {}", e);
                         }
-                        let log = fs::serialize_transfer_jobs(&self.read_jobs);
-                        self.cm.ui_handler.file_transfer_log("transfer", &log);
+                        if self.read_jobs.is_empty() || last_file_log.elapsed() >= FILE_LOG_INTERVAL {
+                            last_file_log = Instant::now();
+                            let log = fs::serialize_transfer_jobs(&self.read_jobs);
+                            self.cm.ui_handler.file_transfer_log("transfer", &log);
+                        }
                     } else {
                         file_timer = crate::rustdesk_interval(time::interval_at(Instant::now() + SEC30, SEC30));
                     }

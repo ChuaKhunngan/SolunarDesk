@@ -3,9 +3,10 @@ use std::os::windows::prelude::*;
 use std::{
     fmt::{Debug, Display},
     io::Cursor,
+    net::IpAddr,
     path::{Path, PathBuf},
     sync::atomic::{AtomicI32, Ordering},
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use serde_derive::{Deserialize, Serialize};
@@ -20,10 +21,158 @@ use crate::message_proto::*;
 use hbb_common::{
     anyhow::anyhow,
     bail,
-    compress::{compress, decompress},
+    compress::{compress_fast, decompress},
     config::Config,
     get_version_number, ResultType, Stream,
 };
+
+/// Network scope profile for adaptive file transfer throughput and anti-PCDN pacing.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum TransferNetworkProfile {
+    /// Direct connection over LAN / loopback / link-local: maximize throughput, skip Zstd.
+    LanDirect,
+    /// Direct connection over WAN / Internet: smooth token-bucket pacing to avoid ISP PCDN flags.
+    WanDirect,
+    /// Relayed connection: conservative pacing + compression to protect relay bandwidth.
+    Relay,
+}
+
+impl TransferNetworkProfile {
+    #[inline]
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::LanDirect => "lan",
+            Self::WanDirect => "wan",
+            Self::Relay => "relay",
+        }
+    }
+
+    #[inline]
+    pub fn chunk_size(&self) -> usize {
+        match self {
+            Self::LanDirect => 512 * 1024,
+            Self::WanDirect => 256 * 1024,
+            Self::Relay => 128 * 1024,
+        }
+    }
+
+    #[inline]
+    pub fn max_blocks_per_tick(&self) -> usize {
+        match self {
+            Self::LanDirect => 8,
+            Self::WanDirect => 2,
+            Self::Relay => 1,
+        }
+    }
+
+    #[inline]
+    pub fn use_compression(&self) -> bool {
+        match self {
+            Self::LanDirect => false,
+            Self::WanDirect => true,
+            Self::Relay => true,
+        }
+    }
+
+    /// Sustained rate cap in bytes/sec (`None` = unlimited).
+    #[inline]
+    pub fn rate_limit_bytes_per_sec(&self) -> Option<u64> {
+        match self {
+            Self::LanDirect => None,
+            // ~10 MiB/s (80 Mbps) smooth pacing over WAN to avoid ISP PCDN upload flood detection.
+            Self::WanDirect => Some(10 * 1024 * 1024),
+            // ~4 MiB/s (32 Mbps) conservative cap over Relay.
+            Self::Relay => Some(4 * 1024 * 1024),
+        }
+    }
+
+    #[inline]
+    pub fn burst_capacity_bytes(&self) -> u64 {
+        match self {
+            Self::LanDirect => u64::MAX,
+            Self::WanDirect => 512 * 1024,
+            Self::Relay => 256 * 1024,
+        }
+    }
+}
+
+/// Returns true if `ip` belongs to a true local/LAN address range.
+/// Explicitly excludes CGNAT (100.64.0.0/10) and public routable addresses.
+pub fn is_lan_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => v4.is_private() || v4.is_loopback() || v4.is_link_local(),
+        IpAddr::V6(v6) => {
+            if let Some(v4) = v6.to_ipv4_mapped() {
+                return v4.is_private() || v4.is_loopback() || v4.is_link_local();
+            }
+            if v6.is_loopback() {
+                return true;
+            }
+            let seg0 = v6.segments()[0];
+            // Unique Local Address (fc00::/7) or Link-Local (fe80::/10)
+            (seg0 & 0xfe00) == 0xfc00 || (seg0 & 0xffc0) == 0xfe80
+        }
+    }
+}
+
+/// Token-bucket pacer for smooth file transfer bandwidth shaping.
+#[derive(Debug)]
+pub struct TransferPacer {
+    profile: TransferNetworkProfile,
+    tokens: f64,
+    last_refill: Instant,
+}
+
+impl TransferPacer {
+    pub fn new(profile: TransferNetworkProfile) -> Self {
+        let initial = match profile.rate_limit_bytes_per_sec() {
+            Some(_) => profile.burst_capacity_bytes() as f64,
+            None => f64::INFINITY,
+        };
+        Self {
+            profile,
+            tokens: initial,
+            last_refill: Instant::now(),
+        }
+    }
+
+    #[inline]
+    pub fn profile(&self) -> TransferNetworkProfile {
+        self.profile
+    }
+
+    pub fn set_profile(&mut self, profile: TransferNetworkProfile) {
+        if self.profile == profile {
+            return;
+        }
+        self.profile = profile;
+        self.tokens = match profile.rate_limit_bytes_per_sec() {
+            Some(_) => profile.burst_capacity_bytes() as f64,
+            None => f64::INFINITY,
+        };
+        self.last_refill = Instant::now();
+    }
+
+    pub fn can_send(&mut self) -> bool {
+        let Some(rate) = self.profile.rate_limit_bytes_per_sec() else {
+            return true;
+        };
+        let now = Instant::now();
+        let elapsed = now.duration_since(self.last_refill).as_secs_f64();
+        self.last_refill = now;
+        let cap = self.profile.burst_capacity_bytes() as f64;
+        self.tokens = (self.tokens + elapsed * (rate as f64)).min(cap);
+        self.tokens >= 1.0
+    }
+
+    pub fn consume(&mut self, bytes: usize) {
+        if self.profile.rate_limit_bytes_per_sec().is_none() {
+            return;
+        }
+        let floor = -(self.profile.burst_capacity_bytes() as f64);
+        self.tokens = (self.tokens - bytes as f64).max(floor);
+    }
+}
 
 static NEXT_JOB_ID: AtomicI32 = AtomicI32::new(1);
 
@@ -496,9 +645,16 @@ fn get_ext(name: &str) -> &str {
 
 #[inline]
 fn is_compressed_file(name: &str) -> bool {
-    let compressed_exts = ["xz", "gz", "zip", "7z", "rar", "bz2", "tgz", "png", "jpg"];
+    const COMPRESSED_EXTS: &[&str] = &[
+        "xz", "gz", "zip", "7z", "rar", "bz2", "tgz", "zst", "br", "lz4",
+        "png", "jpg", "jpeg", "webp", "heic", "heif", "gif",
+        "mp4", "mkv", "mov", "avi", "webm", "m4v",
+        "mp3", "aac", "flac", "ogg", "opus", "m4a",
+        "pdf", "dmg", "iso", "exe", "msi", "apk", "ipa", "deb", "rpm", "whl", "jar",
+        "docx", "xlsx", "pptx",
+    ];
     let ext = get_ext(name);
-    compressed_exts.iter().any(|x| ext.eq_ignore_ascii_case(x))
+    COMPRESSED_EXTS.iter().any(|x| ext.eq_ignore_ascii_case(x))
 }
 
 pub fn validate_file_name_no_traversal(name: &str) -> ResultType<()> {
@@ -862,10 +1018,10 @@ impl TransferJob {
                     bail!("Wrong file number");
                 }
                 if file_num != self.file_num as usize || self.data_stream.is_none() {
-                    self.modify_time();
                     if let Some(DataStream::FileStream(file)) = self.data_stream.as_mut() {
-                        file.sync_all().await?;
+                        file.flush().await?;
                     }
+                    self.modify_time();
                     self.file_num = block.file_num;
                     let entry = &self.files[file_num];
                     let (path, digest_path) = if self.r#type == JobType::Printer {
@@ -1033,6 +1189,14 @@ impl TransferJob {
     }
 
     pub async fn read(&mut self) -> ResultType<Option<FileTransferBlock>> {
+        self.read_with_options(128 * 1024, true).await
+    }
+
+    pub async fn read_with_options(
+        &mut self,
+        buf_size: usize,
+        allow_compress: bool,
+    ) -> ResultType<Option<FileTransferBlock>> {
         if self.r#type == JobType::Generic {
             if self.enable_overwrite_detection && !self.file_confirmed() {
                 return Ok(None);
@@ -1056,8 +1220,8 @@ impl TransferJob {
             }
             DataSource::MemoryCursor(..) => "",
         };
-        const BUF_SIZE: usize = 128 * 1024;
-        let mut buf: Vec<u8> = vec![0; BUF_SIZE];
+        let chunk_len = buf_size.max(64 * 1024);
+        let mut buf: Vec<u8> = vec![0; chunk_len];
         let mut compressed = false;
         let mut offset: usize = 0;
         loop {
@@ -1081,13 +1245,13 @@ impl TransferJob {
                 }
                 Ok(n) => {
                     offset += n;
-                    if n == 0 || offset == BUF_SIZE {
+                    if n == 0 || offset == chunk_len {
                         break;
                     }
                 }
             }
         }
-        unsafe { buf.set_len(offset) };
+        buf.truncate(offset);
         if offset == 0 {
             #[cfg(any(target_os = "android", all(test, unix)))]
             if self.is_document() {
@@ -1103,9 +1267,12 @@ impl TransferJob {
             self.file_is_waiting = false;
         } else {
             self.finished_size += offset as u64;
-            if matches!(self.data_source, DataSource::FilePath(_)) && !is_compressed_file(name) {
-                let tmp = compress(&buf);
-                if tmp.len() < buf.len() {
+            if allow_compress
+                && matches!(self.data_source, DataSource::FilePath(_))
+                && !is_compressed_file(name)
+            {
+                let tmp = compress_fast(&buf);
+                if !tmp.is_empty() && tmp.len() < buf.len() {
                     buf = tmp;
                     compressed = true;
                 }
@@ -1476,7 +1643,21 @@ pub async fn handle_read_jobs(
     jobs: &mut Vec<TransferJob>,
     stream: &mut hbb_common::Stream,
 ) -> ResultType<String> {
+    let mut pacer = TransferPacer::new(TransferNetworkProfile::WanDirect);
+    handle_read_jobs_with_pacer(jobs, stream, &mut pacer).await
+}
+
+pub async fn handle_read_jobs_with_pacer(
+    jobs: &mut Vec<TransferJob>,
+    stream: &mut hbb_common::Stream,
+    pacer: &mut TransferPacer,
+) -> ResultType<String> {
     init_jobs(jobs, stream).await?;
+
+    let profile = pacer.profile();
+    let chunk_size = profile.chunk_size();
+    let allow_compress = profile.use_compression();
+    let max_blocks = profile.max_blocks_per_tick();
 
     let mut job_log = Default::default();
     let mut finished = Vec::new();
@@ -1484,30 +1665,43 @@ pub async fn handle_read_jobs(
         if job.is_last_job {
             continue;
         }
-        match job.read().await {
-            Err(err) => {
-                stream
-                    .send(&new_error(job.id(), err, job.file_num()))
-                    .await?;
+        for _ in 0..max_blocks {
+            if !pacer.can_send() {
+                break;
             }
-            Ok(Some(block)) => {
-                stream.send(&new_block(block)).await?;
-            }
-            Ok(None) => {
-                if job.job_completed() {
-                    job_log = serialize_transfer_job(job, true, false, "");
-                    finished.push(job.id());
-                    match job.job_error() {
-                        Some(err) => {
-                            job_log = serialize_transfer_job(job, false, false, &err);
-                            stream
-                                .send(&new_error(job.id(), err, job.file_num()))
-                                .await?
-                        }
-                        None => stream.send(&new_done(job.id(), job.file_num())).await?,
+            match job.read_with_options(chunk_size, allow_compress).await {
+                Err(err) => {
+                    stream
+                        .send(&new_error(job.id(), err, job.file_num()))
+                        .await?;
+                    break;
+                }
+                Ok(Some(block)) => {
+                    let wire_len = block.data.len();
+                    pacer.consume(wire_len);
+                    stream.send(&new_block(block)).await?;
+                    if wire_len == 0 {
+                        // End of current file; break so next tick opens/confirms next file.
+                        break;
                     }
-                } else {
-                    // waiting confirmation.
+                }
+                Ok(None) => {
+                    if job.job_completed() {
+                        job_log = serialize_transfer_job(job, true, false, "");
+                        finished.push(job.id());
+                        match job.job_error() {
+                            Some(err) => {
+                                job_log = serialize_transfer_job(job, false, false, &err);
+                                stream
+                                    .send(&new_error(job.id(), err, job.file_num()))
+                                    .await?
+                            }
+                            None => stream.send(&new_done(job.id(), job.file_num())).await?,
+                        }
+                    } else {
+                        // waiting confirmation.
+                    }
+                    break;
                 }
             }
         }

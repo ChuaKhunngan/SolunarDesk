@@ -265,6 +265,15 @@ impl<T: InvokeUiSession> Remote<T> {
                     }
                 }
                 let raw_path = stream_type;
+                let is_lan = direct && raw_path.starts_with("LAN");
+                let transfer_profile = if !direct {
+                    fs::TransferNetworkProfile::Relay
+                } else if is_lan {
+                    fs::TransferNetworkProfile::LanDirect
+                } else {
+                    fs::TransferNetworkProfile::WanDirect
+                };
+                let mut transfer_pacer = fs::TransferPacer::new(transfer_profile);
                 let stream_type = if peer.webrtc_remote_ipv6().await.unwrap_or(false) {
                     "WebRTC/IPv6"
                 } else if raw_path.starts_with("WebRTC") {
@@ -281,10 +290,15 @@ impl<T: InvokeUiSession> Remote<T> {
                     "TCP"
                 };
                 log::info!(
-                    "p2p: session ready transport={stream_type} direct={direct} path={raw_path}"
+                    "p2p: session ready transport={stream_type} direct={direct} path={raw_path} scope={}",
+                    transfer_profile.as_str()
                 );
-                self.handler
-                    .set_connection_type(is_secured, direct, stream_type); // flutter -> connection_ready
+                self.handler.set_connection_type(
+                    is_secured,
+                    direct,
+                    stream_type,
+                    transfer_profile.as_str(),
+                ); // flutter -> connection_ready
                 if !is_secured
                     && !crate::common::is_direct_ip_access(&self.handler.get_id())
                     && !client::confirm_insecure_connection(&self.handler, &mut self.receiver).await
@@ -597,7 +611,7 @@ impl<T: InvokeUiSession> Remote<T> {
                                 break;
                             }
                             if !self.read_jobs.is_empty() {
-                                if let Err(err) = fs::handle_read_jobs(&mut self.read_jobs, &mut peer).await {
+                                if let Err(err) = fs::handle_read_jobs_with_pacer(&mut self.read_jobs, &mut peer, &mut transfer_pacer).await {
                                     self.handler.msgbox("error", "Connection Error", &err.to_string(), "");
                                     break;
                                 }

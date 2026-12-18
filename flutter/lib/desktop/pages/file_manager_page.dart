@@ -1,42 +1,30 @@
 import 'dart:async';
 import 'dart:io';
-import 'dart:math';
 
-import 'package:extended_text/extended_text.dart';
-import 'package:flutter_hbb/common/widgets/dialog.dart';
-import 'package:flutter_hbb/desktop/widgets/dragable_divider.dart';
-import 'package:percent_indicator/percent_indicator.dart';
 import 'package:desktop_drop/desktop_drop.dart';
-import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:flutter_breadcrumb/flutter_breadcrumb.dart';
-import 'package:flutter_hbb/desktop/widgets/list_search_action_listener.dart';
-import 'package:flutter_hbb/desktop/widgets/menu_button.dart';
+import 'package:flutter_hbb/common/shared_state.dart';
+import 'package:flutter_hbb/common/widgets/dialog.dart';
 import 'package:flutter_hbb/desktop/widgets/tabbar_widget.dart';
 import 'package:flutter_hbb/models/file_model.dart';
-import 'package:flutter_svg/flutter_svg.dart';
+import 'package:flutter_hbb/solunar/theme/solunar_theme.dart';
 import 'package:get/get.dart';
-import 'package:flutter_hbb/web/dummy.dart'
-    if (dart.library.html) 'package:flutter_hbb/web/web_unique.dart';
 
-import '../../consts.dart';
-import '../../desktop/widgets/material_mod_popup_menu.dart' as mod_menu;
 import '../../common.dart';
 import '../../models/model.dart';
 import '../../models/platform_model.dart';
-import '../widgets/popup_menu.dart';
 
 /// status of location bar
 enum LocationStatus {
-  /// normal bread crumb bar
+  /// normal breadcrumb bar
   bread,
 
   /// show path text field
   pathLocation,
 
   /// show file search bar text field
-  fileSearchBar
+  fileSearchBar,
 }
 
 /// The status of currently focused scope of the mouse
@@ -47,21 +35,22 @@ enum MouseFocusScope {
   /// Mouse is in remote field.
   remote,
 
-  /// Mouse is not in local field, remote neither.
-  none
+  /// Mouse is in neither field.
+  none,
 }
 
 class FileManagerPage extends StatefulWidget {
-  FileManagerPage(
-      {Key? key,
-      required this.id,
-      required this.password,
-      this.loginMethod = '',
-      required this.isSharedPassword,
-      this.tabController,
-      this.connToken,
-      this.forceRelay})
-      : super(key: key);
+  FileManagerPage({
+    Key? key,
+    required this.id,
+    required this.password,
+    this.loginMethod = '',
+    required this.isSharedPassword,
+    this.tabController,
+    this.connToken,
+    this.forceRelay,
+  }) : super(key: key);
+
   final String id;
   final String? password;
   final String loginMethod;
@@ -83,11 +72,9 @@ class FileManagerPage extends StatefulWidget {
 
 class _FileManagerPageState extends State<FileManagerPage>
     with AutomaticKeepAliveClientMixin, WidgetsBindingObserver {
-  final _mouseFocusScope = Rx<MouseFocusScope>(MouseFocusScope.none);
-
-  final _dropMaskVisible = false.obs; // TODO impl drop mask
   final _overlayKeyState = OverlayKeyState();
   final _uniqueKey = UniqueKey();
+  final _dropHoverRemote = false.obs;
 
   late FFI _ffi;
 
@@ -97,14 +84,18 @@ class _FileManagerPageState extends State<FileManagerPage>
   @override
   void initState() {
     super.initState();
+    ConnectionTypeState.init(widget.id);
     _ffi = FFI(null);
-    _ffi.start(widget.id,
-        isFileTransfer: true,
-        password: widget.password,
-        loginMethod: widget.loginMethod,
-        isSharedPassword: widget.isSharedPassword,
-        connToken: widget.connToken,
-        forceRelay: widget.forceRelay);
+    _ffi.ffiModel.addListener(_onFfiModelChanged);
+    _ffi.start(
+      widget.id,
+      isFileTransfer: true,
+      password: widget.password,
+      loginMethod: widget.loginMethod,
+      isSharedPassword: widget.isSharedPassword,
+      connToken: widget.connToken,
+      forceRelay: widget.forceRelay,
+    );
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _ffi.dialogManager
           .showLoading(translate('Connecting...'), onCancel: closeConnection);
@@ -116,15 +107,21 @@ class _FileManagerPageState extends State<FileManagerPage>
     }
     debugPrint("File manager page init success with id ${widget.id}");
     _ffi.dialogManager.setOverlayState(_overlayKeyState);
-    // Call onSelected in post frame callback, since we cannot guarantee that the callback will not call setState.
     WidgetsBinding.instance.addPostFrameCallback((_) {
       widget.tabController?.onSelected?.call(widget.id);
     });
     WidgetsBinding.instance.addObserver(this);
   }
 
+  void _onFfiModelChanged() {
+    if (mounted) {
+      setState(() {});
+    }
+  }
+
   @override
   void dispose() {
+    _ffi.ffiModel.removeListener(_onFfiModelChanged);
     model
         .close()
         .timeout(const Duration(milliseconds: 250), onTimeout: () {})
@@ -150,7 +147,7 @@ class _FileManagerPageState extends State<FileManagerPage>
     }
   }
 
-  Widget willPopScope(Widget child) {
+  Widget _willPopScope(Widget child) {
     if (isWeb) {
       return WillPopScope(
         onWillPop: () async {
@@ -159,115 +156,373 @@ class _FileManagerPageState extends State<FileManagerPage>
         },
         child: child,
       );
-    } else {
-      return child;
+    }
+    return child;
+  }
+
+  String _localOsLabel() {
+    if (isWeb) return 'Web';
+    if (Platform.isMacOS) return 'macOS';
+    if (Platform.isWindows) return 'Windows';
+    if (Platform.isLinux) return 'Linux';
+    return Platform.operatingSystem;
+  }
+
+  String _remoteLabel() {
+    final hostname = _ffi.ffiModel.pi.hostname;
+    if (hostname.isNotEmpty) return hostname;
+    return widget.id;
+  }
+
+  void _pushSelectedToRemote() {
+    final selected = model.localController.selectedItems;
+    if (!SelectedItems.valid(selected.items)) return;
+    model.localController.sendFiles(
+      selected,
+      model.remoteController.directoryData(),
+    );
+  }
+
+  void _pullSelectedToLocal() {
+    final selected = model.remoteController.selectedItems;
+    if (!SelectedItems.valid(selected.items)) return;
+    model.remoteController.sendFiles(
+      selected,
+      model.localController.directoryData(),
+    );
+  }
+
+  void _handleDropToRemote(DropDoneDetails details) {
+    _dropHoverRemote.value = false;
+    if (details.files.isEmpty) return;
+    final items = SelectedItems(isLocal: true);
+    for (final file in details.files) {
+      final isDir = FileSystemEntity.isDirectorySync(file.path);
+      int size = 0;
+      if (!isDir) {
+        try {
+          size = File(file.path).lengthSync();
+        } catch (_) {}
+      }
+      items.add(Entry()
+        ..path = file.path
+        ..name = file.name
+        ..entryType = isDir ? 1 : 4
+        ..size = size);
+    }
+    if (items.items.isNotEmpty) {
+      model.localController.sendFiles(
+        items,
+        model.remoteController.directoryData(),
+      );
     }
   }
 
   @override
   Widget build(BuildContext context) {
     super.build(context);
-    return Overlay(key: _overlayKeyState.key, initialEntries: [
-      OverlayEntry(builder: (_) {
-        return willPopScope(Scaffold(
-          backgroundColor: Theme.of(context).scaffoldBackgroundColor,
-          body: Column(
-            children: [
-              Expanded(
-                child: Row(
+    final c = context.solunar;
+    return Overlay(
+      key: _overlayKeyState.key,
+      initialEntries: [
+        OverlayEntry(
+          builder: (_) => _willPopScope(
+            Scaffold(
+              backgroundColor: c.bgWindow,
+              body: Padding(
+                padding: const EdgeInsets.fromLTRB(8, 2, 8, 8),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    if (!isWeb)
-                      Expanded(
-                          child: dropArea(FileManagerView(
-                              model.localController, _ffi, _mouseFocusScope))),
-                    if (!isWeb) _buildCenterTransferArrows(),
+                    _buildNetworkStatusBar(c),
+                    const SizedBox(height: 10),
                     Expanded(
-                        child: dropArea(FileManagerView(
-                            model.remoteController, _ffi, _mouseFocusScope))),
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          if (!isWeb)
+                            Expanded(
+                              child: _SolunarFilePane(
+                                ffi: _ffi,
+                                controller: model.localController,
+                                otherController: model.remoteController,
+                                title: '本机 · ${_localOsLabel()}',
+                                isLocal: true,
+                                onTransfer: _pushSelectedToRemote,
+                              ),
+                            ),
+                          if (!isWeb) _buildCenterTransferColumn(c),
+                          Expanded(
+                            child: Obx(() {
+                              final hovering = _dropHoverRemote.value;
+                              return DropTarget(
+                                onDragEntered: (_) =>
+                                    _dropHoverRemote.value = true,
+                                onDragExited: (_) =>
+                                    _dropHoverRemote.value = false,
+                                onDragDone: _handleDropToRemote,
+                                child: Stack(
+                                  children: [
+                                    _SolunarFilePane(
+                                      ffi: _ffi,
+                                      controller: model.remoteController,
+                                      otherController: model.localController,
+                                      title: '远程 · ${_remoteLabel()}',
+                                      isLocal: false,
+                                      onTransfer: _pullSelectedToLocal,
+                                    ),
+                                    if (hovering)
+                                      Positioned.fill(
+                                        child: IgnorePointer(
+                                          child: Container(
+                                            decoration: BoxDecoration(
+                                              color: c.accentPrimary
+                                                  .withOpacity(0.10),
+                                              borderRadius:
+                                                  BorderRadius.circular(12),
+                                              border: Border.all(
+                                                color: c.accentPrimary,
+                                                width: 1.5,
+                                              ),
+                                            ),
+                                            child: Center(
+                                              child: Container(
+                                                padding:
+                                                    const EdgeInsets.symmetric(
+                                                  horizontal: 16,
+                                                  vertical: 10,
+                                                ),
+                                                decoration: BoxDecoration(
+                                                  color: c.bgSurfaceElevated,
+                                                  borderRadius:
+                                                      BorderRadius.circular(10),
+                                                  border: Border.all(
+                                                    color: c.borderAccent,
+                                                  ),
+                                                ),
+                                                child: Row(
+                                                  mainAxisSize:
+                                                      MainAxisSize.min,
+                                                  children: [
+                                                    Icon(
+                                                      Icons
+                                                          .cloud_upload_outlined,
+                                                      size: 18,
+                                                      color: c.accentPrimary,
+                                                    ),
+                                                    const SizedBox(width: 8),
+                                                    Text(
+                                                      '释放以上传到远程当前目录',
+                                                      style: TextStyle(
+                                                        fontSize: 13,
+                                                        fontWeight:
+                                                            FontWeight.w600,
+                                                        color: c.textPrimary,
+                                                      ),
+                                                    ),
+                                                  ],
+                                                ),
+                                              ),
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                  ],
+                                ),
+                              );
+                            }),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    _buildTransferQueue(c),
                   ],
                 ),
-              ),
-              SizedBox(
-                height: 148,
-                child: statusList(),
-              ),
-            ],
-          ),
-        ));
-      })
-    ]);
-  }
-
-  Widget _buildCenterTransferArrows() {
-    Widget arrowBtn({
-      required IconData icon,
-      required String tooltip,
-      required bool enabled,
-      required VoidCallback onTap,
-    }) {
-      return Tooltip(
-        message: tooltip,
-        child: Material(
-          color: enabled ? const Color(0xFF1F263B) : const Color(0xFF131826),
-          borderRadius: BorderRadius.circular(10),
-          child: InkWell(
-            borderRadius: BorderRadius.circular(10),
-            onTap: enabled ? onTap : null,
-            child: Container(
-              width: 34,
-              height: 34,
-              decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(10),
-                border: Border.all(
-                  color: enabled
-                      ? const Color(0xFF818CF8).withOpacity(0.45)
-                      : Colors.white.withOpacity(0.08),
-                ),
-              ),
-              child: Icon(
-                icon,
-                size: 16,
-                color: enabled
-                    ? const Color(0xFFF1F4FD)
-                    : const Color(0xFF6B7390),
               ),
             ),
           ),
         ),
-      );
+      ],
+    );
+  }
+
+  Widget _buildNetworkStatusBar(SolunarColors c) {
+    final ffiModel = _ffi.ffiModel;
+    final direct = ffiModel.direct;
+    final streamType = ffiModel.streamType;
+    final netScope = ffiModel.netScope;
+
+    Color pillBg;
+    Color pillFg;
+    Color pillBorder;
+    IconData pillIcon;
+    String pillText;
+    String modeDetail;
+
+    if (direct == null) {
+      pillBg = c.bgSurface;
+      pillFg = c.textSecondary;
+      pillBorder = c.borderSubtle;
+      pillIcon = Icons.sync_rounded;
+      pillText = '正在建立传输通道...';
+      modeDetail = '';
+    } else if (netScope == 'relay' || !direct) {
+      pillBg = c.accentSolarSoft;
+      pillFg = c.accentSolar;
+      pillBorder = c.accentSolar.withOpacity(0.45);
+      pillIcon = Icons.warning_amber_rounded;
+      final proto = streamType.isNotEmpty ? streamType : 'Relay';
+      pillText = 'Relay 中继 · $proto';
+      modeDetail = '经中继服务器转发 · 已启用限速保护 (~4 MB/s)';
+    } else if (netScope == 'lan') {
+      pillBg = c.statusOnlineSoft;
+      pillFg = c.statusOnline;
+      pillBorder = c.statusOnline.withOpacity(0.35);
+      pillIcon = Icons.lan_rounded;
+      final proto = streamType.isNotEmpty ? streamType : 'SLNP';
+      pillText = 'LAN 直连 · $proto';
+      modeDetail = '局域网全速模式 · 无额外限速';
+    } else {
+      pillBg = c.accentPrimarySoft;
+      pillFg = c.accentPrimary;
+      pillBorder = c.accentPrimary.withOpacity(0.35);
+      pillIcon = Icons.public_rounded;
+      final proto = streamType.isNotEmpty ? streamType : 'P2P';
+      pillText = '跨网直连 · $proto';
+      modeDetail = '防 PCDN 平滑限速 (~10 MB/s)';
     }
 
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 6),
+    return Obx(() {
+      double totalSpeed = 0;
+      int activeCount = 0;
+      for (final job in jobController.jobTable) {
+        if (job.state == JobState.inProgress) {
+          activeCount++;
+          if (job.speed > 0) {
+            totalSpeed += job.speed;
+          }
+        }
+      }
+
+      return Container(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+        decoration: BoxDecoration(
+          color: c.bgSurface,
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(
+            color: (direct != null && (netScope == 'relay' || !direct))
+                ? c.accentSolar.withOpacity(0.35)
+                : c.borderSubtle,
+          ),
+        ),
+        child: Row(
+          children: [
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+              decoration: BoxDecoration(
+                color: pillBg,
+                borderRadius: BorderRadius.circular(999),
+                border: Border.all(color: pillBorder),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(pillIcon, size: 13, color: pillFg),
+                  const SizedBox(width: 5),
+                  Text(
+                    pillText,
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w600,
+                      color: pillFg,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            if (modeDetail.isNotEmpty) ...[
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(
+                  modeDetail,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: (netScope == 'relay' || direct == false)
+                        ? c.accentSolar
+                        : c.textSecondary,
+                  ),
+                ),
+              ),
+            ] else
+              const Spacer(),
+            if (activeCount > 0 && totalSpeed > 0)
+              Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                decoration: BoxDecoration(
+                  color: c.statusOnlineSoft,
+                  borderRadius: BorderRadius.circular(6),
+                ),
+                child: Text(
+                  '${readableFileSize(totalSpeed)}/s',
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    fontFamily: SolunarTheme.monoFont,
+                    fontFamilyFallback: SolunarTheme.monoFontFallback,
+                    color: c.statusOnline,
+                  ),
+                ),
+              )
+            else
+              Text(
+                '选中文件后点击中间箭头传输，支持右键菜单与拖拽',
+                style: TextStyle(
+                  fontSize: 11.5,
+                  color: c.textTertiary,
+                ),
+              ),
+          ],
+        ),
+      );
+    });
+  }
+
+  Widget _buildCenterTransferColumn(SolunarColors c) {
+    return SizedBox(
+      width: 48,
       child: Obx(() {
-        final localSelected = model.localController.selectedItems;
-        final remoteSelected = model.remoteController.selectedItems;
-        final canUpload = SelectedItems.valid(localSelected.items);
-        final canDownload = SelectedItems.valid(remoteSelected.items);
+        final localCount = model.localController.selectedItems.items
+            .where((e) => !e.isDrive)
+            .length;
+        final remoteCount = model.remoteController.selectedItems.items
+            .where((e) => !e.isDrive)
+            .length;
+        final canPush = localCount > 0;
+        final canPull = remoteCount > 0;
+
         return Column(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
-            arrowBtn(
+            _TransferArrowButton(
               icon: Icons.arrow_forward_rounded,
-              tooltip: translate('Send'),
-              enabled: canUpload,
-              onTap: () {
-                final other = model.localController.getOtherSideDirectoryData();
-                model.localController.sendFiles(localSelected, other);
-                localSelected.clear();
-              },
+              tooltip: canPush
+                  ? '上传选中项到远程 ($localCount 项)'
+                  : '在左侧选中文件后上传到远程',
+              enabled: canPush,
+              onPressed: _pushSelectedToRemote,
             ),
             const SizedBox(height: 10),
-            arrowBtn(
+            _TransferArrowButton(
               icon: Icons.arrow_back_rounded,
-              tooltip: translate('Send'),
-              enabled: canDownload,
-              onTap: () {
-                final other =
-                    model.remoteController.getOtherSideDirectoryData();
-                model.remoteController.sendFiles(remoteSelected, other);
-                remoteSelected.clear();
-              },
+              tooltip: canPull
+                  ? '下载选中项到本机 ($remoteCount 项)'
+                  : '在右侧选中文件后下载到本机',
+              enabled: canPull,
+              onPressed: _pullSelectedToLocal,
             ),
           ],
         );
@@ -275,1731 +530,1618 @@ class _FileManagerPageState extends State<FileManagerPage>
     );
   }
 
-  Widget dropArea(FileManagerView fileView) {
-    return DropTarget(
-        onDragDone: (detail) =>
-            handleDragDone(detail, fileView.controller.isLocal),
-        onDragEntered: (enter) {
-          _dropMaskVisible.value = true;
-        },
-        onDragExited: (exit) {
-          _dropMaskVisible.value = false;
-        },
-        child: fileView);
-  }
-
-  Widget generateCard(Widget child) {
-    return Container(
-      decoration: BoxDecoration(
-        color: Theme.of(context).cardColor,
-        borderRadius: BorderRadius.all(
-          Radius.circular(15.0),
-        ),
-      ),
-      child: child,
-    );
-  }
-
-  /// transfer status list
-  /// watch transfer status
-  Widget statusList() {
-    Widget getIcon(JobProgress job) {
-      final color = Theme.of(context).tabBarTheme.labelColor;
-      switch (job.type) {
-        case JobType.deleteDir:
-        case JobType.deleteFile:
-          return Icon(Icons.delete_outline, color: color);
-        default:
-          return Transform.rotate(
-            angle: isWeb
-                ? job.isRemoteToLocal
-                    ? pi / 2
-                    : pi / 2 * 3
-                : job.isRemoteToLocal
-                    ? pi
-                    : 0,
-            child: Icon(Icons.arrow_forward_ios, color: color),
-          );
+  Widget _buildTransferQueue(SolunarColors c) {
+    return Obx(() {
+      final jobs = jobController.jobTable;
+      final activeJobs =
+          jobs.where((j) => j.state == JobState.inProgress).toList();
+      final hasCompleted = jobs
+          .any((j) => j.state == JobState.done || j.state == JobState.error);
+      double totalSpeed = 0;
+      for (final j in activeJobs) {
+        if (j.speed > 0) totalSpeed += j.speed;
       }
-    }
 
-    statusListView(List<JobProgress> jobs) => ListView.builder(
-          controller: ScrollController(),
-          itemBuilder: (BuildContext context, int index) {
-            final item = jobs[index];
-            final status = item.getStatus();
-            return Padding(
-              padding: const EdgeInsets.only(bottom: 5),
-              child: generateCard(
-                Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Row(
-                      crossAxisAlignment: CrossAxisAlignment.center,
-                      children: [
-                        getIcon(item)
-                            .marginSymmetric(horizontal: 10, vertical: 12),
-                        Expanded(
-                          child: Column(
-                            mainAxisSize: MainAxisSize.min,
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Tooltip(
-                                waitDuration: Duration(milliseconds: 500),
-                                message: item.jobName,
-                                child: ExtendedText(
-                                  item.jobName,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  overflowWidget: TextOverflowWidget(
-                                      child: Text("..."),
-                                      position: TextOverflowPosition.start),
-                                ),
-                              ),
-                              Tooltip(
-                                waitDuration: Duration(milliseconds: 500),
-                                message: status,
-                                child: Text(status,
-                                    style: TextStyle(
-                                      fontSize: 12,
-                                      color: MyTheme.darkGray,
-                                    )).marginOnly(top: 6),
-                              ),
-                              Offstage(
-                                offstage: item.type != JobType.transfer ||
-                                    item.state != JobState.inProgress,
-                                child: LinearPercentIndicator(
-                                  animateFromLastPercent: true,
-                                  center: SizedBox.expand(
-                                    child: ShaderMask(
-                                      blendMode: BlendMode.srcATop,
-                                      shaderCallback: (bounds) =>
-                                          LinearGradient(
-                                        colors: [
-                                          Colors.white,
-                                          Colors.transparent,
-                                        ],
-                                        stops: [item.percent, item.percent],
-                                      ).createShader(bounds),
-                                      child: FittedBox(
-                                        fit: BoxFit.scaleDown,
-                                        child: Text.rich(
-                                          TextSpan(
-                                            text: item.percentText,
-                                            children: [
-                                              if (item.recvJobRes)
-                                                TextSpan(
-                                                  text:
-                                                      ' ${readableFileSize(item.speed)}/s',
-                                                  style: TextStyle(
-                                                    fontSize: 12,
-                                                    fontWeight: FontWeight.w300,
-                                                    color: MyTheme.darkGray,
-                                                  ),
-                                                ),
-                                            ],
-                                          ),
-                                        ),
-                                      ),
-                                    ),
-                                  ),
-                                  barRadius: Radius.circular(15),
-                                  percent: item.percent,
-                                  progressColor: MyTheme.accent,
-                                  backgroundColor: Theme.of(context).hoverColor,
-                                  lineHeight: kDesktopFileTransferRowHeight,
-                                ).paddingSymmetric(vertical: 8),
-                              ),
-                            ],
-                          ),
-                        ),
-                        Row(
-                          mainAxisAlignment: MainAxisAlignment.end,
-                          children: [
-                            Offstage(
-                              offstage: item.state != JobState.paused,
-                              child: MenuButton(
-                                tooltip: translate("Resume"),
-                                onPressed: () {
-                                  jobController.resumeJob(item.id);
-                                },
-                                child: SvgPicture.asset(
-                                  "assets/refresh.svg",
-                                  colorFilter: svgColor(Colors.white),
-                                ),
-                                color: MyTheme.accent,
-                                hoverColor: MyTheme.accent80,
-                              ),
-                            ),
-                            MenuButton(
-                              tooltip: translate("Delete"),
-                              child: SvgPicture.asset(
-                                "assets/close.svg",
-                                colorFilter: svgColor(Colors.white),
-                              ),
-                              onPressed: () {
-                                jobController.jobTable.removeAt(index);
-                                jobController.cancelJob(item.id);
-                              },
-                              color: MyTheme.accent,
-                              hoverColor: MyTheme.accent80,
-                            ),
-                          ],
-                        ).marginAll(12),
-                      ],
-                    ),
-                  ],
-                ),
-              ),
-            );
-          },
-          itemCount: jobController.jobTable.length,
-        );
-
-    return Container(
-      margin: const EdgeInsets.fromLTRB(12, 6, 12, 8),
-      padding: const EdgeInsets.fromLTRB(14, 10, 14, 10),
-      decoration: BoxDecoration(
-        color: Theme.of(context).brightness == Brightness.dark
-            ? const Color(0xFF111521)
-            : Theme.of(context).cardColor,
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(
-          color: Theme.of(context).brightness == Brightness.dark
-              ? Colors.white.withOpacity(0.08)
-              : Colors.black.withOpacity(0.08),
+      return Container(
+        padding: const EdgeInsets.fromLTRB(14, 10, 14, 10),
+        decoration: BoxDecoration(
+          color: c.bgSurface,
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: c.borderSubtle),
         ),
-      ),
-      child: Obx(() {
-        final jobs = jobController.jobTable;
-        final activeCount =
-            jobs.where((j) => j.state == JobState.inProgress).length;
-        return Column(
+        child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
+          mainAxisSize: MainAxisSize.min,
           children: [
             Row(
               children: [
                 Text(
-                  activeCount > 0
-                      ? '${translate("Transfers")} ($activeCount)'
-                      : translate("Transfers"),
+                  activeJobs.isNotEmpty
+                      ? '传输队列（${activeJobs.length} 项进行中）'
+                      : '传输队列（共 ${jobs.length} 项）',
                   style: TextStyle(
                     fontSize: 12,
                     fontWeight: FontWeight.w600,
-                    color: Theme.of(context).brightness == Brightness.dark
-                        ? const Color(0xFFE2E6F3)
-                        : Theme.of(context).textTheme.bodyMedium?.color,
+                    color: c.textPrimary,
                   ),
                 ),
                 const Spacer(),
-                if (jobs.any((j) => j.state != JobState.inProgress))
-                  InkWell(
-                    borderRadius: BorderRadius.circular(6),
-                    onTap: () {
-                      jobController.jobTable
-                          .removeWhere((j) => j.state != JobState.inProgress);
-                    },
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(
-                          horizontal: 6, vertical: 2),
-                      child: Text(
-                        translate('Clear'),
-                        style: const TextStyle(
-                          fontSize: 11.5,
-                          color: Color(0xFF8E96B0),
-                        ),
-                      ),
+                if (totalSpeed > 0) ...[
+                  Text(
+                    '${readableFileSize(totalSpeed)}/s',
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                      fontFamily: SolunarTheme.monoFont,
+                      fontFamilyFallback: SolunarTheme.monoFontFallback,
+                      color: c.statusOnline,
                     ),
                   ),
+                  const SizedBox(width: 10),
+                ],
+                _GhostTextButton(
+                  label: '清空已完成',
+                  enabled: hasCompleted,
+                  onPressed: () {
+                    jobController.jobTable.removeWhere((j) =>
+                        j.state == JobState.done || j.state == JobState.error);
+                  },
+                ),
               ],
             ),
-            const SizedBox(height: 6),
-            Expanded(
-              child: jobs.isEmpty
-                  ? Center(
-                      child: Row(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: [
-                          SvgPicture.asset(
-                            "assets/transfer.svg",
-                            colorFilter: svgColor(
-                                Theme.of(context).tabBarTheme.labelColor),
-                            height: 20,
-                          ),
-                          const SizedBox(width: 8),
-                          Text(
-                            translate("No transfers in progress"),
-                            style: TextStyle(
-                              fontSize: 12.5,
-                              color: Theme.of(context).tabBarTheme.labelColor,
-                            ),
-                          ),
-                        ],
+            const SizedBox(height: 8),
+            if (jobs.isEmpty)
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 6),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Icon(Icons.swap_horiz_rounded,
+                        size: 15, color: c.textTertiary),
+                    const SizedBox(width: 6),
+                    Text(
+                      '暂无传输任务',
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: c.textTertiary,
                       ),
-                    )
-                  : statusListView(jobs),
-            ),
+                    ),
+                  ],
+                ),
+              )
+            else
+              ConstrainedBox(
+                constraints: const BoxConstraints(maxHeight: 104),
+                child: ListView.separated(
+                  shrinkWrap: true,
+                  itemCount: jobs.length,
+                  separatorBuilder: (_, __) => const SizedBox(height: 6),
+                  itemBuilder: (context, index) {
+                    // Show newest jobs first
+                    final job = jobs[jobs.length - 1 - index];
+                    return _buildQueueRow(c, job);
+                  },
+                ),
+              ),
           ],
-        );
-      }),
+        ),
+      );
+    });
+  }
+
+  Widget _buildQueueRow(SolunarColors c, JobProgress job) {
+    final dirLabel = job.type == JobType.transfer
+        ? (job.isRemoteToLocal ? '下载 ← 远程' : '上传 → 远程')
+        : '删除';
+    final percent = job.state == JobState.done
+        ? 1.0
+        : job.percent.clamp(0.0, 1.0);
+
+    Color barColor;
+    if (job.state == JobState.error) {
+      barColor = c.statusDanger;
+    } else if (job.state == JobState.done) {
+      barColor = c.statusOnline;
+    } else if (job.state == JobState.paused) {
+      barColor = c.accentSolar;
+    } else {
+      barColor = c.accentPrimary;
+    }
+
+    String metaText;
+    if (job.state == JobState.error) {
+      metaText = job.err.isNotEmpty ? job.err : '传输失败';
+    } else if (job.state == JobState.done) {
+      if (job.err == 'cancel') {
+        metaText = '已取消';
+      } else if (job.err == 'skipped') {
+        metaText = '已跳过';
+      } else if (job.totalSize > 0) {
+        metaText = '${readableFileSize(job.totalSize.toDouble())} · 已完成';
+      } else {
+        metaText = '已完成';
+      }
+    } else if (job.totalSize > 0) {
+      final speedPart =
+          job.speed > 0 ? ' · ${readableFileSize(job.speed)}/s' : '';
+      metaText =
+          '${readableFileSize(job.finishedSize.toDouble())} / ${readableFileSize(job.totalSize.toDouble())}$speedPart';
+    } else {
+      metaText = job.display();
+    }
+
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+      decoration: BoxDecoration(
+        color: c.bgInput,
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: c.borderSubtle),
+      ),
+      child: Row(
+        children: [
+          Expanded(
+            flex: 13,
+            child: Row(
+              children: [
+                Flexible(
+                  child: Text(
+                    job.jobName.isNotEmpty ? job.jobName : job.fileName,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                      color: c.textPrimary,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 6),
+                Text(
+                  dirLabel,
+                  style: TextStyle(
+                    fontSize: 11,
+                    color: c.textTertiary,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            flex: 11,
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(999),
+              child: Container(
+                height: 5,
+                color: c.borderDefault,
+                alignment: Alignment.centerLeft,
+                child: FractionallySizedBox(
+                  widthFactor: percent,
+                  child: Container(
+                    decoration: BoxDecoration(
+                      color: job.state == JobState.inProgress ? null : barColor,
+                      gradient: job.state == JobState.inProgress
+                          ? c.primaryBtnGradient
+                          : null,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(width: 12),
+          SizedBox(
+            width: 168,
+            child: Text(
+              metaText,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              textAlign: TextAlign.right,
+              style: TextStyle(
+                fontSize: 11.5,
+                fontFamily: SolunarTheme.monoFont,
+                fontFamilyFallback: SolunarTheme.monoFontFallback,
+                color: job.state == JobState.error
+                    ? c.statusDanger
+                    : c.textSecondary,
+              ),
+            ),
+          ),
+          const SizedBox(width: 8),
+          if (job.state == JobState.paused)
+            _GhostTextButton(
+              label: '继续',
+              onPressed: () => jobController.resumeJob(job.id),
+            ),
+          if (job.state == JobState.inProgress || job.state == JobState.paused)
+            _GhostTextButton(
+              label: '取消',
+              danger: true,
+              onPressed: () => jobController.cancelJob(job.id),
+            )
+          else
+            _GhostTextButton(
+              label: '移除',
+              onPressed: () {
+                jobController.jobTable.removeWhere((j) => j.id == job.id);
+              },
+            ),
+        ],
+      ),
     );
   }
-
-  void handleDragDone(DropDoneDetails details, bool isLocal) {
-    if (isLocal) {
-      // ignore local
-      return;
-    }
-    final items = SelectedItems(isLocal: false);
-    for (var file in details.files) {
-      final f = File(file.path);
-      items.add(Entry()
-        ..path = file.path
-        ..name = file.name
-        ..size = FileSystemEntity.isDirectorySync(f.path) ? 0 : f.lengthSync());
-    }
-    final otherSideData = model.localController.directoryData();
-    model.remoteController.sendFiles(items, otherSideData);
-  }
 }
 
-class FileManagerView extends StatefulWidget {
-  final FileController controller;
-  final FFI _ffi;
-  final Rx<MouseFocusScope> _mouseFocusScope;
+class _SolunarFilePane extends StatefulWidget {
+  const _SolunarFilePane({
+    required this.ffi,
+    required this.controller,
+    required this.otherController,
+    required this.title,
+    required this.isLocal,
+    required this.onTransfer,
+  });
 
-  FileManagerView(this.controller, this._ffi, this._mouseFocusScope);
+  final FFI ffi;
+  final FileController controller;
+  final FileController otherController;
+  final String title;
+  final bool isLocal;
+  final VoidCallback onTransfer;
 
   @override
-  State<StatefulWidget> createState() => _FileManagerViewState();
+  State<_SolunarFilePane> createState() => _SolunarFilePaneState();
 }
 
-class _FileManagerViewState extends State<FileManagerView> {
+class _SolunarFilePaneState extends State<_SolunarFilePane> {
   final _locationStatus = LocationStatus.bread.obs;
-  final _locationNode = FocusNode();
-  final _locationBarKey = GlobalKey();
-  final _searchText = "".obs;
-  final _breadCrumbScroller = ScrollController();
-  final _keyboardNode = FocusNode();
-  final _listSearchBuffer = TimeoutStringBuffer();
-  final _nameColWidth = 0.0.obs;
-  final _modifiedColWidth = 0.0.obs;
-  final _sizeColWidth = 0.0.obs;
-  final _fileListScrollController = ScrollController();
-  final _globalHeaderKey = GlobalKey();
+  final _pathController = TextEditingController();
+  final _searchController = TextEditingController();
+  final _searchQuery = ''.obs;
+  final _hoveredIndex = (-1).obs;
+  final _focusNode = FocusNode();
+  final _scrollController = ScrollController();
 
-  /// [_lastClickTime], [_lastClickEntry] help to handle double click
-  var _lastClickTime =
-      DateTime.now().millisecondsSinceEpoch - bind.getDoubleClickTime() - 1000;
-  Entry? _lastClickEntry;
-
-  double? _windowWidthPrev;
-  double _fileTransferMinimumWidth = 0.0;
+  int? _lastClickedIndex;
 
   FileController get controller => widget.controller;
-  bool get isLocal => widget.controller.isLocal;
-  FFI get _ffi => widget._ffi;
   SelectedItems get selectedItems => controller.selectedItems;
 
   @override
-  void initState() {
-    super.initState();
-    // register location listener
-    _locationNode.addListener(onLocationFocusChanged);
-    controller.directory.listen((e) => breadCrumbScrollToEnd());
-  }
-
-  @override
   void dispose() {
-    _locationNode.removeListener(onLocationFocusChanged);
-    _locationNode.dispose();
-    _keyboardNode.dispose();
-    _breadCrumbScroller.dispose();
-    _fileListScrollController.dispose();
+    _pathController.dispose();
+    _searchController.dispose();
+    _focusNode.dispose();
+    _scrollController.dispose();
     super.dispose();
   }
 
-  @override
-  Widget build(BuildContext context) {
-    _handleColumnPorportions();
-    return Container(
-      margin: const EdgeInsets.all(16.0),
-      padding: const EdgeInsets.all(8.0),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          headTools(),
-          Expanded(
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Expanded(
-                    child: MouseRegion(
-                  onEnter: (evt) {
-                    widget._mouseFocusScope.value = isLocal
-                        ? MouseFocusScope.local
-                        : MouseFocusScope.remote;
-                    _keyboardNode.requestFocus();
-                  },
-                  onExit: (evt) =>
-                      widget._mouseFocusScope.value = MouseFocusScope.none,
-                  child: Focus(
-                    canRequestFocus: false,
-                    skipTraversal: true,
-                    onKeyEvent: _onFileListKeyEvent,
-                    child: _buildFileList(context, _fileListScrollController),
-                  ),
-                ))
-              ],
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  void _handleColumnPorportions() {
-    final windowWidthNow = MediaQuery.of(context).size.width;
-    if (_windowWidthPrev == null) {
-      _windowWidthPrev = windowWidthNow;
-      final defaultColumnWidth = windowWidthNow * 0.115;
-      _fileTransferMinimumWidth = defaultColumnWidth / 3;
-      _nameColWidth.value = defaultColumnWidth;
-      _modifiedColWidth.value = defaultColumnWidth;
-      _sizeColWidth.value = defaultColumnWidth;
-    }
-
-    if (_windowWidthPrev != windowWidthNow) {
-      final difference = windowWidthNow / _windowWidthPrev!;
-      _windowWidthPrev = windowWidthNow;
-      _fileTransferMinimumWidth *= difference;
-      _nameColWidth.value *= difference;
-      _modifiedColWidth.value *= difference;
-      _sizeColWidth.value *= difference;
-    }
-  }
-
-  void onLocationFocusChanged() {
-    debugPrint("focus changed on local");
-    if (_locationNode.hasFocus) {
-      // ignore
-    } else {
-      // lost focus, change to bread
-      if (_locationStatus.value != LocationStatus.fileSearchBar) {
-        _locationStatus.value = LocationStatus.bread;
-      }
-    }
-  }
-
-  Widget headTools() {
-    var uploadButtonTapPosition = RelativeRect.fill;
-    RxBool isUploadFolder =
-        (bind.mainGetLocalOption(key: 'upload-folder-button') == 'Y').obs;
-    return Container(
-      child: Column(
-        children: [
-          // symbols
-          PreferredSize(
-                  child: Row(
-                    crossAxisAlignment: CrossAxisAlignment.center,
-                    children: [
-                      Container(
-                          width: 50,
-                          height: 50,
-                          decoration: BoxDecoration(
-                            borderRadius: BorderRadius.all(Radius.circular(8)),
-                            color: MyTheme.accent,
-                          ),
-                          padding: EdgeInsets.all(8.0),
-                          child: FutureBuilder<String>(
-                              future: bind.sessionGetPlatform(
-                                  sessionId: _ffi.sessionId,
-                                  isRemote: !isLocal),
-                              builder: (context, snapshot) {
-                                if (snapshot.hasData &&
-                                    snapshot.data!.isNotEmpty) {
-                                  return getPlatformImage('${snapshot.data}');
-                                } else {
-                                  return CircularProgressIndicator(
-                                    color: Theme.of(context)
-                                        .tabBarTheme
-                                        .labelColor,
-                                  );
-                                }
-                              })),
-                      Text(isLocal
-                              ? translate("Local Computer")
-                              : translate("Remote Computer"))
-                          .marginOnly(left: 8.0)
-                    ],
-                  ),
-                  preferredSize: Size(double.infinity, 70))
-              .paddingOnly(bottom: 15),
-          // buttons
-          Row(
-            children: [
-              Row(
-                children: [
-                  MenuButton(
-                    tooltip: translate('Back'),
-                    padding: EdgeInsets.only(
-                      right: 3,
-                    ),
-                    child: RotatedBox(
-                      quarterTurns: 2,
-                      child: SvgPicture.asset(
-                        "assets/arrow.svg",
-                        colorFilter:
-                            svgColor(Theme.of(context).tabBarTheme.labelColor),
-                      ),
-                    ),
-                    color: Theme.of(context).cardColor,
-                    hoverColor: Theme.of(context).hoverColor,
-                    onPressed: () {
-                      selectedItems.clear();
-                      controller.goBack();
-                    },
-                  ),
-                  MenuButton(
-                    tooltip: translate('Parent directory'),
-                    child: RotatedBox(
-                      quarterTurns: 3,
-                      child: SvgPicture.asset(
-                        "assets/arrow.svg",
-                        colorFilter:
-                            svgColor(Theme.of(context).tabBarTheme.labelColor),
-                      ),
-                    ),
-                    color: Theme.of(context).cardColor,
-                    hoverColor: Theme.of(context).hoverColor,
-                    onPressed: () {
-                      selectedItems.clear();
-                      controller.goToParentDirectory();
-                    },
-                  ),
-                ],
-              ),
-              Expanded(
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 3.0),
-                  child: Container(
-                    decoration: BoxDecoration(
-                      color: Theme.of(context).cardColor,
-                      borderRadius: BorderRadius.all(
-                        Radius.circular(8.0),
-                      ),
-                    ),
-                    child: Padding(
-                      padding: EdgeInsets.symmetric(vertical: 2.5),
-                      child: GestureDetector(
-                        onTap: () {
-                          _locationStatus.value =
-                              _locationStatus.value == LocationStatus.bread
-                                  ? LocationStatus.pathLocation
-                                  : LocationStatus.bread;
-                          Future.delayed(Duration.zero, () {
-                            if (_locationStatus.value ==
-                                LocationStatus.pathLocation) {
-                              _locationNode.requestFocus();
-                            }
-                          });
-                        },
-                        child: Obx(
-                          () => Container(
-                            child: Row(
-                              children: [
-                                Expanded(
-                                    child: _locationStatus.value ==
-                                            LocationStatus.bread
-                                        ? buildBread()
-                                        : buildPathLocation()),
-                              ],
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-              Obx(() {
-                switch (_locationStatus.value) {
-                  case LocationStatus.bread:
-                    return MenuButton(
-                      tooltip: translate('Search'),
-                      onPressed: () {
-                        _locationStatus.value = LocationStatus.fileSearchBar;
-                        Future.delayed(
-                            Duration.zero, () => _locationNode.requestFocus());
-                      },
-                      child: SvgPicture.asset(
-                        "assets/search.svg",
-                        colorFilter:
-                            svgColor(Theme.of(context).tabBarTheme.labelColor),
-                      ),
-                      color: Theme.of(context).cardColor,
-                      hoverColor: Theme.of(context).hoverColor,
-                    );
-                  case LocationStatus.pathLocation:
-                    return MenuButton(
-                      onPressed: null,
-                      child: SvgPicture.asset(
-                        "assets/close.svg",
-                        colorFilter:
-                            svgColor(Theme.of(context).tabBarTheme.labelColor),
-                      ),
-                      color: Theme.of(context).disabledColor,
-                      hoverColor: Theme.of(context).hoverColor,
-                    );
-                  case LocationStatus.fileSearchBar:
-                    return MenuButton(
-                      tooltip: translate('Clear'),
-                      onPressed: () {
-                        onSearchText("", isLocal);
-                        _locationStatus.value = LocationStatus.bread;
-                      },
-                      child: SvgPicture.asset(
-                        "assets/close.svg",
-                        colorFilter:
-                            svgColor(Theme.of(context).tabBarTheme.labelColor),
-                      ),
-                      color: Theme.of(context).cardColor,
-                      hoverColor: Theme.of(context).hoverColor,
-                    );
-                }
-              }),
-              MenuButton(
-                tooltip: translate('Refresh File'),
-                padding: EdgeInsets.only(
-                  left: 3,
-                ),
-                onPressed: () {
-                  controller.refresh();
-                },
-                child: SvgPicture.asset(
-                  "assets/refresh.svg",
-                  colorFilter:
-                      svgColor(Theme.of(context).tabBarTheme.labelColor),
-                ),
-                color: Theme.of(context).cardColor,
-                hoverColor: Theme.of(context).hoverColor,
-              ),
-            ],
-          ),
-          Row(
-            textDirection: isLocal ? TextDirection.ltr : TextDirection.rtl,
-            children: [
-              Expanded(
-                child: Row(
-                  mainAxisAlignment:
-                      isLocal ? MainAxisAlignment.start : MainAxisAlignment.end,
-                  children: [
-                    MenuButton(
-                      tooltip: translate('Home'),
-                      padding: EdgeInsets.only(
-                        right: 3,
-                      ),
-                      onPressed: () {
-                        controller.goToHomeDirectory();
-                      },
-                      child: SvgPicture.asset(
-                        "assets/home.svg",
-                        colorFilter:
-                            svgColor(Theme.of(context).tabBarTheme.labelColor),
-                      ),
-                      color: Theme.of(context).cardColor,
-                      hoverColor: Theme.of(context).hoverColor,
-                    ),
-                    MenuButton(
-                      tooltip: translate('Create Folder'),
-                      onPressed: () {
-                        final name = TextEditingController();
-                        String? errorText;
-                        _ffi.dialogManager.show((setState, close, context) {
-                          name.addListener(() {
-                            if (errorText != null) {
-                              setState(() {
-                                errorText = null;
-                              });
-                            }
-                          });
-                          submit() {
-                            if (name.value.text.isNotEmpty) {
-                              if (!PathUtil.validName(name.value.text,
-                                  controller.options.value.isWindows)) {
-                                setState(() {
-                                  errorText = translate("Invalid folder name");
-                                });
-                                return;
-                              }
-                              controller.createDir(PathUtil.join(
-                                controller.directory.value.path,
-                                name.value.text,
-                                controller.options.value.isWindows,
-                              ));
-                              close();
-                            }
-                          }
-
-                          cancel() => close(false);
-                          return CustomAlertDialog(
-                            title: Row(
-                              mainAxisAlignment: MainAxisAlignment.center,
-                              children: [
-                                SvgPicture.asset("assets/folder_new.svg",
-                                    colorFilter: svgColor(MyTheme.accent)),
-                                Text(
-                                  translate("Create Folder"),
-                                ).paddingOnly(
-                                  left: 10,
-                                ),
-                              ],
-                            ),
-                            content: Column(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                TextFormField(
-                                  decoration: InputDecoration(
-                                    labelText: translate(
-                                      "Please enter the folder name",
-                                    ),
-                                    errorText: errorText,
-                                  ),
-                                  controller: name,
-                                  autofocus: true,
-                                ).workaroundFreezeLinuxMint(),
-                              ],
-                            ),
-                            actions: [
-                              dialogButton(
-                                "Cancel",
-                                icon: Icon(Icons.close_rounded),
-                                onPressed: cancel,
-                                isOutline: true,
-                              ),
-                              dialogButton(
-                                "Ok",
-                                icon: Icon(Icons.done_rounded),
-                                onPressed: submit,
-                              ),
-                            ],
-                            onSubmit: submit,
-                            onCancel: cancel,
-                          );
-                        });
-                      },
-                      child: SvgPicture.asset(
-                        "assets/folder_new.svg",
-                        colorFilter:
-                            svgColor(Theme.of(context).tabBarTheme.labelColor),
-                      ),
-                      color: Theme.of(context).cardColor,
-                      hoverColor: Theme.of(context).hoverColor,
-                    ),
-                    Obx(() => MenuButton(
-                          tooltip: translate('Delete'),
-                          onPressed: SelectedItems.valid(selectedItems.items)
-                              ? () async {
-                                  await (controller
-                                      .removeAction(selectedItems));
-                                  selectedItems.clear();
-                                }
-                              : null,
-                          child: SvgPicture.asset(
-                            "assets/trash.svg",
-                            colorFilter: svgColor(
-                                Theme.of(context).tabBarTheme.labelColor),
-                          ),
-                          color: Theme.of(context).cardColor,
-                          hoverColor: Theme.of(context).hoverColor,
-                        )),
-                    menu(isLocal: isLocal),
-                  ],
-                ),
-              ),
-              if (isWeb)
-                Obx(() => ElevatedButton.icon(
-                      style: ButtonStyle(
-                        padding: MaterialStateProperty.all<EdgeInsetsGeometry>(
-                            isLocal
-                                ? EdgeInsets.only(left: 10)
-                                : EdgeInsets.only(right: 10)),
-                        backgroundColor: MaterialStateProperty.all(
-                          selectedItems.items.isEmpty
-                              ? MyTheme.accent80
-                              : MyTheme.accent,
-                        ),
-                      ),
-                      onPressed: () =>
-                          {webselectFiles(is_folder: isUploadFolder.value)},
-                      label: InkWell(
-                        hoverColor: Colors.transparent,
-                        splashColor: Colors.transparent,
-                        highlightColor: Colors.transparent,
-                        focusColor: Colors.transparent,
-                        onTapDown: (e) {
-                          final x = e.globalPosition.dx;
-                          final y = e.globalPosition.dy;
-                          uploadButtonTapPosition =
-                              RelativeRect.fromLTRB(x, y, x, y);
-                        },
-                        onTap: () async {
-                          final value = await showMenu<bool>(
-                              context: context,
-                              position: uploadButtonTapPosition,
-                              items: [
-                                PopupMenuItem<bool>(
-                                  value: false,
-                                  child: Text(translate('Upload files')),
-                                ),
-                                PopupMenuItem<bool>(
-                                  value: true,
-                                  child: Text(translate('Upload folder')),
-                                ),
-                              ]);
-                          if (value != null) {
-                            isUploadFolder.value = value;
-                            bind.mainSetLocalOption(
-                                key: 'upload-folder-button',
-                                value: value ? 'Y' : '');
-                            webselectFiles(is_folder: value);
-                          }
-                        },
-                        child: Icon(Icons.arrow_drop_down),
-                      ),
-                      icon: Text(
-                        translate(isUploadFolder.isTrue
-                            ? 'Upload folder'
-                            : 'Upload files'),
-                        textAlign: TextAlign.right,
-                        style: TextStyle(
-                          color: Colors.white,
-                        ),
-                      ).marginOnly(left: 8),
-                    )).marginOnly(left: 16),
-              Obx(() => ElevatedButton.icon(
-                    style: ButtonStyle(
-                      padding: MaterialStateProperty.all<EdgeInsetsGeometry>(
-                          isLocal
-                              ? EdgeInsets.only(left: 10)
-                              : EdgeInsets.only(right: 10)),
-                      backgroundColor: MaterialStateProperty.all(
-                        selectedItems.items.isEmpty
-                            ? MyTheme.accent80
-                            : MyTheme.accent,
-                      ),
-                    ),
-                    onPressed: SelectedItems.valid(selectedItems.items)
-                        ? () {
-                            final otherSideData =
-                                controller.getOtherSideDirectoryData();
-                            controller.sendFiles(selectedItems, otherSideData);
-                            selectedItems.clear();
-                          }
-                        : null,
-                    icon: isLocal
-                        ? Text(
-                            translate('Send'),
-                            textAlign: TextAlign.right,
-                            style: TextStyle(
-                              color: selectedItems.items.isEmpty
-                                  ? Theme.of(context).brightness ==
-                                          Brightness.light
-                                      ? MyTheme.grayBg
-                                      : MyTheme.darkGray
-                                  : Colors.white,
-                            ),
-                          )
-                        : isWeb
-                            ? Offstage()
-                            : RotatedBox(
-                                quarterTurns: 2,
-                                child: SvgPicture.asset(
-                                  "assets/arrow.svg",
-                                  colorFilter: svgColor(
-                                      selectedItems.items.isEmpty
-                                          ? Theme.of(context).brightness ==
-                                                  Brightness.light
-                                              ? MyTheme.grayBg
-                                              : MyTheme.darkGray
-                                          : Colors.white),
-                                  alignment: Alignment.bottomRight,
-                                ),
-                              ),
-                    label: isLocal
-                        ? SvgPicture.asset(
-                            "assets/arrow.svg",
-                            colorFilter: svgColor(selectedItems.items.isEmpty
-                                ? Theme.of(context).brightness ==
-                                        Brightness.light
-                                    ? MyTheme.grayBg
-                                    : MyTheme.darkGray
-                                : Colors.white),
-                          )
-                        : Text(
-                            translate(isWeb ? 'Download' : 'Receive'),
-                            style: TextStyle(
-                              color: selectedItems.items.isEmpty
-                                  ? Theme.of(context).brightness ==
-                                          Brightness.light
-                                      ? MyTheme.grayBg
-                                      : MyTheme.darkGray
-                                  : Colors.white,
-                            ),
-                          ),
-                  )),
-            ],
-          ).marginOnly(top: 8.0)
-        ],
-      ),
-    );
-  }
-
-  Widget menu({bool isLocal = false}) {
-    var menuPos = RelativeRect.fill;
-
-    final List<MenuEntryBase<String>> items = [
-      MenuEntrySwitch<String>(
-        switchType: SwitchType.scheckbox,
-        text: translate("Show Hidden Files"),
-        getter: () async {
-          return controller.options.value.showHidden;
-        },
-        setter: (bool v) async {
-          controller.toggleShowHidden();
-        },
-        padding: kDesktopMenuPadding,
-        dismissOnClicked: true,
-      ),
-      MenuEntryButton(
-          childBuilder: (style) => Text(translate("Select All"), style: style),
-          proc: () => setState(() =>
-              selectedItems.selectAll(controller.directory.value.entries)),
-          padding: kDesktopMenuPadding,
-          dismissOnClicked: true),
-      MenuEntryButton(
-          childBuilder: (style) =>
-              Text(translate("Unselect All"), style: style),
-          proc: () => selectedItems.clear(),
-          padding: kDesktopMenuPadding,
-          dismissOnClicked: true)
-    ];
-
-    return Listener(
-      onPointerDown: (e) {
-        final x = e.position.dx;
-        final y = e.position.dy;
-        menuPos = RelativeRect.fromLTRB(x, y, x, y);
-      },
-      child: MenuButton(
-        tooltip: translate('More'),
-        onPressed: () => mod_menu.showMenu(
-          context: context,
-          position: menuPos,
-          items: items
-              .map(
-                (e) => e.build(
-                  context,
-                  MenuConfig(
-                      commonColor: CustomPopupMenuTheme.commonColor,
-                      height: CustomPopupMenuTheme.height,
-                      dividerHeight: CustomPopupMenuTheme.dividerHeight),
-                ),
-              )
-              .expand((i) => i)
-              .toList(),
-          elevation: 8,
-        ),
-        child: SvgPicture.asset(
-          "assets/dots.svg",
-          colorFilter: svgColor(Theme.of(context).tabBarTheme.labelColor),
-        ),
-        color: Theme.of(context).cardColor,
-        hoverColor: Theme.of(context).hoverColor,
-      ),
-    );
-  }
-
-  Widget _buildFileList(
-      BuildContext context, ScrollController scrollController) {
-    final fd = controller.directory.value;
-    final entries = fd.entries;
-    Rx<Entry?> rightClickEntry = Rx(null);
-
-    return ListSearchActionListener(
-      node: _keyboardNode,
-      buffer: _listSearchBuffer,
-      onNext: (buffer) {
-        debugPrint("searching next for $buffer");
-        assert(buffer.length == 1);
-        assert(selectedItems.items.length <= 1);
-        var skipCount = 0;
-        if (selectedItems.items.isNotEmpty) {
-          final index = entries.indexOf(selectedItems.items.first);
-          if (index < 0) {
-            return;
-          }
-          skipCount = index + 1;
-        }
-        var searchResult = entries
-            .skip(skipCount)
-            .where((element) => element.name.toLowerCase().startsWith(buffer));
-        if (searchResult.isEmpty) {
-          // cannot find next, lets restart search from head
-          debugPrint("restart search from head");
-          searchResult = entries.where(
-              (element) => element.name.toLowerCase().startsWith(buffer));
-        }
-        if (searchResult.isEmpty) {
-          selectedItems.clear();
-          return;
-        }
-        _jumpToEntry(isLocal, searchResult.first, scrollController,
-            kDesktopFileTransferRowHeight);
-      },
-      onSearch: (buffer) {
-        debugPrint("searching for $buffer");
-        final selectedEntries = selectedItems;
-        final searchResult = entries
-            .where((element) => element.name.toLowerCase().startsWith(buffer));
-        selectedEntries.clear();
-        if (searchResult.isEmpty) {
-          selectedItems.clear();
-          return;
-        }
-        _jumpToEntry(isLocal, searchResult.first, scrollController,
-            kDesktopFileTransferRowHeight);
-      },
-      child: Obx(() {
-        final entries = controller.directory.value.entries;
-        final filteredEntries = _searchText.isNotEmpty
-            ? entries.where((element) {
-                return element.name.contains(_searchText.value);
-              }).toList(growable: false)
-            : entries;
-        // Keep rows lazy so large directories only build visible list items.
-        final rows = filteredEntries.map((entry) {
-          final sizeStr =
-              entry.isFile ? readableFileSize(entry.size.toDouble()) : "";
-          final lastModifiedStr = entry.isDrive
-              ? " "
-              : "${entry.lastModified().toString().replaceAll(".000", "")}   ";
-          var secondaryPosition = RelativeRect.fromLTRB(0, 0, 0, 0);
-          onTap() {
-            _keyboardNode.requestFocus();
-            final items = selectedItems;
-            // handle double click
-            if (_checkDoubleClick(entry)) {
-              controller.openDirectory(entry.path);
-              items.clear();
-              return;
-            }
-            _onSelectedChanged(items, filteredEntries, entry, isLocal);
-          }
-
-          onSecondaryTap() {
-            final items = [
-              if (!entry.isDrive &&
-                  versionCmp(_ffi.ffiModel.pi.version, "1.3.0") >= 0)
-                mod_menu.PopupMenuItem(
-                  child: Text(translate("Rename")),
-                  height: CustomPopupMenuTheme.height,
-                  onTap: () {
-                    controller.renameAction(entry, isLocal);
-                  },
-                )
-            ];
-            if (items.isNotEmpty) {
-              rightClickEntry.value = entry;
-              final future = mod_menu.showMenu(
-                context: context,
-                position: secondaryPosition,
-                items: items,
-              );
-              future.then((value) {
-                rightClickEntry.value = null;
-              });
-              future.onError((error, stackTrace) {
-                rightClickEntry.value = null;
-              });
-            }
-          }
-
-          onSecondaryTapDown(details) {
-            secondaryPosition = RelativeRect.fromLTRB(
-                details.globalPosition.dx,
-                details.globalPosition.dy,
-                details.globalPosition.dx,
-                details.globalPosition.dy);
-          }
-
-          return Padding(
-            padding: EdgeInsets.symmetric(vertical: 1),
-            child: Obx(() => Container(
-                decoration: BoxDecoration(
-                  color: selectedItems.items.contains(entry)
-                      ? MyTheme.button
-                      : Theme.of(context).cardColor,
-                  borderRadius: BorderRadius.all(
-                    Radius.circular(5.0),
-                  ),
-                  border: rightClickEntry.value == entry
-                      ? Border.all(
-                          color: MyTheme.button,
-                          width: 1.0,
-                        )
-                      : null,
-                ),
-                key: ValueKey(entry.name),
-                height: kDesktopFileTransferRowHeight,
-                child: Column(
-                  mainAxisAlignment: MainAxisAlignment.spaceAround,
-                  children: [
-                    Expanded(
-                      child: InkWell(
-                        child: Row(
-                          children: [
-                            GestureDetector(
-                              child: Obx(
-                                () => Container(
-                                    width: _nameColWidth.value,
-                                    child: Tooltip(
-                                      waitDuration: Duration(milliseconds: 500),
-                                      message: entry.name,
-                                      child: Row(children: [
-                                        entry.isDrive
-                                            ? Image(
-                                                    image: iconHardDrive,
-                                                    fit: BoxFit.scaleDown,
-                                                    color: Theme.of(context)
-                                                        .iconTheme
-                                                        .color
-                                                        ?.withOpacity(0.7))
-                                                .paddingAll(4)
-                                            : SvgPicture.asset(
-                                                entry.isFile
-                                                    ? "assets/file.svg"
-                                                    : "assets/folder.svg",
-                                                colorFilter: svgColor(
-                                                    Theme.of(context)
-                                                        .tabBarTheme
-                                                        .labelColor),
-                                              ),
-                                        Expanded(
-                                            child: Text(entry.name.nonBreaking,
-                                                style: TextStyle(
-                                                    color: selectedItems.items
-                                                            .contains(entry)
-                                                        ? Colors.white
-                                                        : null),
-                                                overflow:
-                                                    TextOverflow.ellipsis))
-                                      ]),
-                                    )),
-                              ),
-                              onTap: onTap,
-                              onSecondaryTap: onSecondaryTap,
-                              onSecondaryTapDown: onSecondaryTapDown,
-                            ),
-                            SizedBox(
-                              width: 2.0,
-                            ),
-                            GestureDetector(
-                              child: Obx(
-                                () => SizedBox(
-                                  width: _modifiedColWidth.value,
-                                  child: Tooltip(
-                                      waitDuration: Duration(milliseconds: 500),
-                                      message: lastModifiedStr,
-                                      child: Text(
-                                        lastModifiedStr,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: TextStyle(
-                                          fontSize: 12,
-                                          color: selectedItems.items
-                                                  .contains(entry)
-                                              ? Colors.white70
-                                              : MyTheme.darkGray,
-                                        ),
-                                      )),
-                                ),
-                              ),
-                              onTap: onTap,
-                              onSecondaryTap: onSecondaryTap,
-                              onSecondaryTapDown: onSecondaryTapDown,
-                            ),
-                            // Divider from header.
-                            SizedBox(
-                              width: 2.0,
-                            ),
-                            Expanded(
-                              // width: 100,
-                              child: GestureDetector(
-                                child: Tooltip(
-                                  waitDuration: Duration(milliseconds: 500),
-                                  message: sizeStr,
-                                  child: Text(
-                                    sizeStr,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: TextStyle(
-                                        fontSize: 10,
-                                        color:
-                                            selectedItems.items.contains(entry)
-                                                ? Colors.white70
-                                                : MyTheme.darkGray),
-                                  ),
-                                ),
-                                onTap: onTap,
-                                onSecondaryTap: onSecondaryTap,
-                                onSecondaryTapDown: onSecondaryTapDown,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-                  ],
-                ))),
-          );
-        });
-
-        return Column(
-          children: [
-            // Header
-            Row(
-              children: [
-                Expanded(child: _buildFileBrowserHeader(context)),
-              ],
-            ),
-            // Body
-            Expanded(
-              child: ListView.builder(
-                controller: scrollController,
-                itemExtent: kDesktopFileTransferRowHeight,
-                itemBuilder: (context, index) {
-                  return rows.elementAt(index);
-                },
-                itemCount: rows.length,
-              ),
-            ),
-          ],
-        );
-      }),
-    );
-  }
-
-  onSearchText(String searchText, bool isLocal) {
-    selectedItems.clear();
-    _searchText.value = searchText;
-  }
-
-  void _jumpToEntry(bool isLocal, Entry entry,
-      ScrollController scrollController, double rowHeight) {
+  List<Entry> _visibleEntries() {
     final entries = controller.directory.value.entries;
-    final index = entries.indexOf(entry);
-    if (index == -1) {
-      debugPrint("entry is not valid: ${entry.path}");
+    final query = _searchQuery.value.trim().toLowerCase();
+    if (query.isEmpty) return entries;
+    return entries
+        .where((e) => e.name.toLowerCase().contains(query))
+        .toList(growable: false);
+  }
+
+  void _openCreateFolderDialog() {
+    final nameCtrl = TextEditingController();
+    String? errorText;
+    widget.ffi.dialogManager.show((setState, close, ctx) {
+      nameCtrl.addListener(() {
+        if (errorText != null) {
+          setState(() => errorText = null);
+        }
+      });
+
+      void submit() {
+        final text = nameCtrl.text.trim();
+        if (text.isEmpty) return;
+        if (!PathUtil.validName(text, controller.options.value.isWindows)) {
+          setState(() => errorText = translate('Invalid folder name'));
+          return;
+        }
+        controller.createDir(PathUtil.join(
+          controller.directory.value.path,
+          text,
+          controller.options.value.isWindows,
+        ));
+        close();
+      }
+
+      return CustomAlertDialog(
+        title: Text(translate('Create Folder')),
+        content: SizedBox(
+          width: 320,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              TextField(
+                controller: nameCtrl,
+                autofocus: true,
+                decoration: InputDecoration(
+                  hintText: '输入新文件夹名称',
+                  errorText: errorText,
+                  isDense: true,
+                  border: const OutlineInputBorder(),
+                ),
+                onSubmitted: (_) => submit(),
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          dialogButton('Cancel', onPressed: () => close(false), isOutline: true),
+          dialogButton('OK', onPressed: submit),
+        ],
+      );
+    });
+  }
+
+  Future<void> _deleteSelected() async {
+    if (!SelectedItems.valid(selectedItems.items)) return;
+    await controller.removeAction(selectedItems);
+    selectedItems.clear();
+  }
+
+  void _toggleSort(SortBy target) {
+    final ascending = controller.sortBy.value == target
+        ? !controller.sortAscending
+        : true;
+    controller.changeSortStyle(
+      target,
+      isLocal: widget.isLocal,
+      ascending: ascending,
+    );
+  }
+
+  void _openDrivesOrRoot() {
+    final isWin = controller.options.value.isWindows;
+    controller.openDirectory(isWin ? '' : '/');
+  }
+
+  Future<void> _revealLocalPath(String targetPath, {bool isDir = false}) async {
+    if (!widget.isLocal || isWeb || targetPath.isEmpty) return;
+    try {
+      if (Platform.isMacOS) {
+        await Process.run('open', isDir ? [targetPath] : ['-R', targetPath]);
+      } else if (Platform.isWindows) {
+        if (isDir) {
+          await Process.run('explorer', [targetPath]);
+        } else {
+          await Process.run('explorer', ['/select,', targetPath]);
+        }
+      } else if (Platform.isLinux) {
+        final dir = isDir
+            ? targetPath
+            : PathUtil.dirname(targetPath, false);
+        await Process.run('xdg-open', [dir]);
+      }
+    } catch (e) {
+      debugPrint('Failed to reveal local path: $e');
     }
-    final selectedEntries = selectedItems;
-    final searchResult = entries.where((element) => element == entry);
-    selectedEntries.clear();
-    if (searchResult.isEmpty) {
+  }
+
+  void _handleRowTap(int index, Entry entry, List<Entry> visible) {
+    _focusNode.requestFocus();
+    final isShift = HardwareKeyboard.instance.isShiftPressed;
+    final isCmdOrCtrl = HardwareKeyboard.instance.isControlPressed ||
+        HardwareKeyboard.instance.isMetaPressed;
+
+    if (entry.isDrive) {
+      selectedItems.clear();
       return;
     }
-    final offset = min(
-        max(scrollController.position.minScrollExtent,
-            entries.indexOf(searchResult.first) * rowHeight),
-        scrollController.position.maxScrollExtent);
-    scrollController.jumpTo(offset);
-    selectedEntries.add(searchResult.first);
-    debugPrint("focused on ${searchResult.first.name}");
-  }
 
-  KeyEventResult _onFileListKeyEvent(FocusNode node, KeyEvent event) {
-    // A focused child such as a sort header keeps its default keys, e.g.
-    // Enter to sort.
-    if (!_keyboardNode.hasPrimaryFocus) return KeyEventResult.ignored;
-    for (final binding in _fileListKeyBindings().entries) {
-      if (binding.key.accepts(event, HardwareKeyboard.instance)) {
-        binding.value();
-        return KeyEventResult.handled;
+    if (isShift && _lastClickedIndex != null) {
+      final start =
+          _lastClickedIndex! < index ? _lastClickedIndex! : index;
+      final end =
+          _lastClickedIndex! > index ? _lastClickedIndex! : index;
+      if (!isCmdOrCtrl) {
+        selectedItems.clear();
       }
-    }
-    return KeyEventResult.ignored;
-  }
-
-  Map<ShortcutActivator, VoidCallback> _fileListKeyBindings() {
-    int all() => controller.directory.value.entries.length;
-    return {
-      const SingleActivator(LogicalKeyboardKey.arrowUp): () =>
-          _moveSelectionByKey(-1, false),
-      const SingleActivator(LogicalKeyboardKey.arrowDown): () =>
-          _moveSelectionByKey(1, false),
-      const SingleActivator(LogicalKeyboardKey.arrowUp, shift: true): () =>
-          _moveSelectionByKey(-1, true),
-      const SingleActivator(LogicalKeyboardKey.arrowDown, shift: true): () =>
-          _moveSelectionByKey(1, true),
-      // Unhandled, they would move keyboard focus to the other pane.
-      const SingleActivator(LogicalKeyboardKey.arrowLeft): () {},
-      const SingleActivator(LogicalKeyboardKey.arrowRight): () {},
-      const SingleActivator(LogicalKeyboardKey.pageUp): () =>
-          _moveSelectionByKey(_pageDelta(false), false),
-      const SingleActivator(LogicalKeyboardKey.pageDown): () =>
-          _moveSelectionByKey(_pageDelta(true), false),
-      const SingleActivator(LogicalKeyboardKey.home): () =>
-          _moveSelectionByKey(-all(), false),
-      const SingleActivator(LogicalKeyboardKey.end): () =>
-          _moveSelectionByKey(all(), false),
-      const SingleActivator(LogicalKeyboardKey.pageUp, shift: true): () =>
-          _moveSelectionByKey(_pageDelta(false), true),
-      const SingleActivator(LogicalKeyboardKey.pageDown, shift: true): () =>
-          _moveSelectionByKey(_pageDelta(true), true),
-      const SingleActivator(LogicalKeyboardKey.home, shift: true): () =>
-          _moveSelectionByKey(-all(), true),
-      const SingleActivator(LogicalKeyboardKey.end, shift: true): () =>
-          _moveSelectionByKey(all(), true),
-      const SingleActivator(LogicalKeyboardKey.enter): _openSelectedDirectory,
-      const SingleActivator(LogicalKeyboardKey.numpadEnter):
-          _openSelectedDirectory,
-    };
-  }
-
-  void _openSelectedDirectory() {
-    final items = selectedItems.items;
-    if (items.length != 1 || items.first.isFile) return;
-    controller.openDirectory(items.first.path);
-    selectedItems.clear();
-  }
-
-  List<Entry> _filteredEntries() {
-    final entries = controller.directory.value.entries;
-    return _searchText.isNotEmpty
-        ? entries.where((element) {
-            return element.name.contains(_searchText.value);
-          }).toList(growable: false)
-        : entries;
-  }
-
-  int _pageDelta(bool down) {
-    final entries = _filteredEntries();
-    final items = selectedItems.items;
-    final index = items.isEmpty ? -1 : entries.indexOf(items.last);
-    final position = _fileListScrollController.position;
-    final first = (position.pixels / kDesktopFileTransferRowHeight).ceil();
-    final last = ((position.pixels + position.viewportDimension) /
-                kDesktopFileTransferRowHeight)
-            .floor() -
-        1;
-    return pageDelta(
-        index >= 0 ? index : (down ? -1 : entries.length), first, last, down);
-  }
-
-  void _moveSelectionByKey(int delta, bool extend) {
-    final filteredEntries = _filteredEntries();
-    final selection =
-        navigateSelection(filteredEntries, selectedItems.items, delta, extend);
-    if (selection.isEmpty) return;
-    selectedItems.items.assignAll(selection.where((e) => !e.isDrive));
-    final position = _fileListScrollController.position;
-    final top =
-        filteredEntries.indexOf(selection.last) * kDesktopFileTransferRowHeight;
-    final bottom = top + kDesktopFileTransferRowHeight;
-    if (top < position.pixels) {
-      _fileListScrollController.jumpTo(top);
-    } else if (bottom > position.pixels + position.viewportDimension) {
-      _fileListScrollController.jumpTo(bottom - position.viewportDimension);
-    }
-  }
-
-  void _onSelectedChanged(SelectedItems selectedItems, List<Entry> entries,
-      Entry entry, bool isLocal) {
-    final isCtrlDown = RawKeyboard.instance.keysPressed
-            .contains(LogicalKeyboardKey.controlLeft) ||
-        RawKeyboard.instance.keysPressed
-            .contains(LogicalKeyboardKey.controlRight);
-    final isShiftDown = RawKeyboard.instance.keysPressed
-            .contains(LogicalKeyboardKey.shiftLeft) ||
-        RawKeyboard.instance.keysPressed
-            .contains(LogicalKeyboardKey.shiftRight);
-    if (isCtrlDown) {
+      for (int i = start; i <= end && i < visible.length; i++) {
+        if (!visible[i].isDrive) {
+          selectedItems.add(visible[i]);
+        }
+      }
+    } else if (isCmdOrCtrl) {
       if (selectedItems.items.contains(entry)) {
         selectedItems.remove(entry);
       } else {
         selectedItems.add(entry);
       }
-    } else if (isShiftDown) {
-      final List<int> indexGroup = [];
-      for (var selected in selectedItems.items) {
-        indexGroup.add(entries.indexOf(selected));
-      }
-      indexGroup.add(entries.indexOf(entry));
-      indexGroup.removeWhere((e) => e == -1);
-      final maxIndex = indexGroup.reduce(max);
-      final minIndex = indexGroup.reduce(min);
-      selectedItems.clear();
-      entries
-          .getRange(minIndex, maxIndex + 1)
-          .forEach((e) => selectedItems.add(e));
+      _lastClickedIndex = index;
     } else {
       selectedItems.clear();
       selectedItems.add(entry);
+      _lastClickedIndex = index;
     }
-    setState(() {});
   }
 
-  bool _checkDoubleClick(Entry entry) {
-    final current = DateTime.now().millisecondsSinceEpoch;
-    final elapsed = current - _lastClickTime;
-    _lastClickTime = current;
-    if (_lastClickEntry == entry) {
-      if (elapsed < bind.getDoubleClickTime()) {
-        return true;
+  void _handleRowDoubleTap(Entry entry) {
+    if (entry.isDirectory || entry.isDrive) {
+      selectedItems.clear();
+      _searchController.clear();
+      _searchQuery.value = '';
+      if (_locationStatus.value == LocationStatus.fileSearchBar) {
+        _locationStatus.value = LocationStatus.bread;
       }
-    } else {
-      _lastClickEntry = entry;
+      controller.openDirectory(entry.path);
     }
-    return false;
   }
 
-  void _onDrag(double dx, RxDouble column1, RxDouble column2) {
-    if (column1.value + dx <= _fileTransferMinimumWidth ||
-        column2.value - dx <= _fileTransferMinimumWidth) {
-      return;
+  Future<void> _showItemContextMenu(
+    BuildContext context,
+    Offset globalPosition,
+    Entry entry,
+  ) async {
+    if (!entry.isDrive && !selectedItems.items.contains(entry)) {
+      selectedItems.clear();
+      selectedItems.add(entry);
     }
-    column1.value += dx;
-    column2.value -= dx;
-    column1.value = max(_fileTransferMinimumWidth, column1.value);
-    column2.value = max(_fileTransferMinimumWidth, column2.value);
+    final c = context.solunar;
+    final validCount =
+        selectedItems.items.where((e) => !e.isDrive).length;
+    final isSingle = validCount <= 1;
+    final showHidden = controller.options.value.showHidden;
+
+    final items = <PopupMenuEntry<String>>[];
+
+    if ((entry.isDirectory || entry.isDrive) && isSingle) {
+      items.add(_menuItem(
+        c,
+        value: 'open',
+        icon: Icons.folder_open_rounded,
+        label: entry.isDrive ? '打开磁盘' : '打开文件夹',
+      ));
+    }
+
+    if (!entry.isDrive && validCount > 0) {
+      items.add(_menuItem(
+        c,
+        value: 'transfer',
+        icon: widget.isLocal
+            ? Icons.upload_rounded
+            : Icons.download_rounded,
+        label: widget.isLocal
+            ? (validCount > 1 ? '上传 $validCount 项到远程' : '上传到远程')
+            : (validCount > 1 ? '下载 $validCount 项到本机' : '下载到本机'),
+        color: c.accentPrimary,
+      ));
+    }
+
+    if (!entry.isDrive) {
+      items.add(const PopupMenuDivider(height: 8));
+      if (isSingle) {
+        items.add(_menuItem(
+          c,
+          value: 'rename',
+          icon: Icons.drive_file_rename_outline_rounded,
+          label: '重命名',
+          shortcut: 'F2',
+        ));
+      }
+      items.add(_menuItem(
+        c,
+        value: 'delete',
+        icon: Icons.delete_outline_rounded,
+        label: validCount > 1 ? '删除选中的 $validCount 项' : '删除',
+        color: c.statusDanger,
+        shortcut: 'Del',
+      ));
+      items.add(const PopupMenuDivider(height: 8));
+      items.add(_menuItem(
+        c,
+        value: 'copy_name',
+        icon: Icons.content_copy_rounded,
+        label: '复制文件名',
+      ));
+      items.add(_menuItem(
+        c,
+        value: 'copy_path',
+        icon: Icons.link_rounded,
+        label: '复制完整路径',
+      ));
+      if (widget.isLocal && !isWeb) {
+        items.add(_menuItem(
+          c,
+          value: 'reveal_local',
+          icon: Icons.open_in_new_rounded,
+          label: Platform.isMacOS
+              ? '在访达中显示'
+              : (Platform.isWindows ? '在资源管理器中显示' : '在文件管理器中显示'),
+        ));
+      }
+    }
+
+    items.add(const PopupMenuDivider(height: 8));
+    items.add(_menuItem(
+      c,
+      value: 'new_folder',
+      icon: Icons.create_new_folder_outlined,
+      label: '新建文件夹',
+    ));
+    items.add(_menuItem(
+      c,
+      value: 'select_all',
+      icon: Icons.select_all_rounded,
+      label: '全选',
+      shortcut: Platform.isMacOS ? '⌘A' : 'Ctrl+A',
+    ));
+    items.add(_menuItem(
+      c,
+      value: 'refresh',
+      icon: Icons.refresh_rounded,
+      label: '刷新',
+      shortcut: 'F5',
+    ));
+    items.add(_menuItem(
+      c,
+      value: 'toggle_hidden',
+      icon: showHidden
+          ? Icons.visibility_rounded
+          : Icons.visibility_off_outlined,
+      label: showHidden ? '隐藏隐藏文件' : '显示隐藏文件',
+    ));
+
+    final overlay =
+        Overlay.of(context).context.findRenderObject() as RenderBox;
+    final action = await showMenu<String>(
+      context: context,
+      color: c.bgSurfaceElevated,
+      elevation: 10,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(10),
+        side: BorderSide(color: c.borderDefault),
+      ),
+      position: RelativeRect.fromRect(
+        Rect.fromLTWH(globalPosition.dx, globalPosition.dy, 1, 1),
+        Offset.zero & overlay.size,
+      ),
+      items: items,
+    );
+
+    if (action == null) return;
+    switch (action) {
+      case 'open':
+        _handleRowDoubleTap(entry);
+        break;
+      case 'transfer':
+        widget.onTransfer();
+        break;
+      case 'rename':
+        await controller.renameAction(entry, widget.isLocal);
+        break;
+      case 'delete':
+        await _deleteSelected();
+        break;
+      case 'copy_name':
+        await Clipboard.setData(ClipboardData(text: entry.name));
+        break;
+      case 'copy_path':
+        await Clipboard.setData(ClipboardData(text: entry.path));
+        break;
+      case 'reveal_local':
+        await _revealLocalPath(entry.path, isDir: false);
+        break;
+      case 'new_folder':
+        _openCreateFolderDialog();
+        break;
+      case 'select_all':
+        selectedItems.selectAll(
+          _visibleEntries().where((e) => !e.isDrive).toList(),
+        );
+        break;
+      case 'refresh':
+        controller.refresh();
+        break;
+      case 'toggle_hidden':
+        controller.toggleShowHidden();
+        break;
+    }
   }
 
-  Widget _buildFileBrowserHeader(BuildContext context) {
-    final padding = EdgeInsets.all(1.0);
-    return SizedBox(
-      key: _globalHeaderKey,
-      height: kDesktopFileTransferHeaderHeight,
+  Future<void> _showEmptySpaceContextMenu(
+    BuildContext context,
+    Offset globalPosition,
+  ) async {
+    final c = context.solunar;
+    final showHidden = controller.options.value.showHidden;
+    final hasSelection = selectedItems.items.isNotEmpty;
+    final curPath = controller.directory.value.path;
+
+    final items = <PopupMenuEntry<String>>[
+      _menuItem(
+        c,
+        value: 'new_folder',
+        icon: Icons.create_new_folder_outlined,
+        label: '新建文件夹',
+      ),
+      _menuItem(
+        c,
+        value: 'refresh',
+        icon: Icons.refresh_rounded,
+        label: '刷新目录',
+        shortcut: 'F5',
+      ),
+      const PopupMenuDivider(height: 8),
+      _menuItem(
+        c,
+        value: 'select_all',
+        icon: Icons.select_all_rounded,
+        label: '全选',
+        shortcut: Platform.isMacOS ? '⌘A' : 'Ctrl+A',
+      ),
+      if (hasSelection)
+        _menuItem(
+          c,
+          value: 'clear_selection',
+          icon: Icons.deselect_rounded,
+          label: '取消选择',
+        ),
+      _menuItem(
+        c,
+        value: 'toggle_hidden',
+        icon: showHidden
+            ? Icons.visibility_rounded
+            : Icons.visibility_off_outlined,
+        label: showHidden ? '隐藏隐藏文件' : '显示隐藏文件',
+      ),
+      if (curPath.isNotEmpty) ...[
+        const PopupMenuDivider(height: 8),
+        _menuItem(
+          c,
+          value: 'copy_dir_path',
+          icon: Icons.link_rounded,
+          label: '复制当前路径',
+        ),
+        if (widget.isLocal && !isWeb)
+          _menuItem(
+            c,
+            value: 'open_dir_local',
+            icon: Icons.open_in_new_rounded,
+            label: Platform.isMacOS
+                ? '在访达中打开当前目录'
+                : (Platform.isWindows
+                    ? '在资源管理器中打开当前目录'
+                    : '在文件管理器中打开当前目录'),
+          ),
+      ],
+    ];
+
+    final overlay =
+        Overlay.of(context).context.findRenderObject() as RenderBox;
+    final action = await showMenu<String>(
+      context: context,
+      color: c.bgSurfaceElevated,
+      elevation: 10,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(10),
+        side: BorderSide(color: c.borderDefault),
+      ),
+      position: RelativeRect.fromRect(
+        Rect.fromLTWH(globalPosition.dx, globalPosition.dy, 1, 1),
+        Offset.zero & overlay.size,
+      ),
+      items: items,
+    );
+
+    if (action == null) return;
+    switch (action) {
+      case 'new_folder':
+        _openCreateFolderDialog();
+        break;
+      case 'refresh':
+        controller.refresh();
+        break;
+      case 'select_all':
+        selectedItems.selectAll(
+          _visibleEntries().where((e) => !e.isDrive).toList(),
+        );
+        break;
+      case 'clear_selection':
+        selectedItems.clear();
+        break;
+      case 'toggle_hidden':
+        controller.toggleShowHidden();
+        break;
+      case 'copy_dir_path':
+        await Clipboard.setData(ClipboardData(text: curPath));
+        break;
+      case 'open_dir_local':
+        await _revealLocalPath(curPath, isDir: true);
+        break;
+    }
+  }
+
+  PopupMenuItem<String> _menuItem(
+    SolunarColors c, {
+    required String value,
+    required IconData icon,
+    required String label,
+    Color? color,
+    String? shortcut,
+  }) {
+    final fg = color ?? c.textPrimary;
+    return PopupMenuItem<String>(
+      value: value,
+      height: 34,
+      padding: const EdgeInsets.symmetric(horizontal: 12),
       child: Row(
         children: [
-          Obx(
-            () => headerItemFunc(
-                _nameColWidth.value, SortBy.name, translate("Name")),
-          ),
-          DraggableDivider(
-            axis: Axis.vertical,
-            onPointerMove: (dx) =>
-                _onDrag(dx, _nameColWidth, _modifiedColWidth),
-            padding: padding,
-          ),
-          Obx(
-            () => headerItemFunc(_modifiedColWidth.value, SortBy.modified,
-                translate("Modified")),
-          ),
-          DraggableDivider(
-              axis: Axis.vertical,
-              onPointerMove: (dx) =>
-                  _onDrag(dx, _modifiedColWidth, _sizeColWidth),
-              padding: padding),
+          Icon(icon, size: 15, color: color ?? c.textSecondary),
+          const SizedBox(width: 9),
           Expanded(
-              child: headerItemFunc(
-                  _sizeColWidth.value, SortBy.size, translate("Size")))
+            child: Text(
+              label,
+              style: TextStyle(fontSize: 12.5, color: fg),
+            ),
+          ),
+          if (shortcut != null) ...[
+            const SizedBox(width: 14),
+            Text(
+              shortcut,
+              style: TextStyle(
+                fontSize: 11,
+                fontFamily: SolunarTheme.monoFont,
+                fontFamilyFallback: SolunarTheme.monoFontFallback,
+                color: c.textTertiary,
+              ),
+            ),
+          ],
         ],
       ),
     );
   }
 
-  Widget headerItemFunc(double? width, SortBy sortBy, String name) {
-    final headerTextStyle =
-        Theme.of(context).dataTableTheme.headingTextStyle ?? TextStyle();
-    return ObxValue<Rx<bool?>>(
-        (ascending) => InkWell(
-              onTap: () {
-                if (ascending.value == null) {
-                  ascending.value = true;
-                } else {
-                  ascending.value = !ascending.value!;
-                }
-                controller.changeSortStyle(sortBy,
-                    isLocal: isLocal, ascending: ascending.value!);
-              },
-              child: SizedBox(
-                width: width,
-                height: kDesktopFileTransferHeaderHeight,
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: Text(
-                        name,
-                        style: headerTextStyle,
-                        overflow: TextOverflow.ellipsis,
-                      ).marginOnly(left: 4),
-                    ),
-                    ascending.value != null
-                        ? Icon(
-                            ascending.value!
-                                ? Icons.keyboard_arrow_up_rounded
-                                : Icons.keyboard_arrow_down_rounded,
-                          )
-                        : SizedBox()
-                  ],
-                ),
-              ),
-            ), () {
-      if (controller.sortBy.value == sortBy) {
-        return controller.sortAscending.obs;
-      } else {
-        return Rx<bool?>(null);
-      }
-    }());
-  }
+  KeyEventResult _handleKeyEvent(FocusNode node, KeyEvent event) {
+    if (event is! KeyDownEvent) return KeyEventResult.ignored;
+    final key = event.logicalKey;
+    final isCmdOrCtrl = HardwareKeyboard.instance.isControlPressed ||
+        HardwareKeyboard.instance.isMetaPressed;
 
-  Widget buildBread() {
-    final items = getPathBreadCrumbItems(isLocal, (list) {
-      var path = "";
-      for (var item in list) {
-        path = PathUtil.join(path, item, controller.options.value.isWindows);
-      }
-      controller.openDirectory(path);
-    });
-
-    return items.isEmpty
-        ? Offstage()
-        : Row(
-            key: _locationBarKey,
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-                Expanded(
-                  child: Listener(
-                    // handle mouse wheel
-                    onPointerSignal: (e) {
-                      if (e is PointerScrollEvent) {
-                        final sc = _breadCrumbScroller;
-                        final scale = isWindows ? 2 : 4;
-                        sc.jumpTo(sc.offset + e.scrollDelta.dy / scale);
-                      }
-                    },
-                    child: BreadCrumb(
-                      items: items,
-                      divider: const Icon(Icons.keyboard_arrow_right_rounded),
-                      overflow: ScrollableOverflow(
-                        controller: _breadCrumbScroller,
-                      ),
-                    ),
-                  ),
-                ),
-                ActionIcon(
-                  message: "",
-                  icon: Icons.keyboard_arrow_down_rounded,
-                  onTap: () async {
-                    final renderBox = _locationBarKey.currentContext
-                        ?.findRenderObject() as RenderBox;
-                    _locationBarKey.currentContext?.size;
-
-                    final size = renderBox.size;
-                    final offset = renderBox.localToGlobal(Offset.zero);
-
-                    final x = offset.dx;
-                    final y = offset.dy + size.height + 1;
-
-                    final isPeerWindows = controller.options.value.isWindows;
-                    final List<MenuEntryBase> menuItems = [
-                      MenuEntryButton(
-                          childBuilder: (TextStyle? style) => isPeerWindows
-                              ? buildWindowsThisPC(context, style)
-                              : Text(
-                                  '/',
-                                  style: style,
-                                ),
-                          proc: () {
-                            controller.openDirectory('/');
-                          },
-                          dismissOnClicked: true),
-                      MenuEntryDivider()
-                    ];
-                    if (isPeerWindows) {
-                      var loadingTag = "";
-                      if (!isLocal) {
-                        loadingTag = _ffi.dialogManager.showLoading("Waiting");
-                      }
-                      try {
-                        final showHidden = controller.options.value.showHidden;
-                        final fd = await controller.fileFetcher
-                            .fetchDirectory("/", isLocal, showHidden);
-                        for (var entry in fd.entries) {
-                          menuItems.add(MenuEntryButton(
-                              childBuilder: (TextStyle? style) =>
-                                  Row(children: [
-                                    Image(
-                                        image: iconHardDrive,
-                                        fit: BoxFit.scaleDown,
-                                        color: Theme.of(context)
-                                            .iconTheme
-                                            .color
-                                            ?.withOpacity(0.7)),
-                                    SizedBox(width: 10),
-                                    Text(
-                                      entry.name,
-                                      style: style,
-                                    )
-                                  ]),
-                              proc: () {
-                                controller.openDirectory('${entry.name}\\');
-                              },
-                              dismissOnClicked: true));
-                        }
-                        menuItems.add(MenuEntryDivider());
-                      } catch (e) {
-                        debugPrint("buildBread fetchDirectory err=$e");
-                      } finally {
-                        if (!isLocal) {
-                          _ffi.dialogManager.dismissByTag(loadingTag);
-                        }
-                      }
-                    }
-                    mod_menu.showMenu(
-                        context: context,
-                        position: RelativeRect.fromLTRB(x, y, x, y),
-                        elevation: 4,
-                        items: menuItems
-                            .map((e) => e.build(
-                                context,
-                                MenuConfig(
-                                    commonColor:
-                                        CustomPopupMenuTheme.commonColor,
-                                    height: CustomPopupMenuTheme.height,
-                                    dividerHeight:
-                                        CustomPopupMenuTheme.dividerHeight,
-                                    boxWidth: size.width)))
-                            .expand((i) => i)
-                            .toList());
-                  },
-                  iconSize: 20,
-                )
-              ]);
-  }
-
-  List<BreadCrumbItem> getPathBreadCrumbItems(
-      bool isLocal, void Function(List<String>) onPressed) {
-    final path = controller.directory.value.path;
-    final breadCrumbList = List<BreadCrumbItem>.empty(growable: true);
-    final isWindows = controller.options.value.isWindows;
-    if (isWindows && path == '/') {
-      breadCrumbList.add(BreadCrumbItem(
-          content: TextButton(
-                  child: buildWindowsThisPC(context),
-                  style: ButtonStyle(
-                      minimumSize: MaterialStateProperty.all(Size(0, 0))),
-                  onPressed: () => onPressed(['/']))
-              .marginSymmetric(horizontal: 4)));
-    } else {
-      final list = PathUtil.split(path, isWindows);
-      breadCrumbList.addAll(
-        list.asMap().entries.map(
-              (e) => BreadCrumbItem(
-                content: TextButton(
-                  child: Text(e.value),
-                  style: ButtonStyle(
-                    minimumSize: MaterialStateProperty.all(
-                      Size(0, 0),
-                    ),
-                  ),
-                  onPressed: () => onPressed(
-                    list.sublist(0, e.key + 1),
-                  ),
-                ).marginSymmetric(horizontal: 4),
-              ),
-            ),
+    if (isCmdOrCtrl && key == LogicalKeyboardKey.keyA) {
+      selectedItems.selectAll(
+        _visibleEntries().where((e) => !e.isDrive).toList(),
       );
+      return KeyEventResult.handled;
     }
-    return breadCrumbList;
-  }
-
-  breadCrumbScrollToEnd() {
-    Future.delayed(Duration(milliseconds: 200), () {
-      if (_breadCrumbScroller.hasClients) {
-        _breadCrumbScroller.animateTo(
-            _breadCrumbScroller.position.maxScrollExtent,
-            duration: Duration(milliseconds: 200),
-            curve: Curves.fastLinearToSlowEaseIn);
+    if (key == LogicalKeyboardKey.f5) {
+      controller.refresh();
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.f2 && selectedItems.items.length == 1) {
+      final item = selectedItems.items.first;
+      if (!item.isDrive) {
+        controller.renameAction(item, widget.isLocal);
+        return KeyEventResult.handled;
       }
-    });
+    }
+    if (key == LogicalKeyboardKey.delete &&
+        SelectedItems.valid(selectedItems.items)) {
+      _deleteSelected();
+      return KeyEventResult.handled;
+    }
+    return KeyEventResult.ignored;
   }
 
-  Widget buildPathLocation() {
-    final text = _locationStatus.value == LocationStatus.pathLocation
-        ? controller.directory.value.path
-        : _searchText.value;
-    final textController = TextEditingController(text: text)
-      ..selection = TextSelection.collapsed(offset: text.length);
-    return Row(
-      children: [
-        SvgPicture.asset(
-          _locationStatus.value == LocationStatus.pathLocation
-              ? "assets/folder.svg"
-              : "assets/search.svg",
-          colorFilter: svgColor(Theme.of(context).tabBarTheme.labelColor),
+  @override
+  Widget build(BuildContext context) {
+    final c = context.solunar;
+    return Focus(
+      focusNode: _focusNode,
+      onKeyEvent: _handleKeyEvent,
+      child: Container(
+        decoration: BoxDecoration(
+          color: c.bgSurface,
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: c.borderSubtle),
         ),
-        Expanded(
-          child: TextField(
-            focusNode: _locationNode,
-            decoration: InputDecoration(
-              border: InputBorder.none,
-              isDense: true,
-              prefix: Padding(
-                padding: EdgeInsets.only(left: 4.0),
-              ),
-            ),
-            controller: textController,
-            onSubmitted: (path) {
-              controller.openDirectory(path);
-            },
-            onChanged: _locationStatus.value == LocationStatus.fileSearchBar
-                ? (searchText) => onSearchText(searchText, isLocal)
-                : null,
-          ).workaroundFreezeLinuxMint(),
-        )
-      ],
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(12),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              _buildPaneHeader(c),
+              _buildPaneToolbar(c),
+              _buildColumnHeader(c),
+              Expanded(child: _buildFileList(c)),
+              _buildPaneFooter(c),
+            ],
+          ),
+        ),
+      ),
     );
   }
 
-  // openDirectory(String path, {bool isLocal = false}) {
-  //   model.openDirectory(path, isLocal: isLocal);
-  // }
+  Widget _buildPaneHeader(SolunarColors c) {
+    return Obx(() {
+      final showHidden = controller.options.value.showHidden;
+      final canDelete = SelectedItems.valid(selectedItems.items);
+      return Container(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+        decoration: BoxDecoration(
+          border: Border(bottom: BorderSide(color: c.borderSubtle)),
+        ),
+        child: Row(
+          children: [
+            Icon(
+              widget.isLocal
+                  ? Icons.laptop_mac_rounded
+                  : Icons.dns_outlined,
+              size: 14,
+              color: widget.isLocal ? c.textSecondary : c.accentPrimary,
+            ),
+            const SizedBox(width: 7),
+            Expanded(
+              child: Text(
+                widget.title,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                  color: widget.isLocal ? c.textPrimary : c.accentPrimary,
+                ),
+              ),
+            ),
+            _GhostTextButton(
+              label: '新建文件夹',
+              onPressed: _openCreateFolderDialog,
+            ),
+            const SizedBox(width: 2),
+            _GhostTextButton(
+              label: '隐藏文件',
+              active: showHidden,
+              onPressed: () => controller.toggleShowHidden(),
+            ),
+            const SizedBox(width: 2),
+            _GhostTextButton(
+              label: '删除',
+              danger: true,
+              enabled: canDelete,
+              onPressed: _deleteSelected,
+            ),
+          ],
+        ),
+      );
+    });
+  }
+
+  Widget _buildPaneToolbar(SolunarColors c) {
+    return Obx(() {
+      final status = _locationStatus.value;
+      final curPath = controller.directory.value.path;
+      final canGoBack = controller.history.isNotEmpty;
+
+      return Container(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+        decoration: BoxDecoration(
+          color: c.bgInput,
+          border: Border(bottom: BorderSide(color: c.borderSubtle)),
+        ),
+        child: Row(
+          children: [
+            _MiniIconButton(
+              icon: Icons.arrow_back_rounded,
+              tooltip: '后退',
+              enabled: canGoBack,
+              onPressed: () => controller.goBack(),
+            ),
+            const SizedBox(width: 3),
+            _MiniIconButton(
+              icon: Icons.arrow_upward_rounded,
+              tooltip: '上一级',
+              onPressed: () => controller.goToParentDirectory(),
+            ),
+            const SizedBox(width: 3),
+            _MiniIconButton(
+              icon: Icons.home_outlined,
+              tooltip: '主目录',
+              onPressed: () => controller.goToHomeDirectory(),
+            ),
+            const SizedBox(width: 3),
+            _MiniIconButton(
+              icon: Icons.storage_rounded,
+              tooltip: controller.options.value.isWindows ? '磁盘列表' : '根目录',
+              onPressed: _openDrivesOrRoot,
+            ),
+            const SizedBox(width: 3),
+            _MiniIconButton(
+              icon: Icons.refresh_rounded,
+              tooltip: '刷新',
+              onPressed: () => controller.refresh(),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: status == LocationStatus.pathLocation
+                  ? _buildPathInput(c)
+                  : status == LocationStatus.fileSearchBar
+                      ? _buildSearchInput(c)
+                      : _buildPathDisplay(c, curPath),
+            ),
+            const SizedBox(width: 6),
+            _MiniIconButton(
+              icon: status == LocationStatus.fileSearchBar
+                  ? Icons.close_rounded
+                  : Icons.search_rounded,
+              tooltip: status == LocationStatus.fileSearchBar
+                  ? '关闭筛选'
+                  : '筛选当前目录',
+              active: status == LocationStatus.fileSearchBar,
+              onPressed: () {
+                if (status == LocationStatus.fileSearchBar) {
+                  _searchController.clear();
+                  _searchQuery.value = '';
+                  _locationStatus.value = LocationStatus.bread;
+                } else {
+                  _locationStatus.value = LocationStatus.fileSearchBar;
+                }
+              },
+            ),
+          ],
+        ),
+      );
+    });
+  }
+
+  Widget _buildPathDisplay(SolunarColors c, String curPath) {
+    final display = curPath.isEmpty
+        ? (controller.options.value.isWindows ? '此电脑 / 磁盘列表' : '/')
+        : curPath;
+    return Tooltip(
+      message: '点击编辑路径：$display',
+      waitDuration: const Duration(milliseconds: 600),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(6),
+        onTap: () {
+          _pathController.text = curPath;
+          _locationStatus.value = LocationStatus.pathLocation;
+        },
+        child: Container(
+          height: 26,
+          padding: const EdgeInsets.symmetric(horizontal: 8),
+          alignment: Alignment.centerLeft,
+          decoration: BoxDecoration(
+            color: c.bgSurface.withOpacity(0.55),
+            borderRadius: BorderRadius.circular(6),
+            border: Border.all(color: c.borderSubtle),
+          ),
+          child: Text(
+            display,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              fontSize: 11.5,
+              fontFamily: SolunarTheme.monoFont,
+              fontFamilyFallback: SolunarTheme.monoFontFallback,
+              color: c.textSecondary,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildPathInput(SolunarColors c) {
+    return SizedBox(
+      height: 26,
+      child: TextField(
+        controller: _pathController,
+        autofocus: true,
+        style: TextStyle(
+          fontSize: 11.5,
+          fontFamily: SolunarTheme.monoFont,
+          fontFamilyFallback: SolunarTheme.monoFontFallback,
+          color: c.textPrimary,
+        ),
+        decoration: InputDecoration(
+          isDense: true,
+          contentPadding:
+              const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+          filled: true,
+          fillColor: c.bgSurface,
+          border: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(6),
+            borderSide: BorderSide(color: c.borderAccent),
+          ),
+          focusedBorder: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(6),
+            borderSide: BorderSide(color: c.accentPrimary),
+          ),
+          suffixIcon: IconButton(
+            padding: EdgeInsets.zero,
+            iconSize: 14,
+            icon: Icon(Icons.close_rounded, color: c.textTertiary),
+            onPressed: () => _locationStatus.value = LocationStatus.bread,
+          ),
+        ),
+        onSubmitted: (value) {
+          final trimmed = value.trim();
+          _locationStatus.value = LocationStatus.bread;
+          if (trimmed.isNotEmpty) {
+            controller.openDirectory(trimmed);
+          }
+        },
+      ),
+    );
+  }
+
+  Widget _buildSearchInput(SolunarColors c) {
+    return SizedBox(
+      height: 26,
+      child: TextField(
+        controller: _searchController,
+        autofocus: true,
+        style: TextStyle(fontSize: 12, color: c.textPrimary),
+        decoration: InputDecoration(
+          hintText: '筛选文件名...',
+          hintStyle: TextStyle(fontSize: 11.5, color: c.textTertiary),
+          isDense: true,
+          contentPadding:
+              const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+          filled: true,
+          fillColor: c.bgSurface,
+          border: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(6),
+            borderSide: BorderSide(color: c.borderAccent),
+          ),
+          focusedBorder: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(6),
+            borderSide: BorderSide(color: c.accentPrimary),
+          ),
+        ),
+        onChanged: (v) => _searchQuery.value = v,
+      ),
+    );
+  }
+
+  Widget _buildColumnHeader(SolunarColors c) {
+    return Obx(() {
+      final sortBy = controller.sortBy.value;
+      final asc = controller.sortAscending;
+      return Container(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+        decoration: BoxDecoration(
+          border: Border(bottom: BorderSide(color: c.borderSubtle)),
+        ),
+        child: Row(
+          children: [
+            Expanded(
+              child: _SortHeaderCell(
+                label: '名称',
+                active: sortBy == SortBy.name,
+                ascending: asc,
+                alignRight: false,
+                onTap: () => _toggleSort(SortBy.name),
+              ),
+            ),
+            const SizedBox(width: 8),
+            SizedBox(
+              width: 76,
+              child: _SortHeaderCell(
+                label: '大小',
+                active: sortBy == SortBy.size,
+                ascending: asc,
+                alignRight: true,
+                onTap: () => _toggleSort(SortBy.size),
+              ),
+            ),
+            const SizedBox(width: 8),
+            SizedBox(
+              width: 108,
+              child: _SortHeaderCell(
+                label: '修改时间',
+                active: sortBy == SortBy.modified,
+                ascending: asc,
+                alignRight: true,
+                onTap: () => _toggleSort(SortBy.modified),
+              ),
+            ),
+          ],
+        ),
+      );
+    });
+  }
+
+  Widget _buildFileList(SolunarColors c) {
+    return Obx(() {
+      final entries = _visibleEntries();
+      // Access reactive selectedItems so row selection highlights update.
+      final selectedList = selectedItems.items.toList(growable: false);
+
+      return GestureDetector(
+        behavior: HitTestBehavior.translucent,
+        onTap: () {
+          _focusNode.requestFocus();
+          selectedItems.clear();
+        },
+        onSecondaryTapUp: (details) {
+          _focusNode.requestFocus();
+          _showEmptySpaceContextMenu(context, details.globalPosition);
+        },
+        child: entries.isEmpty
+            ? Center(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(Icons.folder_open_rounded,
+                        size: 28, color: c.textTertiary),
+                    const SizedBox(height: 6),
+                    Text(
+                      _searchQuery.value.isNotEmpty ? '没有匹配的文件' : '当前目录为空',
+                      style: TextStyle(fontSize: 12.5, color: c.textTertiary),
+                    ),
+                  ],
+                ),
+              )
+            : Scrollbar(
+                controller: _scrollController,
+                child: ListView.builder(
+                  controller: _scrollController,
+                  padding: const EdgeInsets.all(6),
+                  itemCount: entries.length,
+                  itemExtent: 33,
+                  itemBuilder: (context, index) {
+                    final entry = entries[index];
+                    final isSelected = selectedList.contains(entry);
+                    return _buildFileRow(c, index, entry, isSelected, entries);
+                  },
+                ),
+              ),
+      );
+    });
+  }
+
+  Widget _buildFileRow(
+    SolunarColors c,
+    int index,
+    Entry entry,
+    bool isSelected,
+    List<Entry> visible,
+  ) {
+    final sizeText =
+        entry.isFile ? readableFileSize(entry.size.toDouble()) : '—';
+    final timeText = entry.modifiedTime > 0
+        ? _formatCompactDate(entry.lastModified())
+        : '—';
+
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      onEnter: (_) => _hoveredIndex.value = index,
+      onExit: (_) {
+        if (_hoveredIndex.value == index) _hoveredIndex.value = -1;
+      },
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: () => _handleRowTap(index, entry, visible),
+        onDoubleTap: () => _handleRowDoubleTap(entry),
+        onSecondaryTapUp: (details) {
+          _focusNode.requestFocus();
+          _showItemContextMenu(context, details.globalPosition, entry);
+        },
+        child: Obx(() {
+          final isHover = _hoveredIndex.value == index;
+          final bg = isSelected
+              ? c.accentPrimarySoft
+              : (isHover ? c.bgSurfaceHover : Colors.transparent);
+          return Container(
+            padding: const EdgeInsets.symmetric(horizontal: 10),
+            decoration: BoxDecoration(
+              color: bg,
+              borderRadius: BorderRadius.circular(6),
+            ),
+            child: Row(
+              children: [
+                Icon(
+                  _iconForEntry(entry),
+                  size: 15,
+                  color: entry.isDirectory
+                      ? c.accentSolar
+                      : (entry.isDrive ? c.accentPrimary : c.textTertiary),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    entry.name,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      fontWeight:
+                          isSelected ? FontWeight.w500 : FontWeight.w400,
+                      color: c.textPrimary,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                SizedBox(
+                  width: 76,
+                  child: Text(
+                    sizeText,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    textAlign: TextAlign.right,
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      fontFamily: SolunarTheme.monoFont,
+                      fontFamilyFallback: SolunarTheme.monoFontFallback,
+                      color: c.textSecondary,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                SizedBox(
+                  width: 108,
+                  child: Text(
+                    timeText,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    textAlign: TextAlign.right,
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      fontFamily: SolunarTheme.monoFont,
+                      fontFamilyFallback: SolunarTheme.monoFontFallback,
+                      color: c.textTertiary,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          );
+        }),
+      ),
+    );
+  }
+
+  Widget _buildPaneFooter(SolunarColors c) {
+    return Obx(() {
+      final totalCount = controller.directory.value.entries.length;
+      final sel =
+          selectedItems.items.where((e) => !e.isDrive).toList(growable: false);
+      int selBytes = 0;
+      for (final e in sel) {
+        if (e.isFile) selBytes += e.size;
+      }
+      final sizeSuffix =
+          selBytes > 0 ? ' (${readableFileSize(selBytes.toDouble())})' : '';
+      return Container(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+        decoration: BoxDecoration(
+          color: c.bgInput.withOpacity(0.5),
+          border: Border(top: BorderSide(color: c.borderSubtle)),
+        ),
+        child: Row(
+          children: [
+            Text(
+              '已选 ${sel.length} 项$sizeSuffix · 共 $totalCount 项',
+              style: TextStyle(fontSize: 11, color: c.textTertiary),
+            ),
+            const Spacer(),
+            if (controller.options.value.showHidden)
+              Text(
+                '含隐藏文件',
+                style: TextStyle(fontSize: 11, color: c.accentPrimary),
+              ),
+          ],
+        ),
+      );
+    });
+  }
+
+  IconData _iconForEntry(Entry entry) {
+    if (entry.isDirectory) return Icons.folder_rounded;
+    if (entry.isDrive) return Icons.storage_rounded;
+    final lower = entry.name.toLowerCase();
+    if (lower.endsWith('.png') ||
+        lower.endsWith('.jpg') ||
+        lower.endsWith('.jpeg') ||
+        lower.endsWith('.webp') ||
+        lower.endsWith('.gif') ||
+        lower.endsWith('.svg')) {
+      return Icons.image_outlined;
+    }
+    if (lower.endsWith('.mp4') ||
+        lower.endsWith('.mov') ||
+        lower.endsWith('.mkv') ||
+        lower.endsWith('.avi') ||
+        lower.endsWith('.webm')) {
+      return Icons.movie_outlined;
+    }
+    if (lower.endsWith('.mp3') ||
+        lower.endsWith('.wav') ||
+        lower.endsWith('.flac') ||
+        lower.endsWith('.m4a')) {
+      return Icons.audiotrack_rounded;
+    }
+    if (lower.endsWith('.zip') ||
+        lower.endsWith('.7z') ||
+        lower.endsWith('.rar') ||
+        lower.endsWith('.tar') ||
+        lower.endsWith('.gz') ||
+        lower.endsWith('.dmg') ||
+        lower.endsWith('.iso')) {
+      return Icons.folder_zip_outlined;
+    }
+    if (lower.endsWith('.pdf')) {
+      return Icons.picture_as_pdf_outlined;
+    }
+    if (lower.endsWith('.rs') ||
+        lower.endsWith('.dart') ||
+        lower.endsWith('.ts') ||
+        lower.endsWith('.js') ||
+        lower.endsWith('.py') ||
+        lower.endsWith('.json') ||
+        lower.endsWith('.yaml') ||
+        lower.endsWith('.toml') ||
+        lower.endsWith('.html') ||
+        lower.endsWith('.css')) {
+      return Icons.code_rounded;
+    }
+    return Icons.insert_drive_file_outlined;
+  }
+
+  String _formatCompactDate(DateTime dt) {
+    final now = DateTime.now();
+    String two(int n) => n.toString().padLeft(2, '0');
+    if (dt.year == now.year) {
+      return '${two(dt.month)}-${two(dt.day)} ${two(dt.hour)}:${two(dt.minute)}';
+    }
+    return '${dt.year}-${two(dt.month)}-${two(dt.day)}';
+  }
 }
 
-/// Selection after a navigation key moves it by [delta] rows. A shift range is
-/// returned ordered from its anchor to the moved end, so the first and last
-/// items of [selected] stand for those two ends on the next press without
-/// separate state.
-@visibleForTesting
-List<Entry> navigateSelection(
-    List<Entry> entries, List<Entry> selected, int delta, bool extend) {
-  if (entries.isEmpty) return [];
-  final current = selected.isEmpty ? -1 : entries.indexOf(selected.last);
-  // With nothing selected, moving down starts above the first row and moving
-  // up below the last one, as the Sciter grid did.
-  final lead = current >= 0 ? current : (delta > 0 ? -1 : entries.length);
-  final next = (lead + delta).clamp(0, entries.length - 1);
-  if (!extend || current < 0) return [entries[next]];
-  final first = entries.indexOf(selected.first);
-  final anchor = first < 0 ? current : first;
-  final step = next < anchor ? -1 : 1;
-  return [for (var i = anchor; i != next + step; i += step) entries[i]];
+class _TransferArrowButton extends StatefulWidget {
+  const _TransferArrowButton({
+    required this.icon,
+    required this.tooltip,
+    required this.enabled,
+    required this.onPressed,
+  });
+
+  final IconData icon;
+  final String tooltip;
+  final bool enabled;
+  final VoidCallback onPressed;
+
+  @override
+  State<_TransferArrowButton> createState() => _TransferArrowButtonState();
 }
 
-/// Rows a PageUp/PageDown press moves from [lead] while rows [first]..[last]
-/// are fully visible: to that edge first, then a page further, as list views
-/// do.
-@visibleForTesting
-int pageDelta(int lead, int first, int last, bool down) {
-  final page = max(1, last - first);
-  if (down) return lead < last ? last - lead : page;
-  return lead > first ? first - lead : -page;
+class _TransferArrowButtonState extends State<_TransferArrowButton> {
+  bool _hovering = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.solunar;
+    final activeBg = widget.enabled
+        ? (_hovering ? c.accentPrimary : c.accentPrimarySoft)
+        : c.bgSurface;
+    final activeBorder = widget.enabled
+        ? (_hovering ? c.accentPrimary : c.borderAccent)
+        : c.borderSubtle;
+    final activeIcon = widget.enabled
+        ? (_hovering ? Colors.white : c.accentPrimary)
+        : c.textTertiary;
+
+    return Tooltip(
+      message: widget.tooltip,
+      child: MouseRegion(
+        cursor: widget.enabled
+            ? SystemMouseCursors.click
+            : SystemMouseCursors.basic,
+        onEnter: (_) => setState(() => _hovering = true),
+        onExit: (_) => setState(() => _hovering = false),
+        child: GestureDetector(
+          onTap: widget.enabled ? widget.onPressed : null,
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 140),
+            width: 36,
+            height: 36,
+            decoration: BoxDecoration(
+              color: activeBg,
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: activeBorder),
+              boxShadow: widget.enabled && _hovering
+                  ? [
+                      BoxShadow(
+                        color: c.accentPrimary.withOpacity(0.35),
+                        blurRadius: 12,
+                      ),
+                    ]
+                  : null,
+            ),
+            child: Icon(widget.icon, size: 16, color: activeIcon),
+          ),
+        ),
+      ),
+    );
+  }
 }
 
-Widget buildWindowsThisPC(BuildContext context, [TextStyle? textStyle]) {
-  final color = Theme.of(context).iconTheme.color?.withOpacity(0.7);
-  return Row(children: [
-    Icon(Icons.computer, size: 20, color: color),
-    SizedBox(width: 10),
-    Text(translate('This PC'), style: textStyle)
-  ]);
+class _MiniIconButton extends StatefulWidget {
+  const _MiniIconButton({
+    required this.icon,
+    required this.tooltip,
+    required this.onPressed,
+    this.enabled = true,
+    this.active = false,
+  });
+
+  final IconData icon;
+  final String tooltip;
+  final VoidCallback onPressed;
+  final bool enabled;
+  final bool active;
+
+  @override
+  State<_MiniIconButton> createState() => _MiniIconButtonState();
+}
+
+class _MiniIconButtonState extends State<_MiniIconButton> {
+  bool _hovering = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.solunar;
+    final bg = widget.active
+        ? c.accentPrimarySoft
+        : (_hovering && widget.enabled ? c.bgSurfaceHover : Colors.transparent);
+    final fg = !widget.enabled
+        ? c.textTertiary.withOpacity(0.45)
+        : (widget.active
+            ? c.accentPrimary
+            : (_hovering ? c.textPrimary : c.textSecondary));
+
+    return Tooltip(
+      message: widget.tooltip,
+      waitDuration: const Duration(milliseconds: 500),
+      child: MouseRegion(
+        cursor: widget.enabled
+            ? SystemMouseCursors.click
+            : SystemMouseCursors.basic,
+        onEnter: (_) => setState(() => _hovering = true),
+        onExit: (_) => setState(() => _hovering = false),
+        child: GestureDetector(
+          onTap: widget.enabled ? widget.onPressed : null,
+          child: Container(
+            width: 26,
+            height: 26,
+            decoration: BoxDecoration(
+              color: bg,
+              borderRadius: BorderRadius.circular(6),
+            ),
+            child: Icon(widget.icon, size: 14, color: fg),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _GhostTextButton extends StatefulWidget {
+  const _GhostTextButton({
+    required this.label,
+    required this.onPressed,
+    this.enabled = true,
+    this.danger = false,
+    this.active = false,
+  });
+
+  final String label;
+  final VoidCallback onPressed;
+  final bool enabled;
+  final bool danger;
+  final bool active;
+
+  @override
+  State<_GhostTextButton> createState() => _GhostTextButtonState();
+}
+
+class _GhostTextButtonState extends State<_GhostTextButton> {
+  bool _hovering = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.solunar;
+    Color fg;
+    if (!widget.enabled) {
+      fg = c.textTertiary.withOpacity(0.5);
+    } else if (widget.danger) {
+      fg = c.statusDanger;
+    } else if (widget.active) {
+      fg = c.accentPrimary;
+    } else {
+      fg = _hovering ? c.textPrimary : c.textSecondary;
+    }
+
+    final bg = widget.active
+        ? c.accentPrimarySoft
+        : (_hovering && widget.enabled
+            ? (widget.danger ? c.statusDangerSoft : c.bgSurfaceHover)
+            : Colors.transparent);
+
+    return MouseRegion(
+      cursor: widget.enabled
+          ? SystemMouseCursors.click
+          : SystemMouseCursors.basic,
+      onEnter: (_) => setState(() => _hovering = true),
+      onExit: (_) => setState(() => _hovering = false),
+      child: GestureDetector(
+        onTap: widget.enabled ? widget.onPressed : null,
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+          decoration: BoxDecoration(
+            color: bg,
+            borderRadius: BorderRadius.circular(6),
+          ),
+          child: Text(
+            widget.label,
+            style: TextStyle(
+              fontSize: 11.5,
+              fontWeight: FontWeight.w500,
+              color: fg,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _SortHeaderCell extends StatelessWidget {
+  const _SortHeaderCell({
+    required this.label,
+    required this.active,
+    required this.ascending,
+    required this.alignRight,
+    required this.onTap,
+  });
+
+  final String label;
+  final bool active;
+  final bool ascending;
+  final bool alignRight;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.solunar;
+    final fg = active ? c.textPrimary : c.textTertiary;
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: onTap,
+        child: Row(
+          mainAxisAlignment:
+              alignRight ? MainAxisAlignment.end : MainAxisAlignment.start,
+          children: [
+            Text(
+              label,
+              style: TextStyle(
+                fontSize: 11,
+                fontWeight: FontWeight.w600,
+                color: fg,
+              ),
+            ),
+            if (active) ...[
+              const SizedBox(width: 2),
+              Icon(
+                ascending
+                    ? Icons.arrow_drop_up_rounded
+                    : Icons.arrow_drop_down_rounded,
+                size: 15,
+                color: c.accentPrimary,
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
 }

@@ -12,6 +12,7 @@ const MAX_DECOMPRESSED_SIZE: usize = 256 * 1024 * 1024;
 // value 0 means default, which is controlled by ZSTD_CLEVEL_DEFAULT
 thread_local! {
     static COMPRESSOR: RefCell<io::Result<Compressor<'static>>> = RefCell::new(Compressor::new(crate::config::COMPRESS_LEVEL));
+    static COMPRESSOR_FAST: RefCell<io::Result<Compressor<'static>>> = RefCell::new(Compressor::new(1));
 }
 
 pub fn compress(data: &[u8]) -> Vec<u8> {
@@ -27,6 +28,26 @@ pub fn compress(data: &[u8]) -> Vec<u8> {
                 },
                 Err(err) => {
                     crate::log::debug!("Failed to get compressor: {}", err);
+                }
+            }
+        }
+    });
+    out
+}
+
+pub fn compress_fast(data: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    COMPRESSOR_FAST.with(|c| {
+        if let Ok(mut c) = c.try_borrow_mut() {
+            match &mut *c {
+                Ok(c) => match c.compress(data) {
+                    Ok(res) => out = res,
+                    Err(err) => {
+                        crate::log::debug!("Failed to compress (fast): {}", err);
+                    }
+                },
+                Err(err) => {
+                    crate::log::debug!("Failed to get fast compressor: {}", err);
                 }
             }
         }

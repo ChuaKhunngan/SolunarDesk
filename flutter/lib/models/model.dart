@@ -67,6 +67,7 @@ class CachedPeerData {
   bool secure = false;
   bool direct = false;
   String streamType = '';
+  String netScope = '';
 
   CachedPeerData();
 
@@ -80,6 +81,7 @@ class CachedPeerData {
       'secure': secure,
       'direct': direct,
       'streamType': streamType,
+      'netScope': netScope,
     });
   }
 
@@ -96,6 +98,7 @@ class CachedPeerData {
       data.secure = map['secure'];
       data.direct = map['direct'];
       data.streamType = map['streamType'];
+      data.netScope = (map['netScope'] ?? '').toString();
       return data;
     } catch (e) {
       debugPrint('Failed to parse CachedPeerData: $e');
@@ -116,6 +119,9 @@ class FfiModel with ChangeNotifier {
   final _permissions = <String, bool>{};
   bool? _secure;
   bool? _direct;
+  String _netScope = '';
+  String get netScope => _netScope;
+  String get streamType => cachedPeerData.streamType;
   bool _touchMode = false;
   late VirtualMouseMode virtualMouseMode;
   Timer? _timer;
@@ -265,20 +271,28 @@ class FfiModel with ChangeNotifier {
   }
 
   setConnectionType(
-      String peerId, bool secure, bool direct, String streamType) {
+      String peerId, bool secure, bool direct, String streamType,
+      [String netScope = '']) {
+    final resolvedScope = netScope.isNotEmpty
+        ? netScope
+        : (!direct ? 'relay' : 'wan');
     cachedPeerData.secure = secure;
     cachedPeerData.direct = direct;
     cachedPeerData.streamType = streamType;
+    cachedPeerData.netScope = resolvedScope;
     _secure = secure;
     _direct = direct;
+    _netScope = resolvedScope;
     try {
       var connectionType = ConnectionTypeState.find(peerId);
       connectionType.setSecure(secure);
       connectionType.setDirect(direct);
       connectionType.setStreamType(streamType);
+      connectionType.setNetScope(resolvedScope);
     } catch (e) {
       //
     }
+    notifyListeners();
   }
 
   Widget? getConnectionImageText() {
@@ -344,8 +358,12 @@ class FfiModel with ChangeNotifier {
       } else if (name == 'sync_platform_additions') {
         handlePlatformAdditions(evt, sessionId, peerId);
       } else if (name == 'connection_ready') {
-        setConnectionType(peerId, evt['secure'] == 'true',
-            evt['direct'] == 'true', evt['stream_type'] ?? '');
+        setConnectionType(
+            peerId,
+            evt['secure'] == 'true',
+            evt['direct'] == 'true',
+            evt['stream_type'] ?? '',
+            evt['net_scope'] ?? '');
         resetRestartReconnectState();
       } else if (name == 'switch_display') {
         // switch display is kept for backward compatibility

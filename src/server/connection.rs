@@ -586,6 +586,8 @@ impl Connection<'_> {
             control_permissions,
             controlled_context,
             is_kcp,
+            is_relay,
+            is_lan,
             kcp_input,
         } = meta;
         // Android is not supported yet, so we always set control_permissions to None.
@@ -728,6 +730,18 @@ impl Connection<'_> {
             conn_audit_two_factor: ConnAuditTwoFactor::None,
         };
         let addr = hbb_common::try_into_v4(addr);
+        let is_relay = is_relay || conn.stream.webrtc_relayed().await.unwrap_or(false);
+        let is_lan = !is_relay && (is_lan || fs::is_lan_ip(addr.ip()));
+        let transfer_profile = if is_relay {
+            fs::TransferNetworkProfile::Relay
+        } else if is_lan {
+            fs::TransferNetworkProfile::LanDirect
+        } else {
+            fs::TransferNetworkProfile::WanDirect
+        };
+        let mut transfer_pacer = fs::TransferPacer::new(transfer_profile);
+        const FILE_LOG_INTERVAL: Duration = Duration::from_millis(200);
+        let mut last_file_log = Instant::now() - FILE_LOG_INTERVAL;
         if !conn.on_open(addr).await {
             conn.closed = true;
             // sleep to ensure msg got received.
@@ -1194,8 +1208,11 @@ impl Connection<'_> {
                 },
                 _ = conn.file_timer.tick() => {
                     if !conn.read_jobs.is_empty() {
-                        conn.send_to_cm(ipc::Data::FileTransferLog(("transfer".to_string(), fs::serialize_transfer_jobs(&conn.read_jobs))));
-                        match fs::handle_read_jobs(&mut conn.read_jobs, conn.stream).await {
+                        if last_file_log.elapsed() >= FILE_LOG_INTERVAL {
+                            last_file_log = Instant::now();
+                            conn.send_to_cm(ipc::Data::FileTransferLog(("transfer".to_string(), fs::serialize_transfer_jobs(&conn.read_jobs))));
+                        }
+                        match fs::handle_read_jobs_with_pacer(&mut conn.read_jobs, conn.stream, &mut transfer_pacer).await {
                             Ok(log) => {
                                 if !log.is_empty() {
                                     conn.send_to_cm(ipc::Data::FileTransferLog(("transfer".to_string(), log)));

@@ -94,6 +94,8 @@ pub struct ConnectionMeta {
     pub control_permissions: Option<ControlPermissions>,
     pub controlled_context: Option<ControlledContext>,
     pub is_kcp: bool,
+    pub is_relay: bool,
+    pub is_lan: bool,
     pub(crate) kcp_input: Option<crate::kcp_stream::KcpSibling>,
 }
 
@@ -407,7 +409,7 @@ async fn create_relay_connection_(
     peer_addr: SocketAddr,
     secure: bool,
     ipv4: bool,
-    meta: ConnectionMeta,
+    mut meta: ConnectionMeta,
 ) -> ResultType<()> {
     // The proxy's address family does not constrain the relay target.
     let relay_server = crate::rendezvous_ports::resolve_relay(relay_server).await;
@@ -425,6 +427,7 @@ async fn create_relay_connection_(
         ..Default::default()
     });
     stream.send(&msg_out).await?;
+    meta.is_relay = true;
     create_tcp_connection(server, stream, peer_addr, secure, meta).await?;
     Ok(())
 }

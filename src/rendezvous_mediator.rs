@@ -1547,6 +1547,7 @@ impl RendezvousMediator {
         drop(slot);
         let mut meta = meta;
         meta.is_kcp = true;
+        meta.is_lan = base::fs::is_lan_ip(win.peer.ip());
         if cfg!(feature = "direct-input-lane") {
             meta.kcp_input = Some(stream.0.sibling());
         }
@@ -1948,6 +1949,7 @@ async fn udp_nat_listen(
         // layer's own limits apply to it, so the place goes back for the next punch.
         drop(slot);
         meta.is_kcp = true;
+        meta.is_lan = base::fs::is_lan_ip(peer_addr.ip());
         if cfg!(feature = "direct-input-lane") {
             meta.kcp_input = Some(stream.0.sibling());
         }
