@@ -108,6 +108,10 @@ class _SolunarTelemetryPanelState extends State<SolunarTelemetryPanel> {
           : (hdr10Raw == 'Y' || hdr10Raw.toLowerCase() == 'true');
       final showHud = bind.sessionGetToggleOptionSync(
           sessionId: _sessionId, arg: 'show-quality-monitor');
+      final i444 = bind.sessionGetToggleOptionSync(
+          sessionId: _sessionId, arg: 'i444');
+      widget.ffi.qualityMonitorModel.setHdr10(hdr10);
+      widget.ffi.qualityMonitorModel.setI444(i444);
       final nextFpsMode = (fpsModeRaw?.toLowerCase() == 'cfr') ? 'cfr' : 'vfr';
       final nextFpsCap = int.tryParse(fpsRaw ?? '') ?? 60;
       final kbps = int.tryParse(bitrateRaw ?? '') ?? 0;
@@ -467,10 +471,8 @@ class _SolunarTelemetryPanelState extends State<SolunarTelemetryPanel> {
     required Color primaryText,
   }) {
     final e2e = d.totalPipelineMs;
-    final proc = d.processingMs;
     final net1w = d.netOneWayMs;
     final e2eColor = _pipelineLatencyColor(e2e, green, primaryText);
-    final procColor = _pipelineLatencyColor(proc, accent, primaryText);
 
     return Container(
       padding: const EdgeInsets.fromLTRB(10, 8, 10, 8),
@@ -488,29 +490,14 @@ class _SolunarTelemetryPanelState extends State<SolunarTelemetryPanel> {
                 st('端到端延迟'),
                 style: TextStyle(fontSize: 11, color: mutedText),
               ),
-              const SizedBox(width: 6),
+              const Spacer(),
               Text(
-                e2e != null ? '~${e2e.toStringAsFixed(1)} ms' : '—',
+                e2e != null ? '${e2e.toStringAsFixed(1)} ms' : '—',
                 style: TextStyle(
                   fontFamily: 'monospace',
                   fontSize: 11.5,
                   fontWeight: FontWeight.w600,
                   color: e2eColor,
-                ),
-              ),
-              const Spacer(),
-              Text(
-                st('两端处理 (去网络)'),
-                style: TextStyle(fontSize: 10.5, color: mutedText),
-              ),
-              const SizedBox(width: 5),
-              Text(
-                proc != null ? '${proc.toStringAsFixed(1)} ms' : '—',
-                style: TextStyle(
-                  fontFamily: 'monospace',
-                  fontSize: 11,
-                  fontWeight: FontWeight.w600,
-                  color: procColor,
                 ),
               ),
             ],
@@ -520,7 +507,7 @@ class _SolunarTelemetryPanelState extends State<SolunarTelemetryPanel> {
             children: [
               _stageCell(st('采集'), _fmtStageMs(d.captureMs), primaryText, mutedText),
               _stageCell(st('编码'), _fmtStageMs(d.encodeMs), primaryText, mutedText),
-              _stageCell(st('单程网'), _fmtStageMs(net1w), green, mutedText),
+              _stageCell(st('网络'), _fmtStageMs(net1w), green, mutedText),
               _stageCell(st('解码'), _fmtStageMs(d.decodeMs), primaryText, mutedText),
               _stageCell(st('渲染'), _fmtStageMs(d.renderMs), primaryText, mutedText),
             ],

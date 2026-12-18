@@ -3998,9 +3998,64 @@ class QualityMonitorModel with ChangeNotifier {
   QualityMonitorModel(this.parent);
   var _show = false;
   final _data = QualityMonitorData();
+  bool _hdr10Enabled = true;
+  bool _i444Preferred = false;
 
   bool get show => _show;
   QualityMonitorData get data => _data;
+  bool get hdr10Enabled => _hdr10Enabled;
+  String get hdrLabel => _hdr10Enabled ? 'HDR10' : 'SDR';
+
+  String get chromaLabel {
+    final raw = (_data.chroma ?? '').trim().toUpperCase();
+    if (raw.contains('444')) return '4:4:4';
+    if (raw.contains('420')) return '4:2:0';
+    return _i444Preferred ? '4:4:4' : '4:2:0';
+  }
+
+  String get codecLabel {
+    final raw = (_data.codecFormat ?? '').trim().toUpperCase();
+    if (raw.isEmpty || raw == '-' || raw == 'UNKNOWN') return '';
+    if (raw == 'H265' || raw == 'HEVC') return 'H.265';
+    if (raw == 'H264' || raw == 'AVC') return 'H.264';
+    return raw;
+  }
+
+  void setHdr10(bool enabled) {
+    if (_hdr10Enabled != enabled) {
+      _hdr10Enabled = enabled;
+      notifyListeners();
+    }
+  }
+
+  void setI444(bool enabled) {
+    if (_i444Preferred != enabled) {
+      _i444Preferred = enabled;
+      notifyListeners();
+    }
+  }
+
+  Future<void> refreshDisplayOptions(SessionID sessionId) async {
+    final rawHdr = await bind.sessionGetOption(
+        sessionId: sessionId, arg: 'solunar-hdr10');
+    final hdr = rawHdr == null || rawHdr.isEmpty
+        ? true
+        : (rawHdr == 'Y' || rawHdr.toLowerCase() == 'true');
+    final i444 = bind.sessionGetToggleOptionSync(
+        sessionId: sessionId, arg: 'i444');
+    var changed = false;
+    if (_hdr10Enabled != hdr) {
+      _hdr10Enabled = hdr;
+      changed = true;
+    }
+    if (_i444Preferred != i444) {
+      _i444Preferred = i444;
+      changed = true;
+    }
+    if (changed) {
+      notifyListeners();
+    }
+  }
 
   String? get resolutionLabel {
     try {
@@ -4044,6 +4099,7 @@ class QualityMonitorModel with ChangeNotifier {
     final show = await bind.sessionGetToggleOption(
             sessionId: sessionId, arg: 'show-quality-monitor') ==
         true;
+    await refreshDisplayOptions(sessionId);
     if (_show != show) {
       _show = show;
       notifyListeners();

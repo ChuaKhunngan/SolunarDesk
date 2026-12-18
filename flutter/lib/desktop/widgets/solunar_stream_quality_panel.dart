@@ -254,6 +254,7 @@ class _SolunarStreamQualityPanelState extends State<SolunarStreamQualityPanel> {
     }
     if (needToggleI444) {
       await bind.sessionToggleOption(sessionId: _sessionId, value: 'i444');
+      widget.ffi.qualityMonitorModel.setI444(wantI444);
     }
     if (wantCodec != null || needToggleI444) {
       await bind.sessionChangePreferCodec(sessionId: _sessionId);
@@ -291,6 +292,7 @@ class _SolunarStreamQualityPanelState extends State<SolunarStreamQualityPanel> {
 
   Future<void> _toggleHdr10(bool value) async {
     setState(() => _hdr10 = value);
+    widget.ffi.qualityMonitorModel.setHdr10(value);
     await bind.sessionPeerOption(
       sessionId: _sessionId,
       name: 'solunar-hdr10',
@@ -301,6 +303,7 @@ class _SolunarStreamQualityPanelState extends State<SolunarStreamQualityPanel> {
   Future<void> _toggleI444(bool value) async {
     if (_i444 == value) return;
     setState(() => _i444 = value);
+    widget.ffi.qualityMonitorModel.setI444(value);
     await bind.sessionToggleOption(sessionId: _sessionId, value: 'i444');
     await bind.sessionChangePreferCodec(sessionId: _sessionId);
   }

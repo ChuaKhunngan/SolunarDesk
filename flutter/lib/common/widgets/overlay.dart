@@ -592,14 +592,33 @@ class QualityMonitor extends StatelessWidget {
     return trimmed;
   }
 
-  String _fmtCodecShort(String? raw) {
-    final c = (raw ?? '').trim().toUpperCase();
-    if (c == 'H265' || c == 'HEVC') return 'H.265';
-    if (c == 'H264' || c == 'AVC') return 'H.264';
-    return c;
-  }
-
   String _fmtMsShort(double? ms) => ms == null ? '-' : ms.toStringAsFixed(1);
+
+  Widget _badge(
+    String text, {
+    required Color fg,
+    required Color bg,
+    required Color border,
+  }) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+      decoration: BoxDecoration(
+        color: bg,
+        borderRadius: BorderRadius.circular(4),
+        border: Border.all(color: border, width: 0.8),
+      ),
+      child: Text(
+        text,
+        style: TextStyle(
+          fontFamily: 'monospace',
+          fontSize: 10,
+          fontWeight: FontWeight.w700,
+          color: fg,
+          height: 1.15,
+        ),
+      ),
+    );
+  }
 
   @override
   Widget build(BuildContext context) => ChangeNotifierProvider.value(
@@ -614,18 +633,18 @@ class QualityMonitor extends StatelessWidget {
                 : (fpsStr.replaceAll(' ', '').replaceAll('0', '').isEmpty
                     ? '0'
                     : '${d.delay}');
-            final codec = _fmtCodecShort(d.codecFormat);
-            final chroma = (d.chroma ?? '').trim();
+            final codec = qualityMonitorModel.codecLabel;
+            final chroma = qualityMonitorModel.chromaLabel;
+            final hdr = qualityMonitorModel.hdrLabel;
+            final is444 = chroma == '4:4:4';
+            final isHdr = hdr == 'HDR10';
             final res = qualityMonitorModel.resolutionLabel;
             final speed = (d.speed ?? '').trim();
             final tgt = _fmtBitrateShort(d.targetBitrate);
             final transport = qualityMonitorModel.webrtcTransport ??
                 qualityMonitorModel.transportLabel;
 
-            final row1Parts = <String>[
-              '${fpsStr}fps',
-              if (codec.isNotEmpty)
-                (chroma.isNotEmpty && chroma != '-' ? '$codec $chroma' : codec),
+            final row1TailParts = <String>[
               if (res != null && res.isNotEmpty) res,
               if (speed.isNotEmpty)
                 (tgt.isNotEmpty ? '$speed / $tgt' : speed)
@@ -635,28 +654,21 @@ class QualityMonitor extends StatelessWidget {
             ];
 
             final e2e = d.totalPipelineMs;
-            final proc = d.processingMs;
             final net1w = d.netOneWayMs;
             final hasStages = d.captureMs != null ||
                 d.encodeMs != null ||
                 d.decodeMs != null ||
                 d.renderMs != null;
 
-            final row2Parts = <String>[
-              if (e2e != null)
-                'E2E ~${e2e.toStringAsFixed(1)}ms'
-              else
-                'RTT ${rttStr}ms',
-              if (proc != null) '处理 ${proc.toStringAsFixed(1)}ms',
-              if (hasStages) ...[
-                '采 ${_fmtMsShort(d.captureMs)}',
-                '编 ${_fmtMsShort(d.encodeMs)}',
-                '网 ${_fmtMsShort(net1w)}(RTT $rttStr)',
-                '解 ${_fmtMsShort(d.decodeMs)}',
-                '渲 ${_fmtMsShort(d.renderMs)}ms',
-              ] else
-                'RTT ${rttStr}ms',
-            ];
+            final row2Parts = hasStages
+                ? <String>[
+                    if (e2e != null) 'E2E ${e2e.toStringAsFixed(1)}ms',
+                    'RTT ${rttStr}ms',
+                    'Cap ${_fmtMsShort(d.captureMs)} / Enc ${_fmtMsShort(d.encodeMs)} / Net ${_fmtMsShort(net1w)} / Dec ${_fmtMsShort(d.decodeMs)} / Ren ${_fmtMsShort(d.renderMs)}ms',
+                  ]
+                : <String>[
+                    'RTT ${rttStr}ms',
+                  ];
 
             final statusMetric = e2e ?? d.netRttMs;
             final dotColor = statusMetric == null
@@ -698,7 +710,7 @@ class QualityMonitor extends StatelessWidget {
                         ),
                         const SizedBox(width: 7),
                         Text(
-                          row1Parts.join(' · '),
+                          '${fpsStr}fps',
                           style: const TextStyle(
                             fontFamily: 'monospace',
                             fontSize: 11,
@@ -706,6 +718,51 @@ class QualityMonitor extends StatelessWidget {
                             color: Color(0xF0F1F4FD),
                           ),
                         ),
+                        if (codec.isNotEmpty) ...[
+                          const SizedBox(width: 6),
+                          _badge(
+                            codec,
+                            fg: const Color(0xFFC7D2FE),
+                            bg: const Color(0x24818CF8),
+                            border: const Color(0x52818CF8),
+                          ),
+                        ],
+                        const SizedBox(width: 5),
+                        _badge(
+                          chroma,
+                          fg: is444
+                              ? const Color(0xFF34D399)
+                              : const Color(0xFFB8C2DC),
+                          bg: is444
+                              ? const Color(0x2210B981)
+                              : const Color(0x14FFFFFF),
+                          border: is444
+                              ? const Color(0x4D34D399)
+                              : const Color(0x24FFFFFF),
+                        ),
+                        const SizedBox(width: 5),
+                        _badge(
+                          hdr,
+                          fg: isHdr
+                              ? const Color(0xFFFBBF24)
+                              : const Color(0xFFB8C2DC),
+                          bg: isHdr
+                              ? const Color(0x22F59E0B)
+                              : const Color(0x14FFFFFF),
+                          border: isHdr
+                              ? const Color(0x52FBBF24)
+                              : const Color(0x24FFFFFF),
+                        ),
+                        if (row1TailParts.isNotEmpty)
+                          Text(
+                            ' · ${row1TailParts.join(' · ')}',
+                            style: const TextStyle(
+                              fontFamily: 'monospace',
+                              fontSize: 11,
+                              fontWeight: FontWeight.w600,
+                              color: Color(0xF0F1F4FD),
+                            ),
+                          ),
                       ],
                     ),
                     const SizedBox(height: 3),

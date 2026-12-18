@@ -1186,6 +1186,8 @@ class _RemoteToolbarState extends State<RemoteToolbar> {
                       style: _ToolbarTheme.transparentMenuBarStyle,
                       children: [
                         SubmenuButton(
+                          alignmentOffset:
+                              Offset(0, edge == _ToolbarEdge.bottom ? -12 : 12),
                           onOpen: RemoteToolbar.onToolbarMenuOpened,
                           onClose: RemoteToolbar.onToolbarMenuClosed,
                           menuStyle: _ToolbarTheme.defaultMenuStyle(context)
@@ -4726,6 +4728,7 @@ class _IconSubmenuButtonState extends State<_IconSubmenuButton> {
       final fg = hover ? const Color(0xFFFFFFFF) : const Color(0xFFE2E6F3);
       final bg = hover ? Colors.white.withOpacity(0.10) : Colors.transparent;
       final button = SubmenuButton(
+        alignmentOffset: const Offset(0, 12),
         onOpen: RemoteToolbar.onToolbarMenuOpened,
         onClose: RemoteToolbar.onToolbarMenuClosed,
         menuStyle: widget.menuStyle ?? _ToolbarTheme.defaultMenuStyle(context),
