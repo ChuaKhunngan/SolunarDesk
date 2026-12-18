@@ -730,7 +730,8 @@ class _DeviceMenuButton extends StatelessWidget {
           if (state.isLiveBackend) {
             state.connectToPeer(device.id, mode: 'camera');
           } else {
-            state.showToast(st('正在以 camera 模式连接 {id}...', {'id': device.id}));
+            state.showToast(st('正在以 {mode} 模式连接 {id}...',
+                {'mode': st('摄像头'), 'id': device.id}));
           }
           return;
         }

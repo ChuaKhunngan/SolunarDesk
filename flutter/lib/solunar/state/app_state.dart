@@ -1373,7 +1373,7 @@ class SolunarAppState extends ChangeNotifier {
     if (isLiveBackend) {
       final res = await backend.removeRecentPeer(peerId);
       if (res.isError) {
-        showToast(res.message ?? '移除最近记录失败');
+        showToast(res.message ?? st('移除最近记录失败'));
         return;
       }
       devices = devices
@@ -1424,12 +1424,14 @@ class SolunarAppState extends ChangeNotifier {
     if (isLiveBackend) {
       final res = await backend.toggleFavoritePeer(peerId);
       if (res.isError) {
-        showToast(res.message ?? '更新收藏失败');
+        showToast(res.message ?? st('更新收藏失败'));
         return;
       }
       final added = res.data == true;
       await _syncFromBackend();
-      showToast(added ? '已收藏 $peerName' : '已取消收藏 $peerName');
+      showToast(added
+          ? st('已收藏 {name}', {'name': peerName})
+          : st('已取消收藏 {name}', {'name': peerName}));
       return;
     }
     devices = devices.map((d) {
@@ -1447,7 +1449,7 @@ class SolunarAppState extends ChangeNotifier {
         hasSavedPassword: d.hasSavedPassword,
       );
     }).toList();
-    showToast('已更新 $peerName 收藏状态');
+    showToast(st('已更新 {name} 收藏状态', {'name': peerName}));
   }
 
   Future<bool> hasSavedPassword(String peerId) async {
@@ -1459,12 +1461,12 @@ class SolunarAppState extends ChangeNotifier {
     if (isLiveBackend) {
       final res = await backend.forgetPeerPassword(peerId);
       if (res.isError) {
-        showToast(res.message ?? '清除已保存密码失败');
+        showToast(res.message ?? st('清除已保存密码失败'));
         return;
       }
       await _syncFromBackend();
     }
-    showToast('已清除 $peerName 的已保存密码');
+    showToast(st('已清除 {name} 的已保存密码', {'name': peerName}));
   }
 
   Future<void> connectToPeer(
@@ -1480,7 +1482,7 @@ class SolunarAppState extends ChangeNotifier {
         rememberPassword: rememberPassword,
       );
       if (res.isError) {
-        showToast(res.message ?? '连接失败');
+        showToast(res.message ?? st('连接失败'));
         return;
       }
       openEmbeddedSession(
@@ -1509,10 +1511,10 @@ class SolunarAppState extends ChangeNotifier {
   Future<void> sendWakeOnLan(String peerId, String peerName) async {
     final res = await backend.sendWakeOnLan(peerId);
     if (res.isError) {
-      showToast(res.message ?? '发送局域网唤醒包失败');
+      showToast(res.message ?? st('发送局域网唤醒包失败'));
       return;
     }
-    showToast('已向 $peerName ($peerId) 发送局域网唤醒包 (WoL)');
+    showToast(st('已向 {id} 发送局域网唤醒包 (WoL)', {'id': '$peerName ($peerId)'}));
   }
 
   bool get autoStartDaemonInstalled => backend.isAutoStartDaemonInstalled();

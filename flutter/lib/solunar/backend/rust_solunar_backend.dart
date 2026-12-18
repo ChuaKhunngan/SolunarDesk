@@ -15,6 +15,7 @@ import 'solunar_backend.dart';
 /// to the existing `libsolunardesk` + `solunar-transport` core.
 class RustSolunarBackend extends SolunarBackend {
   DateTime _lastOnlineQuery = DateTime.fromMillisecondsSinceEpoch(0);
+  DateTime _lastLanDiscover = DateTime.fromMillisecondsSinceEpoch(0);
   Set<String> _lastQueriedPeerIds = {};
 
   @override
@@ -30,6 +31,7 @@ class RustSolunarBackend extends SolunarBackend {
         BackendFeature.remoteDesktop,
         BackendFeature.fileTransfer,
         BackendFeature.remoteTerminal,
+        BackendFeature.wakeOnLan,
       };
 
   static String _formatId(String raw) {
@@ -343,7 +345,7 @@ class RustSolunarBackend extends SolunarBackend {
   }) async {
     final cleanId = peerId.replaceAll(RegExp(r'\s+'), '');
     if (cleanId.isEmpty) {
-      return const BackendResult.error('请输入有效的远程设备 ID');
+      return BackendResult.error(st('请输入有效的远程设备 ID'));
     }
     try {
       if (password.isNotEmpty) {
@@ -355,7 +357,7 @@ class RustSolunarBackend extends SolunarBackend {
       }
       return const BackendResult.ok();
     } catch (e) {
-      return BackendResult.error('准备远程连接失败: $e');
+      return BackendResult.error(st('准备远程连接失败: {err}', {'err': '$e'}));
     }
   }
 
@@ -368,7 +370,7 @@ class RustSolunarBackend extends SolunarBackend {
   }) async {
     final cleanId = peerId.replaceAll(RegExp(r'\s+'), '');
     if (cleanId.isEmpty) {
-      return const BackendResult.error('请输入有效的远程设备 ID');
+      return BackendResult.error(st('请输入有效的远程设备 ID'));
     }
     try {
       if (password.isNotEmpty) {
@@ -407,7 +409,7 @@ class RustSolunarBackend extends SolunarBackend {
       }
       return const BackendResult.ok(VideoFrameSurface());
     } catch (e) {
-      return BackendResult.error('发起远程连接失败: $e');
+      return BackendResult.error(st('发起远程连接失败: {err}', {'err': '$e'}));
     }
   }
 
@@ -415,13 +417,13 @@ class RustSolunarBackend extends SolunarBackend {
   Future<BackendResult<void>> sendWakeOnLan(String peerId) async {
     final cleanId = peerId.replaceAll(RegExp(r'\s+'), '');
     if (cleanId.isEmpty) {
-      return const BackendResult.error('无效的设备 ID');
+      return BackendResult.error(st('无效的设备 ID'));
     }
     try {
       await bind.mainWol(id: cleanId);
       return const BackendResult.ok();
     } catch (e) {
-      return BackendResult.error('发送局域网唤醒包失败: $e');
+      return BackendResult.error(st('发送局域网唤醒包失败: {err}', {'err': '$e'}));
     }
   }
 
@@ -540,13 +542,13 @@ class RustSolunarBackend extends SolunarBackend {
   Future<BackendResult<void>> forgetPeerPassword(String peerId) async {
     final cleanId = peerId.replaceAll(RegExp(r'\s+'), '');
     if (cleanId.isEmpty) {
-      return const BackendResult.error('无效的设备 ID');
+      return BackendResult.error(st('无效的设备 ID'));
     }
     try {
       await bind.mainForgetPassword(id: cleanId);
       return const BackendResult.ok();
     } catch (e) {
-      return BackendResult.error('清除已保存密码失败: $e');
+      return BackendResult.error(st('清除已保存密码失败: {err}', {'err': '$e'}));
     }
   }
 
@@ -554,14 +556,14 @@ class RustSolunarBackend extends SolunarBackend {
   Future<BackendResult<void>> removeRecentPeer(String peerId) async {
     final cleanId = peerId.replaceAll(RegExp(r'\s+'), '');
     if (cleanId.isEmpty) {
-      return const BackendResult.error('无效的设备 ID');
+      return BackendResult.error(st('无效的设备 ID'));
     }
     try {
       await bind.mainRemovePeer(id: cleanId);
       await bind.mainLoadRecentPeers();
       return const BackendResult.ok();
     } catch (e) {
-      return BackendResult.error('移除最近记录失败: $e');
+      return BackendResult.error(st('移除最近记录失败: {err}', {'err': '$e'}));
     }
   }
 
@@ -658,6 +660,15 @@ class RustSolunarBackend extends SolunarBackend {
         try {
           bind.queryOnlines(ids: allPeerIds.toList(growable: false));
         } catch (_) {}
+      }
+      if (now.difference(_lastLanDiscover) >= const Duration(seconds: 60)) {
+        _lastLanDiscover = now;
+        final lanDiscoveryRaw = await bind.mainGetOption(key: 'enable-lan-discovery');
+        if (lanDiscoveryRaw != 'N') {
+          try {
+            bind.mainDiscover().catchError((_) {});
+          } catch (_) {}
+        }
       }
 
       final Map<String, LivePeerRecord> merged = {};
@@ -1479,7 +1490,7 @@ if (\$copied -and (Test-Path -LiteralPath \$newExe)) {
   Future<BackendResult<bool>> toggleFavoritePeer(String peerId) async {
     final cleanId = peerId.replaceAll(RegExp(r'\s+'), '');
     if (cleanId.isEmpty) {
-      return const BackendResult.error('无效的设备 ID');
+      return BackendResult.error(st('无效的设备 ID'));
     }
     try {
       final favs = (await bind.mainGetFav()).toList();
@@ -1495,7 +1506,7 @@ if (\$copied -and (Test-Path -LiteralPath \$newExe)) {
       await bind.mainLoadFavPeers();
       return BackendResult.ok(added);
     } catch (e) {
-      return BackendResult.error('更新收藏失败: $e');
+      return BackendResult.error(st('更新收藏失败: {err}', {'err': '$e'}));
     }
   }
 }
