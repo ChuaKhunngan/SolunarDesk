@@ -850,9 +850,13 @@ impl Connection<'_> {
                         }
                         ipc::Data::CmErr(e) => {
                             if e != "expected" {
-                                // cm closed before connection
-                                conn.on_close(&format!("connection manager error: {}", e), false).await;
-                                break;
+                                if conn.authorized {
+                                    log::warn!("ignoring connection manager error on authorized session: {}", e);
+                                } else {
+                                    // cm closed before authorization
+                                    conn.on_close(&format!("connection manager error: {}", e), false).await;
+                                    break;
+                                }
                             }
                         }
                         ipc::Data::ChatMessage{text} => {
@@ -1674,8 +1678,7 @@ impl Connection<'_> {
                                 bail!("Connection manager window closed");
                             }
                             ipc::Data::CmErr(e) => {
-                                log::error!("Connection manager error: {e}");
-                                bail!("{e}");
+                                log::warn!("Ignoring connection manager error on active port forward: {e}");
                             }
                             _ => {}
                         }
@@ -3249,8 +3252,11 @@ impl Connection<'_> {
                 if let Err(err) = start_ipc(p.rx_to_cm, p.tx_from_cm).await {
                     log::warn!("ipc to connection manager exit: {}", err);
                     // https://github.com/rustdesk/rustdesk-server-pro/discussions/382#discussioncomment-10525725, cm may start failed
+                    // Under Microsoft Store MSIX packaging, LocalSystem -> WindowsApps `--cm` spawn
+                    // may fail or time out; never tear down an active remote session because of CM.
                     #[cfg(windows)]
                     if !crate::platform::is_prelogin()
+                        && !crate::platform::is_msix_packaged()
                         && !err.to_string().contains(crate::platform::EXPLORER_EXE)
                         && !crate::hbbs_http::sync::is_pro()
                     {
@@ -7065,7 +7071,7 @@ async fn start_ipc(
                 .unwrap()
                 .push(crate::run_me(args)?);
         }
-        for _ in 0..20 {
+        for _ in 0..30 {
             sleep(0.3).await;
             if let Ok(s) = crate::ipc::connect(1000, "_cm").await {
                 stream = Some(s);
