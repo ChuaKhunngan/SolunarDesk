@@ -227,16 +227,45 @@ pub fn get_version_from_url(url: &str) -> String {
 
 pub fn gen_version() {
     println!("cargo:rerun-if-changed=Cargo.toml");
+    println!("cargo:rerun-if-changed=flutter/lib/solunar/state/app_state.dart");
     use std::io::prelude::*;
     let mut file = File::create("./src/version.rs").unwrap();
+    let mut cargo_version = "\"1.5.4\"".to_owned();
     for line in read_lines("Cargo.toml").unwrap().flatten() {
         let ab: Vec<&str> = line.split('=').map(|x| x.trim()).collect();
         if ab.len() == 2 && ab[0] == "version" {
+            cargo_version = ab[1].to_owned();
             file.write_all(format!("pub const VERSION: &str = {};\n", ab[1]).as_bytes())
                 .ok();
             break;
         }
     }
+    let mut app_display_version: Option<String> = None;
+    if let Ok(lines) = read_lines("flutter/lib/solunar/state/app_state.dart") {
+        for line in lines.flatten() {
+            if let Some(idx) = line.find("appVersion") {
+                let tail = &line[idx..];
+                if let Some(q1) = tail.find('\'') {
+                    let rest = &tail[q1 + 1..];
+                    if let Some(q2) = rest.find('\'') {
+                        let v = rest[..q2].trim();
+                        if !v.is_empty() {
+                            app_display_version = Some(format!("\"{v}\""));
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let display_ver_literal = app_display_version.unwrap_or(cargo_version);
+    file.write_all(
+        format!(
+            "#[allow(dead_code)]\npub const APP_DISPLAY_VERSION: &str = {display_ver_literal};\n"
+        )
+        .as_bytes(),
+    )
+    .ok();
     // generate build date
     let build_date = format!("{}", chrono::Local::now().format("%Y-%m-%d %H:%M"));
     file.write_all(
