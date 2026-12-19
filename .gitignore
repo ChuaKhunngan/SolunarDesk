@@ -60,3 +60,4 @@ flutter/web/
 flutter/*.sh
 /docs/*
 !/docs/screenshots/
+!/docs/index.html

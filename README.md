@@ -37,7 +37,7 @@
 SolunarDesk is an open-source remote desktop client and server stack forked from **RustDesk 1.5.4**, rebuilt for modern 64-bit hardware (**Windows 10/11 x64** and **macOS Apple Silicon**). It combines a custom pure-Rust streaming transport (**Solunar Pulse / SLNP**), cross-vendor GPU zero-copy capture and decode up to **480 Hz / 500 Mbps**, **end-to-end zero-copy color management with automatic Display P3 negotiation**, and a unified single-window desktop workspace.
 
 <div align="center">
-  <img src="docs/screenshots/home-lunar.png" alt="SolunarDesk — Lunar Dark" width="100%" />
+  <img src="docs/screenshots/01-hero-workspace.png" alt="SolunarDesk — Lunar Dark & Solar Light Workspace" width="100%" />
 </div>
 
 ---
@@ -48,7 +48,7 @@ Install from the [**Microsoft Store**](https://apps.microsoft.com/detail/9pd71br
 
 ### Windows (10 / 11, x64)
 - **Microsoft Store *(Recommended)***: Install directly from the [**Microsoft Store**](https://apps.microsoft.com/detail/9pd71brt505f?ocid=webpdpshare) for automatic Store updates, native `StartupTask` auto-start, and clean uninstalls.
-- **Portable (`.zip`)**: Download the **Portable** archive from [**GitHub Releases**](https://github.com/ChuaKhunngan/SolunarDesk/releases), extract it, and run `SolunarDesk.exe`. For UAC prompt interaction and unattended access after reboot, open **Settings → General** to install the Windows background service and optionally enable **Launch at Boot**. In-app updates replace the app in-place automatically (requesting UAC elevation when the background service is active).
+- **Windows x64 (`.zip`)**: Download the **Windows x64** archive from [**GitHub Releases**](https://github.com/ChuaKhunngan/SolunarDesk/releases), extract it, and run `SolunarDesk.exe`. For UAC prompt interaction and unattended access after reboot, open **Settings → General** to install the Windows background service and optionally enable **Launch at Boot**. In-app updates replace the app in-place automatically (requesting UAC elevation when the background service is active).
 
 ### macOS (Apple Silicon)
 1. Download the `.zip` archive and drag **`SolunarDesk.app`** into `/Applications`.
@@ -71,54 +71,44 @@ Install from the [**Microsoft Store**](https://apps.microsoft.com/detail/9pd71br
 
 <h2 id="interface">📸 Interface</h2>
 
-### 🌗 Lunar Dark &amp; Solar Light
-
-<table>
-  <tr>
-    <td width="50%" align="center">
-      <img src="docs/screenshots/home-lunar.png" alt="Lunar Dark Theme" width="100%" />
-      <br />
-      <sub>🌙 <strong>Lunar Dark</strong></sub>
-    </td>
-    <td width="50%" align="center">
-      <img src="docs/screenshots/home-solar.png" alt="Solar Light Theme" width="100%" />
-      <br />
-      <sub>☀️ <strong>Solar Light</strong></sub>
-    </td>
-  </tr>
-</table>
-
-### 🎮 Remote Session, Scene Presets &amp; Live Telemetry HUD
+### 🎮 Floating Session Cockpit — Telemetry, Quality &amp; Displays
 
 <div align="center">
-  <img src="docs/screenshots/remote-session.png" alt="Remote Session &amp; Telemetry HUD" width="100%" />
+  <img src="docs/screenshots/02-streaming-cockpit.png" alt="Real-Time Telemetry, Quality &amp; Displays Cockpit" width="100%" />
   <br />
-  <sub>📊 Floating session HUD with end-to-end scene presets, VFR/CFR &amp; bitrate controls, multi-monitor &amp; virtual display switching, and live telemetry.</sub>
+  <sub>📊 Dark-glass floating toolbar with 5-stage pipeline telemetry, 480 Hz scene presets, 10-bit HDR10 &amp; YUV 4:4:4 controls, and physical/virtual display management.</sub>
 </div>
 
-### 📁 Dual-Pane File Transfer &amp; 💻 Multi-Shell Remote Terminal
-
-<table>
-  <tr>
-    <td width="50%" align="center">
-      <img src="docs/screenshots/file-transfer.png" alt="Dual-Pane File Transfer" width="100%" />
-      <br />
-      <sub>📁 <strong>Dual-Pane File Transfer</strong> — SolunarUI dual-pane tab with adaptive pacing, context menu &amp; live Transfer Queue</sub>
-    </td>
-    <td width="50%" align="center">
-      <img src="docs/screenshots/remote-terminal.png" alt="Multi-Shell Remote Terminal" width="100%" />
-      <br />
-      <sub>💻 <strong>Multi-Shell Remote Terminal</strong> — SolunarUI unified tab with multi-shell sub-tabs &amp; reliable MSIX/standard launch</sub>
-    </td>
-  </tr>
-</table>
-
-### 🔌 Zero-Disconnect Hot-Swappable Network Kernels &amp; TUN Bypass
+### 📁 Full-Speed File Transfer &amp; 💻 Multi-Shell Remote Terminal
 
 <div align="center">
-  <img src="docs/screenshots/settings-network.png" alt="Hot-Swappable Network Modules &amp; Auto Mode" width="100%" />
+  <img src="docs/screenshots/03-files-and-terminal.png" alt="Dual-Pane File Transfer &amp; Multi-Shell Terminal" width="100%" />
   <br />
-  <sub>⚡ Live transport switching (Solunar Pulse / RustDesk Native / External C-ABI v4 Plugin), Proxy TUN Bypass toggle, and sidebar <strong>Smart Auto Mode</strong>.</sub>
+  <sub>⚡ Dual-pane LAN file transfer with 3-tier speed control (Limited / Normal / Max) and E2E encrypted multi-shell terminal inside the same window.</sub>
+</div>
+
+### 🛡️ Edge-Docked Host Guard &amp; 5-State Sunrise Aura
+
+<div align="center">
+  <img src="docs/screenshots/04-host-guard-aura.png" alt="Edge-Docked Host Guard &amp; 5-State Sunrise Aura" width="100%" />
+  <br />
+  <sub>🌅 Hidden when idle — wakes along the right screen edge with 5-state proximity lighting, instant permission toggles, and live Lunar/Solar theme sync.</sub>
+</div>
+
+### 🔌 Hot-Swappable Pure-Rust Network Kernel &amp; TUN Bypass
+
+<div align="center">
+  <img src="docs/screenshots/05-network-kernel.png" alt="Hot-Swappable Network Kernel &amp; SLNP Benchmarks" width="100%" />
+  <br />
+  <sub>⚡ Switch live between Solunar Pulse (SLNP), RustDesk Native, or external C-ABI v4 plugins with automatic Proxy TUN bypass and Smart Auto Mode.</sub>
+</div>
+
+### ✨ Color Management, Gaming &amp; Privacy Highlights
+
+<div align="center">
+  <img src="docs/screenshots/06-feature-bento.png" alt="Auto Display P3, 125 Hz Gamepad, Privacy Screen &amp; Cross-OS" width="100%" />
+  <br />
+  <sub>🎨 Automatic Display P3 &amp; 10-bit HDR10, 125 Hz gamepad + mute-safe audio, Privacy Screen with virtual displays, and Windows / macOS / Linux self-hosting.</sub>
 </div>
 
 ---
