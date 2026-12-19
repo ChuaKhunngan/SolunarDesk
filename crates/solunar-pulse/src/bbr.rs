@@ -558,24 +558,30 @@ impl PulseBbrState {
                 let congested = real_q_ms >= 26.0 || self.loss_permille >= 25 || high_bw_saturated;
                 let live_q_ms = self.estimated_queue_ms().max(real_q_ms);
                 let rising_queue = !congested
-                    && self.queue_slope_ms >= 2.5
-                    && (live_q_ms >= 6.0 || self.live_inflight_bytes * 100 >= inflight_cap * 50);
+                    && self.queue_slope_ms >= 3.5
+                    && (live_q_ms >= 8.0 || self.live_inflight_bytes * 100 >= inflight_cap * 60);
                 let base_bw = self.btlbw_kbps.max(24_000) as f64;
                 let gain = if congested {
                     0.95
                 } else if rising_queue {
-                    1.02
+                    1.08
                 } else {
                     1.20
                 };
                 let mut paced = (base_bw * gain).round() as u32;
                 if !congested {
-                    let tgt_mul = if rising_queue { 1.02 } else { 1.18 };
+                    let tgt_mul = if rising_queue { 1.08 } else { 1.18 };
                     let tgt_pace = (self.target_bitrate_kbps * tgt_mul).round() as u32;
                     paced = paced.max(tgt_pace);
                 }
                 let floor = if self.loss_permille < 20 { 24_000 } else { 12_000 };
-                let burst = if congested || rising_queue { 16 * 1024 } else { 32 * 1024 };
+                let burst = if congested {
+                    16 * 1024
+                } else if rising_queue {
+                    24 * 1024
+                } else {
+                    32 * 1024
+                };
                 (paced.clamp(floor, MAX_PACING_KBPS), burst)
             }
             LinkClass::Wan => {
@@ -880,13 +886,13 @@ impl PulseBbrState {
             && !braked_mild
             && !already_drained
             && !wifi_idle_awdl
-            && ((self.queue_ewma_ms >= cruise_low_ms && self.queue_slope_ms >= 4.0)
-                || (inflight_pct >= 50 && self.queue_slope_ms >= 2.5));
+            && ((self.queue_ewma_ms >= cruise_low_ms + 2.0 && self.queue_slope_ms >= 4.5)
+                || (inflight_pct >= 55 && self.queue_slope_ms >= 3.5));
         if weak_predictive_damp {
             self.accel_sec = 0.0;
             // Gentle feedforward pre-damping (-6%..-8%/s) flattens rising weak-Wi-Fi queues
             // before they reach `brake_low_ms`, never over-cutting below proven safe_bw.
-            let slope_boost = ((self.queue_slope_ms - 2.5) / 25.0).clamp(0.0, 0.02);
+            let slope_boost = ((self.queue_slope_ms - 3.5) / 25.0).clamp(0.0, 0.02);
             let damp_rate = (0.06 + slope_boost).clamp(0.06, 0.08);
             let damp_frac = (damp_rate * dt_s).clamp(0.015, 0.06);
             let safe_floor = if !self.bw_window.is_empty() && self.btlbw_kbps >= 20_000 {
@@ -896,7 +902,7 @@ impl PulseBbrState {
             };
             let damped = (self.target_bitrate_kbps * (1.0 - damp_frac)).max(safe_floor);
             self.target_bitrate_kbps = damped.clamp(floor_kbps, MAX_BITRATE_KBPS as f64);
-            self.hold_until = Some(now + Duration::from_millis(600));
+            self.hold_until = Some(now + Duration::from_millis(1_200));
         }
 
         let target = (self.target_bitrate_kbps.round() as u32)
@@ -1369,7 +1375,7 @@ mod tests {
         for i in 0..4 {
             bbr.on_probe_rtt_us(21_000, t0 + Duration::from_millis(900 + i * 25));
         }
-        let inflight = (bbr.inflight_cap_bytes() * 55 / 100) as u32;
+        let inflight = (bbr.inflight_cap_bytes() * 60 / 100) as u32;
         let fb = bbr.on_host_sample(CongestionSampleV1 {
             rtt_ms: 21,
             min_rtt_ms: 9,
@@ -1381,7 +1387,7 @@ mod tests {
         assert_eq!(
             fb.congestion_level,
             CONGESTION_LEVEL_ELEVATED,
-            "weak Wi-Fi rising queue + >=50% inflight must emit predictive ELEVATED"
+            "weak Wi-Fi rising queue + >=55% inflight must emit predictive ELEVATED"
         );
         assert!(
             fb.target_bitrate_kbps < fb0.target_bitrate_kbps
@@ -1392,8 +1398,8 @@ mod tests {
         );
         assert_eq!(
             fb.max_burst_bytes,
-            16 * 1024,
-            "weak Wi-Fi rising queue must tighten pacer burst to 16 KB"
+            24 * 1024,
+            "weak Wi-Fi rising queue must tighten pacer burst to 24 KB without fragmenting frames"
         );
     }
 

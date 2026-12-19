@@ -262,6 +262,12 @@ impl EncoderApi for VRamEncoder {
         )
         .clamp(400, 1_000_000);
         if bitrate > 0 {
+            // Avoid hammering NVENC/AMF/QSV dynamic reconfigure on tiny 4Hz QoS tweaks,
+            // which stalls the GPU encode pipeline and causes frame-pacing jitter.
+            let threshold = (self.bitrate / 20).clamp(150, 1_500);
+            if self.bitrate > 0 && self.bitrate.abs_diff(bitrate) < threshold {
+                return Ok(());
+            }
             if self.encoder.set_bitrate(bitrate as _).is_ok() {
                 if self.bitrate.abs_diff(bitrate) >= 500 {
                     log::debug!(

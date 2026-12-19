@@ -1767,8 +1767,12 @@ fn check_qos(
     if *ratio != video_qos.ratio() {
         *ratio = video_qos.ratio();
         if encoder.support_changing_quality() {
+            let prev_bitrate = encoder.bitrate();
             allow_err!(encoder.set_quality(*ratio));
-            video_qos.store_bitrate(encoder.bitrate());
+            let new_bitrate = encoder.bitrate();
+            if new_bitrate != prev_bitrate {
+                video_qos.store_bitrate(new_bitrate);
+            }
         } else {
             // Now only vaapi doesn't support changing quality
             if !video_qos.in_vbr_state() && !video_qos.latest_quality().is_custom() {

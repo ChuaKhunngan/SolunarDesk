@@ -209,8 +209,11 @@ impl EncoderApi for HwRamEncoder {
         );
         if bitrate > 0 {
             bitrate = Self::check_bitrate_range(&self.config, bitrate);
-            self.encoder.set_bitrate(bitrate as _).ok();
-            self.bitrate = bitrate;
+            let threshold = (self.bitrate / 20).clamp(150, 1_500);
+            if self.bitrate == 0 || self.bitrate.abs_diff(bitrate) >= threshold {
+                self.encoder.set_bitrate(bitrate as _).ok();
+                self.bitrate = bitrate;
+            }
         }
         self.config.quality = ratio;
         Ok(())
