@@ -373,6 +373,7 @@ pub struct VideoQoS {
     bitrate_store_ratio: f32,
     adjust_ratio_instant: Instant,
     last_pulse_adjust_instant: Instant,
+    last_congestion_sample_instant: Option<Instant>,
     last_backpressure_cut_instant: Option<Instant>,
     transport_backpressure_until: Option<Instant>,
     encode_ewma_ms: f32,
@@ -395,6 +396,7 @@ impl Default for VideoQoS {
             bitrate_store_ratio: BR_BALANCED,
             adjust_ratio_instant: Instant::now(),
             last_pulse_adjust_instant: Instant::now(),
+            last_congestion_sample_instant: None,
             last_backpressure_cut_instant: None,
             transport_backpressure_until: None,
             encode_ewma_ms: 0.0,
@@ -750,6 +752,7 @@ impl VideoQoS {
 
         let mut adjust_ratio = false;
         let mut reduce_bitrate = false;
+        let now_sample = self.now();
         if let Some(user) = self.users.get_mut(&id) {
             let delay = delay.max(10);
             // The reply closes the outstanding probe, braked or not.
@@ -770,6 +773,12 @@ impl VideoQoS {
             };
             let current_bitrate_kbps = self.bitrate_store;
             let link_delta = solunar_transport::kcp_stream::take_link_stats_delta();
+            let elapsed_ms = self
+                .last_congestion_sample_instant
+                .map(|prev| now_sample.saturating_duration_since(prev).as_millis() as u32)
+                .unwrap_or_else(|| link_delta.elapsed_ms.max(250))
+                .clamp(150, 2000);
+            self.last_congestion_sample_instant = Some(now_sample);
             crate::net_kernel::record_link_telemetry(link_delta.loss_permille, link_delta.tx_kbps);
             if let Some(fb) = crate::net_kernel::record_congestion_sample(
                 solunar_transport::CongestionSampleV1 {
@@ -779,7 +788,7 @@ impl VideoQoS {
                     loss_permille: link_delta.loss_permille,
                     inflight_bytes: 0,
                     acked_bytes: link_delta.tx_bytes.min(u32::MAX as u64) as u32,
-                    elapsed_ms: link_delta.elapsed_ms,
+                    elapsed_ms,
                     current_bitrate_kbps,
                 },
             ) {
@@ -1128,7 +1137,8 @@ impl VideoQoS {
     /// Allows predictive micro-trim on early queue rise, immediate drain on Wi-Fi congestion,
     /// and smooth, fast recovery on strong links without waiting for the 3-second staircase.
     fn apply_pulse_bitrate_feedback(&mut self) {
-        self.last_pulse_adjust_instant = self.now();
+        let now = self.now();
+        self.last_pulse_adjust_instant = now;
         // Deterministic virtual-clock unit tests do not drive the global `net_kernel`
         // singleton; skip so parallel `net_kernel` tests cannot pollute QoS simulations.
         #[cfg(test)]
@@ -1138,6 +1148,52 @@ impl VideoQoS {
         let current_bitrate = self.bitrate();
         if current_bitrate == 0 || self.ratio <= 0.0 {
             return;
+        }
+        // Drive the net-kernel congestion controller at true 4 Hz (250ms) instead of
+        // waiting for the 1 Hz `TestDelay` heartbeat so weak-Wi-Fi predictive early-warning
+        // and soft-braking react within 250-500ms.
+        if !self.users.is_empty()
+            && self
+                .last_congestion_sample_instant
+                .map_or(true, |prev| now.saturating_duration_since(prev) >= Duration::from_millis(200))
+        {
+            let elapsed_ms = self
+                .last_congestion_sample_instant
+                .map(|prev| now.saturating_duration_since(prev).as_millis() as u32)
+                .unwrap_or(250)
+                .clamp(150, 2000);
+            self.last_congestion_sample_instant = Some(now);
+            let rtt_ms = self
+                .users
+                .values()
+                .filter_map(|u| u.delay.delay_history.back().copied())
+                .max()
+                .unwrap_or(0);
+            let min_rtt_ms = self
+                .users
+                .values()
+                .filter_map(|u| u.delay.rtt_calculator.get_rtt())
+                .min()
+                .unwrap_or(0);
+            let link_delta = solunar_transport::kcp_stream::take_link_stats_delta();
+            if link_delta.tx_bytes > 0 || link_delta.loss_permille > 0 {
+                crate::net_kernel::record_link_telemetry(
+                    link_delta.loss_permille,
+                    link_delta.tx_kbps,
+                );
+            }
+            let _ = crate::net_kernel::record_congestion_sample(
+                solunar_transport::CongestionSampleV1 {
+                    rtt_ms,
+                    min_rtt_ms,
+                    owd_gradient_ms: 0,
+                    loss_permille: link_delta.loss_permille,
+                    inflight_bytes: 0,
+                    acked_bytes: link_delta.tx_bytes.min(u32::MAX as u64) as u32,
+                    elapsed_ms,
+                    current_bitrate_kbps: current_bitrate,
+                },
+            );
         }
         let Some(plugin_target_kbps) = crate::net_kernel::congestion_target_bitrate_kbps() else {
             return;
@@ -1188,9 +1244,9 @@ impl VideoQoS {
                 if self.ratio > target_ratio {
                     let shed = (self.ratio * 0.88).max(target_ratio);
                     self.ratio = shed.clamp(min, max);
-                } else if self.ratio > target_ratio * 0.95 {
-                    // Predictive early-warning: hold/micro-trim before queue wall builds
-                    self.ratio = (self.ratio * 0.97).clamp(min, max);
+                } else if self.ratio > target_ratio * 0.92 {
+                    // Predictive early-warning: micro-trim up to -8% below target before queue wall builds
+                    self.ratio = (self.ratio * 0.96).max(target_ratio * 0.92).clamp(min, max);
                 }
             } else if target_ratio < self.ratio {
                 // Proactively pull bitrate down to stay inside 80% of live BBR bandwidth
@@ -1210,9 +1266,9 @@ impl VideoQoS {
         } else if level >= solunar_transport::CONGESTION_LEVEL_ELEVATED {
             if target_ratio < self.ratio {
                 self.ratio = target_ratio.clamp(min, max);
-            } else if self.ratio > target_ratio * 0.95 {
-                // Predictive early-warning: hold/micro-trim before queue wall builds
-                self.ratio = (self.ratio * 0.97).clamp(min, max);
+            } else if self.ratio > target_ratio * 0.92 {
+                // Predictive early-warning: micro-trim up to -8% below target before queue wall builds
+                self.ratio = (self.ratio * 0.96).max(target_ratio * 0.92).clamp(min, max);
             }
         } else if target_ratio < self.ratio {
             // Proactively converge toward BBR's live Wi-Fi ceiling before queue buildup.

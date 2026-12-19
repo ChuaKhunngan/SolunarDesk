@@ -135,6 +135,15 @@ impl PulseBbrState {
         matches!(self.active_class, LinkClass::WiFiStrong | LinkClass::WiFi)
     }
 
+    /// True when the link is in a weak/constrained wireless regime (conservative `LinkClass::WiFi`
+    /// or `WiFiStrong` operating under a recent `congested_ceiling_kbps`).
+    /// Strictly false for `Wired`, `Wan`, and clean `WiFiStrong` so strong networks stay untouched.
+    pub fn is_weak_wifi_regime(&self) -> bool {
+        self.active_class == LinkClass::WiFi
+            || (self.active_class == LinkClass::WiFiStrong
+                && self.congested_ceiling_kbps.is_some())
+    }
+
     /// True when the active regime benefits from 1024-bit Extended SACK (`Wired`, `WiFiStrong`, or `Wan`).
     pub fn supports_ext_sack(&self) -> bool {
         matches!(
@@ -326,9 +335,10 @@ impl PulseBbrState {
                 .probe_srtt_us
                 .saturating_sub(self.probe_rtprop_us) as f64
                 / 1000.0;
-            // Trust pure probe queue; only blend SACK queue if a sudden severe burst
-            // spikes >25ms between 250ms pings.
-            if sack_q_ms > probe_q_ms + 25.0 {
+            // Trust pure probe queue; blend SACK queue earlier (+12ms) on weak Wi-Fi to
+            // catch micro-bursts before they stall frames, while keeping +25ms on strong links.
+            let blend_thresh = if self.is_weak_wifi_regime() { 12.0 } else { 25.0 };
+            if sack_q_ms > probe_q_ms + blend_thresh {
                 probe_q_ms * 0.5 + sack_q_ms * 0.5
             } else {
                 probe_q_ms
@@ -546,15 +556,24 @@ impl PulseBbrState {
             }
             LinkClass::WiFi => {
                 let congested = real_q_ms >= 26.0 || self.loss_permille >= 25 || high_bw_saturated;
+                let rising_queue = !congested && real_q_ms >= 8.0 && self.queue_slope_ms >= 3.0;
                 let base_bw = self.btlbw_kbps.max(24_000) as f64;
-                let gain = if congested { 0.95 } else { 1.20 };
+                let gain = if congested {
+                    0.95
+                } else if rising_queue {
+                    1.02
+                } else {
+                    1.20
+                };
                 let mut paced = (base_bw * gain).round() as u32;
                 if !congested {
-                    let tgt_pace = (self.target_bitrate_kbps * 1.18).round() as u32;
+                    let tgt_mul = if rising_queue { 1.02 } else { 1.18 };
+                    let tgt_pace = (self.target_bitrate_kbps * tgt_mul).round() as u32;
                     paced = paced.max(tgt_pace);
                 }
                 let floor = if self.loss_permille < 20 { 24_000 } else { 12_000 };
-                (paced.clamp(floor, MAX_PACING_KBPS), 32 * 1024)
+                let burst = if congested || rising_queue { 16 * 1024 } else { 32 * 1024 };
+                (paced.clamp(floor, MAX_PACING_KBPS), burst)
             }
             LinkClass::Wan => {
                 let congested = real_q_ms >= 24.0 || self.loss_permille >= 40 || high_bw_saturated;
@@ -800,12 +819,32 @@ impl PulseBbrState {
             if in_clean_accel_zone {
                 self.accel_sec += dt_s;
                 // Smooth time-normalized 2nd-order S-curve acceleration:
-                // - Gentle re-probe after real congestion (prevents weak-Wi-Fi overshoot on static pauses).
+                // - Soft asymptotic approach near a recent `congested_ceiling_kbps` prevents
+                //   periodic sawtooth wall-hitting on weak Wi-Fi.
                 // - Brisk clean ramp on uncongested links (crosses 100M in ~4s, 500-1000M in ~8-9s).
-                let (mul_per_sec, add_per_sec) =
-                    if self.congested_ceiling_kbps.is_some() && self.accel_sec <= 12.0 {
-                        (1.06_f64, 1_500.0)
-                    } else if self.accel_sec <= 1.5 {
+                if let Some(ceil) = self.congested_ceiling_kbps {
+                    let near_ceiling = self.target_bitrate_kbps >= ceil * 0.85;
+                    let allow_probe = !near_ceiling
+                        || (raw_q_ms <= cruise_low_ms * 0.75 && inflight_pct < 50);
+                    if allow_probe {
+                        let (mul_per_sec, add_per_sec) = if near_ceiling {
+                            (1.015_f64, 300.0)
+                        } else {
+                            (1.06_f64, 1_500.0)
+                        };
+                        let next =
+                            self.target_bitrate_kbps * mul_per_sec.powf(dt_s) + add_per_sec * dt_s;
+                        self.target_bitrate_kbps = next.clamp(floor_kbps, MAX_BITRATE_KBPS as f64);
+                    }
+                    if ((self.btlbw_kbps as f64) >= ceil * 1.15 && raw_q_ms < 8.0)
+                        || self.accel_sec >= 30.0
+                    {
+                        self.congested_ceiling_kbps = None;
+                        // Restart from the gentle S-curve phase instead of jumping to 1.65x.
+                        self.accel_sec = 0.0;
+                    }
+                } else {
+                    let (mul_per_sec, add_per_sec) = if self.accel_sec <= 1.5 {
                         (1.18_f64, 4_000.0)
                     } else if self.accel_sec <= 3.5 {
                         (1.32_f64, 8_000.0)
@@ -816,12 +855,9 @@ impl PulseBbrState {
                     } else {
                         (1.65_f64, 40_000.0)
                     };
-                let next = self.target_bitrate_kbps * mul_per_sec.powf(dt_s) + add_per_sec * dt_s;
-                self.target_bitrate_kbps = next.clamp(floor_kbps, MAX_BITRATE_KBPS as f64);
-                if let Some(ceil) = self.congested_ceiling_kbps {
-                    if self.accel_sec >= 15.0 || (self.btlbw_kbps as f64) >= ceil * 1.15 {
-                        self.congested_ceiling_kbps = None;
-                    }
+                    let next =
+                        self.target_bitrate_kbps * mul_per_sec.powf(dt_s) + add_per_sec * dt_s;
+                    self.target_bitrate_kbps = next.clamp(floor_kbps, MAX_BITRATE_KBPS as f64);
                 }
             } else {
                 // Cruise Deadband (benign jitter between `cruise_low_ms` and `brake_low_ms`,
@@ -833,16 +869,42 @@ impl PulseBbrState {
         // Refresh link regime classification after controller update.
         self.reclassify(now);
 
+        // Predictive early-warning: signal `ELEVATED` BEFORE hitting the queue wall so the
+        // host encoder immediately pauses upward ramps and micro-trims without stutter.
+        let weak_wifi_regime = self.is_weak_wifi_regime();
+        let weak_predictive_damp = weak_wifi_regime
+            && !braked_severe
+            && !braked_mild
+            && !already_drained
+            && !wifi_idle_awdl
+            && ((self.queue_ewma_ms >= cruise_low_ms && self.queue_slope_ms >= 4.0)
+                || (inflight_pct >= 50 && self.queue_slope_ms >= 2.5));
+        if weak_predictive_damp {
+            self.accel_sec = 0.0;
+            // Gentle feedforward pre-damping (-6%..-8%/s) flattens rising weak-Wi-Fi queues
+            // before they reach `brake_low_ms`, never over-cutting below proven safe_bw.
+            let slope_boost = ((self.queue_slope_ms - 2.5) / 25.0).clamp(0.0, 0.02);
+            let damp_rate = (0.06 + slope_boost).clamp(0.06, 0.08);
+            let damp_frac = (damp_rate * dt_s).clamp(0.015, 0.06);
+            let safe_floor = if !self.bw_window.is_empty() && self.btlbw_kbps >= 20_000 {
+                (self.safe_bw_kbps as f64 * 0.90).max(floor_kbps)
+            } else {
+                floor_kbps
+            };
+            let damped = (self.target_bitrate_kbps * (1.0 - damp_frac)).max(safe_floor);
+            self.target_bitrate_kbps = damped.clamp(floor_kbps, MAX_BITRATE_KBPS as f64);
+            self.hold_until = Some(now + Duration::from_millis(600));
+        }
+
         let target = (self.target_bitrate_kbps.round() as u32)
             .clamp(floor_kbps as u32, MAX_BITRATE_KBPS);
 
-        // Predictive early-warning: signal `ELEVATED` BEFORE hitting the queue wall so the
-        // host encoder immediately pauses upward ramps and micro-trims without stutter.
-        let predictive_early_warn = !braked_severe
-            && !braked_mild
-            && !already_drained
-            && ((self.queue_ewma_ms >= cruise_low_ms && self.queue_slope_ms >= 5.0)
-                || (inflight_pct >= 55 && self.queue_slope_ms >= 3.0));
+        let predictive_early_warn = weak_predictive_damp
+            || (!braked_severe
+                && !braked_mild
+                && !already_drained
+                && ((self.queue_ewma_ms >= cruise_low_ms && self.queue_slope_ms >= 5.0)
+                    || (inflight_pct >= 55 && self.queue_slope_ms >= 3.0)));
 
         let level = if braked_severe {
             CONGESTION_LEVEL_CONGESTED
@@ -1274,6 +1336,124 @@ mod tests {
         assert_eq!(
             fb.target_bitrate_kbps, fb0.target_bitrate_kbps,
             "predictive early warning must hold target steady without crashing bitrate"
+        );
+    }
+
+    #[test]
+    fn weak_wifi_predictive_feedforward_pre_damps_before_queue_wall() {
+        let mut bbr = PulseBbrState::new(50_000);
+        let t0 = Instant::now();
+        // Weak Wi-Fi baseline (~9ms RTprop -> LinkClass::WiFi).
+        for i in 0..8 {
+            let t = t0 + Duration::from_millis(i * 100);
+            bbr.on_probe_rtt_us(9_000, t);
+            bbr.on_delivery_rate_kbps(42_000, t);
+        }
+        assert_eq!(bbr.link_class(), LinkClass::WiFi);
+        assert!(bbr.is_weak_wifi_regime());
+        bbr.target_bitrate_kbps = 50_000.0;
+
+        // Clean baseline tick.
+        let fb0 = bbr.on_host_sample(CongestionSampleV1 {
+            rtt_ms: 9,
+            min_rtt_ms: 9,
+            elapsed_ms: 250,
+            inflight_bytes: 40_000,
+            current_bitrate_kbps: 42_000,
+            ..Default::default()
+        });
+        // Queue starts climbing (9ms -> 21ms, raw_q=12ms < 20ms brake_low) with 55% inflight.
+        for i in 0..4 {
+            bbr.on_probe_rtt_us(21_000, t0 + Duration::from_millis(900 + i * 25));
+        }
+        let inflight = (bbr.inflight_cap_bytes() * 55 / 100) as u32;
+        let fb = bbr.on_host_sample(CongestionSampleV1 {
+            rtt_ms: 21,
+            min_rtt_ms: 9,
+            elapsed_ms: 250,
+            inflight_bytes: inflight,
+            current_bitrate_kbps: 42_000,
+            ..Default::default()
+        });
+        assert_eq!(
+            fb.congestion_level,
+            CONGESTION_LEVEL_ELEVATED,
+            "weak Wi-Fi rising queue + >=50% inflight must emit predictive ELEVATED"
+        );
+        assert!(
+            fb.target_bitrate_kbps < fb0.target_bitrate_kbps
+                && fb.target_bitrate_kbps >= 45_000,
+            "weak Wi-Fi predictive feedforward must gently pre-damp target without crashing, got {} -> {}",
+            fb0.target_bitrate_kbps,
+            fb.target_bitrate_kbps
+        );
+        assert_eq!(
+            fb.max_burst_bytes,
+            16 * 1024,
+            "weak Wi-Fi rising queue must tighten pacer burst to 16 KB"
+        );
+    }
+
+    #[test]
+    fn weak_wifi_soft_ceiling_approach_prevents_sawtooth_overshoot() {
+        let mut bbr = PulseBbrState::new(45_000);
+        let t0 = Instant::now();
+        for i in 0..8 {
+            let t = t0 + Duration::from_millis(i * 100);
+            bbr.on_probe_rtt_us(8_000, t);
+            bbr.on_delivery_rate_kbps(44_000, t);
+        }
+        assert_eq!(bbr.link_class(), LinkClass::WiFi);
+        bbr.target_bitrate_kbps = 42_000.0;
+        bbr.congested_ceiling_kbps = Some(45_000.0);
+
+        // 4 seconds (16 x 250ms) of clean cruising near the 45 Mbps ceiling.
+        let mut last_target = 42_000u32;
+        for _ in 0..16 {
+            let fb = bbr.on_host_sample(CongestionSampleV1 {
+                rtt_ms: 8,
+                min_rtt_ms: 8,
+                elapsed_ms: 250,
+                inflight_bytes: 30_000,
+                current_bitrate_kbps: 40_000,
+                ..Default::default()
+            });
+            last_target = fb.target_bitrate_kbps;
+        }
+        assert!(
+            last_target > 42_000 && last_target <= 47_500,
+            "near-ceiling weak Wi-Fi must probe gently without sawtooth overshoot, got {last_target} kbps"
+        );
+    }
+
+    #[test]
+    fn weak_wifi_sack_burst_blends_at_12ms_while_strong_wifi_stays_25ms() {
+        let mut weak = PulseBbrState::new(40_000);
+        let mut strong = PulseBbrState::new(80_000);
+        let t0 = Instant::now();
+        for i in 0..8 {
+            let t = t0 + Duration::from_millis(i * 100);
+            weak.on_probe_rtt_us(9_000, t);
+            strong.on_probe_rtt_us(3_000, t);
+        }
+        assert_eq!(weak.link_class(), LinkClass::WiFi);
+        assert_eq!(strong.link_class(), LinkClass::WiFiStrong);
+
+        // Simulate a +18ms SACK burst between pings (after ack_bias: ~15-16ms > 12ms, < 25ms).
+        weak.srtt_us = 35_000;
+        weak.rtprop_us = 9_000;
+        strong.srtt_us = 27_000;
+        strong.rtprop_us = 3_000;
+
+        assert!(
+            weak.estimated_queue_ms() >= 8.0,
+            "weak Wi-Fi must blend +18ms SACK burst immediately, got {:.1}ms",
+            weak.estimated_queue_ms()
+        );
+        assert!(
+            strong.estimated_queue_ms() < 1.0,
+            "clean strong Wi-Fi must keep +25ms threshold and ignore benign SACK jitter, got {:.1}ms",
+            strong.estimated_queue_ms()
         );
     }
 }

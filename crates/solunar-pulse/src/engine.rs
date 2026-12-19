@@ -1184,10 +1184,11 @@ impl PulseSession {
                         }
 
                         // Periodic keepalive + pure physical-link RTT probe:
-                        // 100ms during initial 8-sample warmup (~0.8s convergence), 250ms steady-state.
+                        // 100ms during initial 8-sample warmup or weak-Wi-Fi regime for rapid
+                        // queue-gradient detection; 250ms steady-state on strong/wired/WAN links.
                         let ping_interval = if bbr_shared
                             .lock()
-                            .map(|b| b.probe_rtt_samples_len() < 8)
+                            .map(|b| b.probe_rtt_samples_len() < 8 || b.is_weak_wifi_regime())
                             .unwrap_or(false)
                         {
                             Duration::from_millis(100)
