@@ -8,7 +8,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicU32, AtomicU8, Ordering},
-        Arc, Mutex, RwLock,
+        Arc, Mutex, OnceLock, RwLock,
     },
 };
 
@@ -155,7 +155,7 @@ pub fn kernels_dir_path() -> PathBuf {
 /// Scans `<config_dir>/kernels/` and the executable directory for hot-swappable
 /// `libsolunar_net*.{dylib,so,dll}` kernels (Mihomo-style kernel directory).
 pub fn list_discovered_kernels_json() -> String {
-    let active_path = KERNEL_STATE
+    let active_path = kernel_state()
         .read()
         .ok()
         .and_then(|s| s.plugin.as_ref().map(|p| p.path().to_path_buf()));
@@ -278,8 +278,22 @@ struct KernelState {
     info: NetKernelInfo,
 }
 
-lazy_static::lazy_static! {
-    static ref KERNEL_STATE: RwLock<KernelState> = RwLock::new(init_kernel_state());
+static KERNEL_STATE: OnceLock<RwLock<KernelState>> = OnceLock::new();
+
+fn kernel_state() -> &'static RwLock<KernelState> {
+    KERNEL_STATE.get_or_init(|| RwLock::new(init_kernel_state()))
+}
+
+fn store_kernel_state(next_state: KernelState) {
+    if let Some(lock) = KERNEL_STATE.get() {
+        if let Ok(mut guard) = lock.write() {
+            *guard = next_state;
+        }
+    } else if let Err(pending) = KERNEL_STATE.set(RwLock::new(next_state)) {
+        if let Ok(mut guard) = kernel_state().write() {
+            *guard = pending.into_inner().unwrap_or_else(|e| e.into_inner());
+        }
+    }
 }
 
 /// Resolution order:
@@ -413,7 +427,7 @@ pub fn active_plugin() -> Option<Arc<LoadedNetPlugin>> {
     match current_profile() {
         NetProfile::RustDeskNative => None,
         NetProfile::Solunar => BUILTIN_PULSE.as_ref().map(|(p, _)| p.clone()),
-        NetProfile::Plugin => KERNEL_STATE
+        NetProfile::Plugin => kernel_state()
             .read()
             .ok()
             .and_then(|state| state.plugin.clone())
@@ -427,7 +441,7 @@ pub fn active_plugin_runtime() -> Option<Arc<PluginRuntime>> {
     match current_profile() {
         NetProfile::RustDeskNative => None,
         NetProfile::Solunar => BUILTIN_PULSE.as_ref().map(|(_, rt)| rt.clone()),
-        NetProfile::Plugin => KERNEL_STATE
+        NetProfile::Plugin => kernel_state()
             .read()
             .ok()
             .and_then(|state| state.runtime.clone())
@@ -571,7 +585,15 @@ fn plugin_choose_rendezvous_port(probes: &[RendezvousPortProbe]) -> Option<u16> 
 
 fn sync_transport_hooks(plugin: Option<&Arc<LoadedNetPlugin>>) {
     let profile = current_profile();
-    if profile != NetProfile::RustDeskNative && active_plugin().is_some() {
+    // Never call `active_plugin()` here: `init_kernel_state()` invokes this helper
+    // while `KERNEL_STATE` is still initializing, so reading `KERNEL_STATE` would
+    // re-enter its `OnceLock` on the same thread and deadlock permanently.
+    let has_active_plugin = match profile {
+        NetProfile::RustDeskNative => false,
+        NetProfile::Solunar => BUILTIN_PULSE.is_some(),
+        NetProfile::Plugin => plugin.is_some() || BUILTIN_PULSE.is_some(),
+    };
+    if has_active_plugin {
         rendezvous_ports::set_port_chooser(Some(plugin_choose_rendezvous_port));
     } else {
         rendezvous_ports::set_port_chooser(None);
@@ -674,7 +696,7 @@ pub fn set_net_profile(raw: &str) -> String {
 
     match profile {
         NetProfile::Plugin => {
-            let has_loaded = KERNEL_STATE
+            let has_loaded = kernel_state()
                 .read()
                 .map(|s| s.plugin.is_some())
                 .unwrap_or(false);
@@ -684,7 +706,7 @@ pub fn set_net_profile(raw: &str) -> String {
                     let _ = reload_net_plugin(&configured);
                 }
             }
-            let loaded_plugin = KERNEL_STATE
+            let loaded_plugin = kernel_state()
                 .read()
                 .ok()
                 .and_then(|s| s.plugin.clone());
@@ -692,7 +714,7 @@ pub fn set_net_profile(raw: &str) -> String {
         }
         NetProfile::Solunar | NetProfile::RustDeskNative => {
             sync_transport_hooks(None);
-            if let Ok(mut guard) = KERNEL_STATE.write() {
+            if let Ok(mut guard) = kernel_state().write() {
                 if guard.plugin.is_none() {
                     guard.info = NetKernelInfo::builtin("", "");
                 }
@@ -706,7 +728,7 @@ pub fn set_net_profile(raw: &str) -> String {
 /// Returns a snapshot of the current net-kernel metadata.
 pub fn get_net_kernel_info() -> NetKernelInfo {
     let profile = current_profile();
-    let mut info = KERNEL_STATE
+    let mut info = kernel_state()
         .read()
         .map(|state| {
             if profile == NetProfile::Plugin && state.plugin.is_some() {
@@ -771,11 +793,11 @@ pub fn reload_net_plugin(path: &str) -> Result<String, String> {
         }
         let info = NetKernelInfo::builtin("", "");
         let json = serde_json::to_string(&info).unwrap_or_default();
-        if let Ok(mut guard) = KERNEL_STATE.write() {
-            guard.plugin = None;
-            guard.runtime = None;
-            guard.info = info;
-        }
+        store_kernel_state(KernelState {
+            plugin: None,
+            runtime: None,
+            info,
+        });
         sync_transport_hooks(None);
         rendezvous_ports::invalidate();
         log::info!("Reset net-kernel to built-in {}", BUILTIN_KERNEL_NAME);
@@ -797,9 +819,7 @@ pub fn reload_net_plugin(path: &str) -> Result<String, String> {
         );
     }
     let json = serde_json::to_string(&next_state.info).unwrap_or_default();
-    if let Ok(mut guard) = KERNEL_STATE.write() {
-        *guard = next_state;
-    }
+    store_kernel_state(next_state);
     sync_transport_hooks(loaded_plugin.as_ref());
     rendezvous_ports::invalidate();
 
@@ -835,11 +855,11 @@ pub fn sync_from_config(prev_profile: &str, prev_plugin_path: &str) -> Result<()
         }
         target @ (NetProfile::Solunar | NetProfile::RustDeskNative) => {
             if next_plugin_path.is_empty() && !prev_plugin_path.trim().is_empty() {
-                if let Ok(mut guard) = KERNEL_STATE.write() {
-                    guard.plugin = None;
-                    guard.runtime = None;
-                    guard.info = NetKernelInfo::builtin("", "");
-                }
+                store_kernel_state(KernelState {
+                    plugin: None,
+                    runtime: None,
+                    info: NetKernelInfo::builtin("", ""),
+                });
             }
             let _ = set_net_profile(target.as_str());
             Ok(())
@@ -918,4 +938,50 @@ pub fn apply_auto_mode_preset() -> &'static [(&'static str, &'static str)] {
         Config::set_option(k.to_owned(), v.to_owned());
     }
     auto_mode_main_preset()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    struct RestoreOptionsGuard {
+        prev_profile: String,
+        prev_plugin_path: String,
+    }
+
+    impl Drop for RestoreOptionsGuard {
+        fn drop(&mut self) {
+            Config::set_option(OPTION_NET_PROFILE.to_owned(), self.prev_profile.clone());
+            Config::set_option(
+                OPTION_NET_PLUGIN_PATH.to_owned(),
+                self.prev_plugin_path.clone(),
+            );
+        }
+    }
+
+    /// Regression test: initializing `KERNEL_STATE` when `solunar-net-profile = "plugin"`
+    /// must not re-enter `KERNEL_STATE` via `sync_transport_hooks -> active_plugin` and deadlock.
+    #[test]
+    fn plugin_profile_kernel_state_init_does_not_deadlock() {
+        let _guard = RestoreOptionsGuard {
+            prev_profile: Config::get_option(OPTION_NET_PROFILE),
+            prev_plugin_path: Config::get_option(OPTION_NET_PLUGIN_PATH),
+        };
+        Config::set_option(OPTION_NET_PROFILE.to_owned(), NET_PROFILE_PLUGIN.to_owned());
+        Config::set_option(OPTION_NET_PLUGIN_PATH.to_owned(), String::new());
+
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = active_plugin();
+            let info = get_net_kernel_info();
+            let _ = tx.send(info.profile);
+        });
+
+        let profile = rx
+            .recv_timeout(Duration::from_secs(3))
+            .expect("KERNEL_STATE init deadlocked under NetProfile::Plugin");
+        assert_eq!(profile, NET_PROFILE_PLUGIN);
+    }
 }
