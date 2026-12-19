@@ -128,7 +128,7 @@ impl ScenePolicy {
 }
 
 // Bitrate ratio constants for different quality levels
-const BR_MAX: f32 = 100.0; // 2000 * 2 / 100
+const BR_MAX: f32 = 320.0; // Unlocks ~1000 Mbps on 2.5K/4K (was 100.0 -> 333.8 Mbps cap)
 const BR_MIN: f32 = 0.2;
 const BR_MIN_HIGH_RESOLUTION: f32 = 0.1; // For high resolution, BR_MIN is still too high, so we set a lower limit
 const MAX_BR_MULTIPLE: f32 = 1.0;
@@ -464,7 +464,7 @@ impl VideoQoS {
             } else {
                 crate::net_kernel::congestion_target_bitrate_kbps()
                     .unwrap_or(16_000)
-                    .clamp(10_000, 500_000)
+                    .clamp(10_000, 1_000_000)
             };
             let desired_kbps = match self.effective_max_bitrate_kbps() {
                 Some(cap_kbps) => cap_kbps.min(safe_start_kbps),
@@ -981,9 +981,9 @@ impl VideoQoS {
                     || (cfr_stalled && send_counter < (self.fps() as usize * 70 / 100));
                 self.record_video_send_stall(if severe { 220 } else { 100 });
             }
-            // Fast 500ms Pulse congestion closed-loop: track `solunar-pulse` BBRv3
-            // target bitrate in real time instead of waiting 3 full seconds!
-            if self.since(self.last_pulse_adjust_instant) >= Duration::from_millis(500) {
+            // Fast 250ms (4 Hz) Pulse congestion closed-loop: track `solunar-pulse` BBRv3
+            // target bitrate & predictive early-warning in real time.
+            if self.since(self.last_pulse_adjust_instant) >= Duration::from_millis(250) {
                 self.apply_pulse_bitrate_feedback();
             }
             if self.since(self.adjust_ratio_instant).as_secs() >= ADJUST_RATIO_INTERVAL as u64 {
@@ -1108,9 +1108,25 @@ impl VideoQoS {
         self.displays.values_mut().for_each(|d| d.send_counter = 0);
     }
 
-    /// Fast 500ms closed-loop bitrate tracker driven by `solunar-pulse` BBRv3 feedback.
-    /// Allows immediate drain on Wi-Fi congestion and smooth recovery without waiting
-    /// for the legacy 3-second staircase.
+    /// Drives the 4 Hz (250ms) Pulse closed-loop from `video_service::check_qos`
+    /// so bitrate reacts to predictive early-warning and strong-link ramps without
+    /// waiting for the 1 Hz `update_display_data` heartbeat.
+    pub fn tick_pulse_feedback(&mut self) {
+        if !self.in_vbr_state() {
+            return;
+        }
+        #[cfg(test)]
+        if self.test_now.is_some() {
+            return;
+        }
+        if self.since(self.last_pulse_adjust_instant) >= Duration::from_millis(250) {
+            self.apply_pulse_bitrate_feedback();
+        }
+    }
+
+    /// Fast 250ms (4 Hz) closed-loop bitrate tracker driven by `solunar-pulse` BBRv3 feedback.
+    /// Allows predictive micro-trim on early queue rise, immediate drain on Wi-Fi congestion,
+    /// and smooth, fast recovery on strong links without waiting for the 3-second staircase.
     fn apply_pulse_bitrate_feedback(&mut self) {
         self.last_pulse_adjust_instant = self.now();
         // Deterministic virtual-clock unit tests do not drive the global `net_kernel`
@@ -1170,8 +1186,11 @@ impl VideoQoS {
                 }
             } else if level >= solunar_transport::CONGESTION_LEVEL_ELEVATED {
                 if self.ratio > target_ratio {
-                    let shed = (self.ratio * 0.85).max(target_ratio);
+                    let shed = (self.ratio * 0.88).max(target_ratio);
                     self.ratio = shed.clamp(min, max);
+                } else if self.ratio > target_ratio * 0.95 {
+                    // Predictive early-warning: hold/micro-trim before queue wall builds
+                    self.ratio = (self.ratio * 0.97).clamp(min, max);
                 }
             } else if target_ratio < self.ratio {
                 // Proactively pull bitrate down to stay inside 80% of live BBR bandwidth
@@ -1179,12 +1198,22 @@ impl VideoQoS {
                 self.ratio = target_ratio.clamp(min, max);
             } else if !in_backpressure_hold && target_ratio > self.ratio && self.ratio < max {
                 // Trust PulseEngine's live NORMAL signal to recover briskly once
-                // send-channel backpressure has cleared.
-                let step = (self.ratio * 1.12).min(target_ratio);
+                // send-channel backpressure has cleared; ramp faster when far below target.
+                let ramp_mul = if target_ratio > self.ratio * 1.5 {
+                    1.15
+                } else {
+                    1.08
+                };
+                let step = (self.ratio * ramp_mul).min(target_ratio);
                 self.ratio = step.clamp(min, max);
             }
-        } else if level >= solunar_transport::CONGESTION_LEVEL_ELEVATED && target_ratio < self.ratio {
-            self.ratio = target_ratio.clamp(min, max);
+        } else if level >= solunar_transport::CONGESTION_LEVEL_ELEVATED {
+            if target_ratio < self.ratio {
+                self.ratio = target_ratio.clamp(min, max);
+            } else if self.ratio > target_ratio * 0.95 {
+                // Predictive early-warning: hold/micro-trim before queue wall builds
+                self.ratio = (self.ratio * 0.97).clamp(min, max);
+            }
         } else if target_ratio < self.ratio {
             // Proactively converge toward BBR's live Wi-Fi ceiling before queue buildup.
             let stepped = (self.ratio * 0.90).max(target_ratio);
@@ -1194,7 +1223,12 @@ impl VideoQoS {
             && target_ratio > self.ratio
             && self.ratio < max
         {
-            let stepped = target_ratio.min(self.ratio * 1.12);
+            let ramp_mul = if target_ratio > self.ratio * 1.5 {
+                1.15
+            } else {
+                1.08
+            };
+            let stepped = target_ratio.min(self.ratio * ramp_mul);
             self.ratio = stepped.clamp(min, max);
         }
     }

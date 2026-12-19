@@ -7875,7 +7875,7 @@ version = "0.2.1"
 
 [[package]]
 name = "solunar-pulse"
-version = "1.6.0"
+version = "1.7.5"
 dependencies = [
  "aes-gcm",
  "bytes",

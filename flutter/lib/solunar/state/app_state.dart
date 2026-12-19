@@ -464,7 +464,7 @@ class SolunarAppState extends ChangeNotifier {
     final parsedBitrate = int.tryParse(bitrateRaw ?? '');
     if (parsedBitrate != null) {
       defaultMaxBitrateMbps =
-          snapBitrateStopMbps((parsedBitrate / 1000).round().clamp(0, 500));
+          snapBitrateStopMbps((parsedBitrate / 1000).round().clamp(0, 1000));
     }
     final trackpadRaw = await backend.readSetting('trackpad-speed');
     final parsedTrackpad = double.tryParse(trackpadRaw ?? '');
@@ -1763,7 +1763,7 @@ class SolunarAppState extends ChangeNotifier {
 
   static const List<int> bitrateStopsMbps = [
     0, 5, 10, 15, 20, 25, 30, 40, 50, 60, 80, 100, 125, 150, 200, 250, 300,
-    400, 500,
+    400, 500, 600, 750, 1000,
   ];
 
   static int snapBitrateStopMbps(int mbps) {
@@ -1785,7 +1785,7 @@ class SolunarAppState extends ChangeNotifier {
   }
 
   void setDefaultMaxBitrateMbps(int mbps) {
-    defaultMaxBitrateMbps = snapBitrateStopMbps(mbps.clamp(0, 500));
+    defaultMaxBitrateMbps = snapBitrateStopMbps(mbps.clamp(0, 1000));
     if (defaultMaxBitrateMbps != 200) _disableAutoModeOnManualChange();
     backend.syncSetting(
         'solunar-max-bitrate-kbps', '${defaultMaxBitrateMbps * 1000}');

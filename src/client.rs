@@ -574,6 +574,7 @@ impl Client {
         if crate::net_kernel::use_gateway_mapping() {
             crate::direct_p2p::warm_gateway();
         }
+        let (punch_started_tx, punch_started_rx) = tokio::sync::watch::channel(false);
         let fut = Self::_start_inner(
             peer.to_owned(),
             key.to_owned(),
@@ -588,6 +589,7 @@ impl Client {
             servers.clone(),
             contained,
             allow_relay,
+            Some(punch_started_tx),
         );
         // The fallback request exists only to carry a TCP punch, so it is pointless once TCP
         // punch is off — it would reach `connect()` with nothing to try and just open a second
@@ -605,8 +607,9 @@ impl Client {
         // The preferred request retains its own socket for WebRTC signaling.
         //
         // When the active net-kernel prefers UDP/KCP (Solunar kernel / external plugins),
-        // delay launching this pure-TCP (`udp_port=0`) fallback so the preferred UDP+KCP
-        // punch finishes its UDP NAT probe instead of being pre-empted by a LAN TCP shortcut.
+        // delay launching this pure-TCP (`udp_port=0`) fallback until the preferred UDP+KCP
+        // leg finishes NAT-PMP/STUN setup and actually starts its #1 punch attempt, so slow
+        // gateway probes do not eat into the fallback grace window.
         let tcp_fallback_delay_ms = crate::net_kernel::tcp_punch_fallback_delay_ms();
         let mut fallback_futs = Vec::new();
         {
@@ -617,11 +620,17 @@ impl Client {
                 rendezvous_server.clone(),
                 servers.clone(),
             );
+            let mut started_rx = punch_started_rx.clone();
             fallback_futs.push(
                 async move {
                     if tcp_fallback_delay_ms > 0 {
+                        let _ = tokio::time::timeout(
+                            Duration::from_millis(4_000),
+                            started_rx.wait_for(|&started| started),
+                        )
+                        .await;
                         log::info!(
-                            "p2p: delaying pure-TCP punch fallback by {}ms (kernel strategy)",
+                            "p2p: delaying pure-TCP punch fallback by {}ms after preferred punch start (kernel strategy)",
                             tcp_fallback_delay_ms
                         );
                         tokio::time::sleep(Duration::from_millis(tcp_fallback_delay_ms)).await;
@@ -640,6 +649,7 @@ impl Client {
                         fallback_servers,
                         contained,
                         false,
+                        None,
                     )
                     .await
                 }
@@ -661,10 +671,16 @@ impl Client {
                 let fallback_interface = interface.clone();
                 let fallback_rs = rendezvous_server.clone();
                 let fallback_servers = servers.clone();
+                let mut started_rx = punch_started_rx.clone();
                 fallback_futs.push(
                     async move {
+                        let _ = tokio::time::timeout(
+                            Duration::from_millis(4_000),
+                            started_rx.wait_for(|&started| started),
+                        )
+                        .await;
                         log::info!(
-                            "p2p: scheduling #{leg_idx} pure-TCP punch leg at {delay_ms}ms (multi-egress NAT)"
+                            "p2p: scheduling #{leg_idx} pure-TCP punch leg at {delay_ms}ms after preferred punch start (multi-egress NAT)"
                         );
                         tokio::time::sleep(Duration::from_millis(delay_ms)).await;
                         Self::_start_inner(
@@ -681,6 +697,7 @@ impl Client {
                             fallback_servers,
                             contained,
                             false,
+                            None,
                         )
                         .await
                     }
@@ -923,6 +940,7 @@ impl Client {
         servers: Vec<String>,
         contained: bool,
         allow_relay: bool,
+        punch_started_tx: Option<tokio::sync::watch::Sender<bool>>,
     ) -> ResultType<(
         (
             Stream,
@@ -934,6 +952,20 @@ impl Client {
         (i32, String),
         bool,
     )> {
+        struct PunchStartGuard(Option<tokio::sync::watch::Sender<bool>>);
+        impl PunchStartGuard {
+            fn fire(&mut self) {
+                if let Some(tx) = self.0.take() {
+                    let _ = tx.send(true);
+                }
+            }
+        }
+        impl Drop for PunchStartGuard {
+            fn drop(&mut self) {
+                self.fire();
+            }
+        }
+        let mut punch_start_guard = PunchStartGuard(punch_started_tx);
         // Wrap the offerer so any early return below (?/bail) or cancellation of this future by
         // the outer select_ok closes its pc instead of leaking it in SESSIONS. Disarmed via
         // into_inner() once the stream is adopted into a connection attempt.
@@ -1180,6 +1212,9 @@ impl Client {
         let mut webrtc_sdp_answer = String::new();
         let mut pending_webrtc_ice = Vec::<String>::new();
         'punch_attempts: for i in 1..=3 {
+            if i == 1 {
+                punch_start_guard.fire();
+            }
             log::info!(
                 "#{} {} punch attempt with {}, id: {}",
                 i,

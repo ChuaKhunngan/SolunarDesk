@@ -28,7 +28,7 @@ class _SolunarStreamQualityPanelState extends State<SolunarStreamQualityPanel> {
   static const _kOptScenePolicy = 'solunar-scene-policy';
   static const List<int> _kBitrateStopsMbps = [
     0, 5, 10, 15, 20, 25, 30, 40, 50, 60, 80, 100, 125, 150, 200, 250, 300,
-    400, 500,
+    400, 500, 600, 750, 1000,
   ];
   static const List<int> _kFpsStops = [30, 60, 90, 120, 144, 240, 360, 480];
 
@@ -122,7 +122,7 @@ class _SolunarStreamQualityPanelState extends State<SolunarStreamQualityPanel> {
       int bitrateMbps = 0;
       if (bitrateRaw != null && bitrateRaw.isNotEmpty) {
         final kbps = int.tryParse(bitrateRaw) ?? 0;
-        bitrateMbps = _snapBitrateMbps((kbps / 1000).round().clamp(0, 500));
+        bitrateMbps = _snapBitrateMbps((kbps / 1000).round().clamp(0, 1000));
       }
 
       final support = <String, bool>{

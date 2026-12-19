@@ -611,7 +611,7 @@ impl PulseSession {
                                     last_fec_flush_at: &mut Instant,
                                     peer_ext_sack: bool,
                                     now: Instant| {
-                let (fec_k, fec_m, inflight_cap, pacing_kbps, is_wired, max_sack_span) = {
+                let (fec_k, fec_m, inflight_cap, pacing_kbps, bypass_pacer, max_sack_span) = {
                     let mut bbr = bbr_shared.lock().unwrap();
                     bbr.live_inflight_bytes = primary_tx.inflight_bytes;
                     let (fk, fm) = bbr.fec_params();
@@ -621,7 +621,7 @@ impl PulseSession {
                         fm,
                         bbr.inflight_cap_bytes(),
                         pk,
-                        bbr.is_wired_gigabit(),
+                        bbr.should_bypass_pacer(),
                         bbr.max_sack_span(peer_ext_sack),
                     )
                 };
@@ -632,11 +632,11 @@ impl PulseSession {
                 } else {
                     stats_c.sack_span.store(0, Ordering::Relaxed);
                 }
-                let max_burst = if is_wired { 128usize } else { 64usize };
+                let max_burst = if bypass_pacer { 128usize } else { 64usize };
                 let mut burst_sent = 0usize;
                 while primary_tx.inflight_bytes < inflight_cap && burst_sent < max_burst {
                     // SACK-window invariant: 240 pkts on Wi-Fi/WAN (fits 256-bit SACK bitmap
-                    // cleanly); 1024 pkts on 0%-loss Wired Gigabit LAN so 500+ Mbps @ 120Hz
+                    // cleanly); 1024 pkts on 0%-loss Wired Gigabit / Strong Wi-Fi LAN so 500+ Mbps @ 120Hz
                     // never stalls waiting on cumulative ACKs.
                     if let Some(&oldest) = primary_tx.inflight.keys().next() {
                         if primary_tx.next_seq.wrapping_sub(oldest) >= max_sack_span {
@@ -649,9 +649,10 @@ impl PulseSession {
                     hdr.seq = primary_tx.next_seq;
                     hdr.ts_us = now_us(epoch);
                     let wire = hdr.encode_with_payload(&pay);
-                    if is_wired {
-                        // Direct zero-bounce TX on clean Wired Gigabit LAN (<2ms RTT, 0% loss):
-                        // bypasses cross-thread 24-pkt pacer queue to sustain 500+ Mbps @ 120Hz!
+                    if bypass_pacer {
+                        // Direct zero-bounce TX on clean Wired Gigabit LAN or uncongested
+                        // high-rate WiFiStrong: bypasses cross-thread 24-pkt pacer queue
+                        // to sustain 500-1000 Mbps @ 120Hz!
                         if !send_datagram(&wire) {
                             primary_tx.pending_frags.push_front((hdr, pay));
                             break;
@@ -1238,7 +1239,7 @@ impl PulseSession {
                                     let queue_us = bbr.srtt_us.saturating_sub(bbr.rtprop_us);
                                     let (pace_kbps, _) = bbr.pacing_params();
                                     let line = format!(
-                                        "[TUNE_PULSE] t={}ms role={} link={:?} rtprop={:.1}ms srtt={:.1}ms rttvar={:.1}ms q={:.1}ms btlbw={} safe={} rx={} tgt={:.0} ceil={:?} pace={} inflight={}/{} span={} loss_pm={} d_tx={} d_nack={} d_fast={} d_rto={} d_fec={}/{} rx_local={}\n",
+                                        "[TUNE_PULSE] t={}ms role={} link={:?} rtprop={:.1}ms srtt={:.1}ms rttvar={:.1}ms q={:.1}ms pq={:.1}ms sl={:+.1} btlbw={} safe={} rx={} tgt={:.0} ceil={:?} pace={} inflight={}/{} span={} loss_pm={} d_tx={} d_nack={} d_fast={} d_rto={} d_fec={}/{} rx_local={}\n",
                                         epoch.elapsed().as_millis(),
                                         if is_server_role { "srv" } else { "cli" },
                                         bbr.link_class(),
@@ -1246,6 +1247,8 @@ impl PulseSession {
                                         bbr.srtt_us as f64 / 1000.0,
                                         bbr.rttvar_us as f64 / 1000.0,
                                         queue_us as f64 / 1000.0,
+                                        bbr.queue_ewma_ms,
+                                        bbr.queue_slope_ms,
                                         bbr.btlbw_kbps,
                                         bbr.safe_bw_kbps,
                                         bbr.last_rx_kbps,
@@ -1387,14 +1390,20 @@ impl PulseSession {
                             );
                         }
 
-                        // PRIORITY 1: Selective SACK fast-retransmit + RFC 8985 TLP-paced RTO.
+                        // PRIORITY 1: Selective SACK fast-retransmit + RFC 8985 Tail Loss Probe (TLP) + paced RTO.
                         // - Fast-retransmit (SACK-confirmed gaps) runs immediately (up to 6/tick).
-                        // - RTO on LANE_PRIMARY is TLP-paced (at most 2 probe packets per
-                        //   max(srtt, 25ms)) so a transient 150-250ms dual-Wi-Fi AWDL pause
-                        //   NEVER triggers a 100+ packet duplicate storm or fake loss spike!
+                        // - RFC 8985 TLP: when a single tail packet or ACK is lost on weak Wi-Fi and no
+                        //   subsequent packets trigger SACK/NACK (`inflight <= 16` or `pending_frags` empty),
+                        //   send 1 surgical TLP probe at `max(2*srtt, 45ms)..90ms` instead of stalling the
+                        //   entire 120Hz video stream for 260ms waiting on full RTO!
+                        // - Full RTO on LANE_PRIMARY stays TLP-paced (<= 2 probes per cooldown) so a
+                        //   200ms macOS AWDL scan never triggers a 100-packet retransmit storm.
                         let rto_dur = Duration::from_micros(rto_us as u64);
                         let fast_retx_age =
                             Duration::from_micros(srtt_us.saturating_add(srtt_us / 2).max(20_000) as u64);
+                        let tlp_dur = Duration::from_micros(
+                            srtt_us.saturating_mul(2).clamp(45_000, 90_000) as u64,
+                        );
                         let rto_probe_cooldown =
                             Duration::from_micros(srtt_us.max(25_000) as u64);
                         let retx_pace_kbps = bbr_shared
@@ -1414,6 +1423,11 @@ impl PulseSession {
                             } else {
                                 0usize
                             };
+                            let allow_primary_tlp = is_primary
+                                && rto_budget > 0
+                                && tx_lane.pending_frags.is_empty()
+                                && tx_lane.inflight.len() <= 24;
+                            let mut tlp_sent = false;
                             let mut sent_primary_rto = false;
                             for pkt in tx_lane.inflight.values_mut() {
                                 if fast_budget == 0 && rto_budget == 0 {
@@ -1423,6 +1437,10 @@ impl PulseSession {
                                 let backoff_rto = (rto_dur * (1u32 << pkt.retrans_count.min(2)))
                                     .min(Duration::from_millis(600));
                                 let fast_trigger = pkt.sack_skip_count >= 3 && age >= fast_retx_age;
+                                let tlp_trigger = allow_primary_tlp
+                                    && !tlp_sent
+                                    && pkt.retrans_count == 0
+                                    && age >= tlp_dur;
                                 let rto_trigger = age >= backoff_rto;
                                 if fast_trigger && fast_budget > 0 {
                                     if is_primary {
@@ -1439,9 +1457,13 @@ impl PulseSession {
                                     pkt.retrans_count = pkt.retrans_count.saturating_add(1);
                                     pkt.sack_skip_count = 0;
                                     fast_budget -= 1;
-                                } else if rto_trigger && rto_budget > 0 {
+                                } else if (rto_trigger || tlp_trigger) && rto_budget > 0 {
                                     if is_primary {
-                                        if pacer_tx.try_send((pkt.wire.clone(), retx_pace_kbps)).is_err() {
+                                        if tlp_trigger {
+                                            // Send 1 surgical tail-loss probe directly (unpaced) for lowest recovery latency.
+                                            let _ = send_datagram(&pkt.wire);
+                                            tlp_sent = true;
+                                        } else if pacer_tx.try_send((pkt.wire.clone(), retx_pace_kbps)).is_err() {
                                             break;
                                         }
                                         // Only count confirmed repeat-RTOs in `window_retrans`; a single

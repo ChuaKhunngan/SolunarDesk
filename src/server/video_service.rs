@@ -1763,6 +1763,7 @@ fn check_qos(
     let mut video_qos = VIDEO_QOS.lock().unwrap();
     *spf = video_qos.spf();
     allow_err!(encoder.set_framerate(video_qos.fps()));
+    video_qos.tick_pulse_feedback();
     if *ratio != video_qos.ratio() {
         *ratio = video_qos.ratio();
         if encoder.support_changing_quality() {
