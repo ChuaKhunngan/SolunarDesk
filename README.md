@@ -133,7 +133,7 @@ First, huge thanks to the **RustDesk** team and open-source community — Soluna
 
 <h2 id="color-management">🎨 End-to-End Zero-Copy Color Management &amp; Auto Display P3</h2>
 
-> **A problem even Apple's built-in macOS Screen Sharing doesn't solve.**
+> **A problem even Apple's built-in macOS Screen Sharing doesn't solve**
 
 When you remotely connect to a Mac attached to a non-Apple / third-party monitor (or cross-connect between macOS and Windows displays with different ICC profiles), **even Apple's native macOS Screen Sharing and legacy remote desktop clients suffer from noticeable color shifts** — oversaturated reds, washed-out grays, or skewed skin tones — regardless of whether you enable YUV `4:4:4` or HDR.
 
