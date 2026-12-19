@@ -6,7 +6,9 @@ import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common/widgets/remote_input.dart';
 import 'package:get/get.dart';
 import 'package:provider/provider.dart';
+import 'package:flutter_hbb/main.dart';
 import 'package:flutter_hbb/models/state_model.dart';
+import 'package:window_manager/window_manager.dart';
 
 import '../../consts.dart';
 import '../../common/widgets/overlay.dart';
@@ -73,7 +75,7 @@ class ViewCameraPage extends StatefulWidget {
 }
 
 class _ViewCameraPageState extends State<ViewCameraPage>
-    with AutomaticKeepAliveClientMixin, MultiWindowListener {
+    with AutomaticKeepAliveClientMixin, MultiWindowListener, WindowListener {
   Timer? _timer;
   String keyboardMode = "legacy";
   bool _isWindowBlur = false;
@@ -100,9 +102,16 @@ class _ViewCameraPageState extends State<ViewCameraPage>
 
   void _initStates(String id) {}
 
+  bool get _isMainWindow =>
+      isDesktop && (kWindowId == null || kWindowId == kMainWindowId);
+
   @override
   void initState() {
     super.initState();
+    if (isDesktop) {
+      bind.mainInitInputSource();
+      stateGlobal.getInputSource(force: true);
+    }
     _ffi = FFI(widget.sessionId);
     // Do not overwrite or later delete an active RemotePage's GetX FFI/shared
     // states for the same peer ID when Camera is opened in a sibling tab.
@@ -139,6 +148,9 @@ class _ViewCameraPageState extends State<ViewCameraPage>
     _ffi.qualityMonitorModel.checkShowQualityMonitor(sessionId);
     _ffi.dialogManager.loadMobileActionsOverlayVisible();
     DesktopMultiWindow.addListener(this);
+    if (_isMainWindow) {
+      windowManager.addListener(this);
+    }
     // if (!_isCustomCursorInited) {
     //   customCursorController.registerNeedUpdateCursorCallback(
     //       (String? lastKey, String? currentKey) async {
@@ -236,6 +248,9 @@ class _ViewCameraPageState extends State<ViewCameraPage>
       _ffi.inputModel.enterOrLeave(false);
     }
     DesktopMultiWindow.removeListener(this);
+    if (_isMainWindow) {
+      windowManager.removeListener(this);
+    }
     _ffi.dialogManager.hideMobileActionsOverlay();
     _ffi.imageModel.disposeImage();
     _ffi.cursorModel.disposeImages();

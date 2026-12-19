@@ -62,6 +62,10 @@ pub fn set_relative_mouse_mode_state(active: bool) {
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 static IS_RDEV_ENABLED: AtomicBool = AtomicBool::new(false);
 
+#[cfg(feature = "flutter")]
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+static RDEV_GRAB_FAILED: AtomicBool = AtomicBool::new(false);
+
 lazy_static::lazy_static! {
     static ref TO_RELEASE: Arc<Mutex<HashMap<Key, Event>>> = Arc::new(Mutex::new(HashMap::new()));
     static ref MODIFIERS_STATE: Mutex<HashMap<Key, bool>> = {
@@ -768,7 +772,12 @@ fn start_grab_loop() {
         #[cfg(target_os = "windows")]
         rdev::set_event_popup(false);
         if let Err(error) = rdev::grab(func) {
-            log::error!("rdev Error: {:?}", error)
+            log::error!("rdev Error: {:?}", error);
+            #[cfg(feature = "flutter")]
+            {
+                IS_RDEV_ENABLED.store(false, Ordering::SeqCst);
+                RDEV_GRAB_FAILED.store(true, Ordering::SeqCst);
+            }
         }
     });
 
@@ -790,6 +799,11 @@ fn start_grab_loop() {
         _ => Some(event),
     }) {
         log::error!("Failed to init rdev grab thread: {:?}", err);
+        #[cfg(feature = "flutter")]
+        {
+            IS_RDEV_ENABLED.store(false, Ordering::SeqCst);
+            RDEV_GRAB_FAILED.store(true, Ordering::SeqCst);
+        }
     };
 }
 
@@ -1658,6 +1672,10 @@ pub mod input_source {
             );
             return;
         }
+        if super::RDEV_GRAB_FAILED.load(super::Ordering::SeqCst) {
+            super::IS_RDEV_ENABLED.store(false, super::Ordering::SeqCst);
+            return;
+        }
         let cur_input_source = get_cur_session_input_source();
         if cur_input_source == CONFIG_INPUT_SOURCE_1 {
             super::IS_RDEV_ENABLED.store(true, super::Ordering::SeqCst);
@@ -1671,6 +1689,9 @@ pub mod input_source {
             return;
         }
         if input_source == CONFIG_INPUT_SOURCE_1 {
+            if super::RDEV_GRAB_FAILED.load(super::Ordering::SeqCst) {
+                return;
+            }
             #[cfg(target_os = "macos")]
             if !crate::platform::macos::is_can_input_monitoring(false) {
                 log::error!("change_input_source, is_can_input_monitoring() false");
@@ -1692,6 +1713,9 @@ pub mod input_source {
     pub fn get_cur_session_input_source() -> String {
         #[cfg(target_os = "linux")]
         if !crate::platform::linux::is_x11() {
+            return CONFIG_INPUT_SOURCE_2.to_string();
+        }
+        if super::RDEV_GRAB_FAILED.load(super::Ordering::SeqCst) {
             return CONFIG_INPUT_SOURCE_2.to_string();
         }
         let input_source = get_local_option(CONFIG_OPTION_INPUT_SOURCE.to_string());

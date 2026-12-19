@@ -6,7 +6,9 @@ import 'package:flutter/services.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:get/get.dart';
 import 'package:provider/provider.dart';
+import 'package:flutter_hbb/main.dart';
 import 'package:flutter_hbb/models/state_model.dart';
+import 'package:window_manager/window_manager.dart';
 
 import '../../consts.dart';
 import '../../common/widgets/overlay.dart';
@@ -88,6 +90,7 @@ class _RemotePageState extends State<RemotePage>
     with
         AutomaticKeepAliveClientMixin,
         MultiWindowListener,
+        WindowListener,
         WidgetsBindingObserver,
         TickerProviderStateMixin {
   Timer? _timer;
@@ -148,9 +151,20 @@ class _RemotePageState extends State<RemotePage>
     _remoteCursorMoved = RemoteCursorMovedState.find(id);
   }
 
+  bool get _isMainWindow =>
+      isDesktop && (kWindowId == null || kWindowId == kMainWindowId);
+
   @override
   void initState() {
     super.initState();
+    if (isDesktop) {
+      // SolunarDesk's single-window shell mounts RemotePage directly inside
+      // the main window, bypassing DesktopRemoteScreen. Ensure the desktop
+      // keyboard input source (rdev grab loop / Input source 1 vs 2) is
+      // initialized before any focus or enterOrLeave calls.
+      bind.mainInitInputSource();
+      stateGlobal.getInputSource(force: true);
+    }
     _ffi = FFI(widget.sessionId);
     if (isMacOS) {
       // SchedulerBinding.instance.lifecycleState is null in the first connection in a new window.
@@ -158,6 +172,9 @@ class _RemotePageState extends State<RemotePage>
       WidgetsBinding.instance.addObserver(this);
       _tabStateSubscription =
           widget.tabController?.state.listen(_onMacOSTabStateChanged);
+    } else if (isWindows) {
+      _tabStateSubscription =
+          widget.tabController?.state.listen(_onWindowsTabStateChanged);
     }
     Get.put<FFI>(_ffi, tag: widget.id);
     _ffi.imageModel.addCallbackOnFirstImage((String peerId) {
@@ -283,6 +300,9 @@ class _RemotePageState extends State<RemotePage>
           sessionId: sessionId, arg: kOptionZoomCursor);
     });
     DesktopMultiWindow.addListener(this);
+    if (_isMainWindow) {
+      windowManager.addListener(this);
+    }
     // if (!_isCustomCursorInited) {
     //   customCursorController.registerNeedUpdateCursorCallback(
     //       (String? lastKey, String? currentKey) async {
@@ -371,6 +391,15 @@ class _RemotePageState extends State<RemotePage>
 
   bool get _isMacOSKeyboardContextActive {
     return stateGlobal.isFocused.value && !_isWindowBlur && _isSelectedTab;
+  }
+
+  void _onWindowsTabStateChanged(DesktopTabState _) {
+    if (!_isSelectedTab) {
+      if (_rawKeyFocusNode.hasFocus) {
+        _rawKeyFocusNode.unfocus();
+      }
+      _ffi.inputModel.enterOrLeave(false);
+    }
   }
 
   void _onMacOSTabStateChanged(DesktopTabState _) {
@@ -593,7 +622,7 @@ class _RemotePageState extends State<RemotePage>
     if (isWindows || isMacOS) {
       _isWindowBlur = false;
     }
-    if (isMacOS) stateGlobal.getInputSource(force: true);
+    if (isMacOS || isWindows) stateGlobal.getInputSource(force: true);
     stateGlobal.isFocused.value = true;
 
     // Normal macOS windows wait for PointerEnter or PointerDown. A focused
@@ -672,6 +701,18 @@ class _RemotePageState extends State<RemotePage>
     _updatePointerLockCenterIfNeeded();
   }
 
+  @override
+  void onWindowResized() {
+    super.onWindowResized();
+    _updatePointerLockCenterIfNeeded();
+  }
+
+  @override
+  void onWindowMoved() {
+    super.onWindowMoved();
+    _updatePointerLockCenterIfNeeded();
+  }
+
   /// Update pointer lock center with debouncing to avoid excessive updates
   /// during rapid window move/resize events.
   void _updatePointerLockCenterIfNeeded() {
@@ -730,13 +771,13 @@ class _RemotePageState extends State<RemotePage>
     final closeSession = closeSessionOnDispose.remove(widget.id) ?? true;
 
     // https://github.com/flutter/flutter/issues/64935
+    _tabStateSubscription?.cancel();
     if (isMacOS) {
       SolunarDirectMetalBridge.disable();
       // Tab moves release before transfer to avoid a late retained-session leave.
       if (closeSession) {
         _releaseMacOSRemoteInput();
       }
-      _tabStateSubscription?.cancel();
       WidgetsBinding.instance.removeObserver(this);
     }
     super.dispose();
@@ -759,6 +800,9 @@ class _RemotePageState extends State<RemotePage>
       _ffi.inputModel.enterOrLeave(false);
     }
     DesktopMultiWindow.removeListener(this);
+    if (_isMainWindow) {
+      windowManager.removeListener(this);
+    }
     _ffi.dialogManager.hideMobileActionsOverlay();
     _ffi.imageModel.disposeImage();
     _ffi.cursorModel.disposeImages();
@@ -954,6 +998,7 @@ class _RemotePageState extends State<RemotePage>
       stateGlobal.getInputSource(force: true);
       _syncMacOSKeyboardGrab(reassert: true, allowInactiveLifecycle: true);
     } else if (isWindows) {
+      stateGlobal.getInputSource(force: true);
       // Blur unfocuses this node and nothing restores it, so the keyboard stayed
       // dead until a click. Focus only while the window is really active, or a
       // background window would grab system keys. onFocusChange does enterOrLeave.
