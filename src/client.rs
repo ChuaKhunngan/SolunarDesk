@@ -2037,7 +2037,7 @@ impl Client {
                             )
                             .await?;
                             wait_if_udp_handshaking(&mut v6_udp_rx).await;
-                            let label = if crate::fs::is_lan_ip(v6_peer.ip()) {
+                            let label = if base::fs::is_lan_ip(v6_peer.ip()) {
                                 "LAN/IPv6"
                             } else {
                                 "IPv6"
