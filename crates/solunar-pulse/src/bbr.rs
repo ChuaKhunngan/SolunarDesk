@@ -556,7 +556,10 @@ impl PulseBbrState {
             }
             LinkClass::WiFi => {
                 let congested = real_q_ms >= 26.0 || self.loss_permille >= 25 || high_bw_saturated;
-                let rising_queue = !congested && real_q_ms >= 8.0 && self.queue_slope_ms >= 3.0;
+                let live_q_ms = self.estimated_queue_ms().max(real_q_ms);
+                let rising_queue = !congested
+                    && self.queue_slope_ms >= 2.5
+                    && (live_q_ms >= 6.0 || self.live_inflight_bytes * 100 >= inflight_cap * 50);
                 let base_bw = self.btlbw_kbps.max(24_000) as f64;
                 let gain = if congested {
                     0.95
