@@ -588,7 +588,7 @@ pub mod amyuni_idd {
     fn plug_monitor_(
         add: bool,
         wait_timeout: Option<Duration>,
-    ) -> Result<(), win_device::DeviceError> {
+    ) -> Result<bool, win_device::DeviceError> {
         let cmd = if add { 0x10 } else { 0x00 };
         let cmd = [cmd, 0x00, 0x00, 0x00];
         let now = Instant::now();
@@ -596,27 +596,30 @@ pub mod amyuni_idd {
         unsafe {
             win_device::device_io_control(&INTERFACE_GUID, PLUG_MONITOR_IO_CONTROL_CDOE, &cmd, 0)?;
         }
+        let mut count_changed = wait_timeout.is_none();
         if let Some(wait_timeout) = wait_timeout {
             while now.elapsed() < wait_timeout {
-                if get_monitor_count() != c1 {
+                let c2 = get_monitor_count();
+                if (add && c2 > c1) || (!add && c2 < c1) {
+                    count_changed = true;
                     break;
                 }
-                std::thread::sleep(Duration::from_millis(30));
+                std::thread::sleep(Duration::from_millis(40));
             }
         }
-        // No need to consider concurrency here.
-        if add {
-            // If the monitor is plugged in, increase the count.
-            // Though there's already a check of `VIRTUAL_DISPLAY_MAX_COUNT`, it's still better to check here for double ensure.
-            if VIRTUAL_DISPLAY_COUNT.load(atomic::Ordering::SeqCst) < VIRTUAL_DISPLAY_MAX_COUNT {
-                VIRTUAL_DISPLAY_COUNT.fetch_add(1, atomic::Ordering::SeqCst);
-            }
-        } else {
-            if VIRTUAL_DISPLAY_COUNT.load(atomic::Ordering::SeqCst) > 0 {
+        // Only adjust VIRTUAL_DISPLAY_COUNT when we didn't wait or when the OS
+        // actually reflected the monitor change.
+        if count_changed {
+            if add {
+                if VIRTUAL_DISPLAY_COUNT.load(atomic::Ordering::SeqCst) < VIRTUAL_DISPLAY_MAX_COUNT
+                {
+                    VIRTUAL_DISPLAY_COUNT.fetch_add(1, atomic::Ordering::SeqCst);
+                }
+            } else if VIRTUAL_DISPLAY_COUNT.load(atomic::Ordering::SeqCst) > 0 {
                 VIRTUAL_DISPLAY_COUNT.fetch_sub(1, atomic::Ordering::SeqCst);
             }
         }
-        Ok(())
+        Ok(count_changed)
     }
 
     // `std::thread::sleep()` with a timeout is acceptable here.
@@ -626,23 +629,51 @@ pub mod amyuni_idd {
         is_driver_async_installed: bool,
         wait_timeout: Option<Duration>,
     ) -> ResultType<()> {
-        let timeout = Duration::from_secs(3);
+        let timeout = if is_driver_async_installed {
+            Duration::from_secs(12)
+        } else {
+            Duration::from_secs(5)
+        };
         let now = Instant::now();
         let reg_connectivity_old = reg_display_settings::read_reg_connectivity();
+        let mut zero_change_retries = 0u32;
         loop {
             match plug_monitor_(add, wait_timeout) {
-                Ok(_) => {
-                    break;
+                Ok(changed) => {
+                    if !add || wait_timeout.is_none() || changed {
+                        break;
+                    }
+                    // On fresh IddCx driver installation, the device interface can accept
+                    // IOCTL 0x10 before EvtIddCxAdapterInitFinished completes and silently
+                    // drop the hot-plug request. Retry until Windows enumerates the new display.
+                    if zero_change_retries < 4 && now.elapsed() < timeout {
+                        zero_change_retries += 1;
+                        log::warn!(
+                            "Amyuni plug_in IOCTL succeeded but monitor count did not increase (attempt {}), retrying...",
+                            zero_change_retries
+                        );
+                        std::thread::sleep(Duration::from_millis(500));
+                        continue;
+                    }
+                    bail!("Virtual display driver did not attach a new display in time.");
                 }
                 Err(e) => {
-                    if is_driver_async_installed {
+                    if is_driver_async_installed && now.elapsed() < timeout {
                         if let win_device::DeviceError::WinApiLastErr(_, e2) = &e {
-                            if e2.raw_os_error() == Some(ERROR_NO_MORE_ITEMS as _) {
-                                if now.elapsed() < timeout {
-                                    std::thread::sleep(Duration::from_millis(100));
-                                    continue;
-                                }
-                            }
+                            log::debug!(
+                                "Waiting for async Amyuni driver interface (err={:?}, elapsed={:?})",
+                                e2.raw_os_error(),
+                                now.elapsed()
+                            );
+                            std::thread::sleep(Duration::from_millis(150));
+                            continue;
+                        }
+                    } else if let win_device::DeviceError::WinApiLastErr(_, e2) = &e {
+                        if e2.raw_os_error() == Some(ERROR_NO_MORE_ITEMS as _)
+                            && now.elapsed() < timeout
+                        {
+                            std::thread::sleep(Duration::from_millis(100));
+                            continue;
                         }
                     }
                     return Err(e.into());
@@ -698,6 +729,55 @@ pub mod amyuni_idd {
         plug_in_monitor_(true, is_async, Some(Duration::from_millis(3_000)))
     }
 
+    fn ensure_extended_topology(before_displays: usize) {
+        if before_displays == 0 {
+            return;
+        }
+        // Give DXGI a short window to reflect the newly attached virtual monitor.
+        let mut after_displays = scrap::Display::all().map(|d| d.len()).unwrap_or(0);
+        if after_displays > before_displays {
+            return;
+        }
+        for _ in 0..6 {
+            std::thread::sleep(Duration::from_millis(100));
+            after_displays = scrap::Display::all().map(|d| d.len()).unwrap_or(0);
+            if after_displays > before_displays {
+                return;
+            }
+        }
+        // Windows CCD can default a newly plugged Amyuni monitor (especially the
+        // first one on a 1-physical-monitor host, or a combination cached from an
+        // earlier privacy-mode session) to Duplicate/Clone or single-display mode.
+        // Force Extend topology so the 1st click immediately exposes a new screen.
+        log::info!(
+            "Amyuni monitor attached without increasing desktop displays (before={}, after={}); applying SDC_TOPOLOGY_EXTEND",
+            before_displays,
+            after_displays
+        );
+        let rc = windows::set_display_topology_extend();
+        if rc != 0 {
+            log::warn!("SetDisplayConfig(SDC_TOPOLOGY_EXTEND) returned error code {}", rc);
+            return;
+        }
+        for _ in 0..15 {
+            std::thread::sleep(Duration::from_millis(100));
+            after_displays = scrap::Display::all().map(|d| d.len()).unwrap_or(0);
+            if after_displays > before_displays {
+                log::info!(
+                    "Desktop displays extended successfully (before={}, after={})",
+                    before_displays,
+                    after_displays
+                );
+                return;
+            }
+        }
+        log::warn!(
+            "Desktop display count remained {} after SDC_TOPOLOGY_EXTEND (before={})",
+            after_displays,
+            before_displays
+        );
+    }
+
     pub fn plug_in_monitor() -> ResultType<()> {
         let mut is_async = false;
         if let Err(e) = check_install_driver(&mut is_async) {
@@ -709,7 +789,13 @@ pub mod amyuni_idd {
             bail!("There are already {VIRTUAL_DISPLAY_MAX_COUNT} monitors plugged in.");
         }
 
-        plug_in_monitor_(true, is_async, None)
+        let before_displays = scrap::Display::all().map(|d| d.len()).unwrap_or(0);
+
+        // Wait for Windows to actually attach the new virtual display (and retry
+        // if the first IOCTL was dropped during fresh IddCx adapter bring-up).
+        plug_in_monitor_(true, is_async, Some(Duration::from_secs(3)))?;
+        ensure_extended_topology(before_displays);
+        Ok(())
     }
 
     fn privacy_initialization_capturer(reason: &str) -> ResultType<scrap::Capturer> {
@@ -1112,6 +1198,30 @@ mod windows {
             false
         } else {
             &device_name[..name.len()] == name && device_name.as_bytes()[name.len() as usize] == 0
+        }
+    }
+
+    pub(super) fn set_display_topology_extend() -> i32 {
+        const SDC_TOPOLOGY_EXTEND: u32 = 0x0000_0004;
+        const SDC_APPLY: u32 = 0x0000_0080;
+        #[link(name = "user32")]
+        extern "system" {
+            fn SetDisplayConfig(
+                num_path_array_elements: u32,
+                path_array: *mut std::ffi::c_void,
+                num_mode_info_array_elements: u32,
+                mode_info_array: *mut std::ffi::c_void,
+                flags: u32,
+            ) -> i32;
+        }
+        unsafe {
+            SetDisplayConfig(
+                0,
+                null_mut(),
+                0,
+                null_mut(),
+                SDC_TOPOLOGY_EXTEND | SDC_APPLY,
+            )
         }
     }
 

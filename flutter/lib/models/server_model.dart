@@ -15,6 +15,7 @@ import '../desktop/pages/server_page.dart' as desktop;
 import '../desktop/widgets/tabbar_widget.dart';
 import '../desktop/widgets/windows_cm_window_position.dart';
 import '../utils/android_documents.dart';
+import '../utils/platform_channel.dart';
 import 'model.dart';
 
 const kLoginDialogTag = "LOGIN";
@@ -118,36 +119,57 @@ class ServerModel with ChangeNotifier {
     }
     _dockTransitioning = true;
     try {
-      cmDocked.value = docked;
-      notifyListeners();
       final targetSize = docked
           ? kConnectionManagerWindowSizeDocked
           : kConnectionManagerWindowSizeClosedChat;
       if (docked) {
         cmHiddenTimer?.cancel();
         cmHiddenTimer = null;
-        try {
-          await windowManager.setHasShadow(false);
-        } catch (_) {}
-        try {
-          await windowManager.setIgnoreMouseEvents(true);
-        } catch (_) {}
-        await windowManager.show();
-        await applyCmWindowBounds(targetSize);
-        // `_EdgeSunriseAura` immediately sets opacity to 0 when idle (no alert &
-        // cursor far) and fades to 1 smoothly when cursor approaches or alert fires.
+        if (isWindows) {
+          // Resize and switch to WS_POPUP while still visible so Flutter's
+          // DirectComposition surface updates to the exact docked dimensions
+          // before `_EdgeSunriseAura` hides the window when idle.
+          await RdPlatformChannel.instance.setCmAuraMode(true);
+          await applyCmWindowBounds(targetSize);
+          cmDocked.value = true;
+          notifyListeners();
+        } else {
+          cmDocked.value = true;
+          notifyListeners();
+          try {
+            await windowManager.setHasShadow(false);
+          } catch (_) {}
+          try {
+            await windowManager.setIgnoreMouseEvents(true);
+          } catch (_) {}
+          await windowManager.show();
+          await applyCmWindowBounds(targetSize);
+        }
+        // `_EdgeSunriseAura` immediately hides the window when idle (no alert &
+        // cursor far) and reveals it smoothly when cursor approaches or alert fires.
       } else {
-        try {
-          await windowManager.setIgnoreMouseEvents(false);
-        } catch (_) {}
-        try {
-          await windowManager.setHasShadow(true);
-        } catch (_) {}
-        await windowManager.setOpacity(1);
-        await windowManager.show();
-        await applyCmWindowBounds(targetSize);
-        await windowManager.focus();
-        windowOnTop(null);
+        if (isWindows) {
+          await RdPlatformChannel.instance.setCmAuraMode(false);
+          await applyCmWindowBounds(targetSize);
+          cmDocked.value = false;
+          notifyListeners();
+          await windowManager.focus();
+          windowOnTop(null);
+        } else {
+          cmDocked.value = false;
+          notifyListeners();
+          try {
+            await windowManager.setIgnoreMouseEvents(false);
+          } catch (_) {}
+          try {
+            await windowManager.setHasShadow(true);
+          } catch (_) {}
+          await windowManager.setOpacity(1);
+          await windowManager.show();
+          await applyCmWindowBounds(targetSize);
+          await windowManager.focus();
+          windowOnTop(null);
+        }
         if (autoDockAfter) {
           scheduleAutoDock();
         }

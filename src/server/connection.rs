@@ -5283,8 +5283,13 @@ impl Connection<'_> {
                 self.send(make_msg("idd_not_support_under_win10_2004_tip".to_string()))
                     .await;
             } else {
-                if let Err(e) = virtual_display_manager::plug_in_monitor(t.display as _, Vec::new())
-                {
+                let display = t.display as u32;
+                let res = tokio::task::spawn_blocking(move || {
+                    virtual_display_manager::plug_in_monitor(display, Vec::new())
+                })
+                .await
+                .unwrap_or_else(|e| Err(hbb_common::anyhow::anyhow!("spawn_blocking failed: {}", e)));
+                if let Err(e) = res {
                     log::error!("Failed to plug in virtual display: {}", e);
                     self.send(make_msg(format!(
                         "Failed to plug in virtual display: {}",
@@ -5297,7 +5302,13 @@ impl Connection<'_> {
                 }
             }
         } else {
-            if let Err(e) = virtual_display_manager::plug_out_monitor(t.display, false, true) {
+            let display = t.display;
+            let res = tokio::task::spawn_blocking(move || {
+                virtual_display_manager::plug_out_monitor(display, false, true)
+            })
+            .await
+            .unwrap_or_else(|e| Err(hbb_common::anyhow::anyhow!("spawn_blocking failed: {}", e)));
+            if let Err(e) = res {
                 log::error!("Failed to plug out virtual display {}: {}", t.display, e);
                 self.send(make_msg(format!(
                     "Failed to plug out virtual displays: {}",

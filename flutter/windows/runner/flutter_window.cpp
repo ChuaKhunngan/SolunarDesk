@@ -13,7 +13,10 @@
 #include <flutter/standard_method_codec.h>
 
 #include <windows.h>
+#include <dwmapi.h>
 
+#include <algorithm>
+#include <cmath>
 #include <optional>
 #include <memory>
 
@@ -80,6 +83,63 @@ void ForceChildRefresh(HWND child) {
                SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_NOMOVE | SWP_FRAMECHANGED);
 }
 
+#ifndef DWMWA_WINDOW_CORNER_PREFERENCE
+#define DWMWA_WINDOW_CORNER_PREFERENCE 33
+#endif
+#ifndef DWMWCP_DEFAULT
+#define DWMWCP_DEFAULT 0
+#endif
+#ifndef DWMWCP_DONOTROUND
+#define DWMWCP_DONOTROUND 1
+#endif
+#ifndef DWMWA_BORDER_COLOR
+#define DWMWA_BORDER_COLOR 34
+#endif
+#ifndef DWMWA_COLOR_NONE
+#define DWMWA_COLOR_NONE 0xFFFFFFFE
+#endif
+#ifndef DWMWA_COLOR_DEFAULT
+#define DWMWA_COLOR_DEFAULT 0xFFFFFFFF
+#endif
+
+struct SolunarAccentPolicy {
+  int AccentState;
+  int AccentFlags;
+  int GradientColor;
+  int AnimationId;
+};
+
+struct SolunarWindowCompositionAttribData {
+  int Attrib;
+  void* pvData;
+  size_t cbData;
+};
+
+using SetWindowCompositionAttributeFn =
+    BOOL(WINAPI*)(HWND, SolunarWindowCompositionAttribData*);
+
+void ApplyTransparentAccent(HWND hwnd, bool enabled) {
+  if (!hwnd) return;
+  static SetWindowCompositionAttributeFn set_wca =
+      reinterpret_cast<SetWindowCompositionAttributeFn>(
+          GetProcAddress(GetModuleHandleW(L"user32.dll"),
+                         "SetWindowCompositionAttribute"));
+  if (!set_wca) return;
+  SolunarAccentPolicy policy{};
+  // 2 = ACCENT_ENABLE_TRANSPARENTGRADIENT, 0 = ACCENT_DISABLED.
+  // AccentFlags MUST be 2 (use GradientColor); with 0, DWM ignores
+  // GradientColor and tints the entire window with the Windows accent color.
+  policy.AccentState = enabled ? 2 : 0;
+  policy.AccentFlags = enabled ? 2 : 0;
+  policy.GradientColor = 0x00000000;
+  policy.AnimationId = 0;
+  SolunarWindowCompositionAttribData data{};
+  data.Attrib = 19;  // WCA_ACCENT_POLICY
+  data.pvData = &policy;
+  data.cbData = sizeof(policy);
+  set_wca(hwnd, &data);
+}
+
 }  // namespace
 
 FlutterWindow::FlutterWindow(const flutter::DartProject& project)
@@ -111,7 +171,7 @@ bool FlutterWindow::OnCreate() {
 
   HWND hwnd = GetHandle();
   channel.SetMethodCallHandler(
-    [hwnd](const flutter::MethodCall<>& call, std::unique_ptr<flutter::MethodResult<>> result) {
+    [this, hwnd](const flutter::MethodCall<>& call, std::unique_ptr<flutter::MethodResult<>> result) {
       if (call.method_name() == "bumpMouse") {
         auto arguments = call.arguments();
 
@@ -163,6 +223,48 @@ bool FlutterWindow::OnCreate() {
         } else {
           result->Success();
         }
+      } else if (call.method_name() == "setCmAuraMode") {
+        bool docked = false;
+        if (call.arguments() && std::holds_alternative<flutter::EncodableMap>(*call.arguments())) {
+          auto argsMap = std::get<flutter::EncodableMap>(*call.arguments());
+          auto it = argsMap.find(flutter::EncodableValue("docked"));
+          if (it != argsMap.end() && std::holds_alternative<bool>(it->second)) {
+            docked = std::get<bool>(it->second);
+          }
+        }
+        SetCmAuraMode(docked);
+        result->Success(true);
+      } else if (call.method_name() == "setCmAuraVisible") {
+        bool visible = false;
+        if (call.arguments() && std::holds_alternative<flutter::EncodableMap>(*call.arguments())) {
+          auto argsMap = std::get<flutter::EncodableMap>(*call.arguments());
+          auto it = argsMap.find(flutter::EncodableValue("visible"));
+          if (it != argsMap.end() && std::holds_alternative<bool>(it->second)) {
+            visible = std::get<bool>(it->second);
+          }
+        }
+        SetCmAuraVisible(visible);
+        result->Success(true);
+      } else if (call.method_name() == "setCmWindowBounds") {
+        double width = 0.0;
+        double height = 0.0;
+        if (call.arguments() && std::holds_alternative<flutter::EncodableMap>(*call.arguments())) {
+          auto argsMap = std::get<flutter::EncodableMap>(*call.arguments());
+          auto wIt = argsMap.find(flutter::EncodableValue("width"));
+          auto hIt = argsMap.find(flutter::EncodableValue("height"));
+          if (wIt != argsMap.end() && std::holds_alternative<double>(wIt->second)) {
+            width = std::get<double>(wIt->second);
+          }
+          if (hIt != argsMap.end() && std::holds_alternative<double>(hIt->second)) {
+            height = std::get<double>(hIt->second);
+          }
+        }
+        if (width > 0.0 && height > 0.0) {
+          SetCmWindowBounds(width, height);
+          result->Success(true);
+        } else {
+          result->Success(false);
+        }
       } else {
         result->NotImplemented();
       }
@@ -196,10 +298,159 @@ void FlutterWindow::OnDestroy() {
   Win32Window::OnDestroy();
 }
 
+void FlutterWindow::SetCmAuraMode(bool docked) {
+  HWND hwnd = GetHandle();
+  if (!hwnd) return;
+
+  if (docked) {
+    if (!cm_aura_docked_) {
+      saved_cm_style_ = GetWindowLongPtr(hwnd, GWL_STYLE);
+      saved_cm_ex_style_ = GetWindowLongPtr(hwnd, GWL_EXSTYLE);
+    }
+    cm_aura_docked_ = true;
+
+    LONG_PTR visible_bit = GetWindowLongPtr(hwnd, GWL_STYLE) & WS_VISIBLE;
+    SetWindowLongPtr(hwnd, GWL_STYLE, WS_POPUP | visible_bit);
+
+    // Remove WS_EX_LAYERED / WS_EX_TRANSPARENT so LWA_ALPHA never breaks
+    // DirectComposition per-pixel alpha; add WS_EX_NOACTIVATE so clicking the
+    // aura immediately delivers WM_LBUTTONDOWN without focus-activation races.
+    LONG_PTR ex_style = (saved_cm_ex_style_ &
+                         ~(WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_APPWINDOW)) |
+                        WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
+    SetWindowLongPtr(hwnd, GWL_EXSTYLE, ex_style);
+
+    DWORD corner = DWMWCP_DONOTROUND;
+    DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &corner, sizeof(corner));
+    COLORREF border_none = DWMWA_COLOR_NONE;
+    DwmSetWindowAttribute(hwnd, DWMWA_BORDER_COLOR, &border_none, sizeof(border_none));
+    MARGINS margins = {-1, -1, -1, -1};
+    DwmExtendFrameIntoClientArea(hwnd, &margins);
+    ApplyTransparentAccent(hwnd, true);
+
+    SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0,
+                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+  } else {
+    cm_aura_docked_ = false;
+    if (saved_cm_style_ != 0) {
+      SetWindowLongPtr(hwnd, GWL_STYLE, saved_cm_style_ | WS_VISIBLE);
+    }
+    if (saved_cm_ex_style_ != 0) {
+      LONG_PTR restored_ex =
+          saved_cm_ex_style_ & ~(WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE);
+      SetWindowLongPtr(hwnd, GWL_EXSTYLE, restored_ex | WS_EX_TOPMOST);
+    }
+
+    DWORD corner = DWMWCP_DEFAULT;
+    DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &corner, sizeof(corner));
+    COLORREF border_default = DWMWA_COLOR_DEFAULT;
+    DwmSetWindowAttribute(hwnd, DWMWA_BORDER_COLOR, &border_default, sizeof(border_default));
+    MARGINS margins = {-1, -1, -1, -1};
+    DwmExtendFrameIntoClientArea(hwnd, &margins);
+    ApplyTransparentAccent(hwnd, true);
+
+    SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0,
+                 SWP_NOMOVE | SWP_NOSIZE | SWP_FRAMECHANGED);
+    ShowWindow(hwnd, SW_SHOW);
+  }
+}
+
+void FlutterWindow::SetCmWindowBounds(double logical_width,
+                                      double logical_height) {
+  HWND hwnd = GetHandle();
+  if (!hwnd) return;
+
+  HMONITOR monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+  if (!monitor) {
+    POINT pt{0, 0};
+    monitor = MonitorFromPoint(pt, MONITOR_DEFAULTTOPRIMARY);
+  }
+  MONITORINFO mi{};
+  mi.cbSize = sizeof(mi);
+  if (!monitor || !GetMonitorInfoW(monitor, &mi)) return;
+
+  UINT dpi = FlutterDesktopGetDpiForMonitor(monitor);
+  double scale = dpi > 0 ? static_cast<double>(dpi) / 96.0 : 1.0;
+
+  int phys_w = static_cast<int>(std::lround(logical_width * scale));
+  int phys_h = static_cast<int>(std::lround(logical_height * scale));
+  if (phys_w < 1) phys_w = 1;
+  if (phys_h < 1) phys_h = 1;
+
+  RECT work = mi.rcWork;
+  int work_h = work.bottom - work.top;
+  int x = work.right - phys_w;
+  int y = work.top + static_cast<int>(std::lround((work_h - phys_h) * 0.34));
+  int max_y = (std::max)(static_cast<int>(work.top),
+                         static_cast<int>(work.bottom - phys_h));
+  if (y < work.top) y = work.top;
+  if (y > max_y) y = max_y;
+
+  SetWindowPos(hwnd, HWND_TOPMOST, x, y, phys_w, phys_h,
+               SWP_NOACTIVATE | SWP_FRAMECHANGED);
+
+  if (flutter_controller_ && flutter_controller_->view()) {
+    HWND child = flutter_controller_->view()->GetNativeWindow();
+    if (child) {
+      RECT client{};
+      GetClientRect(hwnd, &client);
+      MoveWindow(child, 0, 0, client.right - client.left,
+                 client.bottom - client.top, TRUE);
+      if (IsWindowVisible(hwnd)) {
+        ForceChildRefresh(child);
+        cm_aura_needs_refresh_ = false;
+      } else {
+        cm_aura_needs_refresh_ = true;
+      }
+    }
+  }
+}
+
+void FlutterWindow::SetCmAuraVisible(bool visible) {
+  HWND hwnd = GetHandle();
+  if (!hwnd) return;
+  if (visible) {
+    MARGINS margins = {-1, -1, -1, -1};
+    DwmExtendFrameIntoClientArea(hwnd, &margins);
+    ApplyTransparentAccent(hwnd, true);
+    ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+    SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0,
+                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    if (cm_aura_needs_refresh_ && flutter_controller_ &&
+        flutter_controller_->view()) {
+      HWND child = flutter_controller_->view()->GetNativeWindow();
+      if (child) {
+        RECT client{};
+        GetClientRect(hwnd, &client);
+        MoveWindow(child, 0, 0, client.right - client.left,
+                   client.bottom - client.top, TRUE);
+        ForceChildRefresh(child);
+      }
+      cm_aura_needs_refresh_ = false;
+    }
+  } else {
+    ShowWindow(hwnd, SW_HIDE);
+  }
+}
+
 LRESULT
 FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
                               WPARAM const wparam,
                               LPARAM const lparam) noexcept {
+  if (cm_aura_docked_) {
+    if (message == WM_ERASEBKGND) {
+      return 1;
+    }
+    if (message == WM_NCCALCSIZE && wparam == TRUE) {
+      return 0;
+    }
+    if (message == WM_GETMINMAXINFO) {
+      auto* mmi = reinterpret_cast<MINMAXINFO*>(lparam);
+      mmi->ptMinTrackSize.x = 1;
+      mmi->ptMinTrackSize.y = 1;
+      return 0;
+    }
+  }
   // Give Flutter, including plugins, an opportunity to handle window messages.
   if (flutter_controller_) {
     std::optional<LRESULT> result =

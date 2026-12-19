@@ -377,7 +377,7 @@ extension StringExtension on String {
 
 const Size kConnectionManagerWindowSizeClosedChat = Size(348, 490);
 const Size kConnectionManagerWindowSizeOpenChat = Size(348, 490);
-const Size kConnectionManagerWindowSizeDocked = Size(76, 220);
+const Size kConnectionManagerWindowSizeDocked = Size(108, 240);
 // Tabbar transition duration, now we remove the duration
 const Duration kTabTransitionDuration = Duration.zero;
 const double kEmptyMarginTop = 50;

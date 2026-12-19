@@ -36,6 +36,15 @@ class FlutterWindow : public Win32Window {
 
   // Number of force-redraw attempts made so far.
   UINT force_redraw_tries_ = 0;
+
+  // Edge-docked Connection Manager (--cm) frameless per-pixel alpha aura state.
+  void SetCmAuraMode(bool docked);
+  void SetCmAuraVisible(bool visible);
+  void SetCmWindowBounds(double logical_width, double logical_height);
+  bool cm_aura_docked_ = false;
+  bool cm_aura_needs_refresh_ = false;
+  LONG_PTR saved_cm_style_ = 0;
+  LONG_PTR saved_cm_ex_style_ = 0;
 };
 
 #endif  // RUNNER_FLUTTER_WINDOW_H_

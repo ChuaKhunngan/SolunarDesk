@@ -177,28 +177,63 @@ class _RemotePageState extends State<RemotePage>
             tabController: widget.tabController,
             toolbarState: widget.toolbarState);
         registerToolbarShortcuts(context, widget.id, _ffi);
-        // Auto-enable Privacy Mode if persisted in Settings -> Security -> Privacy Mode
-        // (personal preference, never overwritten by Smart Auto Mode).
+        // Auto-enable Privacy Mode on connect/reconnect if enabled for this peer
+        // (persisted per-peer `privacy-mode` option) or in Settings -> Security -> Privacy Mode.
         // Wait briefly after the first decoded frame is bound so Flutter paints
         // the live desktop before privacy mode activates (and before the "Enter
         // privacy mode" dialog is shown).
         Future<void>(() async {
-          final wantPrivacy =
-              await bind.mainGetUserDefaultOption(key: 'privacy_mode');
-          if (wantPrivacy != 'Y' || !mounted) return;
+          if (_ffi.ffiModel.isRefreshing || !mounted) return;
+          final peerWantPrivacy = bind.sessionGetToggleOptionSync(
+              sessionId: _ffi.sessionId, arg: 'privacy-mode');
+          final globalWantPrivacy =
+              await bind.mainGetUserDefaultOption(key: 'privacy_mode') == 'Y';
+          if (!mounted) return;
+          if (!peerWantPrivacy && !globalWantPrivacy) return;
+
+          final privacyState = PrivacyModeState.find(widget.id);
           if (!_ffi.ffiModel.pi.features.privacyMode ||
-              _ffi.ffiModel.permissions['privacy_mode'] == false) {
+              _ffi.ffiModel.permissions['privacy_mode'] == false ||
+              _ffi.ffiModel.viewOnly) {
+            privacyState.value = '';
             return;
           }
+
+          // Clear any optimistic UI state pre-populated from PeerConfig before
+          // the host actually confirms privacy mode activation (`PrvOnSucceeded`).
+          privacyState.value = '';
+
           await Future.delayed(const Duration(milliseconds: 200));
           if (!mounted) return;
-          final privacyState = PrivacyModeState.find(widget.id);
           if (privacyState.value.isNotEmpty) return;
-          final items =
-              toolbarPrivacyMode(privacyState, context, widget.id, _ffi);
-          if (items.isNotEmpty && items.first.onChanged != null) {
-            items.first.onChanged!(true);
+
+          final supportedImpls = _ffi.ffiModel.pi
+                  .platformAdditions[kPlatformAdditionsSupportedPrivacyModeImpl]
+              as List<dynamic>?;
+          if (supportedImpls == null) {
+            // Legacy peer (< 1.2.4): privacy mode uses the legacy toggle option.
+            togglePrivacyModeTime = DateTime.now();
+            bind.sessionToggleOption(
+                sessionId: _ffi.sessionId, value: 'privacy-mode');
+            return;
           }
+          if (supportedImpls.isEmpty) return;
+
+          String targetImplKey = supportedImpls.first.toString();
+          if (peerWantPrivacy) {
+            final savedImpl = await bind.sessionGetOption(
+                sessionId: _ffi.sessionId, arg: 'privacy-mode-impl-key');
+            if (!mounted) return;
+            if (savedImpl != null &&
+                savedImpl.isNotEmpty &&
+                supportedImpls.contains(savedImpl)) {
+              targetImplKey = savedImpl;
+            }
+          }
+
+          togglePrivacyModeTime = DateTime.now();
+          await bind.sessionTogglePrivacyMode(
+              sessionId: _ffi.sessionId, implKey: targetImplKey, on: true);
         });
         // Re-apply persisted remote-host speaker mute state on reconnect so the
         // remote host matches the floating toolbar button state (host unmutes on disconnect).

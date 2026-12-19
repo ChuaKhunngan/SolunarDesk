@@ -3,6 +3,7 @@
 import 'dart:async';
 import 'dart:math';
 
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common/widgets/audio_input.dart';
 import 'package:flutter_hbb/consts.dart';
@@ -740,11 +741,16 @@ class _EdgeSunriseAuraState extends State<_EdgeSunriseAura>
     if (_windowVisible == visible) return;
     _windowVisible = visible;
     try {
-      await windowManager.setOpacity(visible ? 1.0 : 0.0);
+      if (isWindows) {
+        await RdPlatformChannel.instance.setCmAuraVisible(visible);
+      } else {
+        await windowManager.setOpacity(visible ? 1.0 : 0.0);
+      }
     } catch (_) {}
   }
 
   Future<void> _setIgnoreMouse(bool ignore) async {
+    if (isWindows) return;
     if (_fallbackHoverMode) ignore = false;
     if (_ignoringMouse == ignore) return;
     _ignoringMouse = ignore;
@@ -862,10 +868,11 @@ class _EdgeSunriseAuraState extends State<_EdgeSunriseAura>
                     curve: Curves.easeOutCubic);
               }
             : null,
-        child: GestureDetector(
-          behavior: HitTestBehavior.translucent,
-          onTap: () {
-            if (_inClickableCore || _fallbackHoverMode) {
+        child: Listener(
+          behavior: HitTestBehavior.opaque,
+          onPointerDown: (event) {
+            if (event.buttons == kPrimaryMouseButton &&
+                (isWindows || _inClickableCore || _fallbackHoverMode)) {
               widget.onExpand();
             }
           },
@@ -987,8 +994,11 @@ class _SunriseAuraPainter extends CustomPainter {
     }
 
     // Center slightly behind the right edge so the light emerges organically like a sunrise.
+    // Keep visual radius (~73px) matching the HTML prototype while leaving ample
+    // margin inside the 108x240 transparent canvas so radial blur never clips.
     final Offset origin = Offset(size.width + 5.0, size.height * 0.5);
-    final double maxRadius = (size.width - 3.0) * (0.68 + 0.32 * strength);
+    final double baseMaxRadius = min(size.width * 0.68, size.height * 0.34);
+    final double maxRadius = baseMaxRadius * (0.68 + 0.32 * strength);
 
     // Boosted translucency on light desktops so soft glows never wash out against white.
     final double alphaScale = isDark ? (hasAlert ? 1.0 : 0.94) : 1.0;
@@ -1011,7 +1021,7 @@ class _SunriseAuraPainter extends CustomPainter {
         ],
         stops: const [0.0, 0.38, 0.72, 1.0],
       ).createShader(washRect)
-      ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 11);
+      ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 9.0);
     canvas.drawCircle(origin, maxRadius, washPaint);
 
     // 2. Three concentric sunrise corona rings ("一圈一圈" optical light ripples).

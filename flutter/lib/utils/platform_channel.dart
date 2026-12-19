@@ -69,4 +69,41 @@ class RdPlatformChannel {
       return null;
     }
   }
+
+  /// Switches the Windows `--cm` window between frameless per-pixel-alpha aura
+  /// mode (docked) and standard drawer mode (undocked) without using
+  /// `WS_EX_LAYERED` / `LWA_ALPHA` (which breaks Flutter per-pixel alpha).
+  Future<void> setCmAuraMode(bool docked) async {
+    if (!isWindows) return;
+    try {
+      await _hostMethodChannel
+          .invokeMethod("setCmAuraMode", {"docked": docked});
+    } catch (_) {}
+  }
+
+  /// Shows (`SW_SHOWNOACTIVATE`) or hides (`SW_HIDE`) the Windows docked `--cm`
+  /// aura window without touching `setOpacity` / `WS_EX_LAYERED`.
+  Future<void> setCmAuraVisible(bool visible) async {
+    if (!isWindows) return;
+    try {
+      await _hostMethodChannel
+          .invokeMethod("setCmAuraVisible", {"visible": visible});
+    } catch (_) {}
+  }
+
+  /// Directly positions and resizes the Windows `--cm` window flush to the
+  /// active monitor's right work-area edge using native Win32 DPI coordinates
+  /// and synchronizes the Flutter child view surface immediately.
+  Future<bool> setCmWindowBounds(Size size) async {
+    if (!isWindows) return false;
+    try {
+      final res = await _hostMethodChannel.invokeMethod<bool>(
+        "setCmWindowBounds",
+        {"width": size.width, "height": size.height},
+      );
+      return res ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
 }

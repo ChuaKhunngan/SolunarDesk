@@ -336,26 +336,29 @@ showCmWindow({bool isStartup = false}) async {
     await Future.wait([
       windowManager.show(),
       windowManager.focus(),
-      windowManager.setOpacity(1)
+      if (!isWindows) windowManager.setOpacity(1),
     ]);
     await applyCmWindowBounds(targetSize);
     _cmWindowHidden = false;
     _isCmReadyToShow = true;
   } else if (_isCmReadyToShow) {
     if (docked) {
-      // When docked to the right edge, `_EdgeSunriseAura` owns opacity (0 when
-      // completely hidden, 1 when fading in on cursor proximity or alerts) and
+      // When docked to the right edge, `_EdgeSunriseAura` owns visibility and
       // mouse passthrough. Only restore the window if it was previously hidden.
       if (_cmWindowHidden) {
         _cmWindowHidden = false;
-        await windowManager.show();
+        if (!isWindows) {
+          await windowManager.show();
+        }
         await applyCmWindowBounds(targetSize);
       }
       return;
     }
-    if (_cmWindowHidden || await windowManager.getOpacity() != 1) {
+    if (_cmWindowHidden || (!isWindows && await windowManager.getOpacity() != 1)) {
       _cmWindowHidden = false;
-      await windowManager.setOpacity(1);
+      if (!isWindows) {
+        await windowManager.setOpacity(1);
+      }
       await windowManager.show();
       await windowManager.focus();
       await applyCmWindowBounds(targetSize);

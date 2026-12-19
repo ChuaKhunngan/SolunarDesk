@@ -1,6 +1,7 @@
 import 'dart:io' show Platform;
 
 import 'package:flutter/material.dart';
+import 'package:flutter_hbb/utils/platform_channel.dart';
 import 'package:window_manager/window_manager.dart';
 import 'package:window_size/window_size.dart' as window_size;
 
@@ -9,6 +10,8 @@ import 'package:window_size/window_size.dart' as window_size;
 /// collapsing the right-edge safety handle slides smoothly horizontally.
 Future<void> applyCmWindowBounds(Size size) async {
   if (Platform.isWindows) {
+    final ok = await RdPlatformChannel.instance.setCmWindowBounds(size);
+    if (ok) return;
     await setWindowsCmWindowBounds(size);
     return;
   }
