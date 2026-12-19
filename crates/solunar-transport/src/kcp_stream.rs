@@ -737,7 +737,7 @@ impl KcpStream {
                     if retrans_segs > 0 {
                         STAT_RETRANSMIT_PACKETS.fetch_add(retrans_segs, Ordering::Relaxed);
                     }
-                    batch.push(first);
+                    batch.push(first.freeze());
                     while batch.len() < 32 {
                         match output.try_recv() {
                             Ok(more) => {
@@ -751,7 +751,7 @@ impl KcpStream {
                                 if rs > 0 {
                                     STAT_RETRANSMIT_PACKETS.fetch_add(rs, Ordering::Relaxed);
                                 }
-                                batch.push(p);
+                                batch.push(p.freeze());
                             }
                             Err(_) => break,
                         }
