@@ -78,8 +78,8 @@ void main() {
       scale: 1.0,
       monitor: [0.0, 0.0, 1920.0, 1080.0],
       workArea: [0.0, 0.0, 1920.0, 1040.0],
-      // (1040 - 220) * 0.34 = 278.8, (1040 - 490) * 0.34 = 187.0
-      docked: const Rect.fromLTWH(1844, 278.8, 76, 220),
+      // (1040 - 240) * 0.34 = 272.0, (1040 - 490) * 0.34 = 187.0
+      docked: const Rect.fromLTWH(1812, 272, 108, 240),
       expanded: const Rect.fromLTWH(1572, 187, 348, 490),
     );
   });
@@ -90,9 +90,9 @@ void main() {
       scale: 1.5,
       monitor: [1920.0, 0.0, 1920.0, 1080.0],
       workArea: [1920.0, 0.0, 1920.0, 1008.0],
-      // scaled docked: 114x330 -> top = (1008 - 330) * 0.34 = 230.52
+      // scaled docked: 162x360 -> top = (1008 - 360) * 0.34 = 220.32
       // scaled expanded: 522x735 -> top = (1008 - 735) * 0.34 = 92.82
-      docked: const Rect.fromLTWH(3726, 230.52, 114, 330),
+      docked: const Rect.fromLTWH(3678, 220.32, 162, 360),
       expanded: const Rect.fromLTWH(3318, 92.82, 522, 735),
     );
   });
