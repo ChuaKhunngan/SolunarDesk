@@ -371,7 +371,9 @@ hideCmWindow({bool isStartup = false}) async {
   if (isStartup) {
     WindowOptions windowOptions = getHiddenTitleBarWindowOptions(
         size: kConnectionManagerWindowSizeClosedChat);
-    windowManager.setOpacity(0);
+    if (!isWindows) {
+      windowManager.setOpacity(0);
+    }
     await windowManager.waitUntilReadyToShow(windowOptions, null);
     bind.mainHideDock();
     await windowManager.minimize();
@@ -379,9 +381,11 @@ hideCmWindow({bool isStartup = false}) async {
     _cmWindowHidden = true;
     _isCmReadyToShow = true;
   } else if (_isCmReadyToShow) {
-    if (!_cmWindowHidden || await windowManager.getOpacity() != 0) {
+    if (!_cmWindowHidden || (!isWindows && await windowManager.getOpacity() != 0)) {
       _cmWindowHidden = true;
-      await windowManager.setOpacity(0);
+      if (!isWindows) {
+        await windowManager.setOpacity(0);
+      }
       bind.mainHideDock();
       await windowManager.minimize();
       await windowManager.hide();

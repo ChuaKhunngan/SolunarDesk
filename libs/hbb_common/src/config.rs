@@ -2179,6 +2179,26 @@ impl PeerConfig {
         Self::path(id).exists()
     }
 
+    /// Updates `lock_after_session_end` on a single saved peer config if it
+    /// differs from `enabled`.
+    pub fn sync_lock_after_session_end_for_peer(id: &str, enabled: bool) {
+        let mut cfg = Self::load(id);
+        if cfg.lock_after_session_end.v != enabled {
+            cfg.lock_after_session_end.v = enabled;
+            cfg.store(id);
+        }
+    }
+
+    /// Propagates a global `lock_after_session_end` toggle change to all
+    /// existing saved peer configs so previously connected peers do not keep
+    /// a stale `lock_after_session_end = true` override.
+    pub fn sync_lock_after_session_end_for_all_peers(enabled: bool) {
+        let all = Self::get_vec_id_modified_time_path(&None);
+        for (id, _, _) in all {
+            Self::sync_lock_after_session_end_for_peer(&id, enabled);
+        }
+    }
+
     serde_field_string!(
         default_view_style,
         deserialize_view_style,
@@ -2659,6 +2679,7 @@ impl UserDefaultConfig {
             if self.options.remove(&key).is_some() {
                 self.store();
             }
+            *USER_DEFAULT_CONFIG.write().unwrap() = (self.clone(), Instant::now());
             return;
         }
         if value.is_empty() {
@@ -2667,6 +2688,7 @@ impl UserDefaultConfig {
             self.options.insert(key, value);
         }
         self.store();
+        *USER_DEFAULT_CONFIG.write().unwrap() = (self.clone(), Instant::now());
     }
 
     #[inline]
@@ -3980,5 +4002,27 @@ mod tests {
             UserDefaultConfig::default().get(keys::OPTION_KEYBOARD_MODE),
             "map"
         );
+    }
+
+    #[test]
+    fn sync_lock_after_session_end_updates_existing_peer_configs() {
+        let _guard = CONFIG_STATE_TEST_LOCK.lock().unwrap();
+        let peer_id = "solunar_test_lock_sync_peer";
+        let peer_path = PeerConfig::path(peer_id);
+        let _file_guard = ConfigFileRestoreGuard::new(peer_path);
+
+        let mut peer_cfg = PeerConfig::default();
+        peer_cfg.lock_after_session_end.v = true;
+        peer_cfg.store(peer_id);
+        assert!(PeerConfig::load(peer_id).lock_after_session_end.v);
+
+        PeerConfig::sync_lock_after_session_end_for_peer(peer_id, false);
+        assert!(!PeerConfig::load(peer_id).lock_after_session_end.v);
+
+        PeerConfig::sync_lock_after_session_end_for_peer(peer_id, true);
+        assert!(PeerConfig::load(peer_id).lock_after_session_end.v);
+
+        PeerConfig::sync_lock_after_session_end_for_peer(peer_id, false);
+        assert!(!PeerConfig::load(peer_id).lock_after_session_end.v);
     }
 }

@@ -149,10 +149,10 @@ class ServerModel with ChangeNotifier {
         // cursor far) and reveals it smoothly when cursor approaches or alert fires.
       } else {
         if (isWindows) {
-          await RdPlatformChannel.instance.setCmAuraMode(false);
-          await applyCmWindowBounds(targetSize);
           cmDocked.value = false;
           notifyListeners();
+          await RdPlatformChannel.instance.setCmAuraMode(false);
+          await applyCmWindowBounds(targetSize);
           await windowManager.focus();
           windowOnTop(null);
         } else {

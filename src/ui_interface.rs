@@ -1505,7 +1505,18 @@ pub fn account_auth_result() -> String {
 #[cfg(feature = "flutter")]
 pub fn set_user_default_option(key: String, value: String) {
     use hbb_common::config::UserDefaultConfig;
-    UserDefaultConfig::load().set(key, value);
+    let is_lock_after_session_end =
+        key == "lock_after_session_end" || key == "lock-after-session-end";
+    let normalized_key = if is_lock_after_session_end {
+        "lock_after_session_end".to_owned()
+    } else {
+        key
+    };
+    let enabled = value == "Y";
+    UserDefaultConfig::load().set(normalized_key, value);
+    if is_lock_after_session_end {
+        PeerConfig::sync_lock_after_session_end_for_all_peers(enabled);
+    }
 }
 
 #[cfg(feature = "flutter")]

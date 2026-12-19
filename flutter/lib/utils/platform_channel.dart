@@ -52,6 +52,9 @@ class RdPlatformChannel {
       final raw = await _hostMethodChannel
           .invokeMethod<Map<dynamic, dynamic>>("getCursorRelativeToWindow");
       if (raw == null) return null;
+      if (raw['unavailable'] == true) {
+        return const {'unavailable': 1.0};
+      }
       final dx = (raw['dx'] as num?)?.toDouble();
       final dy = (raw['dy'] as num?)?.toDouble();
       final width = (raw['width'] as num?)?.toDouble();

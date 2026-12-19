@@ -140,6 +140,43 @@ void ApplyTransparentAccent(HWND hwnd, bool enabled) {
   set_wca(hwnd, &data);
 }
 
+using GetDpiForWindowFn = UINT(WINAPI*)(HWND);
+
+UINT GetEffectiveDpi(HWND hwnd, HMONITOR monitor) {
+  if (hwnd) {
+    static GetDpiForWindowFn get_dpi_for_window =
+        reinterpret_cast<GetDpiForWindowFn>(
+            GetProcAddress(GetModuleHandleW(L"user32.dll"),
+                           "GetDpiForWindow"));
+    if (get_dpi_for_window) {
+      UINT dpi = get_dpi_for_window(hwnd);
+      if (dpi > 0) {
+        return dpi;
+      }
+    }
+  }
+  if (monitor) {
+    UINT dpi = FlutterDesktopGetDpiForMonitor(monitor);
+    if (dpi > 0) {
+      return dpi;
+    }
+  }
+  return 96;
+}
+
+void ApplyCmTransparentFrame(HWND hwnd) {
+  if (!hwnd) return;
+  DWORD corner = DWMWCP_DONOTROUND;
+  DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &corner,
+                        sizeof(corner));
+  COLORREF border_none = DWMWA_COLOR_NONE;
+  DwmSetWindowAttribute(hwnd, DWMWA_BORDER_COLOR, &border_none,
+                        sizeof(border_none));
+  MARGINS margins = {-1, -1, -1, -1};
+  DwmExtendFrameIntoClientArea(hwnd, &margins);
+  ApplyTransparentAccent(hwnd, true);
+}
+
 }  // namespace
 
 FlutterWindow::FlutterWindow(const flutter::DartProject& project)
@@ -208,7 +245,7 @@ bool FlutterWindow::OnCreate() {
         RECT rect;
         if (hwnd && GetCursorPos(&pt) && GetWindowRect(hwnd, &rect)) {
           HMONITOR monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
-          UINT dpi = monitor ? FlutterDesktopGetDpiForMonitor(monitor) : 96;
+          UINT dpi = GetEffectiveDpi(hwnd, monitor);
           double scale = dpi > 0 ? static_cast<double>(dpi) / 96.0 : 1.0;
           flutter::EncodableMap resp;
           resp[flutter::EncodableValue("dx")] =
@@ -219,6 +256,13 @@ bool FlutterWindow::OnCreate() {
               flutter::EncodableValue(static_cast<double>(rect.right - rect.left) / scale);
           resp[flutter::EncodableValue("height")] =
               flutter::EncodableValue(static_cast<double>(rect.bottom - rect.top) / scale);
+          result->Success(flutter::EncodableValue(resp));
+        } else if (hwnd) {
+          // Transiently unavailable (e.g. Windows lock screen / Winlogon secure
+          // desktop causes GetCursorPos to fail with ERROR_ACCESS_DENIED).
+          flutter::EncodableMap resp;
+          resp[flutter::EncodableValue("unavailable")] =
+              flutter::EncodableValue(true);
           result->Success(flutter::EncodableValue(resp));
         } else {
           result->Success();
@@ -302,63 +346,56 @@ void FlutterWindow::SetCmAuraMode(bool docked) {
   HWND hwnd = GetHandle();
   if (!hwnd) return;
 
-  if (docked) {
-    if (!cm_aura_docked_) {
-      saved_cm_style_ = GetWindowLongPtr(hwnd, GWL_STYLE);
-      saved_cm_ex_style_ = GetWindowLongPtr(hwnd, GWL_EXSTYLE);
-    }
-    cm_aura_docked_ = true;
-
-    LONG_PTR visible_bit = GetWindowLongPtr(hwnd, GWL_STYLE) & WS_VISIBLE;
-    SetWindowLongPtr(hwnd, GWL_STYLE, WS_POPUP | visible_bit);
-
-    // Remove WS_EX_LAYERED / WS_EX_TRANSPARENT so LWA_ALPHA never breaks
-    // DirectComposition per-pixel alpha; add WS_EX_NOACTIVATE so clicking the
-    // aura immediately delivers WM_LBUTTONDOWN without focus-activation races.
-    LONG_PTR ex_style = (saved_cm_ex_style_ &
-                         ~(WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_APPWINDOW)) |
-                        WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
-    SetWindowLongPtr(hwnd, GWL_EXSTYLE, ex_style);
-
-    DWORD corner = DWMWCP_DONOTROUND;
-    DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &corner, sizeof(corner));
-    COLORREF border_none = DWMWA_COLOR_NONE;
-    DwmSetWindowAttribute(hwnd, DWMWA_BORDER_COLOR, &border_none, sizeof(border_none));
-    MARGINS margins = {-1, -1, -1, -1};
-    DwmExtendFrameIntoClientArea(hwnd, &margins);
-    ApplyTransparentAccent(hwnd, true);
-
-    SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0,
-                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED);
-  } else {
-    cm_aura_docked_ = false;
-    if (saved_cm_style_ != 0) {
-      SetWindowLongPtr(hwnd, GWL_STYLE, saved_cm_style_ | WS_VISIBLE);
-    }
-    if (saved_cm_ex_style_ != 0) {
-      LONG_PTR restored_ex =
-          saved_cm_ex_style_ & ~(WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE);
-      SetWindowLongPtr(hwnd, GWL_EXSTYLE, restored_ex | WS_EX_TOPMOST);
-    }
-
-    DWORD corner = DWMWCP_DEFAULT;
-    DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &corner, sizeof(corner));
-    COLORREF border_default = DWMWA_COLOR_DEFAULT;
-    DwmSetWindowAttribute(hwnd, DWMWA_BORDER_COLOR, &border_default, sizeof(border_default));
-    MARGINS margins = {-1, -1, -1, -1};
-    DwmExtendFrameIntoClientArea(hwnd, &margins);
-    ApplyTransparentAccent(hwnd, true);
-
-    SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0,
-                 SWP_NOMOVE | SWP_NOSIZE | SWP_FRAMECHANGED);
-    ShowWindow(hwnd, SW_SHOW);
+  if (!cm_window_managed_) {
+    saved_cm_style_ = GetWindowLongPtr(hwnd, GWL_STYLE);
+    saved_cm_ex_style_ = GetWindowLongPtr(hwnd, GWL_EXSTYLE);
+    cm_window_managed_ = true;
   }
+  cm_aura_docked_ = docked;
+
+  // Keep the --cm window as a frameless WS_POPUP in BOTH docked and expanded
+  // modes so Windows never restores WS_OVERLAPPEDWINDOW non-client borders or
+  // paints a solid white right strip when expanding or unlocking.
+  LONG_PTR visible_bit = GetWindowLongPtr(hwnd, GWL_STYLE) & WS_VISIBLE;
+  SetWindowLongPtr(hwnd, GWL_STYLE, WS_POPUP | visible_bit);
+
+  // Remove WS_EX_LAYERED / WS_EX_TRANSPARENT so LWA_ALPHA never breaks
+  // DirectComposition per-pixel alpha. Only docked aura uses WS_EX_NOACTIVATE
+  // so clicking the aura delivers WM_LBUTTONDOWN immediately without focus
+  // races, while expanded mode can accept keyboard focus for chat input.
+  LONG_PTR base_ex = (saved_cm_ex_style_ &
+                      ~(WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_APPWINDOW |
+                        WS_EX_NOACTIVATE)) |
+                     WS_EX_TOPMOST | WS_EX_TOOLWINDOW;
+  LONG_PTR ex_style = docked ? (base_ex | WS_EX_NOACTIVATE) : base_ex;
+  SetWindowLongPtr(hwnd, GWL_EXSTYLE, ex_style);
+
+  ApplyCmTransparentFrame(hwnd);
+
+  // Do not call ShowWindow(SW_SHOW) here when expanding: SetCmWindowBounds()
+  // immediately follows to resize from 108x240 to 348x490 and shows/refreshes
+  // the child view at the final dimensions without flashing or squishing.
+  SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0,
+               SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED);
 }
 
 void FlutterWindow::SetCmWindowBounds(double logical_width,
                                       double logical_height) {
   HWND hwnd = GetHandle();
   if (!hwnd) return;
+
+  if (!cm_window_managed_) {
+    saved_cm_style_ = GetWindowLongPtr(hwnd, GWL_STYLE);
+    saved_cm_ex_style_ = GetWindowLongPtr(hwnd, GWL_EXSTYLE);
+    cm_window_managed_ = true;
+    LONG_PTR visible_bit = saved_cm_style_ & WS_VISIBLE;
+    SetWindowLongPtr(hwnd, GWL_STYLE, WS_POPUP | visible_bit);
+    LONG_PTR ex_style = (saved_cm_ex_style_ &
+                         ~(WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_APPWINDOW |
+                           WS_EX_NOACTIVATE)) |
+                        WS_EX_TOPMOST | WS_EX_TOOLWINDOW;
+    SetWindowLongPtr(hwnd, GWL_EXSTYLE, ex_style);
+  }
 
   HMONITOR monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
   if (!monitor) {
@@ -369,7 +406,7 @@ void FlutterWindow::SetCmWindowBounds(double logical_width,
   mi.cbSize = sizeof(mi);
   if (!monitor || !GetMonitorInfoW(monitor, &mi)) return;
 
-  UINT dpi = FlutterDesktopGetDpiForMonitor(monitor);
+  UINT dpi = GetEffectiveDpi(hwnd, monitor);
   double scale = dpi > 0 ? static_cast<double>(dpi) / 96.0 : 1.0;
 
   int phys_w = static_cast<int>(std::lround(logical_width * scale));
@@ -386,8 +423,13 @@ void FlutterWindow::SetCmWindowBounds(double logical_width,
   if (y < work.top) y = work.top;
   if (y > max_y) y = max_y;
 
+  ApplyCmTransparentFrame(hwnd);
   SetWindowPos(hwnd, HWND_TOPMOST, x, y, phys_w, phys_h,
                SWP_NOACTIVATE | SWP_FRAMECHANGED);
+
+  if (!cm_aura_docked_ && !IsWindowVisible(hwnd)) {
+    ShowWindow(hwnd, SW_SHOW);
+  }
 
   if (flutter_controller_ && flutter_controller_->view()) {
     HWND child = flutter_controller_->view()->GetNativeWindow();
@@ -398,6 +440,7 @@ void FlutterWindow::SetCmWindowBounds(double logical_width,
                  client.bottom - client.top, TRUE);
       if (IsWindowVisible(hwnd)) {
         ForceChildRefresh(child);
+        flutter_controller_->ForceRedraw();
         cm_aura_needs_refresh_ = false;
       } else {
         cm_aura_needs_refresh_ = true;
@@ -410,9 +453,7 @@ void FlutterWindow::SetCmAuraVisible(bool visible) {
   HWND hwnd = GetHandle();
   if (!hwnd) return;
   if (visible) {
-    MARGINS margins = {-1, -1, -1, -1};
-    DwmExtendFrameIntoClientArea(hwnd, &margins);
-    ApplyTransparentAccent(hwnd, true);
+    ApplyCmTransparentFrame(hwnd);
     ShowWindow(hwnd, SW_SHOWNOACTIVATE);
     SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0,
                  SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
@@ -425,6 +466,7 @@ void FlutterWindow::SetCmAuraVisible(bool visible) {
         MoveWindow(child, 0, 0, client.right - client.left,
                    client.bottom - client.top, TRUE);
         ForceChildRefresh(child);
+        flutter_controller_->ForceRedraw();
       }
       cm_aura_needs_refresh_ = false;
     }
@@ -437,7 +479,7 @@ LRESULT
 FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
                               WPARAM const wparam,
                               LPARAM const lparam) noexcept {
-  if (cm_aura_docked_) {
+  if (cm_window_managed_) {
     if (message == WM_ERASEBKGND) {
       return 1;
     }
@@ -449,6 +491,22 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
       mmi->ptMinTrackSize.x = 1;
       mmi->ptMinTrackSize.y = 1;
       return 0;
+    }
+    if (message == WM_DWMCOMPOSITIONCHANGED || message == WM_DISPLAYCHANGE) {
+      ApplyCmTransparentFrame(hwnd);
+      if (flutter_controller_ && flutter_controller_->view()) {
+        HWND child = flutter_controller_->view()->GetNativeWindow();
+        if (child && IsWindowVisible(hwnd)) {
+          RECT client{};
+          GetClientRect(hwnd, &client);
+          MoveWindow(child, 0, 0, client.right - client.left,
+                     client.bottom - client.top, TRUE);
+          ForceChildRefresh(child);
+          flutter_controller_->ForceRedraw();
+        } else {
+          cm_aura_needs_refresh_ = true;
+        }
+      }
     }
   }
   // Give Flutter, including plugins, an opportunity to handle window messages.

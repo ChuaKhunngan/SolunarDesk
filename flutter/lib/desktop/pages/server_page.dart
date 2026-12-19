@@ -8,6 +8,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common/widgets/audio_input.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/desktop/widgets/tabbar_widget.dart';
+import 'package:flutter_hbb/desktop/widgets/windows_cm_window_position.dart';
 import 'package:flutter_hbb/models/chat_model.dart';
 import 'package:flutter_hbb/models/cm_file_model.dart';
 import 'package:flutter_hbb/solunar/i18n/solunar_i18n.dart';
@@ -621,6 +622,7 @@ class _EdgeSunriseAuraState extends State<_EdgeSunriseAura>
   Timer? _pollTimer;
   bool _polling = false;
   bool _fallbackHoverMode = false;
+  bool _cursorUnavailable = false;
   bool _inClickableCore = false;
   bool _windowVisible = true;
   bool _ignoringMouse = true;
@@ -771,6 +773,22 @@ class _EdgeSunriseAuraState extends State<_EdgeSunriseAura>
     try {
       final pos = await RdPlatformChannel.instance.getCursorRelativeToWindow();
       if (!mounted) return;
+      final bool isTransientlyUnavailable =
+          (pos != null && pos.containsKey('unavailable')) ||
+          (isWindows && pos == null);
+      if (isTransientlyUnavailable) {
+        _cursorUnavailable = true;
+        _targetProximity = 0.0;
+        if (_proximityCtrl.value > 0.0) {
+          _proximityCtrl.value = 0.0;
+        }
+        if (_inClickableCore) {
+          setState(() => _inClickableCore = false);
+        }
+        await _setWindowVisible(false);
+        nextDelay = const Duration(milliseconds: 250);
+        return;
+      }
       if (pos == null) {
         if (!_fallbackHoverMode) {
           _fallbackHoverMode = true;
@@ -780,10 +798,24 @@ class _EdgeSunriseAuraState extends State<_EdgeSunriseAura>
         return;
       }
 
+      if (_cursorUnavailable) {
+        _cursorUnavailable = false;
+        if (isWindows) {
+          // Recover DWM transparency, bounds, and child surface after Windows
+          // unlocks from the Winlogon secure desktop.
+          await RdPlatformChannel.instance.setCmAuraMode(true);
+          await applyCmWindowBounds(kConnectionManagerWindowSizeDocked);
+        }
+      }
+
       final dx = pos['dx']!;
       final dy = pos['dy']!;
       final width = pos['width']!;
       final height = pos['height']!;
+      if (width <= 0 || height <= 0) {
+        nextDelay = const Duration(milliseconds: 200);
+        return;
+      }
 
       // Distance from the right screen edge anchor `(width, height / 2)`.
       final distX = (width - dx).abs();

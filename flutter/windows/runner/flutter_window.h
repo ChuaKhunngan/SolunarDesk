@@ -41,6 +41,7 @@ class FlutterWindow : public Win32Window {
   void SetCmAuraMode(bool docked);
   void SetCmAuraVisible(bool visible);
   void SetCmWindowBounds(double logical_width, double logical_height);
+  bool cm_window_managed_ = false;
   bool cm_aura_docked_ = false;
   bool cm_aura_needs_refresh_ = false;
   LONG_PTR saved_cm_style_ = 0;
