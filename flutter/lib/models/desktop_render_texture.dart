@@ -64,7 +64,7 @@ class _PixelbufferTexture {
 class SolunarDirectMetalBridge {
   static const MethodChannel _channel = MethodChannel('solunar/cv_texture');
   static const MethodChannel _winHostChannel =
-      MethodChannel('org.rustdesk.rustdesk/host');
+      MethodChannel('org.solunar.solunardesk/host');
   static final RxBool active = false.obs;
   static int _lastTextureId = -1;
   static Rect _lastRect = Rect.zero;

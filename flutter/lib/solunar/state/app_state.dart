@@ -108,7 +108,7 @@ class SolunarSessionTab {
 /// designed to bind cleanly to Rust backend FFI streams/commands.
 class SolunarAppState extends ChangeNotifier {
   static const _windowChannel = MethodChannel('solunar/window');
-  static const _hostChannel = MethodChannel('org.rustdesk.rustdesk/host');
+  static const _hostChannel = MethodChannel('org.solunar.solunardesk/host');
 
   final SolunarBackend backend;
   VideoFrameSurface activeVideoSurface = const VideoFrameSurface();
