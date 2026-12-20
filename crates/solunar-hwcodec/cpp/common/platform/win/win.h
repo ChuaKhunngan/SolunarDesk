@@ -65,6 +65,7 @@ private:
   bool nv12_to_bgra_set_sample();
   bool nv12_to_bgra_set_shader();
   bool nv12_to_bgra_set_vertex_buffer();
+  void nv12_to_bgra_bind_pipeline(int width, int height);
   bool nv12_to_bgra_draw();
 
 public:
@@ -86,6 +87,8 @@ public:
   ComPtr<ID3D11ShaderResourceView> SRV_[2] = {NULL, NULL};
   ComPtr<ID3D11VertexShader> vertexShader_ = NULL;
   ComPtr<ID3D11PixelShader> pixelShader_ = NULL;
+  ComPtr<ID3D11InputLayout> inputLayout_ = NULL;
+  ComPtr<ID3D11Buffer> vertexBuffer_ = NULL;
   ComPtr<ID3D11SamplerState> samplerLinear_ = NULL;
   ComPtr<ID3D11Texture2D> nv12SrvTexture_ = nullptr;
 

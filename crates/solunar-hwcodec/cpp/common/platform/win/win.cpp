@@ -134,7 +134,9 @@ bool NativeDevice::Nv12ToBgra(int width, int height,
                               ID3D11Texture2D *bgraTexture,
                               int nv12ArrayIndex) {
   if (width != last_nv12_to_bgra_width_ ||
-      height != last_nv12_to_bgra_height_) {
+      height != last_nv12_to_bgra_height_ || !SRV_[0] || !SRV_[1] ||
+      !vertexShader_ || !pixelShader_ || !inputLayout_ || !vertexBuffer_ ||
+      !samplerLinear_) {
     if (!nv12_to_bgra_set_srv(nv12Texture, width, height))
       return false;
     if (!nv12_to_bgra_set_view_port(width, height))
@@ -150,6 +152,11 @@ bool NativeDevice::Nv12ToBgra(int width, int height,
   last_nv12_to_bgra_height_ = height;
   if (!nv12_to_bgra_set_rtv(bgraTexture, width, height))
     return false;
+
+  // Always re-bind our 3D pipeline state on every frame so other passes
+  // sharing this ID3D11DeviceContext (e.g., CAS sharpening) cannot leave
+  // incompatible shaders, SRVs, or input layouts active.
+  nv12_to_bgra_bind_pipeline(width, height);
 
   D3D11_BOX srcBox;
   srcBox.left = 0;
@@ -204,7 +211,8 @@ bool NativeDevice::nv12_to_bgra_set_srv(ID3D11Texture2D *nv12Texture, int width,
   // set SRV
   std::array<ID3D11ShaderResourceView *, 2> const textureViews = {
       SRV_[0].Get(), SRV_[1].Get()};
-  context_->PSSetShaderResources(0, textureViews.size(), textureViews.data());
+  context_->PSSetShaderResources(0, static_cast<UINT>(textureViews.size()),
+                                 textureViews.data());
   return true;
 }
 
@@ -253,14 +261,15 @@ bool NativeDevice::nv12_to_bgra_set_sample() {
 bool NativeDevice::nv12_to_bgra_set_shader() {
   vertexShader_.Reset();
   pixelShader_.Reset();
+  inputLayout_.Reset();
 
 // https://gist.github.com/RomiTT/9c05d36fe339b899793a3252297a5624
 #include "pixel_shader_601.h"
 #include "vertex_shader.h"
-  device_->CreateVertexShader(g_VS, ARRAYSIZE(g_VS), nullptr,
-                              vertexShader_.ReleaseAndGetAddressOf());
-  device_->CreatePixelShader(g_PS, ARRAYSIZE(g_PS), nullptr,
-                             pixelShader_.ReleaseAndGetAddressOf());
+  HRB(device_->CreateVertexShader(g_VS, ARRAYSIZE(g_VS), nullptr,
+                                  vertexShader_.ReleaseAndGetAddressOf()));
+  HRB(device_->CreatePixelShader(g_PS, ARRAYSIZE(g_PS), nullptr,
+                                 pixelShader_.ReleaseAndGetAddressOf()));
 
   // set InputLayout
   constexpr std::array<D3D11_INPUT_ELEMENT_DESC, 2> Layout = {{
@@ -269,10 +278,11 @@ bool NativeDevice::nv12_to_bgra_set_shader() {
       {"TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT, 0, 12,
        D3D11_INPUT_PER_VERTEX_DATA, 0},
   }};
-  ComPtr<ID3D11InputLayout> inputLayout = NULL;
-  HRB(device_->CreateInputLayout(Layout.data(), Layout.size(), g_VS,
-                                 ARRAYSIZE(g_VS), inputLayout.GetAddressOf()));
-  context_->IASetInputLayout(inputLayout.Get());
+  HRB(device_->CreateInputLayout(Layout.data(),
+                                 static_cast<UINT>(Layout.size()), g_VS,
+                                 ARRAYSIZE(g_VS),
+                                 inputLayout_.ReleaseAndGetAddressOf()));
+  context_->IASetInputLayout(inputLayout_.Get());
 
   context_->VSSetShader(vertexShader_.Get(), NULL, 0);
   context_->PSSetShader(pixelShader_.Get(), NULL, 0);
@@ -281,6 +291,7 @@ bool NativeDevice::nv12_to_bgra_set_shader() {
 }
 
 bool NativeDevice::nv12_to_bgra_set_vertex_buffer() {
+  vertexBuffer_.Reset();
   UINT Stride = sizeof(VERTEX);
   UINT Offset = 0;
   FLOAT blendFactor[4] = {0.f, 0.f, 0.f, 0.f};
@@ -304,17 +315,51 @@ bool NativeDevice::nv12_to_bgra_set_vertex_buffer() {
   D3D11_SUBRESOURCE_DATA InitData;
   RtlZeroMemory(&InitData, sizeof(InitData));
   InitData.pSysMem = Vertices;
-  ComPtr<ID3D11Buffer> VertexBuffer = nullptr;
   // Create vertex buffer
-  HRB(device_->CreateBuffer(&BufferDesc, &InitData, &VertexBuffer));
-  context_->IASetVertexBuffers(0, 1, VertexBuffer.GetAddressOf(), &Stride,
+  HRB(device_->CreateBuffer(&BufferDesc, &InitData,
+                            vertexBuffer_.ReleaseAndGetAddressOf()));
+  context_->IASetVertexBuffers(0, 1, vertexBuffer_.GetAddressOf(), &Stride,
                                &Offset);
 
   return true;
 }
 
+void NativeDevice::nv12_to_bgra_bind_pipeline(int width, int height) {
+  std::array<ID3D11ShaderResourceView *, 2> const textureViews = {
+      SRV_[0].Get(), SRV_[1].Get()};
+  context_->PSSetShaderResources(0, static_cast<UINT>(textureViews.size()),
+                                 textureViews.data());
+  context_->PSSetSamplers(0, 1, samplerLinear_.GetAddressOf());
+
+  D3D11_VIEWPORT vp;
+  vp.Width = static_cast<FLOAT>(width);
+  vp.Height = static_cast<FLOAT>(height);
+  vp.MinDepth = 0.0f;
+  vp.MaxDepth = 1.0f;
+  vp.TopLeftX = 0.0f;
+  vp.TopLeftY = 0.0f;
+  context_->RSSetState(nullptr);
+  context_->RSSetViewports(1, &vp);
+
+  context_->IASetInputLayout(inputLayout_.Get());
+  context_->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+  UINT stride = sizeof(VERTEX);
+  UINT offset = 0;
+  context_->IASetVertexBuffers(0, 1, vertexBuffer_.GetAddressOf(), &stride,
+                               &offset);
+
+  context_->VSSetShader(vertexShader_.Get(), nullptr, 0);
+  context_->PSSetShader(pixelShader_.Get(), nullptr, 0);
+
+  FLOAT blendFactor[4] = {0.f, 0.f, 0.f, 0.f};
+  context_->OMSetBlendState(nullptr, blendFactor, 0xffffffff);
+  context_->OMSetDepthStencilState(nullptr, 0);
+}
+
 bool NativeDevice::nv12_to_bgra_draw() {
   context_->Draw(NUMVERTICES, 0);
+  ID3D11RenderTargetView *nullRtv = nullptr;
+  context_->OMSetRenderTargets(1, &nullRtv, nullptr);
   context_->Flush();
   return true;
 }
