@@ -892,6 +892,18 @@ final class SolunarFramePacer {
         return nil
     }()
 
+    private typealias IsDebugModeFn = @convention(c) () -> Int32
+    private static let rustIsDebugFn: IsDebugModeFn? = {
+        if let sym = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "solunar_is_debug_mode") {
+            return unsafeBitCast(sym, to: IsDebugModeFn.self)
+        }
+        return nil
+    }()
+
+    static var isDebugMode: Bool {
+        return rustIsDebugFn?() != 0
+    }
+
     private static var globalLock = os_unfair_lock_s()
     private static var _globalEnabled: Bool = true
 
@@ -987,7 +999,7 @@ final class SolunarFramePacer {
             statsArrIntervalsMs.removeAll(keepingCapacity: true)
             statsDelIntervalsMs.removeAll(keepingCapacity: true)
         }
-        guard statsInCount > 0 || statsOutCount > 0 else { return nil }
+        guard Self.isDebugMode, (statsInCount > 0 || statsOutCount > 0) else { return nil }
         let arrSorted = statsArrIntervalsMs.sorted()
         let delSorted = statsDelIntervalsMs.sorted()
         let inFps = Double(statsInCount) / elapsed

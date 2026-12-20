@@ -1964,7 +1964,7 @@ impl<T: InvokeUiSession> Remote<T> {
                 msg.set_misc(misc);
                 // Send inline so a queued manual FPS update is applied after this decision.
                 allow_err!(peer.send(&msg).await);
-                log::info!("Set fps to {}", auto_fps);
+                log::debug!("Set fps to {}", auto_fps);
                 self.last_auto_fps = Some(auto_fps);
             }
         }

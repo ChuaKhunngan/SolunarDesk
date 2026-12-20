@@ -105,8 +105,14 @@ pub extern "C" fn solunar_log_pacer_stats(msg: *const c_char) {
         return;
     }
     if let Ok(s) = unsafe { std::ffi::CStr::from_ptr(msg) }.to_str() {
-        log::info!("[FramePacer] {}", s);
+        log::debug!("[FramePacer] {}", s);
     }
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[no_mangle]
+pub extern "C" fn solunar_is_debug_mode() -> c_int {
+    if hbb_common::is_debug_log_mode() { 1 } else { 0 }
 }
 
 // Move this function into `src/platform/windows.rs` if there're more calls to load plugins.

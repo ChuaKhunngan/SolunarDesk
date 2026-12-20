@@ -159,6 +159,17 @@ struct GpuCopyRing {
   }
 };
 
+bool IsDebugLogMode() {
+  using IsDebugFn = int (*)();
+  static IsDebugFn fn = []() -> IsDebugFn {
+    HMODULE mod = GetModuleHandleW(nullptr);
+    if (!mod) return nullptr;
+    return reinterpret_cast<IsDebugFn>(
+        GetProcAddress(mod, "solunar_is_debug_mode"));
+  }();
+  return fn ? (fn() != 0) : false;
+}
+
 void EmitPacerLog(const std::string& line) {
   using LogStatsFn = void (*)(const char*);
   static LogStatsFn fn = []() -> LogStatsFn {
@@ -221,7 +232,7 @@ std::string MaybeFlushStats(OutputStreamState& st,
   if (elapsed < 2.0) return {};
 
   std::string out;
-  if (st.stats_in_count > 0 || st.stats_out_count > 0) {
+  if (IsDebugLogMode() && (st.stats_in_count > 0 || st.stats_out_count > 0)) {
     const double in_fps = static_cast<double>(st.stats_in_count) / elapsed;
     const double out_fps = static_cast<double>(st.stats_out_count) / elapsed;
     const int hz = (period > 0.0) ? static_cast<int>(std::lround(1.0 / period)) : 60;

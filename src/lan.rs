@@ -79,7 +79,7 @@ pub async fn discover() -> ResultType<()> {
     let rx = spawn_wait_responses(sockets);
     handle_received_peers(rx).await?;
 
-    log::info!("discover ping done");
+    log::debug!("discover ping done");
     Ok(())
 }
 
@@ -214,7 +214,7 @@ fn send_query() -> ResultType<Vec<UdpSocket>> {
     for socket in &sockets {
         allow_err!(socket.send_to(&out, maddr));
     }
-    log::info!("discover ping sent");
+    log::debug!("discover ping sent");
     Ok(sockets)
 }
 

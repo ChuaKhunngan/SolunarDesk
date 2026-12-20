@@ -5420,7 +5420,7 @@ impl Connection<'_> {
     }
 
     async fn update_options(&mut self, o: &OptionMessage) {
-        log::info!("Option update: {:?}", o);
+        log::debug!("Option update: {:?}", o);
         if let Ok(q) = o.image_quality.enum_value() {
             let image_quality;
             if let ImageQuality::NotSet = q {
