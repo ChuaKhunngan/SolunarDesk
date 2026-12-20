@@ -350,6 +350,10 @@ class SolunarAppState extends ChangeNotifier {
     if (recRaw != null) {
       autoRecordSession = _decodeBoolOption(recRaw, defaultTrue: false);
     }
+    final recDirRaw = await backend.readSetting('video-save-directory');
+    if (recDirRaw != null) {
+      videoSaveDirectory = recDirRaw.trim();
+    }
     final twoFaRaw = await backend.readSetting('2fa');
     if (twoFaRaw != null) {
       enable2fa = twoFaRaw.isNotEmpty;
@@ -500,6 +504,12 @@ class SolunarAppState extends ChangeNotifier {
       keyboardMode = 'Translate mode（字符翻译）';
     } else if (kbMode == 'map') {
       keyboardMode = 'Map mode（键位映射）';
+    }
+    final kbLayoutRaw = await backend.readSetting('local-kb-layout-type');
+    if (kbLayoutRaw != null) {
+      final trimmed = kbLayoutRaw.trim();
+      localKbLayoutType =
+          (trimmed == 'ISO' || trimmed == 'Not ISO') ? trimmed : '';
     }
 
     final themeRaw = await backend.readSetting('solunar-theme-mode');
@@ -729,6 +739,7 @@ class SolunarAppState extends ChangeNotifier {
   bool defaultAdaptiveResolution = true;
   String audioOutputDevice = '系统默认输出';
   bool autoRecordSession = false;
+  String videoSaveDirectory = '';
   final Map<String, bool> generalOtherOptions = {
     '关闭多个标签页前确认': true,
     '允许远程工具栏停靠到任意窗口边缘': false,
@@ -799,6 +810,7 @@ class SolunarAppState extends ChangeNotifier {
   String defaultCodec = 'Auto';
   double trackpadSpeed = 100;
   String keyboardMode = 'Map mode（键位映射）';
+  String localKbLayoutType = '';
   final Map<String, bool> displayOtherOptions = {
     '仅查看模式': false,
     '折叠工具栏': false,
@@ -1837,6 +1849,14 @@ class SolunarAppState extends ChangeNotifier {
     showToast(st(val ? '已开启会话自动录屏' : '已关闭自动录屏'));
   }
 
+  void setVideoSaveDirectory(String path) {
+    videoSaveDirectory = path.trim();
+    backend.syncSetting('video-save-directory', videoSaveDirectory);
+    showToast(videoSaveDirectory.isEmpty
+        ? st('已恢复默认录屏保存目录')
+        : st('已设置录屏保存目录'));
+  }
+
   void toggleGeneralOption(String label, bool val) {
     generalOtherOptions[label] = val;
     if (!val &&
@@ -2016,6 +2036,15 @@ class SolunarAppState extends ChangeNotifier {
             : 'map';
     backend.syncSetting('keyboard_mode', rustVal);
     showToast(st('键盘模式：{value}', {'value': st(v)}));
+  }
+
+  void setLocalKbLayoutType(String val) {
+    final normalized = (val == 'ISO' || val == 'Not ISO') ? val : '';
+    localKbLayoutType = normalized;
+    backend.syncSetting('local-kb-layout-type', normalized);
+    showToast(st('本地键盘布局类型：{value}', {
+      'value': normalized.isEmpty ? st('自动询问') : normalized,
+    }));
   }
 
   void toggleDisplayOption(String label, bool val) {

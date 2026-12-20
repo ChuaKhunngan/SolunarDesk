@@ -80,6 +80,7 @@ class SettingsRegistry {
     SettingSpec(key: 'direct-server', layer: SettingStorageLayer.serviceL1, defaultTrue: true, autoManaged: true),
     SettingSpec(key: 'allow-auto-disconnect', layer: SettingStorageLayer.serviceL1),
     SettingSpec(key: 'keep-awake-during-incoming-sessions', layer: SettingStorageLayer.serviceL1, defaultTrue: true),
+    SettingSpec(key: 'video-save-directory', layer: SettingStorageLayer.serviceL1),
 
     // --- L2: Local Client Preferences (SolunarDesk_local.toml) ---
     SettingSpec(key: 'lang', layer: SettingStorageLayer.localL2),

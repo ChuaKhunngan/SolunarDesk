@@ -526,6 +526,10 @@ class RustSolunarBackend extends SolunarBackend {
         } catch (_) {}
         return const BackendResult.ok();
       }
+      if (key == 'local-kb-layout-type') {
+        await bind.setLocalKbLayoutType(kbLayoutType: strVal);
+        return const BackendResult.ok();
+      }
       switch (SettingsRegistry.layerFor(key)) {
         case SettingStorageLayer.dualL1AndL3:
           await bind.mainSetUserDefaultOption(key: key, value: strVal);
@@ -550,6 +554,9 @@ class RustSolunarBackend extends SolunarBackend {
   @override
   Future<String?> readSetting(String key) async {
     try {
+      if (key == 'local-kb-layout-type') {
+        return bind.getLocalKbLayoutType();
+      }
       switch (SettingsRegistry.layerFor(key)) {
         case SettingStorageLayer.dualL1AndL3:
           final v = bind.mainGetUserDefaultOption(key: key);

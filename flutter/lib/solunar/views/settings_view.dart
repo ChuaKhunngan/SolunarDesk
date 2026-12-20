@@ -4,8 +4,10 @@ import 'dart:io';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/common/widgets/dialog.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
+import 'package:get/get.dart';
 import '../i18n/solunar_i18n.dart';
 import '../state/app_state.dart';
 import '../state/settings_registry.dart';
@@ -13,7 +15,7 @@ import '../theme/solunar_theme.dart';
 import '../widgets/common_widgets.dart';
 import '../widgets/modals.dart';
 
-class SettingsView extends StatelessWidget {
+class SettingsView extends StatefulWidget {
   const SettingsView({
     super.key,
     required this.state,
@@ -24,9 +26,17 @@ class SettingsView extends StatelessWidget {
   final VoidCallback onOpenSetPassword;
 
   @override
+  State<SettingsView> createState() => _SettingsViewState();
+}
+
+class _SettingsViewState extends State<SettingsView> {
+  final RxBool _remoteBlock = false.obs;
+
+  @override
   Widget build(BuildContext context) {
     final c = context.solunar;
-    return Align(
+    final state = widget.state;
+    final content = Align(
       alignment: Alignment.topLeft,
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 920),
@@ -46,7 +56,7 @@ class SettingsView extends StatelessWidget {
               switch (state.settingsTab) {
                 SettingsTab.general => _GeneralPane(state: state),
                 SettingsTab.security => _SecurityPane(
-                    state: state, onOpenSetPassword: onOpenSetPassword),
+                    state: state, onOpenSetPassword: widget.onOpenSetPassword),
                 SettingsTab.network => _NetworkPane(state: state),
                 SettingsTab.display => _StreamPane(state: state),
                 SettingsTab.about => _AboutPane(state: state),
@@ -55,6 +65,12 @@ class SettingsView extends StatelessWidget {
           ),
         ),
       ),
+    );
+    return buildRemoteBlock(
+      child: content,
+      block: _remoteBlock,
+      mask: true,
+      use: canBeBlocked,
     );
   }
 }
@@ -1914,20 +1930,10 @@ class _StreamPaneState extends State<_StreamPane> {
             _SettingRow(
               title: '静音',
               hint: '新会话连接时默认静音远程音频，可在会话工具栏随时开启',
+              showDivider: false,
               trailing: SolunarSwitch(
                 value: state.displayOtherOptions['静音'] ?? false,
                 onChanged: (v) => state.toggleDisplayOption('静音', v),
-              ),
-            ),
-            _SettingRow(
-              title: '会话自动录屏',
-              hint: Platform.isWindows
-                  ? r'保存目录：%USERPROFILE%\Videos\SolunarDesk'
-                  : '保存目录：~/Movies/SolunarDesk',
-              showDivider: false,
-              trailing: SolunarSwitch(
-                value: state.autoRecordSession,
-                onChanged: state.setAutoRecord,
               ),
             ),
             const _ReservedChannelNotice(
@@ -1938,7 +1944,57 @@ class _StreamPaneState extends State<_StreamPane> {
           ],
         ),
 
-        // 4. Keyboard & Mouse Input Channel (with reserved extensibility slot)
+        // 4. Screen Recording (shared by Auto-Record & Toolbar Manual Record)
+        const _SectionTitle('录屏'),
+        _SettingCard(
+          children: [
+            _SettingRow(
+              title: '会话自动录屏',
+              hint: '发起远程控制会话时自动开始录屏，关闭后仍可在悬浮窗手动录屏',
+              trailing: SolunarSwitch(
+                value: state.autoRecordSession,
+                onChanged: state.setAutoRecord,
+              ),
+            ),
+            _SettingRow(
+              title: '录屏保存目录',
+              hint: state.videoSaveDirectory.isEmpty
+                  ? (Platform.isWindows
+                      ? r'默认：%USERPROFILE%\Videos\SolunarDesk（同时用于自动录屏与悬浮窗手动录屏）'
+                      : '默认：~/Movies/SolunarDesk（同时用于自动录屏与悬浮窗手动录屏）')
+                  : state.videoSaveDirectory,
+              showDivider: false,
+              trailing: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (state.videoSaveDirectory.isNotEmpty) ...[
+                    SolunarButton(
+                      label: '恢复默认',
+                      small: true,
+                      variant: SolunarButtonVariant.ghost,
+                      onPressed: () => state.setVideoSaveDirectory(''),
+                    ),
+                    const SizedBox(width: 8),
+                  ],
+                  SolunarButton(
+                    label: '选择目录',
+                    small: true,
+                    onPressed: () async {
+                      final dir = await FilePicker.platform.getDirectoryPath(
+                        dialogTitle: st('选择录屏保存目录'),
+                      );
+                      if (dir != null && dir.trim().isNotEmpty) {
+                        state.setVideoSaveDirectory(dir.trim());
+                      }
+                    },
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+
+        // 5. Keyboard & Mouse Input Channel (with reserved extensibility slot)
         const _SectionTitle('键鼠与输入通道'),
         _SettingCard(
           children: [
@@ -1984,6 +2040,21 @@ class _StreamPaneState extends State<_StreamPane> {
                   'Translate mode（字符翻译）',
                 ],
                 onChanged: state.setKeyboardMode,
+              ),
+            ),
+            _SettingRow(
+              title: '本地键盘布局类型 (Keyboard layout type)',
+              hint: 'Windows / Linux 控制 macOS 时用于区分 ISO 与非 ISO 键盘映射（Ctrl / Win 键保持自动适配）',
+              trailing: SolunarSegment(
+                options: const ['自动询问', 'ISO', 'Not ISO'],
+                selected: state.localKbLayoutType == 'ISO'
+                    ? 'ISO'
+                    : state.localKbLayoutType == 'Not ISO'
+                        ? 'Not ISO'
+                        : '自动询问',
+                onSelected: (v) => state.setLocalKbLayoutType(
+                  v == 'ISO' || v == 'Not ISO' ? v : '',
+                ),
               ),
             ),
             _ToggleGrid(
