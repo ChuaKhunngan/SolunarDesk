@@ -77,7 +77,7 @@ class RdPlatformChannel {
   /// mode (docked) and standard drawer mode (undocked) without using
   /// `WS_EX_LAYERED` / `LWA_ALPHA` (which breaks Flutter per-pixel alpha).
   Future<void> setCmAuraMode(bool docked) async {
-    if (!isWindows) return;
+    if (!isWindows && !isMacOS) return;
     try {
       await _hostMethodChannel
           .invokeMethod("setCmAuraMode", {"docked": docked});
@@ -98,7 +98,7 @@ class RdPlatformChannel {
   /// active monitor's right work-area edge using native Win32 DPI coordinates
   /// and synchronizes the Flutter child view surface immediately.
   Future<bool> setCmWindowBounds(Size size) async {
-    if (!isWindows) return false;
+    if (!isWindows && !isMacOS) return false;
     try {
       final res = await _hostMethodChannel.invokeMethod<bool>(
         "setCmWindowBounds",

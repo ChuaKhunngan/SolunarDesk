@@ -25,8 +25,8 @@ namespace {
 
 using Microsoft::WRL::ComPtr;
 
-constexpr size_t kMaxQueueCapacity = 4;
-constexpr size_t kCopyRingSize = 4;
+constexpr size_t kMaxQueueCapacity = 6;
+constexpr size_t kCopyRingSize = 6;
 constexpr double kIdleSleepTimeoutSec = 1.5;
 
 double NowSeconds() {
@@ -195,6 +195,7 @@ struct OutputStreamState {
   double ema_interval = 1.0 / 60.0;
   double jitter_envelope = 0.001;
   int consecutive_two_count = 0;
+  int consecutive_three_count = 0;
 
   // 2-second lightweight telemetry window
   double stats_window_start = 0.0;
@@ -273,6 +274,7 @@ class SolunarWinFramePacer {
           }
           st.queue.clear();
           st.consecutive_two_count = 0;
+          st.consecutive_three_count = 0;
         }
       }
       if (!flushed.empty()) {
@@ -382,6 +384,7 @@ class SolunarWinFramePacer {
         st.ema_interval = period;
         st.jitter_envelope = (std::max)(0.0005, st.jitter_envelope * 0.5);
         st.consecutive_two_count = 0;
+        st.consecutive_three_count = 0;
       } else {
         if (dt >= 0.0002 && dt <= 0.5) {
           st.stats_arr_ms.push_back(dt * 1000.0);
@@ -600,8 +603,8 @@ class SolunarWinFramePacer {
               any_queued = true;
 
               ComPtr<ID3D11Texture2D> chosen;
-              if (st.queue.size() >= 3) {
-                // Zone 2: Burst overrun catch-up -- trim excess keeping 1 cushion.
+              if (st.queue.size() >= 4) {
+                // Zone 2 (Hard catch-up): genuine backlog -- trim excess keeping 1 cushion.
                 while (st.queue.size() > 2) {
                   st.queue.pop_front();
                   st.stats_drops += 1;
@@ -609,9 +612,27 @@ class SolunarWinFramePacer {
                 chosen = st.queue.front().texture;
                 st.queue.pop_front();
                 st.consecutive_two_count = 0;
+                st.consecutive_three_count = 0;
+              } else if (st.queue.size() == 3) {
+                // Zone 2 (Soft hysteresis): allow brief 2-5ms arrival bursts to drain naturally
+                // without triggering a drop followed immediately by an empty-queue repeat.
+                st.consecutive_three_count += 1;
+                if (st.jitter_envelope > period * 0.20 &&
+                    st.consecutive_three_count < 4) {
+                  chosen = st.queue.front().texture;
+                  st.queue.pop_front();
+                } else {
+                  st.queue.pop_front();
+                  st.stats_drops += 1;
+                  chosen = st.queue.front().texture;
+                  st.queue.pop_front();
+                  st.consecutive_two_count = 0;
+                  st.consecutive_three_count = 0;
+                }
               } else if (st.queue.size() == 2) {
                 // Zone 1: Steady 1-frame phase cushion -- 1:1 VSync cadence.
                 // Only trim 1 frame on genuine sustained clock drift (>= 60 VSyncs, low jitter, aged > 1.6T).
+                st.consecutive_three_count = 0;
                 st.consecutive_two_count += 1;
                 const double head_age = now - st.queue.front().arrival_time;
                 if (st.consecutive_two_count >= 60 &&
@@ -629,6 +650,7 @@ class SolunarWinFramePacer {
               } else {
                 // 1 frame queued: deliver immediately on this VSync (never stall into a repeated frame).
                 st.consecutive_two_count = 0;
+                st.consecutive_three_count = 0;
                 chosen = st.queue.front().texture;
                 st.queue.pop_front();
               }

@@ -9,11 +9,13 @@ import 'package:window_size/window_size.dart' as window_size;
 /// edge of the active monitor at a consistent vertical offset so expanding and
 /// collapsing the right-edge safety handle slides smoothly horizontally.
 Future<void> applyCmWindowBounds(Size size) async {
-  if (Platform.isWindows) {
+  if (Platform.isWindows || Platform.isMacOS) {
     final ok = await RdPlatformChannel.instance.setCmWindowBounds(size);
     if (ok) return;
-    await setWindowsCmWindowBounds(size);
-    return;
+    if (Platform.isWindows) {
+      await setWindowsCmWindowBounds(size);
+      return;
+    }
   }
   await windowManager.setSizeAlignment(size, Alignment.centerRight);
 }
@@ -34,7 +36,7 @@ Future<void> setWindowsCmWindowBounds(Size size) async {
   // Keep monitor coordinates and window dimensions in physical pixels.
   final scaledSize = size * window.scaleFactor;
   final visible = screen.visibleFrame;
-  final topOffset = visible.top + ((visible.height - scaledSize.height) * 0.34);
+  final topOffset = visible.top + ((visible.height - scaledSize.height) * 0.50);
   final clampedTop = topOffset.clamp(
     visible.top,
     (visible.bottom - scaledSize.height).clamp(visible.top, visible.bottom),

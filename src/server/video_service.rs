@@ -1352,6 +1352,7 @@ fn get_encoder_config(
             }
             #[cfg(feature = "hwcodec")]
             if let Some(hw) = HwRamEncoder::try_get(negotiated_codec) {
+                let target_fps = VIDEO_QOS.lock().unwrap().target_fps_cap().clamp(30, 480);
                 return EncoderCfg::HWRAM(HwRamEncoderConfig {
                     name: hw.name,
                     mc_name: hw.mc_name,
@@ -1359,6 +1360,7 @@ fn get_encoder_config(
                     height: c.height,
                     quality,
                     keyframe_interval,
+                    fps: Some(target_fps),
                 });
             }
             EncoderCfg::VPX(VpxEncoderConfig {
@@ -1406,6 +1408,7 @@ fn get_encoder_config(
                 }
                 #[cfg(feature = "hwcodec")]
                 if let Some(hw) = HwRamEncoder::try_get(CodecFormat::AV1) {
+                    let target_fps = VIDEO_QOS.lock().unwrap().target_fps_cap().clamp(30, 480);
                     return EncoderCfg::HWRAM(HwRamEncoderConfig {
                         name: hw.name,
                         mc_name: hw.mc_name,
@@ -1413,6 +1416,7 @@ fn get_encoder_config(
                         height: c.height,
                         quality,
                         keyframe_interval,
+                        fps: Some(target_fps),
                     });
                 }
             }

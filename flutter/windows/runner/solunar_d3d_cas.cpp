@@ -63,7 +63,7 @@ float4 PSMain(float4 svPos : SV_Position) : SV_Target {
 }
 )HLSL";
 
-constexpr size_t kOutputRingSize = 4;
+constexpr size_t kOutputRingSize = 6;
 
 struct CasPipelineState {
   ComPtr<ID3D11Device> device;

@@ -936,6 +936,7 @@ final class SolunarFramePacer {
     private var emaInterval: CFTimeInterval = 1.0 / 60.0
     private var jitterEnvelope: CFTimeInterval = 0.001
     private var consecutiveTwoCount: Int = 0
+    private var consecutiveThreeCount: Int = 0
 
     // 2-second lightweight telemetry window (active in both ON and OFF modes)
     private var statsWindowStart: CFTimeInterval = 0
@@ -948,13 +949,13 @@ final class SolunarFramePacer {
     private var statsArrIntervalsMs: [Double] = []
     private var statsDelIntervalsMs: [Double] = []
 
-    private let maxQueueCapacity = 4
+    private let maxQueueCapacity = 6
     private let idleSleepTimeoutSec: CFTimeInterval = 1.5
     private let statsReportIntervalSec: CFTimeInterval = 2.0
 
     init(onDeliver: @escaping (CVPixelBuffer) -> Void) {
         self.onDeliver = onDeliver
-        self.queue.reserveCapacity(4)
+        self.queue.reserveCapacity(6)
         self.statsArrIntervalsMs.reserveCapacity(512)
         self.statsDelIntervalsMs.reserveCapacity(512)
     }
@@ -1089,6 +1090,7 @@ final class SolunarFramePacer {
             emaInterval = period
             jitterEnvelope = max(0.0005, jitterEnvelope * 0.5)
             consecutiveTwoCount = 0
+            consecutiveThreeCount = 0
         } else {
             if dt >= 0.0002 && dt <= 0.5 {
                 statsArrIntervalsMs.append(dt * 1000.0)
@@ -1152,6 +1154,7 @@ final class SolunarFramePacer {
         }
         queue.removeAll(keepingCapacity: true)
         consecutiveTwoCount = 0
+        consecutiveThreeCount = 0
         if isRunning, let link = displayLink {
             isRunning = false
             linkToStop = link
@@ -1281,17 +1284,32 @@ final class SolunarFramePacer {
             return
         }
 
-        if queue.count >= 3 {
-            // Zone 2: Burst overrun catch-up — trim excess while preserving 1 cushion frame.
+        if queue.count >= 4 {
+            // Zone 2 (Hard catch-up): genuine backlog — trim excess while preserving 1 cushion frame.
             while queue.count > 2 {
                 queue.removeFirst()
                 statsDrops += 1
             }
             frameToDeliver = queue.removeFirst().buffer
             consecutiveTwoCount = 0
+            consecutiveThreeCount = 0
+        } else if queue.count == 3 {
+            // Zone 2 (Soft hysteresis): allow brief 2-5ms arrival bursts to drain naturally
+            // without triggering a drop followed immediately by an empty-queue repeat.
+            consecutiveThreeCount += 1
+            if jitterEnvelope > period * 0.20 && consecutiveThreeCount < 4 {
+                frameToDeliver = queue.removeFirst().buffer
+            } else {
+                queue.removeFirst()
+                statsDrops += 1
+                frameToDeliver = queue.removeFirst().buffer
+                consecutiveThreeCount = 0
+                consecutiveTwoCount = 0
+            }
         } else if queue.count == 2 {
             // Zone 1: Steady 1-frame phase cushion — deliver 1:1 with display VSync.
             // Only trim 1 frame on genuine sustained clock drift (>= 60 VSyncs, low jitter, aged > 1.6T).
+            consecutiveThreeCount = 0
             consecutiveTwoCount += 1
             let headAge = now - queue[0].arrivalTime
             if consecutiveTwoCount >= 60 && jitterEnvelope < period * 0.15 && headAge > period * 1.6 {
@@ -1305,6 +1323,7 @@ final class SolunarFramePacer {
         } else {
             // 1 frame queued: deliver immediately on this VSync (never stall and cause a repeated frame).
             consecutiveTwoCount = 0
+            consecutiveThreeCount = 0
             frameToDeliver = queue.removeFirst().buffer
         }
 
@@ -2036,6 +2055,56 @@ class MainFlutterWindow: NSWindow {
                         "width": Double(frame.size.width),
                         "height": Double(frame.size.height),
                     ])
+
+                case "setCmAuraMode":
+                    guard let window = registrar.view?.window else {
+                        result(nil)
+                        break
+                    }
+                    let args = call.arguments as? [String: Any]
+                    let docked = (args?["docked"] as? Bool) ?? false
+                    DispatchQueue.main.async {
+                        window.standardWindowButton(.closeButton)?.isHidden = true
+                        window.standardWindowButton(.miniaturizeButton)?.isHidden = true
+                        window.standardWindowButton(.zoomButton)?.isHidden = true
+                        window.titleVisibility = .hidden
+                        window.titlebarAppearsTransparent = true
+                        window.isOpaque = false
+                        window.backgroundColor = .clear
+                        window.hasShadow = !docked
+                        window.level = .floating
+                        if let vc = window.contentViewController as? FlutterViewController {
+                            vc.backgroundColor = .clear
+                            vc.view.wantsLayer = true
+                            vc.view.layer?.backgroundColor = NSColor.clear.cgColor
+                        }
+                        window.contentView?.wantsLayer = true
+                        window.contentView?.layer?.backgroundColor = NSColor.clear.cgColor
+                        window.invalidateShadow()
+                        result(nil)
+                    }
+
+                case "setCmWindowBounds":
+                    guard let window = registrar.view?.window,
+                          let args = call.arguments as? [String: Any],
+                          let width = (args["width"] as? NSNumber)?.doubleValue,
+                          let height = (args["height"] as? NSNumber)?.doubleValue,
+                          width > 0, height > 0 else {
+                        result(false)
+                        break
+                    }
+                    DispatchQueue.main.async {
+                        let visible = (window.screen ?? NSScreen.main)?.visibleFrame
+                            ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+                        let w = CGFloat(width)
+                        let h = CGFloat(height)
+                        let x = visible.maxX - w
+                        let rawY = visible.minY + ((visible.height - h) * 0.50).rounded()
+                        let maxY = max(visible.minY, visible.maxY - h)
+                        let y = min(max(rawY, visible.minY), maxY)
+                        window.setFrame(NSRect(x: x, y: y, width: w, height: h), display: true)
+                        result(true)
+                    }
 
                 default:
                     result(FlutterMethodNotImplemented)

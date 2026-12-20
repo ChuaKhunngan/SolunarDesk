@@ -435,7 +435,7 @@ void FlutterWindow::SetCmWindowBounds(double logical_width,
   RECT work = mi.rcWork;
   int work_h = work.bottom - work.top;
   int x = work.right - phys_w;
-  int y = work.top + static_cast<int>(std::lround((work_h - phys_h) * 0.34));
+  int y = work.top + static_cast<int>(std::lround((work_h - phys_h) * 0.50));
   int max_y = (std::max)(static_cast<int>(work.top),
                          static_cast<int>(work.bottom - phys_h));
   if (y < work.top) y = work.top;
