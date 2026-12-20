@@ -2751,7 +2751,7 @@
 
   /* ── Interactive 3-Lane Scrolling Danmaku: Adaptive Frame Pacing Showcase ── */
   .afp-showcase {
-    margin-top: 18px;
+    margin-top: 20px;
     display: grid;
     grid-template-columns: 0.85fr 1.55fr;
     gap: 18px;
@@ -2772,7 +2772,7 @@
     align-items: center;
     justify-content: space-between;
     gap: 10px;
-    padding: 8px 14px;
+    padding: 10px 16px;
     background: rgba(13, 18, 32, 0.88);
     border-bottom: 1px solid rgba(255, 255, 255, 0.07);
     flex-wrap: wrap;
@@ -2780,15 +2780,15 @@
   .afp-toolbar-left {
     display: flex;
     align-items: center;
-    gap: 8px;
-    font-size: 12px;
+    gap: 9px;
+    font-size: 13.5px;
     font-weight: 700;
     color: #E2E8F0;
     letter-spacing: 0.01em;
   }
   .afp-live-dot {
-    width: 7px;
-    height: 7px;
+    width: 8px;
+    height: 8px;
     border-radius: 50%;
     background: #7C8CFF;
     box-shadow: 0 0 10px rgba(124, 140, 255, 0.85);
@@ -2801,7 +2801,7 @@
   .afp-controls {
     display: flex;
     align-items: center;
-    gap: 5px;
+    gap: 6px;
   }
   .afp-ctrl-btn {
     appearance: none;
@@ -2809,8 +2809,8 @@
     background: rgba(255, 255, 255, 0.04);
     color: #CBD5E1;
     border-radius: 999px;
-    padding: 3px 9px;
-    font-size: 10.5px;
+    padding: 4px 11px;
+    font-size: 12px;
     font-weight: 700;
     cursor: pointer;
     transition: background 0.16s, border-color 0.16s, color 0.16s;
@@ -2829,11 +2829,11 @@
     display: flex;
     flex-direction: column;
     flex: 1;
-    justify-content: center;
+    justify-content: space-evenly;
   }
   .afp-lane {
     position: relative;
-    padding: 7px 0 8px;
+    padding: 9px 0 10px;
     background: #070A13;
     border-bottom: 1px solid rgba(255, 255, 255, 0.06);
   }
@@ -2853,22 +2853,22 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 8px;
-    padding: 0 14px 4px;
+    gap: 10px;
+    padding: 0 16px 6px;
   }
   .afp-lane-label {
     display: flex;
     align-items: center;
-    gap: 7px;
+    gap: 8px;
     flex-wrap: wrap;
   }
   .afp-badge {
     display: inline-flex;
     align-items: center;
     gap: 5px;
-    padding: 2px 9px;
+    padding: 3px 11px;
     border-radius: 999px;
-    font-size: 10.5px;
+    font-size: 12px;
     font-weight: 700;
     letter-spacing: 0.02em;
   }
@@ -2888,19 +2888,19 @@
     color: #6EE7B7;
   }
   .afp-lane-sub {
-    font-size: 10.5px;
+    font-size: 12px;
     color: #8E96B0;
     font-weight: 500;
   }
   .afp-lane-stat {
-    font-size: 10px;
+    font-size: 11.5px;
     color: #64748B;
     white-space: nowrap;
   }
   .afp-track-viewport {
     position: relative;
     width: 100%;
-    height: 30px;
+    height: 36px;
     overflow: hidden;
     user-select: none;
     -webkit-user-select: none;
@@ -2933,21 +2933,21 @@
   .afp-track-group {
     display: flex;
     align-items: center;
-    height: 30px;
+    height: 36px;
     flex-shrink: 0;
   }
   .afp-dm-row {
     display: flex;
     align-items: center;
-    gap: 28px;
+    gap: 32px;
     white-space: nowrap;
-    padding-right: 28px;
+    padding-right: 32px;
   }
   .afp-dm-item {
     display: inline-flex;
     align-items: center;
-    gap: 6px;
-    font-size: 12.5px;
+    gap: 7px;
+    font-size: 14.5px;
     font-weight: 600;
     color: #E2E8F0;
     text-shadow: 0 1px 3px rgba(0, 0, 0, 0.85);
@@ -2956,13 +2956,13 @@
   .afp-dm-item.dim {
     color: #94A3B8;
     font-weight: 500;
-    font-size: 12px;
+    font-size: 14px;
   }
   .afp-dm-tag {
     display: inline-block;
-    padding: 1px 5px;
-    border-radius: 4px;
-    font-size: 9.5px;
+    padding: 2px 6px;
+    border-radius: 5px;
+    font-size: 11px;
     font-weight: 700;
     background: rgba(124, 140, 255, 0.16);
     border: 1px solid rgba(124, 140, 255, 0.32);
@@ -2978,26 +2978,14 @@
     border-color: rgba(52, 211, 153, 0.34);
     color: #6EE7B7;
   }
-  .afp-foot-note {
-    padding: 6px 14px;
-    background: rgba(11, 15, 27, 0.9);
-    border-top: 1px solid rgba(255, 255, 255, 0.06);
-    font-size: 10.5px;
-    color: #8E96B0;
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-    flex-wrap: wrap;
-  }
   .afp-side-stack {
     display: flex;
     flex-direction: column;
-    gap: 12px;
+    gap: 14px;
   }
   .afp-side-stack .bento-tile {
     flex: 1;
-    padding: 20px 22px;
+    padding: 24px 26px;
     display: flex;
     flex-direction: column;
     justify-content: space-between;
@@ -3720,16 +3708,16 @@
         <div class="bento-tile">
           <div>
             <div class="bento-kicker" style="color:#818CF8;">幀節奏同步</div>
-            <div class="bento-title" style="font-size:19px;">自適應幀同步（AFP）</div>
-            <div class="bento-desc" style="margin-top:8px;line-height:1.58;font-size:13px;">將遠端幀對齊本機 VSync 節拍以緩解抖動。仍不及原生物理螢幕，但比關閉時明顯更穩。</div>
+            <div class="bento-title" style="font-size:21px;">自適應幀同步（AFP）</div>
+            <div class="bento-desc" style="margin-top:10px;line-height:1.65;">將遠端幀對齊本機 VSync 節拍以緩解抖動。仍不及原生物理螢幕，但比關閉時明顯更穩。</div>
           </div>
           <div>
-            <div class="mini-pills" style="margin-top:12px;">
+            <div class="mini-pills" style="margin-top:16px;">
               <span class="m-pill hi">VSync 對齊</span>
               <span class="m-pill em">緩解頓挫</span>
               <span class="m-pill am">即時開關</span>
             </div>
-            <div style="display:flex;justify-content:space-between;align-items:center;margin-top:12px;padding-top:10px;border-top:1px solid rgba(255,255,255,0.06);font-size:12px;color:#94A3B8;">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-top:16px;padding-top:12px;border-top:1px solid rgba(255,255,255,0.06);font-size:12px;color:#94A3B8;">
               <span>關閉 AFP</span>
               <span style="color:#475569;">→</span>
               <span><strong style="color:#818CF8;">更穩 · 貼近原生</strong></span>
@@ -3791,11 +3779,6 @@
               <div class="afp-track-mover" id="afpTrackNative"><div class="afp-track-group"><div class="afp-dm-row row-1"><span class="afp-dm-item"><span class="afp-dm-tag mono">4K60</span>縱向盯住這條彈幕，直接對比三軌</span><span class="afp-dm-item dim"><span class="afp-dm-tag gold mono">VSync</span>開啟 AFP，明顯緩解不均勻抖動</span><span class="afp-dm-item"><span class="afp-dm-tag mint mono">HDR10</span>雖不及物理螢幕，但比沒開穩一截</span><span class="afp-dm-item dim"><span class="afp-dm-tag mono">120Hz</span>工具列即時開關 · HUD 狀態回顯</span></div></div><div class="afp-track-group"><div class="afp-dm-row row-1"><span class="afp-dm-item"><span class="afp-dm-tag mono">4K60</span>縱向盯住這條彈幕，直接對比三軌</span><span class="afp-dm-item dim"><span class="afp-dm-tag gold mono">VSync</span>開啟 AFP，明顯緩解不均勻抖動</span><span class="afp-dm-item"><span class="afp-dm-tag mint mono">HDR10</span>雖不及物理螢幕，但比沒開穩一截</span><span class="afp-dm-item dim"><span class="afp-dm-tag mono">120Hz</span>工具列即時開關 · HUD 狀態回顯</span></div></div></div>
             </div>
           </div>
-        </div>
-
-        <div class="afp-foot-note">
-          <span>縱向盯住同一條彈幕，同畫面直看三檔差距。</span>
-          <span class="mono" style="color:#64748B;">幀節奏示意</span>
         </div>
       </div>
     </div>
