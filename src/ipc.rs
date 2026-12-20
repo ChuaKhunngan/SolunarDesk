@@ -1169,6 +1169,7 @@ async fn handle(data: Data, stream: &mut Connection) {
                     return;
                 }
                 allow_err!(stream.send(&Data::Options(None)).await);
+                hbb_common::set_debug_log_mode(Config::get_option("solunar-debug-mode") == "Y");
                 // Synchronize the --server net-kernel profile / external plugin
                 // without dropping Signal or forcing profile back to "plugin".
                 if let Err(err) = crate::net_kernel::sync_from_config(&prev_net_profile, &prev_plugin_path) {
@@ -1209,6 +1210,7 @@ async fn handle(data: Data, stream: &mut Connection) {
                 );
                 return;
             }
+            hbb_common::set_debug_log_mode(Config::get_option("solunar-debug-mode") == "Y");
             allow_err!(stream.send(&Data::SyncConfig(None)).await);
         }
         Data::SyncConfig(None) => {

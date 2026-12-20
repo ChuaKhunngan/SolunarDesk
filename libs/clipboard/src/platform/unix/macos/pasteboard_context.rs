@@ -26,6 +26,7 @@ use std::{
 
 lazy_static::lazy_static! {
     static ref PASTE_OBSERVER_INFO: Arc<Mutex<Option<PasteObserverInfo>>> = Default::default();
+    static ref PASTEBOARD_LOCK: Mutex<()> = Mutex::new(());
 }
 
 pub const TEMP_FILE_PREFIX: &str = ".rustdesk_";
@@ -288,6 +289,7 @@ impl PasteboardContext {
             },
             tx,
         );
+        let _guard = PASTEBOARD_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         unsafe {
             let types = NSArray::from_vec(vec![NSString::from_str(
                 &NSPasteboardTypeFileURL.to_string(),
@@ -436,21 +438,24 @@ pub fn create_pasteboard_context() -> ResultType<Box<PasteboardContext>> {
     Ok(context)
 }
 
+pub fn lock_pasteboard() -> std::sync::MutexGuard<'static, ()> {
+    PASTEBOARD_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 pub fn has_rustdesk_file_url_owner() -> bool {
+    let _guard = lock_pasteboard();
     autoreleasepool(|_| unsafe {
         let Some(pasteboard): Option<Id<NSPasteboard>> =
             msg_send_id![NSPasteboard::class(), generalPasteboard]
         else {
             return false;
         };
-        let Some(items) = pasteboard.pasteboardItems() else {
+        let Some(types) = pasteboard.types() else {
             return false;
         };
-        items.iter().any(|item| {
-            item.types()
-                .iter()
-                .any(|ty| ty.to_string() == RUSTDESK_FILE_URL_OWNER_TYPE)
-        })
+        types
+            .iter()
+            .any(|ty| ty.to_string() == RUSTDESK_FILE_URL_OWNER_TYPE)
     })
 }
 

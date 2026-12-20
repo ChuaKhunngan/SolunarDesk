@@ -3,9 +3,11 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/consts.dart';
+import 'package:flutter_hbb/models/desktop_render_texture.dart';
 import 'package:flutter_hbb/models/model.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:flutter_hbb/solunar/i18n/solunar_i18n.dart';
+import 'package:flutter_hbb/solunar/state/settings_registry.dart';
 
 class SolunarStreamQualityPanel extends StatefulWidget {
   final String id;
@@ -160,105 +162,72 @@ class _SolunarStreamQualityPanelState extends State<SolunarStreamQualityPanel> {
   }
 
   String? get _activePreset {
-    if (_fpsMode == 'vfr' && _fpsCap == 30 && _bitrateMbps == 15 && !_i444) {
-      return 'office';
-    }
-    if (_fpsMode == 'vfr' && _fpsCap == 60 && _bitrateMbps == 30 && !_i444) {
-      return 'balanced';
-    }
-    if (_fpsMode == 'vfr' && _fpsCap == 60 && _bitrateMbps == 60 && _i444) {
-      return 'editing';
-    }
-    if (_fpsMode == 'cfr' && _fpsCap == 120 && _bitrateMbps == 150 && !_i444) {
-      return 'gaming';
+    for (final s in StreamSceneRegistry.all) {
+      if (_fpsMode == s.fpsMode &&
+          _fpsCap == s.fpsCap &&
+          _bitrateMbps == s.bitrateMbps &&
+          _i444 == s.i444) {
+        return s.id;
+      }
     }
     return null;
   }
 
   Future<void> _applyPreset(String preset) async {
-    late String fpsMode;
-    late int fpsCap;
-    late int bitrateMbps;
-    late bool wantI444;
-    late String wantQuality;
-    String? wantCodec;
-
-    switch (preset) {
-      case 'office':
-        // Crisp text + near-zero idle bandwidth via VFR + StaticRefresh + Balanced QP.
-        fpsMode = 'vfr';
-        fpsCap = 30;
-        bitrateMbps = 15;
-        wantI444 = false;
-        wantQuality = kRemoteImageQualityBalanced;
+    final spec = StreamSceneRegistry.byId(preset);
+    String wantCodec = spec.codec;
+    if (spec.id == 'gaming') {
+      if (_codecSupport['h265'] == true) {
+        wantCodec = 'h265';
+      } else if (_codecSupport['h264'] == true) {
+        wantCodec = 'h264';
+      } else {
         wantCodec = 'auto';
-        break;
-      case 'balanced':
-        fpsMode = 'vfr';
-        fpsCap = 60;
-        bitrateMbps = 30;
-        wantI444 = false;
-        wantQuality = kRemoteImageQualityBalanced;
-        wantCodec = 'auto';
-        break;
-      case 'editing':
-        fpsMode = 'vfr';
-        fpsCap = 60;
-        bitrateMbps = 60;
-        wantI444 = true;
-        wantQuality = kRemoteImageQualityBest;
-        wantCodec = 'auto';
-        break;
-      case 'gaming':
-        // Lowest end-to-end MTP latency: 4:2:0 HW codec + CFR 120fps + Moonlight-class 150 Mbps cap.
-        fpsMode = 'cfr';
-        fpsCap = 120;
-        bitrateMbps = 150;
-        wantI444 = false;
-        wantQuality = kRemoteImageQualityBalanced;
-        if (_codecSupport['h265'] == true) {
-          wantCodec = 'h265';
-        } else if (_codecSupport['h264'] == true) {
-          wantCodec = 'h264';
-        } else {
-          wantCodec = 'auto';
-        }
-        break;
-      default:
-        return;
+      }
     }
+    final wantQuality = switch (spec.imageQuality) {
+      'best' => kRemoteImageQualityBest,
+      'low' => kRemoteImageQualityLow,
+      _ => kRemoteImageQualityBalanced,
+    };
 
-    final needToggleI444 = _i444 != wantI444;
+    final needToggleI444 = _i444 != spec.i444;
     setState(() {
-      _fpsMode = fpsMode;
-      _fpsCap = fpsCap;
-      _bitrateMbps = bitrateMbps;
-      _i444 = wantI444;
-      if (wantCodec != null) _codec = wantCodec;
+      _fpsMode = spec.fpsMode;
+      _fpsCap = spec.fpsCap;
+      _bitrateMbps = spec.bitrateMbps;
+      _i444 = spec.i444;
+      _hdr10 = spec.hdr10;
+      _codec = wantCodec;
     });
 
     await bind.sessionPeerOption(
-        sessionId: _sessionId, name: _kOptScenePolicy, value: preset);
+        sessionId: _sessionId, name: _kOptScenePolicy, value: spec.id);
     await bind.sessionSetImageQuality(
         sessionId: _sessionId, value: wantQuality);
     await bind.sessionPeerOption(
-        sessionId: _sessionId, name: _kOptFpsMode, value: fpsMode);
-    await bind.sessionSetCustomFps(sessionId: _sessionId, fps: fpsCap);
+        sessionId: _sessionId, name: _kOptFpsMode, value: spec.fpsMode);
+    await bind.sessionSetCustomFps(sessionId: _sessionId, fps: spec.fpsCap);
     await bind.sessionPeerOption(
         sessionId: _sessionId,
         name: _kOptMaxBitrateKbps,
-        value: '${bitrateMbps * 1000}');
-    if (wantCodec != null) {
-      await bind.sessionPeerOption(
-          sessionId: _sessionId, name: kOptionCodecPreference, value: wantCodec);
-    }
+        value: '${spec.bitrateMbps * 1000}');
+    await bind.sessionPeerOption(
+        sessionId: _sessionId, name: kOptionCodecPreference, value: wantCodec);
+    widget.ffi.qualityMonitorModel.setHdr10(spec.hdr10);
+    await bind.sessionPeerOption(
+        sessionId: _sessionId,
+        name: 'solunar-hdr10',
+        value: spec.hdr10 ? 'Y' : 'N');
+    // Apply scene's rendering pipeline defaults (CAS sharpening & Frame Pacer) live
+    // for the current session without altering global Auto mode.
+    SolunarDirectMetalBridge.setSharpness(spec.gpuSharpening ? 0.35 : 0.0);
+    SolunarDirectMetalBridge.setFramePacing(spec.framePacing);
     if (needToggleI444) {
       await bind.sessionToggleOption(sessionId: _sessionId, value: 'i444');
-      widget.ffi.qualityMonitorModel.setI444(wantI444);
+      widget.ffi.qualityMonitorModel.setI444(spec.i444);
     }
-    if (wantCodec != null || needToggleI444) {
-      await bind.sessionChangePreferCodec(sessionId: _sessionId);
-    }
+    await bind.sessionChangePreferCodec(sessionId: _sessionId);
   }
 
   Future<void> _setFpsMode(String mode) async {

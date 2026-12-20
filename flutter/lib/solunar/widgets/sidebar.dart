@@ -72,8 +72,8 @@ class SolunarSidebar extends StatelessWidget {
                           isSolarAccent: true,
                           title: st('自动模式'),
                           description: state.autoNetworkMode
-                              ? st('已开启 · 自动优化传输内核、硬件编码、高刷码率与跨端自适应')
-                              : st('手动模式 · 使用「设置」中的自定义网络与串流参数'),
+                              ? st('已开启 · 自动托管直连安全、网络内核与串流参数')
+                              : st('已关闭 · 使用「设置」中的手动配置'),
                           value: state.autoNetworkMode,
                           onChanged: (v) => state.setAutoNetworkMode(v),
                         ),
@@ -457,7 +457,11 @@ class _ControlSwitchCard extends StatelessWidget {
                     ),
                   ],
                 ),
-                SolunarSwitch(value: value, onChanged: onChanged),
+                SolunarSwitch(
+                  value: value,
+                  onChanged: onChanged,
+                  activeColor: isSolarAccent ? c.accentSolar : null,
+                ),
               ],
             ),
             const SizedBox(height: 7),

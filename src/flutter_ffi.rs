@@ -1093,7 +1093,11 @@ pub fn main_set_option(key: String, value: String) -> hbb_common::anyhow::Result
         #[cfg(any(target_os = "android", target_os = "ios"))]
         crate::common::test_rendezvous_server();
     } else {
+        let is_debug_mode = key == "solunar-debug-mode";
         set_option(key, value.clone());
+        if is_debug_mode {
+            hbb_common::set_debug_log_mode(value == "Y");
+        }
     }
     Ok(())
 }
@@ -1131,7 +1135,11 @@ pub fn main_set_options(json: String) -> hbb_common::anyhow::Result<()> {
         }
     }
     if !map.is_empty() {
+        let debug_mode_opt = map.get("solunar-debug-mode").map(|v| v == "Y");
         try_set_options(map)?;
+        if let Some(enabled) = debug_mode_opt {
+            hbb_common::set_debug_log_mode(enabled);
+        }
     }
     Ok(())
 }
@@ -1292,6 +1300,10 @@ pub fn main_set_local_option(key: String, value: String) {
     #[cfg(all(target_os = "windows", feature = "vram"))]
     if key == "solunar-gpu-sharpening" {
         crate::flutter::set_win_cas_sharpness(if value == "N" { 0.0 } else { 0.35 });
+    }
+    #[cfg(all(target_os = "windows", feature = "vram"))]
+    if key == "solunar-frame-pacing" {
+        crate::flutter::set_win_frame_pacing(value != "N");
     }
     set_local_option(key, value.clone());
     let is_render_target =

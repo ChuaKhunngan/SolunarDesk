@@ -21,6 +21,7 @@ import 'package:flutter_hbb/desktop/screen/desktop_terminal_screen.dart';
 import 'package:flutter_hbb/desktop/widgets/refresh_wrapper.dart';
 import 'package:flutter_hbb/models/state_model.dart';
 import 'package:flutter_hbb/utils/multi_window_manager.dart';
+import 'package:flutter_hbb/utils/platform_channel.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:get/get.dart';
 import 'package:provider/provider.dart';
@@ -333,12 +334,18 @@ showCmWindow({bool isStartup = false}) async {
     await windowManager.waitUntilReadyToShow(windowOptions, null);
     await windowManager.setMinimumSize(kConnectionManagerWindowSizeDocked);
     bind.mainHideDock();
+    if (isWindows || isMacOS) {
+      await RdPlatformChannel.instance.setCmAuraMode(docked);
+    }
     await Future.wait([
       windowManager.show(),
       windowManager.focus(),
       if (!isWindows) windowManager.setOpacity(1),
     ]);
     await applyCmWindowBounds(targetSize);
+    if (isMacOS) {
+      await RdPlatformChannel.instance.setCmAuraMode(docked);
+    }
     _cmWindowHidden = false;
     _isCmReadyToShow = true;
   } else if (_isCmReadyToShow) {
@@ -351,6 +358,9 @@ showCmWindow({bool isStartup = false}) async {
           await windowManager.show();
         }
         await applyCmWindowBounds(targetSize);
+        if (isMacOS) {
+          await RdPlatformChannel.instance.setCmAuraMode(true);
+        }
       }
       return;
     }

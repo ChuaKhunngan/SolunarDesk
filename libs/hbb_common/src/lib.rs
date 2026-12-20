@@ -453,11 +453,61 @@ pub fn is_domain_port_str(id: &str) -> bool {
     }
 }
 
+const BASE_CRATE_LOG_FILTERS: &str = "reqwest=warn,hyper_util=warn,rustls=warn,webrtc-sctp=warn,webrtc=warn,webrtc_ice::agent::agent_internal=error,webrtc::peer_connection=error,smithay_client_toolkit=warn";
+
+static DEBUG_LOG_MODE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(not(debug_assertions))]
+static LOGGER_HANDLE: std::sync::Mutex<Option<flexi_logger::LoggerHandle>> =
+    std::sync::Mutex::new(None);
+
+fn log_spec_for_debug(enabled: bool) -> String {
+    format!(
+        "{},{}",
+        if enabled { "debug" } else { "info" },
+        BASE_CRATE_LOG_FILTERS
+    )
+}
+
+pub fn is_debug_log_mode() -> bool {
+    DEBUG_LOG_MODE.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+pub fn set_debug_log_mode(enabled: bool) {
+    DEBUG_LOG_MODE.store(enabled, std::sync::atomic::Ordering::Relaxed);
+    #[cfg(not(debug_assertions))]
+    {
+        if let Ok(mut guard) = LOGGER_HANDLE.lock() {
+            if let Some(handle) = guard.as_mut() {
+                let spec = log_spec_for_debug(enabled);
+                if let Err(e) = handle.parse_new_spec(&spec) {
+                    log::warn!("[SolunarLog] Failed to update log spec: {e}");
+                }
+            }
+        }
+    }
+    #[cfg(debug_assertions)]
+    {
+        log::set_max_level(if enabled {
+            log::LevelFilter::Debug
+        } else {
+            log::LevelFilter::Info
+        });
+    }
+    log::info!(
+        "[SolunarLog] Debug mode {}",
+        if enabled { "enabled" } else { "disabled" }
+    );
+}
+
 pub fn init_log(_is_async: bool, _name: &str) -> Option<flexi_logger::LoggerHandle> {
     static INIT: std::sync::Once = std::sync::Once::new();
     #[allow(unused_mut)]
     let mut logger_holder: Option<flexi_logger::LoggerHandle> = None;
     INIT.call_once(|| {
+        let debug_enabled = config::Config::get_option("solunar-debug-mode") == "Y";
+        DEBUG_LOG_MODE.store(debug_enabled, std::sync::atomic::Ordering::Relaxed);
+        let spec = log_spec_for_debug(debug_enabled);
         // webrtc-rs reports the racing design's normal outcome at warn: cancelling the transport
         // that lost closes every gathered candidate one line at a time, and trickle means the
         // agent always checks before it holds a pair. Both read as faults beside a connection
@@ -466,7 +516,7 @@ pub fn init_log(_is_async: bool, _name: &str) -> Option<flexi_logger::LoggerHand
         #[cfg(debug_assertions)]
         {
             use env_logger::*;
-            init_from_env(Env::default().filter_or(DEFAULT_FILTER_ENV, "info,reqwest=warn,hyper_util=warn,rustls=warn,webrtc-sctp=warn,webrtc=warn,webrtc_ice::agent::agent_internal=error,webrtc::peer_connection=error,smithay_client_toolkit=warn"));
+            init_from_env(Env::default().filter_or(DEFAULT_FILTER_ENV, &spec));
         }
         #[cfg(not(debug_assertions))]
         {
@@ -481,8 +531,8 @@ pub fn init_log(_is_async: bool, _name: &str) -> Option<flexi_logger::LoggerHand
                 path.push(_name);
             }
             use flexi_logger::*;
-            if let Ok(x) = Logger::try_with_env_or_str("info,reqwest=warn,hyper_util=warn,rustls=warn,webrtc-sctp=warn,webrtc=warn,webrtc_ice::agent::agent_internal=error,webrtc::peer_connection=error,smithay_client_toolkit=warn") {
-                logger_holder = x
+            if let Ok(x) = Logger::try_with_env_or_str(&spec) {
+                if let Ok(handle) = x
                     .log_to_file(FileSpec::default().directory(path))
                     .write_mode(if _is_async {
                         WriteMode::Async
@@ -502,7 +552,11 @@ pub fn init_log(_is_async: bool, _name: &str) -> Option<flexi_logger::LoggerHand
                         Cleanup::KeepLogFiles(7),
                     )
                     .start()
-                    .ok();
+                {
+                    if let Ok(mut guard) = LOGGER_HANDLE.lock() {
+                        *guard = Some(handle);
+                    }
+                }
             }
         }
     });

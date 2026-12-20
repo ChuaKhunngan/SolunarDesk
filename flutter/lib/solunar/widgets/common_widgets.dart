@@ -8,14 +8,17 @@ class SolunarSwitch extends StatelessWidget {
     super.key,
     required this.value,
     required this.onChanged,
+    this.activeColor,
   });
 
   final bool value;
   final ValueChanged<bool> onChanged;
+  final Color? activeColor;
 
   @override
   Widget build(BuildContext context) {
     final c = context.solunar;
+    final onColor = activeColor ?? c.accentPrimary;
     return MouseRegion(
       cursor: SystemMouseCursors.click,
       child: GestureDetector(
@@ -28,9 +31,9 @@ class SolunarSwitch extends StatelessWidget {
           padding: const EdgeInsets.all(2),
           decoration: BoxDecoration(
             borderRadius: BorderRadius.circular(99),
-            color: value ? c.accentPrimary : c.bgInput,
+            color: value ? onColor : c.bgInput,
             border: Border.all(
-              color: value ? c.accentPrimary : c.borderDefault,
+              color: value ? onColor : c.borderDefault,
               width: 1,
             ),
           ),

@@ -408,6 +408,7 @@ impl ClipboardContext {
         side: ClipboardSide,
         force: bool,
     ) -> ResultType<Vec<ClipboardData>> {
+        let _lock = ARBOARD_MTX.lock().unwrap();
         #[cfg(all(feature = "unix-file-copy-paste", target_os = "macos"))]
         {
             if formats.iter().any(|f| matches!(f, ClipboardFormat::FileUrl))
@@ -416,8 +417,11 @@ impl ClipboardContext {
                 return Ok(vec![]);
             }
         }
-        let _lock = ARBOARD_MTX.lock().unwrap();
-        let data = self.get_formats(formats)?;
+        let data = {
+            #[cfg(all(feature = "unix-file-copy-paste", target_os = "macos"))]
+            let _pb_lock = clipboard::platform::unix::macos::lock_pasteboard();
+            self.get_formats(formats)?
+        };
         if data.is_empty() {
             return Ok(data);
         }
@@ -463,6 +467,8 @@ impl ClipboardContext {
 
     fn set(&mut self, data: &[ClipboardData]) -> ResultType<()> {
         let _lock = ARBOARD_MTX.lock().unwrap();
+        #[cfg(all(feature = "unix-file-copy-paste", target_os = "macos"))]
+        let _pb_lock = clipboard::platform::unix::macos::lock_pasteboard();
         self.inner.set_formats(data)?;
         Ok(())
     }
@@ -523,6 +529,7 @@ impl ClipboardContext {
         #[cfg(all(feature = "unix-file-copy-paste", target_os = "macos"))]
         {
             if clipboard::platform::unix::macos::has_rustdesk_file_url_owner() {
+                let _pb_lock = clipboard::platform::unix::macos::lock_pasteboard();
                 if let Err(e) = self.inner.set_formats(&[
                     ClipboardData::Text("".to_string()),
                     ClipboardData::Special((
@@ -535,7 +542,12 @@ impl ClipboardContext {
                 return;
             }
         }
-        if let Ok(data) = self.get_formats(&[ClipboardFormat::FileUrl]) {
+        let formats_res = {
+            #[cfg(all(feature = "unix-file-copy-paste", target_os = "macos"))]
+            let _pb_lock = clipboard::platform::unix::macos::lock_pasteboard();
+            self.get_formats(&[ClipboardFormat::FileUrl])
+        };
+        if let Ok(data) = formats_res {
             let urls = Self::get_file_urls_set_by_rustdesk(data, side);
             if !urls.is_empty() {
                 // FIXME:

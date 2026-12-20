@@ -137,6 +137,7 @@ pub struct HwRamEncoderConfig {
     pub height: usize,
     pub quality: f32,
     pub keyframe_interval: Option<usize>,
+    pub fps: Option<u32>,
 }
 
 pub struct HwRamEncoder {
@@ -176,7 +177,7 @@ impl EncoderApi for HwRamEncoder {
                     pixfmt,
                     align: HW_STRIDE_ALIGN as _,
                     kbs: bitrate as i32,
-                    fps: DEFAULT_FPS,
+                    fps: config.fps.map(|f| f.clamp(1, 480) as i32).unwrap_or(DEFAULT_FPS),
                     gop,
                     quality: DEFAULT_HW_QUALITY,
                     rc,

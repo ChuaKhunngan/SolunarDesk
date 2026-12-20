@@ -857,7 +857,7 @@ pub fn bind_udp_to_physical_nic(socket: &UdpSocket) -> Option<String> {
             }
         };
         if rc == 0 {
-            log::info!(
+            log::debug!(
                 "p2p: TUN ({tun_name}) active -> bound UDP socket to physical NIC {nic_name} (if_index={if_index})"
             );
             return Some(nic_name);
@@ -913,7 +913,7 @@ pub fn bind_udp_to_physical_nic(socket: &UdpSocket) -> Option<String> {
             }
         };
         if rc == 0 {
-            log::info!(
+            log::debug!(
                 "p2p: TUN ({tun_name}) active -> bound UDP socket to physical NIC {nic_name} (if_index={if_index})"
             );
             return Some(nic_name);

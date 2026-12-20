@@ -144,6 +144,9 @@ class ServerModel with ChangeNotifier {
           } catch (_) {}
           await windowManager.show();
           await applyCmWindowBounds(targetSize);
+          if (isMacOS) {
+            await RdPlatformChannel.instance.setCmAuraMode(true);
+          }
         }
         // `_EdgeSunriseAura` immediately hides the window when idle (no alert &
         // cursor far) and reveals it smoothly when cursor approaches or alert fires.
@@ -167,6 +170,9 @@ class ServerModel with ChangeNotifier {
           await windowManager.setOpacity(1);
           await windowManager.show();
           await applyCmWindowBounds(targetSize);
+          if (isMacOS) {
+            await RdPlatformChannel.instance.setCmAuraMode(false);
+          }
           await windowManager.focus();
           windowOnTop(null);
         }
