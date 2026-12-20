@@ -103,10 +103,33 @@ pub fn create_virtual_display(
         let () = msg_send![descriptor, setProductID: 0x534Cu32];
         let () = msg_send![descriptor, setVendorID: 0x534Cu32];
         let () = msg_send![descriptor, setSerialNum: 0x0001u32];
+        // Advertise wide-gamut Display P3 primaries (D65 white point) so headless
+        // Mac Mini / Mac Studio hosts expose a native Display P3 ColorSync profile
+        // matching Apple Silicon Retina / ProMotion displays.
         let () = msg_send![descriptor, setWhitePoint: VDispPoint { x: 0.3127, y: 0.3290 }];
-        let () = msg_send![descriptor, setRedPrimary: VDispPoint { x: 0.6400, y: 0.3300 }];
-        let () = msg_send![descriptor, setGreenPrimary: VDispPoint { x: 0.3000, y: 0.6000 }];
+        let () = msg_send![descriptor, setRedPrimary: VDispPoint { x: 0.6800, y: 0.3200 }];
+        let () = msg_send![descriptor, setGreenPrimary: VDispPoint { x: 0.2650, y: 0.6900 }];
         let () = msg_send![descriptor, setBluePrimary: VDispPoint { x: 0.1500, y: 0.0600 }];
+
+        // Runtime-guarded optional 10-bit / EDR descriptor properties across macOS 12-15+.
+        let mut edr_configured = false;
+        let sel_max_lum = sel!(setMaxLuminance:);
+        let has_max_lum: BOOL = msg_send![descriptor, respondsToSelector: sel_max_lum];
+        if has_max_lum == YES {
+            let () = msg_send![descriptor, setMaxLuminance: 1000.0f64];
+            edr_configured = true;
+        }
+        let sel_min_lum = sel!(setMinLuminance:);
+        let has_min_lum: BOOL = msg_send![descriptor, respondsToSelector: sel_min_lum];
+        if has_min_lum == YES {
+            let () = msg_send![descriptor, setMinLuminance: 0.005f64];
+        }
+        let sel_supports_hdr = sel!(setSupportsHDR:);
+        let has_supports_hdr: BOOL = msg_send![descriptor, respondsToSelector: sel_supports_hdr];
+        if has_supports_hdr == YES {
+            let () = msg_send![descriptor, setSupportsHDR: YES];
+            edr_configured = true;
+        }
 
         let display: *mut Object = msg_send![display_cls, alloc];
         let display: *mut Object = msg_send![display, initWithDescriptor: descriptor];
@@ -171,12 +194,13 @@ pub fn create_virtual_display(
             .unwrap()
             .push((display_id, SendableObj(display)));
         log::info!(
-            "Created macOS CGVirtualDisplay id={} ({}x{} @ {}Hz, hidpi={})",
+            "Created macOS CGVirtualDisplay id={} ({}x{} @ {}Hz, hidpi={}, gamut=Display-P3, edr_props={})",
             display_id,
             width,
             height,
             refresh_rate,
-            hidpi
+            hidpi,
+            edr_configured
         );
         Ok(display_id)
     })
