@@ -107,6 +107,7 @@ class SolunarSessionTab {
 /// designed to bind cleanly to Rust backend FFI streams/commands.
 class SolunarAppState extends ChangeNotifier {
   static const _windowChannel = MethodChannel('solunar/window');
+  static const _hostChannel = MethodChannel('org.rustdesk.rustdesk/host');
 
   final SolunarBackend backend;
   VideoFrameSurface activeVideoSurface = const VideoFrameSurface();
@@ -1125,6 +1126,11 @@ class SolunarAppState extends ChangeNotifier {
     } else {
       notifyListeners();
     }
+    unawaited(
+      _hostChannel
+          .invokeMethod('setFullscreenMode', fullscreen)
+          .catchError((_) => null),
+    );
     try {
       await windowManager.setFullScreen(fullscreen);
     } catch (_) {

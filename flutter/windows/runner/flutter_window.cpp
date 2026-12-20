@@ -20,6 +20,7 @@
 #include <optional>
 #include <memory>
 
+#include "solunar_win_pacer.h"
 #include "win32_desktop.h"
 
 namespace {
@@ -207,6 +208,7 @@ bool FlutterWindow::OnCreate() {
     &flutter::StandardMethodCodec::GetInstance());
 
   HWND hwnd = GetHandle();
+  SolunarWinSetTargetWindow(hwnd);
   channel.SetMethodCallHandler(
     [this, hwnd](const flutter::MethodCall<>& call, std::unique_ptr<flutter::MethodResult<>> result) {
       if (call.method_name() == "bumpMouse") {
@@ -309,6 +311,21 @@ bool FlutterWindow::OnCreate() {
         } else {
           result->Success(false);
         }
+      } else if (call.method_name() == "setFramePacing") {
+        bool enabled = true;
+        if (call.arguments() && std::holds_alternative<bool>(*call.arguments())) {
+          enabled = std::get<bool>(*call.arguments());
+        }
+        SolunarWinSetFramePacing(enabled ? 1 : 0);
+        result->Success(true);
+      } else if (call.method_name() == "setFullscreenMode") {
+        bool fullscreen = false;
+        if (call.arguments() && std::holds_alternative<bool>(*call.arguments())) {
+          fullscreen = std::get<bool>(*call.arguments());
+        }
+        SolunarWinSetTargetWindow(hwnd);
+        SolunarWinSetFullscreenMode(fullscreen ? 1 : 0);
+        result->Success(true);
       } else {
         result->NotImplemented();
       }
@@ -334,6 +351,7 @@ bool FlutterWindow::OnCreate() {
 }
 
 void FlutterWindow::OnDestroy() {
+  SolunarWinShutdownPacer();
   KillTimer(GetHandle(), kForceRedrawTimerId);
   if (flutter_controller_) {
     flutter_controller_ = nullptr;

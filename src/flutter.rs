@@ -89,6 +89,15 @@ pub fn set_win_cas_sharpness(sharpness: f32) {
     SOLUNAR_WIN_CAS_SHARPNESS.store(sharpness.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
 }
 
+#[cfg(all(target_os = "windows", feature = "vram"))]
+pub fn set_win_frame_pacing(enabled: bool) {
+    if let Ok(lib) = &*SELF_EXE_LIB {
+        if let Ok(sym) = unsafe { lib.symbol::<SolunarWinSetFramePacingFn>("SolunarWinSetFramePacing") } {
+            unsafe { sym(if enabled { 1 } else { 0 }) };
+        }
+    }
+}
+
 // Move this function into `src/platform/windows.rs` if there're more calls to load plugins.
 // Load dll with full path.
 #[cfg(target_os = "windows")]
@@ -314,6 +323,20 @@ pub type FlutterGpuTextureRendererPluginCApiGetAdapterLuid = unsafe extern "C" f
 type SolunarWinProcessCasTextureFn =
     unsafe extern "C" fn(d3d11_tex: *mut c_void, sharpness: f32) -> *mut c_void;
 
+#[cfg(all(target_os = "windows", feature = "vram"))]
+type SolunarWinSetFramePacingFn = unsafe extern "C" fn(enabled: c_int);
+
+#[cfg(all(target_os = "windows", feature = "vram"))]
+type SolunarWinSubmitTextureFn = unsafe extern "C" fn(
+    output_ptr: *mut c_void,
+    d3d11_tex: *mut c_void,
+    sharpness: f32,
+    deliver_fn: FlutterGpuTextureRendererPluginCApiSetTexture,
+);
+
+#[cfg(all(target_os = "windows", feature = "vram"))]
+type SolunarWinUnregisterOutputFn = unsafe extern "C" fn(output_ptr: *mut c_void);
+
 pub(super) type TextureRgbaPtr = usize;
 
 struct DisplaySessionInfo {
@@ -340,6 +363,10 @@ struct VideoRenderer {
     on_texture_func: Option<Symbol<'static, FlutterGpuTextureRendererPluginCApiSetTexture>>,
     #[cfg(all(target_os = "windows", feature = "vram"))]
     cas_process_func: Option<Symbol<'static, SolunarWinProcessCasTextureFn>>,
+    #[cfg(all(target_os = "windows", feature = "vram"))]
+    win_submit_texture_func: Option<Symbol<'static, SolunarWinSubmitTextureFn>>,
+    #[cfg(all(target_os = "windows", feature = "vram"))]
+    win_unregister_output_func: Option<Symbol<'static, SolunarWinUnregisterOutputFn>>,
 }
 
 impl Default for VideoRenderer {
@@ -410,12 +437,14 @@ impl Default for VideoRenderer {
         };
 
         #[cfg(all(target_os = "windows", feature = "vram"))]
-        let cas_process_func = {
+        let (cas_process_func, win_submit_texture_func, win_unregister_output_func) = {
             let opt = LocalConfig::get_option("solunar-gpu-sharpening");
             set_win_cas_sharpness(if opt == "N" { 0.0 } else { 0.35 });
+            let pacing_opt = LocalConfig::get_option("solunar-frame-pacing");
+            set_win_frame_pacing(pacing_opt != "N");
             match &*SELF_EXE_LIB {
                 Ok(lib) => {
-                    match unsafe {
+                    let cas = match unsafe {
                         lib.symbol::<SolunarWinProcessCasTextureFn>("SolunarWinProcessCasTexture")
                     } {
                         Ok(sym) => {
@@ -426,9 +455,26 @@ impl Default for VideoRenderer {
                             log::debug!("SolunarWinProcessCasTexture not found in host exe: {e}");
                             None
                         }
-                    }
+                    };
+                    let submit = match unsafe {
+                        lib.symbol::<SolunarWinSubmitTextureFn>("SolunarWinSubmitTexture")
+                    } {
+                        Ok(sym) => {
+                            log::info!("Windows adaptive VSync frame pacer active");
+                            Some(sym)
+                        }
+                        Err(e) => {
+                            log::debug!("SolunarWinSubmitTexture not found in host exe: {e}");
+                            None
+                        }
+                    };
+                    let unregister = unsafe {
+                        lib.symbol::<SolunarWinUnregisterOutputFn>("SolunarWinUnregisterOutput")
+                            .ok()
+                    };
+                    (cas, submit, unregister)
                 }
-                Err(_) => None,
+                Err(_) => (None, None, None),
             }
         };
 
@@ -442,6 +488,10 @@ impl Default for VideoRenderer {
             on_texture_func,
             #[cfg(all(target_os = "windows", feature = "vram"))]
             cas_process_func,
+            #[cfg(all(target_os = "windows", feature = "vram"))]
+            win_submit_texture_func,
+            #[cfg(all(target_os = "windows", feature = "vram"))]
+            win_unregister_output_func,
         }
     }
 }
@@ -514,44 +564,67 @@ impl VideoRenderer {
 
     #[cfg(any(feature = "vram", target_os = "macos"))]
     pub fn register_gpu_output(&self, display: usize, ptr: usize) -> bool {
-        let mut sessions_lock = self.map_display_sessions.write().unwrap();
-        if ptr == 0 {
-            if let Some(info) = sessions_lock.get_mut(&display) {
-                if info.gpu_output_ptr != usize::default() {
-                    info.gpu_output_ptr = usize::default();
+        #[cfg(all(target_os = "windows", feature = "vram"))]
+        let mut old_ptr_to_unregister = usize::default();
+        let ret = {
+            let mut sessions_lock = self.map_display_sessions.write().unwrap();
+            if ptr == 0 {
+                if let Some(info) = sessions_lock.get_mut(&display) {
+                    if info.gpu_output_ptr != usize::default() {
+                        #[cfg(all(target_os = "windows", feature = "vram"))]
+                        {
+                            old_ptr_to_unregister = info.gpu_output_ptr;
+                        }
+                        info.gpu_output_ptr = usize::default();
+                    }
+                    if info.texture_rgba_ptr != usize::default() {
+                        false
+                    } else {
+                        sessions_lock.remove(&display);
+                        false
+                    }
+                } else {
+                    sessions_lock.remove(&display);
+                    false
                 }
-                if info.texture_rgba_ptr != usize::default() {
-                    return false;
-                }
-            }
-            sessions_lock.remove(&display);
-            false
-        } else {
-            if let Some(info) = sessions_lock.get_mut(&display) {
-                if info.gpu_output_ptr != usize::default() && info.gpu_output_ptr != ptr {
-                    log::error!(
-                        "gpu_output_ptr is not null and not equal to ptr, relace {} to {}",
-                        info.gpu_output_ptr,
-                        ptr
-                    );
-                }
-                info.gpu_output_ptr = ptr as _;
-                info.notify_render_type = None;
             } else {
-                if ptr != usize::default() {
-                    sessions_lock.insert(
-                        display,
-                        DisplaySessionInfo {
-                            texture_rgba_ptr: usize::default(),
-                            size: (0, 0),
-                            gpu_output_ptr: ptr,
-                            notify_render_type: None,
-                        },
-                    );
+                if let Some(info) = sessions_lock.get_mut(&display) {
+                    if info.gpu_output_ptr != usize::default() && info.gpu_output_ptr != ptr {
+                        log::error!(
+                            "gpu_output_ptr is not null and not equal to ptr, relace {} to {}",
+                            info.gpu_output_ptr,
+                            ptr
+                        );
+                        #[cfg(all(target_os = "windows", feature = "vram"))]
+                        {
+                            old_ptr_to_unregister = info.gpu_output_ptr;
+                        }
+                    }
+                    info.gpu_output_ptr = ptr as _;
+                    info.notify_render_type = None;
+                } else {
+                    if ptr != usize::default() {
+                        sessions_lock.insert(
+                            display,
+                            DisplaySessionInfo {
+                                texture_rgba_ptr: usize::default(),
+                                size: (0, 0),
+                                gpu_output_ptr: ptr,
+                                notify_render_type: None,
+                            },
+                        );
+                    }
                 }
+                self.dropped_before_register.write().unwrap().remove(&display)
             }
-            self.dropped_before_register.write().unwrap().remove(&display)
+        };
+        #[cfg(all(target_os = "windows", feature = "vram"))]
+        if old_ptr_to_unregister != usize::default() {
+            if let Some(unreg) = &self.win_unregister_output_func {
+                unsafe { unreg(old_ptr_to_unregister as _) };
+            }
         }
+        ret
     }
 
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -623,17 +696,27 @@ impl VideoRenderer {
         }
         if let Some(func) = &self.on_texture_func {
             #[cfg(all(target_os = "windows", feature = "vram"))]
-            let texture = if let Some(cas_fn) = &self.cas_process_func {
+            {
                 let sharpness =
                     f32::from_bits(SOLUNAR_WIN_CAS_SHARPNESS.load(Ordering::Relaxed));
-                if sharpness > 0.001 {
-                    unsafe { cas_fn(texture, sharpness) }
+                if let Some(submit_fn) = &self.win_submit_texture_func {
+                    unsafe {
+                        submit_fn(info.gpu_output_ptr as _, texture, sharpness, **func);
+                    }
                 } else {
-                    texture
+                    let texture = if let Some(cas_fn) = &self.cas_process_func {
+                        if sharpness > 0.001 {
+                            unsafe { cas_fn(texture, sharpness) }
+                        } else {
+                            texture
+                        }
+                    } else {
+                        texture
+                    };
+                    unsafe { func(info.gpu_output_ptr as _, texture) };
                 }
-            } else {
-                texture
-            };
+            }
+            #[cfg(not(all(target_os = "windows", feature = "vram")))]
             unsafe { func(info.gpu_output_ptr as _, texture) };
         }
         if info.notify_render_type != Some(RenderType::Texture) {

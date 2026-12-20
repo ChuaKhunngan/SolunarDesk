@@ -1,0 +1,614 @@
+#include "solunar_win_pacer.h"
+
+#include "solunar_d3d_cas.h"
+
+#include <d3d11.h>
+#include <dwmapi.h>
+#include <dxgi.h>
+#include <windows.h>
+#include <wrl/client.h>
+
+#include <algorithm>
+#include <atomic>
+#include <cmath>
+#include <condition_variable>
+#include <cstdint>
+#include <deque>
+#include <mutex>
+#include <thread>
+#include <unordered_map>
+#include <vector>
+
+namespace {
+
+using Microsoft::WRL::ComPtr;
+
+constexpr size_t kMaxQueueCapacity = 4;
+constexpr size_t kCopyRingSize = 4;
+constexpr double kIdleSleepTimeoutSec = 1.5;
+
+double NowSeconds() {
+  static LARGE_INTEGER freq = []() {
+    LARGE_INTEGER f{};
+    QueryPerformanceFrequency(&f);
+    if (f.QuadPart <= 0) f.QuadPart = 1;
+    return f;
+  }();
+  LARGE_INTEGER now{};
+  QueryPerformanceCounter(&now);
+  return static_cast<double>(now.QuadPart) / static_cast<double>(freq.QuadPart);
+}
+
+// Queries the active monitor's refresh period in seconds (supports 60-480Hz).
+double QueryRefreshPeriodSec(HWND hwnd, HMONITOR* out_monitor) {
+  HMONITOR monitor = nullptr;
+  if (hwnd && IsWindow(hwnd)) {
+    monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+  }
+  if (!monitor) {
+    POINT pt{0, 0};
+    monitor = MonitorFromPoint(pt, MONITOR_DEFAULTTOPRIMARY);
+  }
+  if (out_monitor) {
+    *out_monitor = monitor;
+  }
+
+  if (monitor) {
+    MONITORINFOEXW mi{};
+    mi.cbSize = sizeof(mi);
+    if (GetMonitorInfoW(monitor, &mi)) {
+      DEVMODEW dm{};
+      dm.dmSize = sizeof(dm);
+      if (EnumDisplaySettingsW(mi.szDevice, ENUM_CURRENT_SETTINGS, &dm) &&
+          dm.dmDisplayFrequency >= 30 && dm.dmDisplayFrequency <= 480) {
+        return 1.0 / static_cast<double>(dm.dmDisplayFrequency);
+      }
+    }
+  }
+
+  DWM_TIMING_INFO ti{};
+  ti.cbSize = sizeof(ti);
+  if (SUCCEEDED(DwmGetCompositionTimingInfo(nullptr, &ti)) &&
+      ti.qpcRefreshPeriod > 0) {
+    LARGE_INTEGER freq{};
+    if (QueryPerformanceFrequency(&freq) && freq.QuadPart > 0) {
+      double period =
+          static_cast<double>(ti.qpcRefreshPeriod) / static_cast<double>(freq.QuadPart);
+      if (period >= (1.0 / 480.0) && period <= (1.0 / 30.0)) {
+        return period;
+      }
+    }
+  }
+
+  return 1.0 / 60.0;
+}
+
+// Pure VRAM-to-VRAM 4-slot shared copy ring used when CAS sharpening is off,
+// ensuring queued frames remain immutable even if the decoder reuses src_tex.
+struct GpuCopyRing {
+  ComPtr<ID3D11Device> device;
+  UINT width = 0;
+  UINT height = 0;
+  DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN;
+  ComPtr<ID3D11Texture2D> slots[kCopyRingSize];
+  size_t index = 0;
+
+  void Reset() {
+    device.Reset();
+    width = 0;
+    height = 0;
+    format = DXGI_FORMAT_UNKNOWN;
+    for (size_t i = 0; i < kCopyRingSize; ++i) {
+      slots[i].Reset();
+    }
+    index = 0;
+  }
+
+  ComPtr<ID3D11Texture2D> CopyFrom(ID3D11Texture2D* src) {
+    if (!src) return nullptr;
+
+    D3D11_TEXTURE2D_DESC src_desc{};
+    src->GetDesc(&src_desc);
+    if (src_desc.Width == 0 || src_desc.Height == 0) return src;
+
+    ComPtr<ID3D11Device> dev;
+    src->GetDevice(&dev);
+    if (!dev) return src;
+
+    ComPtr<ID3D11DeviceContext> ctx;
+    dev->GetImmediateContext(&ctx);
+    if (!ctx) return src;
+
+    if (device.Get() != dev.Get() || width != src_desc.Width ||
+        height != src_desc.Height || format != src_desc.Format || !slots[0]) {
+      Reset();
+      device = dev;
+      width = src_desc.Width;
+      height = src_desc.Height;
+      format = src_desc.Format;
+
+      D3D11_TEXTURE2D_DESC desc{};
+      desc.Width = src_desc.Width;
+      desc.Height = src_desc.Height;
+      desc.MipLevels = 1;
+      desc.ArraySize = 1;
+      desc.Format = src_desc.Format;
+      desc.SampleDesc.Count = 1;
+      desc.SampleDesc.Quality = 0;
+      desc.Usage = D3D11_USAGE_DEFAULT;
+      desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+      desc.CPUAccessFlags = 0;
+      desc.MiscFlags = D3D11_RESOURCE_MISC_SHARED;
+
+      for (size_t i = 0; i < kCopyRingSize; ++i) {
+        if (FAILED(dev->CreateTexture2D(&desc, nullptr, &slots[i]))) {
+          Reset();
+          return src;
+        }
+      }
+    }
+
+    const size_t slot = index;
+    index = (index + 1) % kCopyRingSize;
+    ID3D11Texture2D* dst = slots[slot].Get();
+    ctx->CopyResource(dst, src);
+    ctx->Flush();
+    return slots[slot];
+  }
+};
+
+struct QueuedFrame {
+  ComPtr<ID3D11Texture2D> texture;
+  double arrival_time = 0.0;
+  double ready_time = 0.0;
+};
+
+struct OutputStreamState {
+  SolunarWinDeliverTextureFn deliver_fn = nullptr;
+  std::deque<QueuedFrame> queue;
+  double last_arrival_time = 0.0;
+  double ema_interval = 1.0 / 60.0;
+  double jitter_envelope = 0.001;
+  int consecutive_two_count = 0;
+};
+
+class SolunarWinFramePacer {
+ public:
+  static SolunarWinFramePacer& Instance() {
+    static SolunarWinFramePacer instance;
+    return instance;
+  }
+
+  void SetEnabled(bool enabled) {
+    enabled_.store(enabled, std::memory_order_release);
+    if (!enabled) {
+      std::vector<std::pair<void*, std::pair<SolunarWinDeliverTextureFn, ComPtr<ID3D11Texture2D>>>>
+          flushed;
+      {
+        std::lock_guard<std::mutex> lock(queue_mutex_);
+        for (auto& kv : streams_) {
+          auto& st = kv.second;
+          if (!st.queue.empty() && st.deliver_fn) {
+            flushed.push_back({kv.first, {st.deliver_fn, st.queue.back().texture}});
+          }
+          st.queue.clear();
+          st.consecutive_two_count = 0;
+        }
+      }
+      if (!flushed.empty()) {
+        std::lock_guard<std::mutex> dlock(deliver_mutex_);
+        for (auto& item : flushed) {
+          if (IsOutputRegisteredLocked(item.first) && item.second.first &&
+              item.second.second) {
+            item.second.first(item.first, item.second.second.Get());
+          }
+        }
+      }
+    }
+  }
+
+  void SetTargetWindow(HWND hwnd) {
+    std::lock_guard<std::mutex> lock(window_mutex_);
+    target_hwnd_ = hwnd;
+    cached_monitor_ = nullptr;
+    cached_dxgi_output_.Reset();
+  }
+
+  void SetFullscreenMode(bool fullscreen) {
+    fullscreen_.store(fullscreen, std::memory_order_release);
+  }
+
+  void SubmitTexture(void* output_ptr,
+                     void* d3d11_tex,
+                     float sharpness,
+                     SolunarWinDeliverTextureFn deliver_fn) {
+    if (!output_ptr || !d3d11_tex || !deliver_fn) return;
+
+    // Fast bypass path when Frame Pacer is disabled (0ms buffering).
+    if (!enabled_.load(std::memory_order_acquire)) {
+      void* out_tex = d3d11_tex;
+      if (sharpness > 0.001f) {
+        out_tex = SolunarWinProcessCasTexture(d3d11_tex, sharpness);
+      }
+      deliver_fn(output_ptr, out_tex);
+      return;
+    }
+
+    // Produce an owned VRAM frame inside a 4-slot shared ring so decoder reuse
+    // never corrupts queued textures waiting for VSync.
+    ComPtr<ID3D11Texture2D> owned_tex;
+    if (sharpness > 0.001f) {
+      void* cas_out = SolunarWinProcessCasTexture(d3d11_tex, sharpness);
+      owned_tex = static_cast<ID3D11Texture2D*>(cas_out);
+    } else {
+      std::lock_guard<std::mutex> clock(copy_ring_mutex_);
+      owned_tex = copy_ring_.CopyFrom(static_cast<ID3D11Texture2D*>(d3d11_tex));
+    }
+    if (!owned_tex) {
+      deliver_fn(output_ptr, d3d11_tex);
+      return;
+    }
+
+    // Cache the ID3D11Device for DXGI Output VBlank enumeration if needed.
+    {
+      std::lock_guard<std::mutex> wlock(window_mutex_);
+      if (!dxgi_device_ref_) {
+        ComPtr<ID3D11Device> dev;
+        owned_tex->GetDevice(&dev);
+        dxgi_device_ref_ = dev;
+      }
+    }
+
+    const double now = NowSeconds();
+    {
+      std::lock_guard<std::mutex> lock(queue_mutex_);
+      if (shutdown_) {
+        return;
+      }
+      EnsureWorkerStartedLocked();
+
+      auto& st = streams_[output_ptr];
+      st.deliver_fn = deliver_fn;
+
+      const double period = refresh_period_sec_.load(std::memory_order_relaxed);
+      const double dt =
+          (st.last_arrival_time > 0.0) ? (now - st.last_arrival_time) : 0.0;
+      const double vfr_idle_threshold = (std::max)(period * 2.5, 0.035);
+
+      double ready_time = now;
+      if (st.last_arrival_time == 0.0 || dt > vfr_idle_threshold) {
+        // Zone 0: VFR Idle Instant Wakeup -- flush stale state, 0ms hold.
+        st.queue.clear();
+        st.ema_interval = period;
+        st.jitter_envelope = (std::max)(0.0005, st.jitter_envelope * 0.5);
+        st.consecutive_two_count = 0;
+        ready_time = now;
+      } else {
+        if (dt >= 0.0005 && dt <= 0.1) {
+          const double deviation = std::fabs(dt - st.ema_interval);
+          st.ema_interval = st.ema_interval * 0.85 + dt * 0.15;
+          if (deviation > st.jitter_envelope) {
+            // Fast asymmetric attack on jitter spike
+            st.jitter_envelope = st.jitter_envelope * 0.65 + deviation * 0.35;
+          } else {
+            // Smooth exponential decay when steady
+            st.jitter_envelope = st.jitter_envelope * 0.96 + deviation * 0.04;
+          }
+        }
+        const double min_margin = (std::min)(0.0015, period * 0.25);
+        const double max_margin = (std::min)(0.012, period * 0.95);
+        const double dynamic_margin =
+            (std::min)(max_margin,
+                       (std::max)(min_margin, st.jitter_envelope * 1.25));
+        ready_time = now + dynamic_margin;
+      }
+
+      st.last_arrival_time = now;
+      if (st.queue.size() >= kMaxQueueCapacity) {
+        st.queue.pop_front();
+      }
+      QueuedFrame qf{};
+      qf.texture = owned_tex;
+      qf.arrival_time = now;
+      qf.ready_time = ready_time;
+      st.queue.push_back(std::move(qf));
+      last_global_activity_ = now;
+    }
+
+    cv_.notify_one();
+  }
+
+  void UnregisterOutput(void* output_ptr) {
+    if (!output_ptr) return;
+    // Acquire deliver_mutex_ first so any in-flight deliver_fn finishes before
+    // this function returns, guaranteeing output_ptr is never used after free.
+    std::lock_guard<std::mutex> dlock(deliver_mutex_);
+    std::lock_guard<std::mutex> qlock(queue_mutex_);
+    streams_.erase(output_ptr);
+  }
+
+  void Shutdown() {
+    std::thread to_join;
+    {
+      std::lock_guard<std::mutex> dlock(deliver_mutex_);
+      std::lock_guard<std::mutex> qlock(queue_mutex_);
+      shutdown_ = true;
+      streams_.clear();
+      if (worker_.joinable()) {
+        to_join = std::move(worker_);
+      }
+    }
+    cv_.notify_all();
+    if (to_join.joinable()) {
+      to_join.join();
+    }
+    {
+      std::lock_guard<std::mutex> clock(copy_ring_mutex_);
+      copy_ring_.Reset();
+    }
+    {
+      std::lock_guard<std::mutex> wlock(window_mutex_);
+      cached_dxgi_output_.Reset();
+      dxgi_device_ref_.Reset();
+      cached_monitor_ = nullptr;
+    }
+  }
+
+ private:
+  SolunarWinFramePacer() = default;
+  ~SolunarWinFramePacer() { Shutdown(); }
+
+  bool IsOutputRegisteredLocked(void* output_ptr) {
+    std::lock_guard<std::mutex> qlock(queue_mutex_);
+    return streams_.find(output_ptr) != streams_.end();
+  }
+
+  void EnsureWorkerStartedLocked() {
+    if (worker_started_) return;
+    worker_started_ = true;
+    worker_ = std::thread([this]() { WorkerLoop(); });
+  }
+
+  ComPtr<IDXGIOutput> ResolveDxgiOutputForMonitor(HMONITOR monitor) {
+    if (!monitor) return nullptr;
+    std::lock_guard<std::mutex> wlock(window_mutex_);
+    if (cached_monitor_ == monitor && cached_dxgi_output_) {
+      return cached_dxgi_output_;
+    }
+    cached_monitor_ = monitor;
+    cached_dxgi_output_.Reset();
+
+    if (!dxgi_device_ref_) return nullptr;
+    ComPtr<IDXGIDevice> dxgi_dev;
+    if (FAILED(dxgi_device_ref_.As(&dxgi_dev)) || !dxgi_dev) return nullptr;
+
+    ComPtr<IDXGIAdapter> adapter;
+    if (FAILED(dxgi_dev->GetAdapter(&adapter)) || !adapter) return nullptr;
+
+    for (UINT i = 0;; ++i) {
+      ComPtr<IDXGIOutput> output;
+      if (adapter->EnumOutputs(i, &output) == DXGI_ERROR_NOT_FOUND) break;
+      if (!output) continue;
+      DXGI_OUTPUT_DESC desc{};
+      if (SUCCEEDED(output->GetDesc(&desc)) && desc.Monitor == monitor) {
+        cached_dxgi_output_ = output;
+        return cached_dxgi_output_;
+      }
+    }
+    return nullptr;
+  }
+
+  void WaitForNextVSync() {
+    HWND hwnd = nullptr;
+    {
+      std::lock_guard<std::mutex> wlock(window_mutex_);
+      hwnd = target_hwnd_;
+    }
+
+    HMONITOR monitor = nullptr;
+    const double period = QueryRefreshPeriodSec(hwnd, &monitor);
+    refresh_period_sec_.store(period, std::memory_order_relaxed);
+
+    // Fullscreen mode: lock directly to the target monitor's hardware scanout
+    // VBlank via IDXGIOutput::WaitForVBlank(), bypassing DWM's composition queue.
+    if (fullscreen_.load(std::memory_order_acquire) && monitor) {
+      ComPtr<IDXGIOutput> output = ResolveDxgiOutputForMonitor(monitor);
+      if (output && SUCCEEDED(output->WaitForVBlank())) {
+        return;
+      }
+    }
+
+    // Windowed mode (or fallback): lock to DWM composition VSync.
+    if (SUCCEEDED(DwmFlush())) {
+      return;
+    }
+
+    // Fallback sleep if DWM composition is unavailable (e.g. RDP/headless).
+    DWORD sleep_ms = static_cast<DWORD>(std::lround(period * 1000.0));
+    if (sleep_ms < 1) sleep_ms = 1;
+    Sleep(sleep_ms);
+  }
+
+  void WorkerLoop() {
+    // Elevate VSync pacer thread priority and register with MMCSS ("Games")
+    // dynamically so Windows schedules VSync delivery with sub-millisecond jitter.
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
+    HMODULE avrt_mod = LoadLibraryW(L"avrt.dll");
+    HANDLE avrt_handle = nullptr;
+    using AvSetMmThreadCharacteristicsWFn = HANDLE(WINAPI*)(LPCWSTR, LPDWORD);
+    using AvRevertMmThreadCharacteristicsFn = BOOL(WINAPI*)(HANDLE);
+    AvRevertMmThreadCharacteristicsFn revert_fn = nullptr;
+    if (avrt_mod) {
+      auto set_fn = reinterpret_cast<AvSetMmThreadCharacteristicsWFn>(
+          GetProcAddress(avrt_mod, "AvSetMmThreadCharacteristicsW"));
+      revert_fn = reinterpret_cast<AvRevertMmThreadCharacteristicsFn>(
+          GetProcAddress(avrt_mod, "AvRevertMmThreadCharacteristics"));
+      if (set_fn) {
+        DWORD task_idx = 0;
+        avrt_handle = set_fn(L"Games", &task_idx);
+      }
+    }
+
+    struct DeliveryItem {
+      void* output_ptr;
+      SolunarWinDeliverTextureFn deliver_fn;
+      ComPtr<ID3D11Texture2D> texture;
+    };
+    std::vector<DeliveryItem> batch;
+    batch.reserve(4);
+
+    for (;;) {
+      {
+        std::unique_lock<std::mutex> lock(queue_mutex_);
+        cv_.wait(lock, [this]() {
+          if (shutdown_) return true;
+          for (const auto& kv : streams_) {
+            if (!kv.second.queue.empty()) return true;
+          }
+          return false;
+        });
+        if (shutdown_) break;
+      }
+
+      // Active VSync pacing loop until idle timeout elapses.
+      for (;;) {
+        WaitForNextVSync();
+
+        batch.clear();
+        bool should_sleep = false;
+        const double now = NowSeconds();
+        const double period =
+            refresh_period_sec_.load(std::memory_order_relaxed);
+        const double max_margin = (std::min)(0.012, period * 0.95);
+
+        {
+          std::lock_guard<std::mutex> lock(queue_mutex_);
+          if (shutdown_) {
+            should_sleep = true;
+          } else {
+            bool any_queued = false;
+            for (auto& kv : streams_) {
+              auto& st = kv.second;
+              if (st.queue.empty()) continue;
+              any_queued = true;
+
+              ComPtr<ID3D11Texture2D> chosen;
+              if (st.queue.size() >= 3) {
+                // Zone 2: Burst overrun catch-up -- trim backlog keeping 1 cushion.
+                while (st.queue.size() > 2) {
+                  st.queue.pop_front();
+                }
+                chosen = st.queue.front().texture;
+                st.queue.pop_front();
+                st.consecutive_two_count = 0;
+              } else if (st.queue.size() == 2) {
+                // Zone 1: Cruise lock -- 1:1 cadence with gentle clock-drift trim.
+                st.consecutive_two_count += 1;
+                if (st.consecutive_two_count >= 4) {
+                  st.queue.pop_front();
+                  chosen = st.queue.front().texture;
+                  st.queue.pop_front();
+                  st.consecutive_two_count = 0;
+                } else {
+                  chosen = st.queue.front().texture;
+                  st.queue.pop_front();
+                }
+              } else {
+                // 1 frame queued: deliver once dynamic margin elapsed (or immediately on VFR wakeup).
+                st.consecutive_two_count = 0;
+                const auto& head = st.queue.front();
+                if (now >= head.ready_time ||
+                    (now - head.arrival_time) >= max_margin) {
+                  chosen = head.texture;
+                  st.queue.pop_front();
+                }
+              }
+
+              if (chosen && st.deliver_fn) {
+                batch.push_back({kv.first, st.deliver_fn, std::move(chosen)});
+              }
+            }
+
+            if (!any_queued &&
+                (now - last_global_activity_) > kIdleSleepTimeoutSec) {
+              should_sleep = true;
+            }
+          }
+        }
+
+        if (!batch.empty()) {
+          std::lock_guard<std::mutex> dlock(deliver_mutex_);
+          for (auto& item : batch) {
+            if (IsOutputRegisteredLocked(item.output_ptr)) {
+              item.deliver_fn(item.output_ptr, item.texture.Get());
+            }
+          }
+        }
+
+        if (should_sleep) break;
+      }
+    }
+
+    if (avrt_handle && revert_fn) {
+      revert_fn(avrt_handle);
+    }
+    if (avrt_mod) {
+      FreeLibrary(avrt_mod);
+    }
+  }
+
+  std::atomic<bool> enabled_{true};
+  std::atomic<bool> fullscreen_{false};
+  std::atomic<double> refresh_period_sec_{1.0 / 60.0};
+
+  std::mutex queue_mutex_;
+  std::mutex deliver_mutex_;
+  std::condition_variable cv_;
+  std::unordered_map<void*, OutputStreamState> streams_;
+  double last_global_activity_ = 0.0;
+  bool worker_started_ = false;
+  bool shutdown_ = false;
+  std::thread worker_;
+
+  std::mutex copy_ring_mutex_;
+  GpuCopyRing copy_ring_;
+
+  std::mutex window_mutex_;
+  HWND target_hwnd_ = nullptr;
+  HMONITOR cached_monitor_ = nullptr;
+  ComPtr<ID3D11Device> dxgi_device_ref_;
+  ComPtr<IDXGIOutput> cached_dxgi_output_;
+};
+
+}  // namespace
+
+extern "C" __declspec(dllexport) void SolunarWinSetFramePacing(int enabled) {
+  SolunarWinFramePacer::Instance().SetEnabled(enabled != 0);
+}
+
+extern "C" __declspec(dllexport) void SolunarWinSetTargetWindow(void* hwnd) {
+  SolunarWinFramePacer::Instance().SetTargetWindow(static_cast<HWND>(hwnd));
+}
+
+extern "C" __declspec(dllexport) void SolunarWinSetFullscreenMode(
+    int fullscreen) {
+  SolunarWinFramePacer::Instance().SetFullscreenMode(fullscreen != 0);
+}
+
+extern "C" __declspec(dllexport) void SolunarWinSubmitTexture(
+    void* output_ptr,
+    void* d3d11_tex,
+    float sharpness,
+    SolunarWinDeliverTextureFn deliver_fn) {
+  SolunarWinFramePacer::Instance().SubmitTexture(output_ptr, d3d11_tex,
+                                                 sharpness, deliver_fn);
+}
+
+extern "C" __declspec(dllexport) void SolunarWinUnregisterOutput(
+    void* output_ptr) {
+  SolunarWinFramePacer::Instance().UnregisterOutput(output_ptr);
+}
+
+extern "C" __declspec(dllexport) void SolunarWinShutdownPacer() {
+  SolunarWinFramePacer::Instance().Shutdown();
+}
