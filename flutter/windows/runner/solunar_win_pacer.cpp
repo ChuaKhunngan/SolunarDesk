@@ -25,7 +25,7 @@ namespace {
 
 using Microsoft::WRL::ComPtr;
 
-constexpr size_t kMaxQueueCapacity = 6;
+constexpr size_t kMaxQueueCapacity = 4;
 constexpr size_t kCopyRingSize = 6;
 constexpr double kIdleSleepTimeoutSec = 1.5;
 
@@ -138,7 +138,7 @@ struct GpuCopyRing {
       desc.SampleDesc.Count = 1;
       desc.SampleDesc.Quality = 0;
       desc.Usage = D3D11_USAGE_DEFAULT;
-      desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+      desc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
       desc.CPUAccessFlags = 0;
       desc.MiscFlags = D3D11_RESOURCE_MISC_SHARED;
 
@@ -348,13 +348,16 @@ class SolunarWinFramePacer {
       return;
     }
 
-    // Produce an owned VRAM frame inside a 4-slot shared ring so decoder reuse
+    // Produce an owned VRAM frame inside a 6-slot shared ring so decoder reuse
     // never corrupts queued textures waiting for VSync.
     ComPtr<ID3D11Texture2D> owned_tex;
     if (sharpness > 0.001f) {
       void* cas_out = SolunarWinProcessCasTexture(d3d11_tex, sharpness);
-      owned_tex = static_cast<ID3D11Texture2D*>(cas_out);
-    } else {
+      if (cas_out && cas_out != d3d11_tex) {
+        owned_tex = static_cast<ID3D11Texture2D*>(cas_out);
+      }
+    }
+    if (!owned_tex) {
       std::lock_guard<std::mutex> clock(copy_ring_mutex_);
       owned_tex = copy_ring_.CopyFrom(static_cast<ID3D11Texture2D*>(d3d11_tex));
     }
