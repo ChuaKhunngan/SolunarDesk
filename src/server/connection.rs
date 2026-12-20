@@ -6433,6 +6433,8 @@ impl Connection<'_> {
 
     #[cfg(feature = "hwcodec")]
     fn update_supported_encoding(&mut self) {
+        #[cfg(not(target_os = "android"))]
+        scrap::hwcodec::HwCodecConfig::poll_encode_recovery();
         let Some(last) = &self.last_supported_encoding else {
             return;
         };
@@ -6451,6 +6453,7 @@ impl Connection<'_> {
                 av1: usable.av1,
                 h264: usable.h264,
                 h265: usable.h265,
+                i444: scrap::codec::Encoder::supported_encoding().i444,
                 ..last.clone()
             };
             log::info!("update supported encoding: {:?}", supported_encoding);

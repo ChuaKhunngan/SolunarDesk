@@ -37,9 +37,96 @@ pub const ERR_HEVC_POC: i32 = HwcodecErrno::HWCODEC_ERR_HEVC_COULD_NOT_FIND_POC 
 crate::generate_call_macro!(call_yuv, false);
 
 #[cfg(not(target_os = "android"))]
+#[derive(Debug, Default, Clone)]
+struct CooldownSlot {
+    until: Option<std::time::Instant>,
+    consecutive_failures: u32,
+    last_failure: Option<std::time::Instant>,
+    pending_recovery: bool,
+}
+
+#[cfg(not(target_os = "android"))]
+impl CooldownSlot {
+    fn record_failure(&mut self, now: std::time::Instant) -> std::time::Duration {
+        if self
+            .last_failure
+            .map(|t| now.saturating_duration_since(t) >= std::time::Duration::from_secs(300))
+            .unwrap_or(true)
+        {
+            self.consecutive_failures = 0;
+        }
+        self.consecutive_failures = self.consecutive_failures.saturating_add(1);
+        self.last_failure = Some(now);
+        let secs = match self.consecutive_failures {
+            1 => 15,
+            2 => 30,
+            _ => 60,
+        };
+        let dur = std::time::Duration::from_secs(secs);
+        self.until = Some(now + dur);
+        self.pending_recovery = true;
+        dur
+    }
+
+    fn is_suppressed(&mut self, now: std::time::Instant) -> bool {
+        match self.until {
+            Some(t) if now < t => true,
+            Some(_) => {
+                self.until = None;
+                false
+            }
+            None => false,
+        }
+    }
+
+    fn poll_recovered(&mut self, now: std::time::Instant) -> bool {
+        if !self.pending_recovery {
+            return false;
+        }
+        if let Some(t) = self.until {
+            if now < t {
+                return false;
+            }
+            self.until = None;
+        }
+        self.pending_recovery = false;
+        true
+    }
+
+    #[allow(dead_code)]
+    fn reset(&mut self) {
+        self.until = None;
+        self.consecutive_failures = 0;
+        self.last_failure = None;
+        self.pending_recovery = false;
+    }
+}
+
+#[cfg(not(target_os = "android"))]
+#[derive(Debug, Default, Clone)]
+struct HwCodecCooldown {
+    ram_encode: CooldownSlot,
+    ram_decode: CooldownSlot,
+    vram_encode: CooldownSlot,
+    vram_decode: CooldownSlot,
+}
+
+#[cfg(not(target_os = "android"))]
+impl HwCodecCooldown {
+    #[allow(dead_code)]
+    fn reset_all(&mut self) {
+        self.ram_encode.reset();
+        self.ram_decode.reset();
+        self.vram_encode.reset();
+        self.vram_decode.reset();
+    }
+}
+
+#[cfg(not(target_os = "android"))]
 lazy_static::lazy_static! {
     static ref CONFIG: std::sync::Arc<std::sync::Mutex<Option<HwCodecConfig>>> = Default::default();
     static ref CONFIG_SET_BY_IPC: std::sync::Arc<std::sync::Mutex<bool>> = Default::default();
+    static ref COOLDOWN: std::sync::Arc<std::sync::Mutex<HwCodecCooldown>> = Default::default();
 }
 
 #[derive(Debug, Clone)]
@@ -640,6 +727,7 @@ impl HwCodecConfig {
         );
         *CONFIG.lock().unwrap() = Some(config);
         *CONFIG_SET_BY_IPC.lock().unwrap() = true;
+        COOLDOWN.lock().unwrap().reset_all();
     }
 
     pub fn get() -> HwCodecConfig {
@@ -708,38 +796,56 @@ impl HwCodecConfig {
                 ..Default::default()
             }
         }
-        #[cfg(any(windows, target_os = "macos"))]
+        #[cfg(not(target_os = "android"))]
         {
-            let config = CONFIG.lock().unwrap().clone();
-            match config {
-                Some(c) => c,
-                None => {
-                    log::info!("try load cached hwcodec config");
-                    let c = hbb_common::config::common_load::<HwCodecConfig2>("_hwcodec");
-                    let c: HwCodecConfig = serde_json::from_str(&c.config).unwrap_or_default();
-                    let new_signature = hwcodec::common::get_gpu_signature() ^ 0x534F_4C55_0003;
-                    if c.signature == new_signature {
-                        log::debug!("load cached hwcodec config: {c:?}");
-                        *CONFIG.lock().unwrap() = Some(c.clone());
-                        c
-                    } else {
-                        log::info!(
-                            "gpu signature changed, {} -> {}",
-                            c.signature,
-                            new_signature
-                        );
-                        HwCodecConfig::default()
+            #[cfg(any(windows, target_os = "macos"))]
+            let mut config = {
+                let cached = CONFIG.lock().unwrap().clone();
+                match cached {
+                    Some(c) => c,
+                    None => {
+                        log::info!("try load cached hwcodec config");
+                        let c = hbb_common::config::common_load::<HwCodecConfig2>("_hwcodec");
+                        let c: HwCodecConfig = serde_json::from_str(&c.config).unwrap_or_default();
+                        let new_signature = hwcodec::common::get_gpu_signature() ^ 0x534F_4C55_0003;
+                        if c.signature == new_signature {
+                            log::debug!("load cached hwcodec config: {c:?}");
+                            *CONFIG.lock().unwrap() = Some(c.clone());
+                            c
+                        } else {
+                            log::info!(
+                                "gpu signature changed, {} -> {}",
+                                c.signature,
+                                new_signature
+                            );
+                            HwCodecConfig::default()
+                        }
                     }
                 }
+            };
+            #[cfg(target_os = "linux")]
+            let mut config = CONFIG.lock().unwrap().clone().unwrap_or_default();
+            #[cfg(target_os = "ios")]
+            let mut config = HwCodecConfig::default();
+
+            let now = std::time::Instant::now();
+            let mut cd = COOLDOWN.lock().unwrap();
+            if cd.ram_encode.is_suppressed(now) {
+                config.ram_encode.clear();
             }
-        }
-        #[cfg(target_os = "linux")]
-        {
-            CONFIG.lock().unwrap().clone().unwrap_or_default()
-        }
-        #[cfg(target_os = "ios")]
-        {
-            HwCodecConfig::default()
+            if cd.ram_decode.is_suppressed(now) {
+                config.ram_decode.clear();
+            }
+            #[cfg(feature = "vram")]
+            {
+                if cd.vram_encode.is_suppressed(now) {
+                    config.vram_encode.clear();
+                }
+                if cd.vram_decode.is_suppressed(now) {
+                    config.vram_decode.clear();
+                }
+            }
+            config
         }
     }
 
@@ -759,30 +865,54 @@ impl HwCodecConfig {
     }
 
     pub fn clear(vram: bool, encode: bool) {
-        log::info!("clear hwcodec config, vram: {vram}, encode: {encode}");
         #[cfg(target_os = "android")]
-        crate::android::ffi::clear_codec_info();
+        {
+            log::info!("clear hwcodec config, vram: {vram}, encode: {encode}");
+            crate::android::ffi::clear_codec_info();
+        }
         #[cfg(not(target_os = "android"))]
         {
-            let mut c = CONFIG.lock().unwrap();
-            if let Some(c) = c.as_mut() {
-                if vram {
-                    #[cfg(feature = "vram")]
-                    if encode {
-                        c.vram_encode = vec![];
-                    } else {
-                        c.vram_decode = vec![];
-                    }
-                } else {
-                    if encode {
-                        c.ram_encode = vec![];
-                    } else {
-                        c.ram_decode = vec![];
-                    }
-                }
-            }
+            // Temporarily suppress the failing hardware codec path with backoff
+            // instead of permanently wiping CONFIG, so transient GPU/lockscreen
+            // resets never disable H.265/H.264 until a service restart.
+            let now = std::time::Instant::now();
+            let (dur, failures) = {
+                let mut cd = COOLDOWN.lock().unwrap();
+                let slot = match (vram, encode) {
+                    (true, true) => &mut cd.vram_encode,
+                    (true, false) => &mut cd.vram_decode,
+                    (false, true) => &mut cd.ram_encode,
+                    (false, false) => &mut cd.ram_decode,
+                };
+                let dur = slot.record_failure(now);
+                (dur, slot.consecutive_failures)
+            };
+            log::warn!(
+                "temporarily suppressing hwcodec (vram: {vram}, encode: {encode}) for {}s (failure #{failures}); keeping cached config for auto-recovery",
+                dur.as_secs()
+            );
         }
         crate::codec::Encoder::update(crate::codec::EncodingUpdate::Check);
+    }
+
+    #[cfg(not(target_os = "android"))]
+    pub fn poll_encode_recovery() -> bool {
+        let now = std::time::Instant::now();
+        let (ram_recovered, vram_recovered) = {
+            let mut cd = COOLDOWN.lock().unwrap();
+            (
+                cd.ram_encode.poll_recovered(now),
+                cd.vram_encode.poll_recovered(now),
+            )
+        };
+        if ram_recovered || vram_recovered {
+            log::info!(
+                "hwcodec encode cooldown expired (vram_recovered: {vram_recovered}, ram_recovered: {ram_recovered}); re-evaluating supported encodings"
+            );
+            crate::codec::Encoder::update(crate::codec::EncodingUpdate::Check);
+            return true;
+        }
+        false
     }
 }
 
@@ -869,4 +999,44 @@ pub fn start_check_process() {
     ONCE.call_once(|| {
         std::thread::spawn(f);
     });
+}
+
+#[cfg(all(test, not(target_os = "android")))]
+mod cooldown_tests {
+    use super::CooldownSlot;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn cooldown_backs_off_and_auto_recovers() {
+        let mut slot = CooldownSlot::default();
+        let t0 = Instant::now();
+
+        // 1st failure -> 15s cooldown
+        assert_eq!(slot.record_failure(t0), Duration::from_secs(15));
+        assert!(slot.is_suppressed(t0 + Duration::from_secs(14)));
+        assert!(!slot.poll_recovered(t0 + Duration::from_secs(14)));
+        assert!(slot.poll_recovered(t0 + Duration::from_secs(15)));
+        // Recovery fires once, then slot is no longer suppressed
+        assert!(!slot.poll_recovered(t0 + Duration::from_secs(16)));
+        assert!(!slot.is_suppressed(t0 + Duration::from_secs(16)));
+
+        // 2nd failure within 5 min -> 30s cooldown
+        // Verify poll_recovered still fires even if is_suppressed ran first after expiry
+        let t1 = t0 + Duration::from_secs(20);
+        assert_eq!(slot.record_failure(t1), Duration::from_secs(30));
+        assert!(slot.is_suppressed(t1 + Duration::from_secs(29)));
+        assert!(!slot.is_suppressed(t1 + Duration::from_secs(30)));
+        assert!(slot.poll_recovered(t1 + Duration::from_secs(30)));
+        assert!(!slot.poll_recovered(t1 + Duration::from_secs(31)));
+
+        // 3rd+ failure within 5 min -> 60s cap
+        let t2 = t1 + Duration::from_secs(35);
+        assert_eq!(slot.record_failure(t2), Duration::from_secs(60));
+        let t3 = t2 + Duration::from_secs(65);
+        assert_eq!(slot.record_failure(t3), Duration::from_secs(60));
+
+        // After 5+ minutes without failures, backoff resets to 15s
+        let t4 = t3 + Duration::from_secs(301);
+        assert_eq!(slot.record_failure(t4), Duration::from_secs(15));
+    }
 }
