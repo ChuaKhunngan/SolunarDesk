@@ -1508,10 +1508,26 @@ impl Connection<'_> {
                                 enc_us as u64,
                             );
                         }
+                        let hdr10_active = video_service::is_hdr10_active();
                         td.special_fields.mut_unknown_fields().add_varint(
                             solunar_transport::TEST_DELAY_HDR10_ACTIVE_FIELD,
-                            if video_service::is_hdr10_active() { 2 } else { 1 },
+                            if hdr10_active { 2 } else { 1 },
                         );
+                        if hdr10_active {
+                            let (max_cll, max_fall) = video_service::host_hdr_metadata();
+                            if max_cll > 0 {
+                                td.special_fields.mut_unknown_fields().add_varint(
+                                    solunar_transport::TEST_DELAY_HDR_MAX_CLL_FIELD,
+                                    max_cll as u64,
+                                );
+                            }
+                            if max_fall > 0 {
+                                td.special_fields.mut_unknown_fields().add_varint(
+                                    solunar_transport::TEST_DELAY_HDR_MAX_FALL_FIELD,
+                                    max_fall as u64,
+                                );
+                            }
+                        }
                         td.special_fields.mut_unknown_fields().add_varint(
                             solunar_transport::TEST_DELAY_CONGESTION_LEVEL_FIELD,
                             crate::net_kernel::congestion_level() as u64 + 1,
@@ -5473,6 +5489,10 @@ impl Connection<'_> {
                         update_viewer_wide_gamut_p3(self.inner.id(), Some(v == 2));
                         #[cfg(not(target_os = "macos"))]
                         let _ = v;
+                    } else if field_num == solunar_transport::OPTION_VIEWER_HDR_CAP_FIELD {
+                        update_viewer_hdr_capability(self.inner.id(), Some((v == 2, None)));
+                    } else if field_num == solunar_transport::OPTION_VIEWER_HDR_MAX_NITS_FIELD {
+                        update_viewer_hdr_capability(self.inner.id(), Some((true, Some(v.min(u32::MAX as u64) as u32))));
                     } else if field_num == solunar_transport::OPTION_FILE_TRANSFER_SPEED_MODE_FIELD {
                         if let Some(profile) = fs::TransferNetworkProfile::from_wire(v as u8) {
                             log::info!(
@@ -5501,7 +5521,17 @@ impl Connection<'_> {
                     self.inner.id()
                 );
             }
-            #[cfg(not(windows))]
+            #[cfg(target_os = "macos")]
+            if let Some(hdr10) = hdr10_opt {
+                scrap::quartz::HDR10_REQUESTED
+                    .store(hdr10, std::sync::atomic::Ordering::Relaxed);
+                log::info!(
+                    "Solunar macOS HDR10 requested set to {} (conn {})",
+                    hdr10,
+                    self.inner.id()
+                );
+            }
+            #[cfg(not(any(windows, target_os = "macos")))]
             let _ = hdr10_opt;
             if let Some(mute) = mute_speakers_opt {
                 if self.remote_speakers_muted != mute {
@@ -7515,10 +7545,72 @@ fn update_viewer_wide_gamut_p3(conn_id: i32, supported: Option<bool>) {
     }
 }
 
+fn update_viewer_hdr_capability(conn_id: i32, update: Option<(bool, Option<u32>)>) {
+    use std::collections::HashMap;
+    use std::sync::atomic::Ordering;
+    use std::sync::Mutex as StdMutex;
+    static VIEWER_HDR_CAPS: std::sync::OnceLock<StdMutex<HashMap<i32, (bool, u32)>>> =
+        std::sync::OnceLock::new();
+    let map_lock = VIEWER_HDR_CAPS.get_or_init(|| StdMutex::new(HashMap::new()));
+    if let Ok(mut map) = map_lock.lock() {
+        match update {
+            Some((capable, max_nits)) => {
+                let entry = map.entry(conn_id).or_insert((false, 0));
+                if let Some(nits) = max_nits {
+                    entry.1 = nits;
+                } else {
+                    entry.0 = capable;
+                }
+            }
+            None => {
+                map.remove(&conn_id);
+            }
+        }
+        let all_hdr = !map.is_empty() && map.values().all(|&(cap, _)| cap);
+        let min_nits = map
+            .values()
+            .filter(|&&(cap, nits)| cap && nits > 0)
+            .map(|&(_, nits)| nits)
+            .min()
+            .unwrap_or(0);
+        #[cfg(windows)]
+        {
+            let prev = scrap::dxgi::hdr::VIEWER_HDR_CAPABLE.swap(all_hdr, Ordering::Relaxed);
+            scrap::dxgi::hdr::VIEWER_HDR_MAX_NITS.store(min_nits, Ordering::Relaxed);
+            if prev != all_hdr {
+                log::info!(
+                    "Solunar Windows viewer HDR capability updated: {} (min_nits={}, viewers={}, conn={})",
+                    all_hdr,
+                    min_nits,
+                    map.len(),
+                    conn_id
+                );
+            }
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let prev = scrap::quartz::VIEWER_HDR_CAPABLE.swap(all_hdr, Ordering::Relaxed);
+            scrap::quartz::VIEWER_HDR_MAX_NITS.store(min_nits, Ordering::Relaxed);
+            if prev != all_hdr {
+                log::info!(
+                    "Solunar macOS viewer HDR capability updated: {} (min_nits={}, viewers={}, conn={})",
+                    all_hdr,
+                    min_nits,
+                    map.len(),
+                    conn_id
+                );
+            }
+        }
+        #[cfg(not(any(windows, target_os = "macos")))]
+        let _ = (all_hdr, min_nits);
+    }
+}
+
 impl Drop for Connection<'_> {
     fn drop(&mut self) {
         #[cfg(target_os = "macos")]
         update_viewer_wide_gamut_p3(self.inner.id(), None);
+        update_viewer_hdr_capability(self.inner.id(), None);
         if self.remote_speakers_muted {
             self.remote_speakers_muted = false;
             set_host_speakers_muted(false);

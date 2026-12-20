@@ -2036,6 +2036,8 @@ impl<T: InvokeUiSession> Interface for Session<T> {
             let mut capture_us = None;
             let mut encode_us = None;
             let mut hdr10 = None;
+            let mut hdr_max_cll = None;
+            let mut hdr_max_fall = None;
             let mut congestion_level = None;
             let mut congestion_target_kbps = None;
             let mut loss_permille = None;
@@ -2048,6 +2050,10 @@ impl<T: InvokeUiSession> Interface for Session<T> {
                         encode_us = Some(v.min(u32::MAX as u64) as u32);
                     } else if field_num == solunar_transport::TEST_DELAY_HDR10_ACTIVE_FIELD && v > 0 {
                         hdr10 = Some(v == 2);
+                    } else if field_num == solunar_transport::TEST_DELAY_HDR_MAX_CLL_FIELD && v > 0 {
+                        hdr_max_cll = Some(v.min(u32::MAX as u64) as u32);
+                    } else if field_num == solunar_transport::TEST_DELAY_HDR_MAX_FALL_FIELD && v > 0 {
+                        hdr_max_fall = Some(v.min(u32::MAX as u64) as u32);
                     } else if field_num == solunar_transport::TEST_DELAY_CONGESTION_LEVEL_FIELD && v > 0 {
                         congestion_level = Some((v - 1).min(u8::MAX as u64) as u8);
                     } else if field_num == solunar_transport::TEST_DELAY_CONGESTION_TARGET_KBPS_FIELD {
@@ -2073,6 +2079,8 @@ impl<T: InvokeUiSession> Interface for Session<T> {
                 decode_us: (dec_us > 0).then_some(dec_us),
                 render_us: (ren_us > 0).then_some(ren_us),
                 hdr10,
+                hdr_max_cll,
+                hdr_max_fall,
                 congestion_level,
                 congestion_target_kbps,
                 loss_permille,

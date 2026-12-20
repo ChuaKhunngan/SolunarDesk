@@ -49,6 +49,10 @@ pub mod fields {
     pub const OPTION_WIDE_GAMUT_P3_FIELD: u32 = 46;
     /// Custom varint unknown field on `OptionMessage`: file transfer speed mode (`1` = Eco/Relay ~4 MB/s, `2` = Smooth/WAN ~10 MB/s, `3` = Full/LAN Unlimited).
     pub const OPTION_FILE_TRANSFER_SPEED_MODE_FIELD: u32 = 47;
+    /// Custom varint unknown field on `OptionMessage`: viewer display HDR/EDR capability (`1` = SDR-only, `2` = HDR10/EDR-capable).
+    pub const OPTION_VIEWER_HDR_CAP_FIELD: u32 = 48;
+    /// Custom varint unknown field on `OptionMessage`: viewer display peak luminance in nits (e.g. `1000`, `1600`; `0` = unknown).
+    pub const OPTION_VIEWER_HDR_MAX_NITS_FIELD: u32 = 49;
     /// Custom varint unknown field on `TestDelay`: host screen capture + prep EMA latency in microseconds.
     pub const TEST_DELAY_CAPTURE_US_FIELD: u32 = 50;
     /// Custom varint unknown field on `TestDelay`: host video encode + packetize EMA latency in microseconds.
@@ -63,6 +67,10 @@ pub mod fields {
     pub const TEST_DELAY_LOSS_PERMILLE_FIELD: u32 = 55;
     /// Custom varint unknown field on `TestDelay`: host session congestion video drop count + 1 (`1` = 0 drops).
     pub const TEST_DELAY_VIDEO_DROP_COUNT_FIELD: u32 = 56;
+    /// Custom varint unknown field on `TestDelay`: host HDR10 static metadata MaxCLL in nits (`0` = unknown).
+    pub const TEST_DELAY_HDR_MAX_CLL_FIELD: u32 = 57;
+    /// Custom varint unknown field on `TestDelay`: host HDR10 static metadata MaxFALL in nits (`0` = unknown).
+    pub const TEST_DELAY_HDR_MAX_FALL_FIELD: u32 = 58;
 }
 
 /// Default rendezvous and relay port groups probed when no explicit port is configured.
@@ -330,5 +338,32 @@ mod tests {
         assert_eq!(encoded.len(), super::gamepad::GAMEPAD_PACKET_LEN);
         assert_eq!(super::gamepad::GamepadState::decode(&encoded), Some(state));
         assert_eq!(super::gamepad::GamepadState::decode(&encoded[..15]), None);
+    }
+
+    #[test]
+    fn hdr_extension_fields_are_distinct() {
+        let fields = [
+            super::fields::OPTION_FPS_MODE_FIELD,
+            super::fields::OPTION_MAX_BITRATE_KBPS_FIELD,
+            super::fields::OPTION_MUTE_REMOTE_SPEAKERS_FIELD,
+            super::fields::OPTION_HDR10_FIELD,
+            super::fields::OPTION_SCENE_POLICY_FIELD,
+            super::fields::GAMEPAD_STATE_FIELD,
+            super::fields::OPTION_WIDE_GAMUT_P3_FIELD,
+            super::fields::OPTION_FILE_TRANSFER_SPEED_MODE_FIELD,
+            super::fields::OPTION_VIEWER_HDR_CAP_FIELD,
+            super::fields::OPTION_VIEWER_HDR_MAX_NITS_FIELD,
+            super::fields::TEST_DELAY_CAPTURE_US_FIELD,
+            super::fields::TEST_DELAY_ENCODE_US_FIELD,
+            super::fields::TEST_DELAY_HDR10_ACTIVE_FIELD,
+            super::fields::TEST_DELAY_CONGESTION_LEVEL_FIELD,
+            super::fields::TEST_DELAY_CONGESTION_TARGET_KBPS_FIELD,
+            super::fields::TEST_DELAY_LOSS_PERMILLE_FIELD,
+            super::fields::TEST_DELAY_VIDEO_DROP_COUNT_FIELD,
+            super::fields::TEST_DELAY_HDR_MAX_CLL_FIELD,
+            super::fields::TEST_DELAY_HDR_MAX_FALL_FIELD,
+        ];
+        let unique: std::collections::HashSet<u32> = fields.iter().copied().collect();
+        assert_eq!(unique.len(), fields.len(), "duplicate protocol field number");
     }
 }

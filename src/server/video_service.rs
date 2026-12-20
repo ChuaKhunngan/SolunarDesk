@@ -100,9 +100,30 @@ pub fn is_hdr10_active() -> bool {
     {
         scrap::dxgi::hdr::HDR10_PASSTHROUGH.load(std::sync::atomic::Ordering::Relaxed)
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        scrap::quartz::HDR10_ACTIVE.load(std::sync::atomic::Ordering::Relaxed)
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         false
+    }
+}
+
+/// Returns the host display's static HDR10 metadata `(MaxCLL, MaxFALL)` in nits.
+#[inline]
+pub fn host_hdr_metadata() -> (u32, u32) {
+    #[cfg(windows)]
+    {
+        scrap::dxgi::hdr::host_hdr_metadata()
+    }
+    #[cfg(target_os = "macos")]
+    {
+        scrap::quartz::host_hdr_metadata()
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        (0, 0)
     }
 }
 
@@ -883,8 +904,29 @@ fn run(vs: VideoService) -> ResultType<()> {
         }
         #[cfg(all(target_os = "macos", feature = "hwcodec"))]
         {
-            let want_p3 = scrap::quartz::WIDE_GAMUT_P3_REQUESTED
+            let want_hdr = scrap::quartz::HDR10_REQUESTED
                 .load(std::sync::atomic::Ordering::Relaxed)
+                && scrap::quartz::VIEWER_HDR_CAPABLE
+                    .load(std::sync::atomic::Ordering::Relaxed)
+                && scrap::quartz::HOST_DISPLAY_HDR_ACTIVE
+                    .load(std::sync::atomic::Ordering::Relaxed)
+                && !scrap::quartz::HDR10_ENCODE_UNSUPPORTED
+                    .load(std::sync::atomic::Ordering::Relaxed)
+                && matches!(codec_format, CodecFormat::H265);
+            let is_hdr = scrap::quartz::HDR10_ACTIVE
+                .load(std::sync::atomic::Ordering::Relaxed);
+            if want_hdr != is_hdr {
+                scrap::quartz::set_hdr10_active(want_hdr);
+                log::info!(
+                    "switch due to macOS HDR10 negotiation changed ({} -> {})",
+                    is_hdr,
+                    want_hdr
+                );
+                bail!("SWITCH");
+            }
+            let want_p3 = !want_hdr
+                && scrap::quartz::WIDE_GAMUT_P3_REQUESTED
+                    .load(std::sync::atomic::Ordering::Relaxed)
                 && scrap::quartz::HOST_DISPLAY_WIDE_GAMUT
                     .load(std::sync::atomic::Ordering::Relaxed)
                 && matches!(codec_format, CodecFormat::H264 | CodecFormat::H265);
