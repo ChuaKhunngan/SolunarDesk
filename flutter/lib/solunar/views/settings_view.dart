@@ -2045,7 +2045,7 @@ class _StreamPaneState extends State<_StreamPane> {
             ),
             _SettingRow(
               title: '本地键盘布局类型 (Keyboard layout type)',
-              hint: 'Windows / Linux 控制 macOS 时用于区分 ISO 与非 ISO 键盘映射（Ctrl / Win 键保持自动适配）',
+              hint: 'Windows / Linux 与 macOS 互连时用于区分 ISO 与非 ISO 键盘映射（自动模式下 Ctrl↔Command 与滚轮方向自动适配）',
               trailing: SolunarSegment(
                 options: const ['自动询问', 'ISO', 'Not ISO'],
                 selected: state.localKbLayoutType == 'ISO'
@@ -2061,6 +2061,7 @@ class _StreamPaneState extends State<_StreamPane> {
             _ToggleGrid(
               items: inputGridItems,
               onToggle: state.toggleDisplayOption,
+              autoManagedLabels: autoOn ? const {'反转鼠标滚轮'} : const {},
             ),
             const _ReservedChannelNotice(
               icon: Icons.keyboard_alt_outlined,

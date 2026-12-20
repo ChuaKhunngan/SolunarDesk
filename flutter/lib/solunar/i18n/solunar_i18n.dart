@@ -2250,12 +2250,12 @@ class SolunarI18n {
       '로컬 키보드 레이아웃 유형',
       'Tipo de distribución de teclado local',
     ],
-    'Windows / Linux 控制 macOS 时用于区分 ISO 与非 ISO 键盘映射（Ctrl / Win 键保持自动适配）': [
-      'Windows / Linux 控制 macOS 時用於區分 ISO 與非 ISO 鍵盤映射（Ctrl / Win 鍵保持自動適配）',
-      'Used when Windows / Linux controls macOS to distinguish ISO vs. non-ISO keyboards (Ctrl / Win swap stays automatic)',
-      'Windows / Linux から macOS を操作する際の ISO / 非 ISO 配列を判別します（Ctrl / Win 切替は自動のまま）',
-      'Windows / Linux에서 macOS를 제어할 때 ISO 및 비-ISO 키보드 매핑을 구분합니다 (Ctrl / Win 전환은 자동 유지)',
-      'Distingue teclados ISO y no ISO al controlar macOS desde Windows / Linux (Ctrl / Win sigue en automático)',
+    'Windows / Linux 与 macOS 互连时用于区分 ISO 与非 ISO 键盘映射（自动模式下 Ctrl↔Command 与滚轮方向自动适配）': [
+      'Windows / Linux 與 macOS 互連時用於區分 ISO 與非 ISO 鍵盤映射（自動模式下 Ctrl↔Command 與滾輪方向自動適配）',
+      'Used when connecting Windows / Linux and macOS to distinguish ISO vs. non-ISO keyboards (Ctrl↔Command and scroll direction adapt automatically in Auto Mode)',
+      'Windows / Linux と macOS の接続時に ISO / 非 ISO 配列を判別します（自動モードでは Ctrl↔Command とスクロール方向を自動調整）',
+      'Windows / Linux와 macOS 간 연결 시 ISO 및 비-ISO 키보드 매핑을 구분합니다 (자동 모드에서는 Ctrl↔Command 및 스크롤 방향 자동 적용)',
+      'Distingue teclados ISO y no ISO al conectar Windows / Linux y macOS (Ctrl↔Command y la dirección del scroll se adaptan automáticamente en modo automático)',
     ],
     '自动询问': [
       '自動詢問',

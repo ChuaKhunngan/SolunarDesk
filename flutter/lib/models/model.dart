@@ -1394,7 +1394,8 @@ class FfiModel with ChangeNotifier {
     _pi.platform = evt['platform'];
     _pi.sasEnabled = evt['sas_enabled'] == 'true';
     // Smart Auto Mode: when connecting across macOS <-> Windows/Linux, automatically
-    // enable Ctrl/Command modifier swap so toolbar & session stay in sync.
+    // enable Ctrl/Command modifier swap and reverse mouse wheel so toolbar & session stay in sync.
+    // Respects per-peer manual overrides ('manual') and cleanly reverts auto-applied overrides ('auto').
     if (!isCache &&
         isDesktop &&
         parent.target != null &&
@@ -1406,13 +1407,56 @@ class FfiModel with ChangeNotifier {
                 _pi.platform.isNotEmpty &&
                 _pi.platform != kPeerPlatformMacOS) ||
             (!isMacOS && _pi.platform == kPeerPlatformMacOS);
+        final sessionId = parent.target!.sessionId;
+        final swapState = await bind.sessionGetFlutterOption(
+                sessionId: sessionId, k: kSolunarAutoSwapKey) ??
+            '';
+        final wheelState = await bind.sessionGetFlutterOption(
+                sessionId: sessionId, k: kSolunarAutoReverseWheel) ??
+            '';
         if (autoEnabled && crossMacOs) {
-          final sessionId = parent.target!.sessionId;
-          final alreadySwapped = bind.sessionGetToggleOptionSync(
-              sessionId: sessionId, arg: 'allow_swap_key');
-          if (!alreadySwapped) {
-            await bind.sessionToggleOption(
-                sessionId: sessionId, value: 'allow_swap_key');
+          if (swapState != 'manual') {
+            final alreadySwapped = bind.sessionGetToggleOptionSync(
+                sessionId: sessionId, arg: 'allow_swap_key');
+            if (!alreadySwapped) {
+              await bind.sessionToggleOption(
+                  sessionId: sessionId, value: 'allow_swap_key');
+            }
+            if (swapState != 'auto') {
+              await bind.sessionSetFlutterOption(
+                  sessionId: sessionId, k: kSolunarAutoSwapKey, v: 'auto');
+            }
+          }
+          if (wheelState != 'manual') {
+            final curWheel =
+                bind.sessionGetReverseMouseWheelSync(sessionId: sessionId) ??
+                    '';
+            if (curWheel != 'Y') {
+              await bind.sessionSetReverseMouseWheel(
+                  sessionId: sessionId, value: 'Y');
+            }
+            if (wheelState != 'auto') {
+              await bind.sessionSetFlutterOption(
+                  sessionId: sessionId, k: kSolunarAutoReverseWheel, v: 'auto');
+            }
+          }
+        } else {
+          if (swapState == 'auto') {
+            if (bind.sessionGetToggleOptionSync(
+                sessionId: sessionId, arg: 'allow_swap_key')) {
+              await bind.sessionToggleOption(
+                  sessionId: sessionId, value: 'allow_swap_key');
+            }
+            await bind.sessionSetFlutterOption(
+                sessionId: sessionId, k: kSolunarAutoSwapKey, v: '');
+          }
+          if (wheelState == 'auto') {
+            final globalWheel =
+                bind.mainGetUserDefaultOption(key: kKeyReverseMouseWheel);
+            await bind.sessionSetReverseMouseWheel(
+                sessionId: sessionId, value: globalWheel == 'Y' ? 'Y' : '');
+            await bind.sessionSetFlutterOption(
+                sessionId: sessionId, k: kSolunarAutoReverseWheel, v: '');
           }
         }
       } catch (_) {}

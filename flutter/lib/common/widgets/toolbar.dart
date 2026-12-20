@@ -1367,9 +1367,11 @@ List<TToggleMenu> toolbarKeyboardToggles(FFI ffi) {
     final option = 'allow_swap_key';
     final value =
         bind.sessionGetToggleOptionSync(sessionId: sessionId, arg: option);
-    onChanged(bool? value) {
+    onChanged(bool? value) async {
       if (value == null) return;
-      bind.sessionToggleOption(sessionId: sessionId, value: option);
+      await bind.sessionToggleOption(sessionId: sessionId, value: option);
+      await bind.sessionSetFlutterOption(
+          sessionId: sessionId, k: kSolunarAutoSwapKey, v: 'manual');
     }
 
     final enabled = !ffi.ffiModel.viewOnly;
@@ -1419,6 +1421,8 @@ List<TToggleMenu> toolbarKeyboardToggles(FFI ffi) {
       if (value == null) return;
       await bind.sessionSetReverseMouseWheel(
           sessionId: sessionId, value: value ? 'Y' : 'N');
+      await bind.sessionSetFlutterOption(
+          sessionId: sessionId, k: kSolunarAutoReverseWheel, v: 'manual');
     }
 
     final enabled = !ffi.ffiModel.viewOnly;

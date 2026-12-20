@@ -1342,6 +1342,7 @@ class SolunarAppState extends ChangeNotifier {
       securityExtra['允许直接 IP 访问'] = true;
       defaultViewStyle = '自适应比例';
       defaultAdaptiveResolution = true;
+      displayOtherOptions['反转鼠标滚轮'] = false;
 
       backend.syncSetting('solunar-bypass-tun', 'Y');
       backend.syncSetting('enable-hwcodec', 'Y');
@@ -1351,6 +1352,7 @@ class SolunarAppState extends ChangeNotifier {
       backend.syncSetting('direct-server', 'Y');
       backend.syncSetting('solunar-adaptive-resolution', 'Y');
       backend.syncSetting('view_style', 'adaptive');
+      backend.syncSetting('reverse_mouse_wheel', '');
 
       // Apply recommended streaming params for the user's CURRENT scene
       // (defaults to 'balanced' if none was explicitly chosen).
@@ -2050,6 +2052,8 @@ class SolunarAppState extends ChangeNotifier {
   void toggleDisplayOption(String label, bool val) {
     displayOtherOptions[label] = val;
     if (label == '真彩色 (4:4:4)' && val != activeSceneSpec.i444) {
+      _disableAutoModeOnManualChange();
+    } else if (label == '反转鼠标滚轮') {
       _disableAutoModeOnManualChange();
     }
     final meta = _displayOptionKeys[label];

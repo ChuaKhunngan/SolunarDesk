@@ -3735,6 +3735,9 @@ class _SolunarKeyboardPanelState extends State<_SolunarKeyboardPanel> {
                   : (v) {
                       t.onChanged!(v);
                       if (mounted) setState(() {});
+                      Future.delayed(const Duration(milliseconds: 60), () {
+                        if (mounted) setState(() {});
+                      });
                     },
             ),
           if (localPlatform != '') ...[

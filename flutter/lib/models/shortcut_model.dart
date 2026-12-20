@@ -675,6 +675,8 @@ void registerSessionShortcutActions(
     }
     final next = cur == 'Y' ? 'N' : 'Y';
     await bind.sessionSetReverseMouseWheel(sessionId: sessionId, value: next);
+    await bind.sessionSetFlutterOption(
+        sessionId: sessionId, k: kSolunarAutoReverseWheel, v: 'manual');
   });
 
   // Toggle Relative mouse mode (gaming mode). Desktop only.
