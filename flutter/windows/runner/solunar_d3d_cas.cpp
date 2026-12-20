@@ -253,6 +253,75 @@ bool EnsureOutputTextures(ID3D11Device* device, UINT width, UINT height,
   return true;
 }
 
+struct D3D11StateGuard {
+  ID3D11DeviceContext* ctx = nullptr;
+  ComPtr<ID3D11InputLayout> input_layout;
+  D3D11_PRIMITIVE_TOPOLOGY topology = D3D11_PRIMITIVE_TOPOLOGY_UNDEFINED;
+  ComPtr<ID3D11VertexShader> vs;
+  ID3D11ClassInstance* vs_instances[256] = {};
+  UINT vs_instance_count = 256;
+  ComPtr<ID3D11PixelShader> ps;
+  ID3D11ClassInstance* ps_instances[256] = {};
+  UINT ps_instance_count = 256;
+  ComPtr<ID3D11Buffer> ps_cb;
+  ComPtr<ID3D11ShaderResourceView> ps_srv;
+  ComPtr<ID3D11RasterizerState> rs_state;
+  UINT num_viewports =
+      D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE;
+  D3D11_VIEWPORT
+      viewports[D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE] = {};
+  ComPtr<ID3D11BlendState> blend_state;
+  FLOAT blend_factor[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+  UINT sample_mask = 0xFFFFFFFFu;
+  ComPtr<ID3D11DepthStencilState> ds_state;
+  UINT stencil_ref = 0;
+  ComPtr<ID3D11RenderTargetView> rtv;
+  ComPtr<ID3D11DepthStencilView> dsv;
+
+  explicit D3D11StateGuard(ID3D11DeviceContext* context) : ctx(context) {
+    if (!ctx) return;
+    ctx->IAGetInputLayout(&input_layout);
+    ctx->IAGetPrimitiveTopology(&topology);
+    ctx->VSGetShader(&vs, vs_instances, &vs_instance_count);
+    ctx->PSGetShader(&ps, ps_instances, &ps_instance_count);
+    ctx->PSGetConstantBuffers(0, 1, &ps_cb);
+    ctx->PSGetShaderResources(0, 1, &ps_srv);
+    ctx->RSGetState(&rs_state);
+    ctx->RSGetViewports(&num_viewports, viewports);
+    ctx->OMGetBlendState(&blend_state, blend_factor, &sample_mask);
+    ctx->OMGetDepthStencilState(&ds_state, &stencil_ref);
+    ctx->OMGetRenderTargets(1, &rtv, &dsv);
+  }
+
+  ~D3D11StateGuard() {
+    if (ctx) {
+      ID3D11RenderTargetView* rtvs[1] = {rtv.Get()};
+      ID3D11ShaderResourceView* srvs[1] = {ps_srv.Get()};
+      ID3D11Buffer* cbs[1] = {ps_cb.Get()};
+      ctx->IASetInputLayout(input_layout.Get());
+      ctx->IASetPrimitiveTopology(topology);
+      ctx->VSSetShader(vs.Get(), vs_instances, vs_instance_count);
+      ctx->PSSetShader(ps.Get(), ps_instances, ps_instance_count);
+      ctx->PSSetConstantBuffers(0, 1, cbs);
+      ctx->PSSetShaderResources(0, 1, srvs);
+      ctx->RSSetState(rs_state.Get());
+      ctx->RSSetViewports(num_viewports, viewports);
+      ctx->OMSetBlendState(blend_state.Get(), blend_factor, sample_mask);
+      ctx->OMSetDepthStencilState(ds_state.Get(), stencil_ref);
+      ctx->OMSetRenderTargets(1, rtvs, dsv.Get());
+    }
+    for (UINT i = 0; i < vs_instance_count; ++i) {
+      if (vs_instances[i]) vs_instances[i]->Release();
+    }
+    for (UINT i = 0; i < ps_instance_count; ++i) {
+      if (ps_instances[i]) ps_instances[i]->Release();
+    }
+  }
+
+  D3D11StateGuard(const D3D11StateGuard&) = delete;
+  D3D11StateGuard& operator=(const D3D11StateGuard&) = delete;
+};
+
 }  // namespace
 
 extern "C" __declspec(dllexport) void* SolunarWinProcessCasTexture(
@@ -331,6 +400,12 @@ extern "C" __declspec(dllexport) void* SolunarWinProcessCasTexture(
   ID3D11RenderTargetView* rtvs[1] = {rtv};
   const float blend_factor[4] = {0.0f, 0.0f, 0.0f, 0.0f};
 
+  // Preserve the immediate context's 3D pipeline state so callers sharing this
+  // ID3D11Device (such as NativeDevice::Nv12ToBgra) do not have their shaders,
+  // SRVs, or input layout clobbered between frames.
+  D3D11StateGuard state_guard(ctx.Get());
+
+  ctx->OMSetRenderTargets(1, rtvs, nullptr);
   ctx->IASetInputLayout(nullptr);
   ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
   ctx->VSSetShader(g_cas_state.vs.Get(), nullptr, 0);
@@ -341,7 +416,6 @@ extern "C" __declspec(dllexport) void* SolunarWinProcessCasTexture(
   ctx->RSSetViewports(1, &vp);
   ctx->OMSetBlendState(g_cas_state.blend.Get(), blend_factor, 0xFFFFFFFFu);
   ctx->OMSetDepthStencilState(g_cas_state.depth_stencil.Get(), 0);
-  ctx->OMSetRenderTargets(1, rtvs, nullptr);
 
   ctx->Draw(3, 0);
 
