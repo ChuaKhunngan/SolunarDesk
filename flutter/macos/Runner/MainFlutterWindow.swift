@@ -275,10 +275,9 @@ final class SolunarMetalDirectRenderer {
     private var sharpness: Float = 0.35
     private var lastBuffer: CVPixelBuffer?
     private var renderInFlight: Bool = false
-    private var windowedRing: [CVPixelBuffer] = []
-    private var windowedRingWidth: Int = 0
-    private var windowedRingHeight: Int = 0
-    private var windowedRingIndex: Int = 0
+    private var windowedPool: CVPixelBufferPool?
+    private var windowedPoolWidth: Int = 0
+    private var windowedPoolHeight: Int = 0
     private var windowedLock = os_unfair_lock_s()
 
     private weak var metalView: SolunarMetalDirectView?
@@ -507,33 +506,35 @@ final class SolunarMetalDirectRenderer {
         os_unfair_lock_lock(&windowedLock)
         defer { os_unfair_lock_unlock(&windowedLock) }
 
-        if windowedRingWidth != width || windowedRingHeight != height || windowedRing.count != 3 {
-            windowedRing.removeAll()
-            let attrs: [CFString: Any] = [
+        if windowedPool == nil || windowedPoolWidth != width || windowedPoolHeight != height {
+            windowedPool = nil
+            let poolAttrs: [CFString: Any] = [
+                kCVPixelBufferPoolMinimumBufferCountKey: 6,
+            ]
+            let pbAttrs: [CFString: Any] = [
+                kCVPixelBufferPixelFormatTypeKey: kCVPixelFormatType_32BGRA,
+                kCVPixelBufferWidthKey: width,
+                kCVPixelBufferHeightKey: height,
                 kCVPixelBufferMetalCompatibilityKey: true,
                 kCVPixelBufferIOSurfacePropertiesKey: [:] as CFDictionary,
             ]
-            for _ in 0..<3 {
-                var pb: CVPixelBuffer?
-                let st = CVPixelBufferCreate(
-                    kCFAllocatorDefault,
-                    width,
-                    height,
-                    kCVPixelFormatType_32BGRA,
-                    attrs as CFDictionary,
-                    &pb
-                )
-                if st == kCVReturnSuccess, let pb = pb {
-                    windowedRing.append(pb)
-                }
+            var pool: CVPixelBufferPool?
+            let st = CVPixelBufferPoolCreate(
+                kCFAllocatorDefault,
+                poolAttrs as CFDictionary,
+                pbAttrs as CFDictionary,
+                &pool
+            )
+            if st == kCVReturnSuccess, let pool = pool {
+                windowedPool = pool
+                windowedPoolWidth = width
+                windowedPoolHeight = height
             }
-            windowedRingWidth = width
-            windowedRingHeight = height
-            windowedRingIndex = 0
         }
-        guard windowedRing.count == 3 else { return nil }
-        let outPb = windowedRing[windowedRingIndex]
-        windowedRingIndex = (windowedRingIndex + 1) % 3
+        guard let pool = windowedPool else { return nil }
+        var allocatedPb: CVPixelBuffer?
+        let allocSt = CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, pool, &allocatedPb)
+        guard allocSt == kCVReturnSuccess, let outPb = allocatedPb else { return nil }
 
         var outCvTex: CVMetalTexture?
         let outStatus = CVMetalTextureCacheCreateTextureFromImage(
@@ -879,11 +880,18 @@ final class SolunarMetalDirectRenderer {
     }
 }
 
-/// Flight-control-inspired adaptive VSync frame pacer for macOS display-sync delivery.
-/// Smooths out network/decode arrival jitter into steady display-locked cadence (60/120/240/480Hz)
-/// using an asymmetric jitter envelope and a razor-thin dynamic margin, while preserving
-/// 0ms wakeup from VFR idle pauses and instant bypass when disabled.
+/// Low-latency gaming-grade adaptive VSync frame pacer for macOS display-sync delivery.
+/// Eliminates sawtooth drops and VSync-thread GPU stalls by pre-converting display buffers
+/// before enqueue and delivering 1:1 on CVDisplayLink ticks with self-locking phase cushion.
 final class SolunarFramePacer {
+    private typealias LogStatsFn = @convention(c) (UnsafePointer<CChar>) -> Void
+    private static let rustLogFn: LogStatsFn? = {
+        if let sym = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "solunar_log_pacer_stats") {
+            return unsafeBitCast(sym, to: LogStatsFn.self)
+        }
+        return nil
+    }()
+
     private static var globalLock = os_unfair_lock_s()
     private static var _globalEnabled: Bool = true
 
@@ -900,10 +908,17 @@ final class SolunarFramePacer {
         os_unfair_lock_unlock(&globalLock)
     }
 
+    static func emitLog(_ line: String) {
+        if let fn = rustLogFn {
+            line.withCString { fn($0) }
+        } else {
+            NSLog("[FramePacer] %@", line)
+        }
+    }
+
     private struct QueuedFrame {
         let buffer: CVPixelBuffer
         let arrivalTime: CFTimeInterval
-        let readyTime: CFTimeInterval
     }
 
     private let onDeliver: (CVPixelBuffer) -> Void
@@ -915,23 +930,109 @@ final class SolunarFramePacer {
     private var isRunning: Bool = false
     private var isShutdown: Bool = false
 
-    // Adaptive flight-control timing state
+    // Adaptive timing state
     private var refreshPeriodSec: CFTimeInterval = 1.0 / 60.0
     private var lastArrivalTime: CFTimeInterval = 0
     private var emaInterval: CFTimeInterval = 1.0 / 60.0
     private var jitterEnvelope: CFTimeInterval = 0.001
     private var consecutiveTwoCount: Int = 0
 
+    // 2-second lightweight telemetry window (active in both ON and OFF modes)
+    private var statsWindowStart: CFTimeInterval = 0
+    private var statsInCount: Int = 0
+    private var statsOutCount: Int = 0
+    private var statsDrops: Int = 0
+    private var statsRepeats: Int = 0
+    private var statsMaxQ: Int = 0
+    private var statsLastDelTime: CFTimeInterval = 0
+    private var statsArrIntervalsMs: [Double] = []
+    private var statsDelIntervalsMs: [Double] = []
+
     private let maxQueueCapacity = 4
     private let idleSleepTimeoutSec: CFTimeInterval = 1.5
+    private let statsReportIntervalSec: CFTimeInterval = 2.0
 
     init(onDeliver: @escaping (CVPixelBuffer) -> Void) {
         self.onDeliver = onDeliver
         self.queue.reserveCapacity(4)
+        self.statsArrIntervalsMs.reserveCapacity(512)
+        self.statsDelIntervalsMs.reserveCapacity(512)
     }
 
     deinit {
         shutdown()
+    }
+
+    private static func percentile(_ sorted: [Double], _ p: Double) -> Double {
+        guard !sorted.isEmpty else { return 0 }
+        let idx = min(sorted.count - 1, max(0, Int(Double(sorted.count - 1) * p)))
+        return sorted[idx]
+    }
+
+    private func maybeFlushStatsLocked(now: CFTimeInterval, enabled: Bool) -> String? {
+        if statsWindowStart == 0 {
+            statsWindowStart = now
+            return nil
+        }
+        let elapsed = now - statsWindowStart
+        guard elapsed >= statsReportIntervalSec else { return nil }
+        defer {
+            statsWindowStart = now
+            statsInCount = 0
+            statsOutCount = 0
+            statsDrops = 0
+            statsRepeats = 0
+            statsMaxQ = 0
+            statsArrIntervalsMs.removeAll(keepingCapacity: true)
+            statsDelIntervalsMs.removeAll(keepingCapacity: true)
+        }
+        guard statsInCount > 0 || statsOutCount > 0 else { return nil }
+        let arrSorted = statsArrIntervalsMs.sorted()
+        let delSorted = statsDelIntervalsMs.sorted()
+        let inFps = Double(statsInCount) / elapsed
+        let outFps = Double(statsOutCount) / elapsed
+        let hz = refreshPeriodSec > 0 ? Int((1.0 / refreshPeriodSec).rounded()) : 60
+        let arrP50 = Self.percentile(arrSorted, 0.50)
+        let arrP95 = Self.percentile(arrSorted, 0.95)
+        let arrMax = arrSorted.last ?? 0
+        let delP50 = Self.percentile(delSorted, 0.50)
+        let delP95 = Self.percentile(delSorted, 0.95)
+        let delMax = delSorted.last ?? 0
+        return String(
+            format: "macOS pacer=%d hz=%d in=%.1ffps out=%.1ffps arr_ms(p50=%.2f p95=%.2f max=%.2f) del_ms(p50=%.2f p95=%.2f max=%.2f) drops=%d repeats=%d q_max=%d jit=%.2fms",
+            enabled ? 1 : 0, hz, inFps, outFps,
+            arrP50, arrP95, arrMax,
+            delP50, delP95, delMax,
+            statsDrops, statsRepeats, statsMaxQ, jitterEnvelope * 1000.0
+        )
+    }
+
+    /// Records telemetry for direct bypass deliveries when Frame Pacer is OFF.
+    func recordBypassDelivery() {
+        let now = CACurrentMediaTime()
+        var logLine: String?
+        os_unfair_lock_lock(&lock)
+        if lastArrivalTime > 0 {
+            let dt = now - lastArrivalTime
+            if dt >= 0.0002 && dt <= 0.5 {
+                statsArrIntervalsMs.append(dt * 1000.0)
+            }
+        }
+        lastArrivalTime = now
+        if statsLastDelTime > 0 {
+            let dt = now - statsLastDelTime
+            if dt >= 0.0002 && dt <= 0.5 {
+                statsDelIntervalsMs.append(dt * 1000.0)
+            }
+        }
+        statsLastDelTime = now
+        statsInCount += 1
+        statsOutCount += 1
+        logLine = maybeFlushStatsLocked(now: now, enabled: false)
+        os_unfair_lock_unlock(&lock)
+        if let line = logLine {
+            Self.emitLog(line)
+        }
     }
 
     func updateDisplay(screen: NSScreen?) {
@@ -980,39 +1081,39 @@ final class SolunarFramePacer {
 
         let period = refreshPeriodSec
         let dt = lastArrivalTime > 0 ? (now - lastArrivalTime) : 0
-        let vfrIdleThreshold = max(period * 2.5, 0.035)
+        let vfrIdleThreshold = max(period * 3.0, 0.045)
 
-        let readyTime: CFTimeInterval
         if lastArrivalTime == 0 || dt > vfrIdleThreshold {
             // Zone 0: VFR Idle Instant Wakeup — flush stale state, 0ms hold.
             queue.removeAll(keepingCapacity: true)
             emaInterval = period
             jitterEnvelope = max(0.0005, jitterEnvelope * 0.5)
             consecutiveTwoCount = 0
-            readyTime = now
         } else {
+            if dt >= 0.0002 && dt <= 0.5 {
+                statsArrIntervalsMs.append(dt * 1000.0)
+            }
             if dt >= 0.0005 && dt <= 0.1 {
                 let deviation = abs(dt - emaInterval)
                 emaInterval = emaInterval * 0.85 + dt * 0.15
                 if deviation > jitterEnvelope {
-                    // Fast asymmetric attack on jitter spike
                     jitterEnvelope = jitterEnvelope * 0.65 + deviation * 0.35
                 } else {
-                    // Smooth exponential decay when steady
                     jitterEnvelope = jitterEnvelope * 0.96 + deviation * 0.04
                 }
             }
-            let minMargin = min(0.0015, period * 0.25)
-            let maxMargin = min(0.012, period * 0.95)
-            let dynamicMargin = min(maxMargin, max(minMargin, jitterEnvelope * 1.25))
-            readyTime = now + dynamicMargin
         }
 
         lastArrivalTime = now
+        statsInCount += 1
         if queue.count >= maxQueueCapacity {
             queue.removeFirst()
+            statsDrops += 1
         }
-        queue.append(QueuedFrame(buffer: buffer, arrivalTime: now, readyTime: readyTime))
+        queue.append(QueuedFrame(buffer: buffer, arrivalTime: now))
+        if queue.count > statsMaxQ {
+            statsMaxQ = queue.count
+        }
 
         if !isRunning {
             if let existing = displayLink {
@@ -1136,6 +1237,7 @@ final class SolunarFramePacer {
         let now = CACurrentMediaTime()
         var frameToDeliver: CVPixelBuffer?
         var linkToStop: CVDisplayLink?
+        var logLine: String?
 
         os_unfair_lock_lock(&lock)
         if isShutdown {
@@ -1143,14 +1245,24 @@ final class SolunarFramePacer {
             return
         }
 
+        let period = refreshPeriodSec
+        let vfrIdleThreshold = max(period * 3.0, 0.045)
+
         if queue.isEmpty {
+            if lastArrivalTime > 0 && (now - lastArrivalTime) <= vfrIdleThreshold {
+                statsRepeats += 1
+            }
             if lastArrivalTime > 0 && (now - lastArrivalTime) > idleSleepTimeoutSec {
                 if isRunning, let link = displayLink {
                     isRunning = false
                     linkToStop = link
                 }
             }
+            logLine = maybeFlushStatsLocked(now: now, enabled: true)
             os_unfair_lock_unlock(&lock)
+            if let line = logLine {
+                Self.emitLog(line)
+            }
             if let link = linkToStop {
                 // Never call CVDisplayLinkStop synchronously from the CVDisplayLink callback thread.
                 lifecycleQueue.async { [weak self] in
@@ -1169,38 +1281,51 @@ final class SolunarFramePacer {
             return
         }
 
-        let period = refreshPeriodSec
-        let maxMargin = min(0.012, period * 0.95)
-
         if queue.count >= 3 {
-            // Zone 2: Burst overrun catch-up — trim backlog while keeping 1 frame cushion.
+            // Zone 2: Burst overrun catch-up — trim excess while preserving 1 cushion frame.
             while queue.count > 2 {
                 queue.removeFirst()
+                statsDrops += 1
             }
             frameToDeliver = queue.removeFirst().buffer
             consecutiveTwoCount = 0
         } else if queue.count == 2 {
-            // Zone 1: Cruise lock — 1:1 cadence with gentle clock-drift trim.
+            // Zone 1: Steady 1-frame phase cushion — deliver 1:1 with display VSync.
+            // Only trim 1 frame on genuine sustained clock drift (>= 60 VSyncs, low jitter, aged > 1.6T).
             consecutiveTwoCount += 1
-            if consecutiveTwoCount >= 4 {
+            let headAge = now - queue[0].arrivalTime
+            if consecutiveTwoCount >= 60 && jitterEnvelope < period * 0.15 && headAge > period * 1.6 {
                 queue.removeFirst()
+                statsDrops += 1
                 frameToDeliver = queue.removeFirst().buffer
                 consecutiveTwoCount = 0
             } else {
                 frameToDeliver = queue.removeFirst().buffer
             }
         } else {
-            // 1 frame queued: deliver once dynamic margin elapsed (or immediately on VFR wakeup).
+            // 1 frame queued: deliver immediately on this VSync (never stall and cause a repeated frame).
             consecutiveTwoCount = 0
-            let head = queue[0]
-            if now >= head.readyTime || (now - head.arrivalTime) >= maxMargin {
-                frameToDeliver = queue.removeFirst().buffer
-            }
+            frameToDeliver = queue.removeFirst().buffer
         }
+
+        if frameToDeliver != nil {
+            if statsLastDelTime > 0 {
+                let dt = now - statsLastDelTime
+                if dt >= 0.0002 && dt <= 0.5 {
+                    statsDelIntervalsMs.append(dt * 1000.0)
+                }
+            }
+            statsLastDelTime = now
+            statsOutCount += 1
+        }
+        logLine = maybeFlushStatsLocked(now: now, enabled: true)
         os_unfair_lock_unlock(&lock)
 
         if let buf = frameToDeliver {
             onDeliver(buf)
+        }
+        if let line = logLine {
+            Self.emitLog(line)
         }
     }
 }
@@ -1212,7 +1337,7 @@ final class SolunarCvTexture: NSObject, FlutterTexture {
     private var currentBuffer: CVPixelBuffer?
     var textureId: Int64 = -1
     private lazy var pacer: SolunarFramePacer = SolunarFramePacer { [weak self] buf in
-        self?.deliverDisplayBuffer(buf)
+        self?.publishPreparedBuffer(buf)
     }
 
     init(registry: FlutterTextureRegistry) {
@@ -1236,20 +1361,24 @@ final class SolunarCvTexture: NSObject, FlutterTexture {
         pacer.shutdown()
     }
 
-    private func deliverDisplayBuffer(_ buffer: CVPixelBuffer) {
+    /// Pre-converts '444v'/NV12/BGRA into a pooled Metal-processed BGRA CVPixelBuffer
+    /// on the decode thread so CVDisplayLink onVSync() never blocks on GPU completion.
+    private func prepareDisplayBuffer(_ buffer: CVPixelBuffer) -> CVPixelBuffer {
+        if let sharpened = SolunarMetalDirectRenderer.shared.sharpenForWindowed(buffer) {
+            return sharpened
+        }
+        SolunarMetalDirectRenderer.shared.ensureSdrColorAttachments(on: buffer)
+        return buffer
+    }
+
+    /// Microsecond-level atomic swap + Flutter texture notification called on VSync.
+    private func publishPreparedBuffer(_ displayBuffer: CVPixelBuffer) {
         os_unfair_lock_lock(&lock)
         let id = textureId
-        os_unfair_lock_unlock(&lock)
-        guard id >= 0 else { return }
-
-        let displayBuffer: CVPixelBuffer
-        if let sharpened = SolunarMetalDirectRenderer.shared.sharpenForWindowed(buffer) {
-            displayBuffer = sharpened
-        } else {
-            SolunarMetalDirectRenderer.shared.ensureSdrColorAttachments(on: buffer)
-            displayBuffer = buffer
+        guard id >= 0 else {
+            os_unfair_lock_unlock(&lock)
+            return
         }
-        os_unfair_lock_lock(&lock)
         currentBuffer = displayBuffer
         os_unfair_lock_unlock(&lock)
         registry.textureFrameAvailable(id)
@@ -1266,10 +1395,12 @@ final class SolunarCvTexture: NSObject, FlutterTexture {
                 os_unfair_lock_unlock(&lock)
                 return
             }
+            let prepared = prepareDisplayBuffer(buffer)
             if SolunarFramePacer.globalEnabled {
-                pacer.enqueue(buffer)
+                pacer.enqueue(prepared)
             } else {
-                deliverDisplayBuffer(buffer)
+                publishPreparedBuffer(prepared)
+                pacer.recordBypassDelivery()
             }
         } else {
             os_unfair_lock_lock(&lock)

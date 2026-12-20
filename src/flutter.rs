@@ -98,6 +98,17 @@ pub fn set_win_frame_pacing(enabled: bool) {
     }
 }
 
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[no_mangle]
+pub extern "C" fn solunar_log_pacer_stats(msg: *const c_char) {
+    if msg.is_null() {
+        return;
+    }
+    if let Ok(s) = unsafe { std::ffi::CStr::from_ptr(msg) }.to_str() {
+        log::info!("[FramePacer] {}", s);
+    }
+}
+
 // Move this function into `src/platform/windows.rs` if there're more calls to load plugins.
 // Load dll with full path.
 #[cfg(target_os = "windows")]

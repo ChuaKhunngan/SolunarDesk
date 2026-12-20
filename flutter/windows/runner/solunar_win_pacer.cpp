@@ -13,8 +13,10 @@
 #include <cmath>
 #include <condition_variable>
 #include <cstdint>
+#include <cstdio>
 #include <deque>
 #include <mutex>
+#include <string>
 #include <thread>
 #include <unordered_map>
 #include <vector>
@@ -157,10 +159,33 @@ struct GpuCopyRing {
   }
 };
 
+void EmitPacerLog(const std::string& line) {
+  using LogStatsFn = void (*)(const char*);
+  static LogStatsFn fn = []() -> LogStatsFn {
+    HMODULE mod = GetModuleHandleW(nullptr);
+    if (!mod) return nullptr;
+    return reinterpret_cast<LogStatsFn>(
+        GetProcAddress(mod, "solunar_log_pacer_stats"));
+  }();
+  if (fn) {
+    fn(line.c_str());
+  } else {
+    std::string dbg = "[FramePacer] " + line + "\n";
+    OutputDebugStringA(dbg.c_str());
+  }
+}
+
+double Percentile(std::vector<double>& vals, double p) {
+  if (vals.empty()) return 0.0;
+  std::sort(vals.begin(), vals.end());
+  size_t idx = static_cast<size_t>(static_cast<double>(vals.size() - 1) * p);
+  if (idx >= vals.size()) idx = vals.size() - 1;
+  return vals[idx];
+}
+
 struct QueuedFrame {
   ComPtr<ID3D11Texture2D> texture;
   double arrival_time = 0.0;
-  double ready_time = 0.0;
 };
 
 struct OutputStreamState {
@@ -170,7 +195,62 @@ struct OutputStreamState {
   double ema_interval = 1.0 / 60.0;
   double jitter_envelope = 0.001;
   int consecutive_two_count = 0;
+
+  // 2-second lightweight telemetry window
+  double stats_window_start = 0.0;
+  int stats_in_count = 0;
+  int stats_out_count = 0;
+  int stats_drops = 0;
+  int stats_repeats = 0;
+  size_t stats_max_q = 0;
+  double stats_last_del_time = 0.0;
+  std::vector<double> stats_arr_ms;
+  std::vector<double> stats_del_ms;
 };
+
+std::string MaybeFlushStats(OutputStreamState& st,
+                            double now,
+                            double period,
+                            bool enabled) {
+  if (st.stats_window_start == 0.0) {
+    st.stats_window_start = now;
+    return {};
+  }
+  const double elapsed = now - st.stats_window_start;
+  if (elapsed < 2.0) return {};
+
+  std::string out;
+  if (st.stats_in_count > 0 || st.stats_out_count > 0) {
+    const double in_fps = static_cast<double>(st.stats_in_count) / elapsed;
+    const double out_fps = static_cast<double>(st.stats_out_count) / elapsed;
+    const int hz = (period > 0.0) ? static_cast<int>(std::lround(1.0 / period)) : 60;
+    const double arr_p50 = Percentile(st.stats_arr_ms, 0.50);
+    const double arr_p95 = Percentile(st.stats_arr_ms, 0.95);
+    const double arr_max = st.stats_arr_ms.empty() ? 0.0 : st.stats_arr_ms.back();
+    const double del_p50 = Percentile(st.stats_del_ms, 0.50);
+    const double del_p95 = Percentile(st.stats_del_ms, 0.95);
+    const double del_max = st.stats_del_ms.empty() ? 0.0 : st.stats_del_ms.back();
+    char buf[256];
+    std::snprintf(
+        buf, sizeof(buf),
+        "Windows pacer=%d hz=%d in=%.1ffps out=%.1ffps arr_ms(p50=%.2f p95=%.2f max=%.2f) del_ms(p50=%.2f p95=%.2f max=%.2f) drops=%d repeats=%d q_max=%zu jit=%.2fms",
+        enabled ? 1 : 0, hz, in_fps, out_fps,
+        arr_p50, arr_p95, arr_max,
+        del_p50, del_p95, del_max,
+        st.stats_drops, st.stats_repeats, st.stats_max_q,
+        st.jitter_envelope * 1000.0);
+    out = buf;
+  }
+  st.stats_window_start = now;
+  st.stats_in_count = 0;
+  st.stats_out_count = 0;
+  st.stats_drops = 0;
+  st.stats_repeats = 0;
+  st.stats_max_q = 0;
+  st.stats_arr_ms.clear();
+  st.stats_del_ms.clear();
+  return out;
+}
 
 class SolunarWinFramePacer {
  public:
@@ -231,6 +311,27 @@ class SolunarWinFramePacer {
         out_tex = SolunarWinProcessCasTexture(d3d11_tex, sharpness);
       }
       deliver_fn(output_ptr, out_tex);
+      const double now = NowSeconds();
+      std::string log_line;
+      {
+        std::lock_guard<std::mutex> lock(queue_mutex_);
+        auto& st = streams_[output_ptr];
+        if (st.last_arrival_time > 0.0) {
+          const double dt = now - st.last_arrival_time;
+          if (dt >= 0.0002 && dt <= 0.5) st.stats_arr_ms.push_back(dt * 1000.0);
+        }
+        st.last_arrival_time = now;
+        if (st.stats_last_del_time > 0.0) {
+          const double dt = now - st.stats_last_del_time;
+          if (dt >= 0.0002 && dt <= 0.5) st.stats_del_ms.push_back(dt * 1000.0);
+        }
+        st.stats_last_del_time = now;
+        st.stats_in_count += 1;
+        st.stats_out_count += 1;
+        log_line = MaybeFlushStats(
+            st, now, refresh_period_sec_.load(std::memory_order_relaxed), false);
+      }
+      if (!log_line.empty()) EmitPacerLog(log_line);
       return;
     }
 
@@ -273,45 +374,42 @@ class SolunarWinFramePacer {
       const double period = refresh_period_sec_.load(std::memory_order_relaxed);
       const double dt =
           (st.last_arrival_time > 0.0) ? (now - st.last_arrival_time) : 0.0;
-      const double vfr_idle_threshold = (std::max)(period * 2.5, 0.035);
+      const double vfr_idle_threshold = (std::max)(period * 3.0, 0.045);
 
-      double ready_time = now;
       if (st.last_arrival_time == 0.0 || dt > vfr_idle_threshold) {
         // Zone 0: VFR Idle Instant Wakeup -- flush stale state, 0ms hold.
         st.queue.clear();
         st.ema_interval = period;
         st.jitter_envelope = (std::max)(0.0005, st.jitter_envelope * 0.5);
         st.consecutive_two_count = 0;
-        ready_time = now;
       } else {
+        if (dt >= 0.0002 && dt <= 0.5) {
+          st.stats_arr_ms.push_back(dt * 1000.0);
+        }
         if (dt >= 0.0005 && dt <= 0.1) {
           const double deviation = std::fabs(dt - st.ema_interval);
           st.ema_interval = st.ema_interval * 0.85 + dt * 0.15;
           if (deviation > st.jitter_envelope) {
-            // Fast asymmetric attack on jitter spike
             st.jitter_envelope = st.jitter_envelope * 0.65 + deviation * 0.35;
           } else {
-            // Smooth exponential decay when steady
             st.jitter_envelope = st.jitter_envelope * 0.96 + deviation * 0.04;
           }
         }
-        const double min_margin = (std::min)(0.0015, period * 0.25);
-        const double max_margin = (std::min)(0.012, period * 0.95);
-        const double dynamic_margin =
-            (std::min)(max_margin,
-                       (std::max)(min_margin, st.jitter_envelope * 1.25));
-        ready_time = now + dynamic_margin;
       }
 
       st.last_arrival_time = now;
+      st.stats_in_count += 1;
       if (st.queue.size() >= kMaxQueueCapacity) {
         st.queue.pop_front();
+        st.stats_drops += 1;
       }
       QueuedFrame qf{};
       qf.texture = owned_tex;
       qf.arrival_time = now;
-      qf.ready_time = ready_time;
       st.queue.push_back(std::move(qf));
+      if (st.queue.size() > st.stats_max_q) {
+        st.stats_max_q = st.queue.size();
+      }
       last_global_activity_ = now;
     }
 
@@ -475,11 +573,12 @@ class SolunarWinFramePacer {
         WaitForNextVSync();
 
         batch.clear();
+        std::vector<std::string> log_lines;
         bool should_sleep = false;
         const double now = NowSeconds();
         const double period =
             refresh_period_sec_.load(std::memory_order_relaxed);
-        const double max_margin = (std::min)(0.012, period * 0.95);
+        const double vfr_idle_threshold = (std::max)(period * 3.0, 0.045);
 
         {
           std::lock_guard<std::mutex> lock(queue_mutex_);
@@ -489,23 +588,37 @@ class SolunarWinFramePacer {
             bool any_queued = false;
             for (auto& kv : streams_) {
               auto& st = kv.second;
-              if (st.queue.empty()) continue;
+              if (st.queue.empty()) {
+                if (st.last_arrival_time > 0.0 &&
+                    (now - st.last_arrival_time) <= vfr_idle_threshold) {
+                  st.stats_repeats += 1;
+                }
+                std::string line = MaybeFlushStats(st, now, period, true);
+                if (!line.empty()) log_lines.push_back(std::move(line));
+                continue;
+              }
               any_queued = true;
 
               ComPtr<ID3D11Texture2D> chosen;
               if (st.queue.size() >= 3) {
-                // Zone 2: Burst overrun catch-up -- trim backlog keeping 1 cushion.
+                // Zone 2: Burst overrun catch-up -- trim excess keeping 1 cushion.
                 while (st.queue.size() > 2) {
                   st.queue.pop_front();
+                  st.stats_drops += 1;
                 }
                 chosen = st.queue.front().texture;
                 st.queue.pop_front();
                 st.consecutive_two_count = 0;
               } else if (st.queue.size() == 2) {
-                // Zone 1: Cruise lock -- 1:1 cadence with gentle clock-drift trim.
+                // Zone 1: Steady 1-frame phase cushion -- 1:1 VSync cadence.
+                // Only trim 1 frame on genuine sustained clock drift (>= 60 VSyncs, low jitter, aged > 1.6T).
                 st.consecutive_two_count += 1;
-                if (st.consecutive_two_count >= 4) {
+                const double head_age = now - st.queue.front().arrival_time;
+                if (st.consecutive_two_count >= 60 &&
+                    st.jitter_envelope < period * 0.15 &&
+                    head_age > period * 1.6) {
                   st.queue.pop_front();
+                  st.stats_drops += 1;
                   chosen = st.queue.front().texture;
                   st.queue.pop_front();
                   st.consecutive_two_count = 0;
@@ -514,19 +627,25 @@ class SolunarWinFramePacer {
                   st.queue.pop_front();
                 }
               } else {
-                // 1 frame queued: deliver once dynamic margin elapsed (or immediately on VFR wakeup).
+                // 1 frame queued: deliver immediately on this VSync (never stall into a repeated frame).
                 st.consecutive_two_count = 0;
-                const auto& head = st.queue.front();
-                if (now >= head.ready_time ||
-                    (now - head.arrival_time) >= max_margin) {
-                  chosen = head.texture;
-                  st.queue.pop_front();
-                }
+                chosen = st.queue.front().texture;
+                st.queue.pop_front();
               }
 
               if (chosen && st.deliver_fn) {
+                if (st.stats_last_del_time > 0.0) {
+                  const double dt = now - st.stats_last_del_time;
+                  if (dt >= 0.0002 && dt <= 0.5) {
+                    st.stats_del_ms.push_back(dt * 1000.0);
+                  }
+                }
+                st.stats_last_del_time = now;
+                st.stats_out_count += 1;
                 batch.push_back({kv.first, st.deliver_fn, std::move(chosen)});
               }
+              std::string line = MaybeFlushStats(st, now, period, true);
+              if (!line.empty()) log_lines.push_back(std::move(line));
             }
 
             if (!any_queued &&
@@ -543,6 +662,9 @@ class SolunarWinFramePacer {
               item.deliver_fn(item.output_ptr, item.texture.Get());
             }
           }
+        }
+        for (const auto& line : log_lines) {
+          EmitPacerLog(line);
         }
 
         if (should_sleep) break;
