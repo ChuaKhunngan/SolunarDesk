@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common.dart';
+import 'package:flutter_hbb/models/desktop_render_texture.dart';
 import 'package:flutter_hbb/models/model.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:flutter_hbb/solunar/i18n/solunar_i18n.dart';
@@ -110,8 +111,17 @@ class _SolunarTelemetryPanelState extends State<SolunarTelemetryPanel> {
           sessionId: _sessionId, arg: 'show-quality-monitor');
       final i444 = bind.sessionGetToggleOptionSync(
           sessionId: _sessionId, arg: 'i444');
+      if (!SolunarDirectMetalBridge.framePacingInitialized) {
+        final rawPacing = await bind.mainGetOption(key: 'solunar-frame-pacing');
+        final pacing = rawPacing == null || rawPacing.isEmpty
+            ? true
+            : (rawPacing != 'N' && rawPacing.toLowerCase() != 'false');
+        await SolunarDirectMetalBridge.setFramePacing(pacing);
+      }
       widget.ffi.qualityMonitorModel.setHdr10(hdr10);
       widget.ffi.qualityMonitorModel.setI444(i444);
+      widget.ffi.qualityMonitorModel
+          .setFramePacing(SolunarDirectMetalBridge.framePacingEnabled);
       final nextFpsMode = (fpsModeRaw?.toLowerCase() == 'cfr') ? 'cfr' : 'vfr';
       final nextFpsCap = int.tryParse(fpsRaw ?? '') ?? 60;
       final kbps = int.tryParse(bitrateRaw ?? '') ?? 0;
@@ -363,6 +373,12 @@ class _SolunarTelemetryPanelState extends State<SolunarTelemetryPanel> {
                   valueColor: qm.hdr10Active
                       ? const Color(0xFFFBBF24)
                       : mutedText,
+                  mutedText: mutedText,
+                ),
+                _infoRow(
+                  label: st('自适应帧步调 (AFP)'),
+                  value: qm.framePacingLabel,
+                  valueColor: qm.framePacingEnabled ? green : mutedText,
                   mutedText: mutedText,
                 ),
                 _infoRow(

@@ -63,6 +63,8 @@ class _PixelbufferTexture {
 /// (bypasses Flutter's compositor for <0.5ms VideoToolbox -> Metal CAS -> Display scanout).
 class SolunarDirectMetalBridge {
   static const MethodChannel _channel = MethodChannel('solunar/cv_texture');
+  static const MethodChannel _winHostChannel =
+      MethodChannel('org.rustdesk.rustdesk/host');
   static final RxBool active = false.obs;
   static int _lastTextureId = -1;
   static Rect _lastRect = Rect.zero;
@@ -78,12 +80,19 @@ class SolunarDirectMetalBridge {
   }
 
   static bool framePacingEnabled = true;
+  static bool framePacingInitialized = false;
 
   static Future<void> setFramePacing(bool enabled) async {
     framePacingEnabled = enabled;
-    if (isWeb || !Platform.isMacOS) return;
+    framePacingInitialized = true;
+    if (isWeb) return;
     try {
-      await _channel.invokeMethod<bool>('setFramePacing', framePacingEnabled);
+      if (Platform.isMacOS) {
+        await _channel.invokeMethod<bool>('setFramePacing', framePacingEnabled);
+      } else if (Platform.isWindows) {
+        await _winHostChannel.invokeMethod<bool>(
+            'setFramePacing', framePacingEnabled);
+      }
     } catch (_) {}
   }
 

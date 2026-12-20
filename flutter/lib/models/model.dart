@@ -4067,12 +4067,15 @@ class QualityMonitorModel with ChangeNotifier {
   final _data = QualityMonitorData();
   bool _hdr10Enabled = true;
   bool _i444Preferred = false;
+  bool _framePacingEnabled = SolunarDirectMetalBridge.framePacingEnabled;
 
   bool get show => _show;
   QualityMonitorData get data => _data;
   bool get hdr10Enabled => _hdr10Enabled;
   bool get hdr10Active => _data.hdr10 == true;
   String get hdrLabel => hdr10Active ? 'HDR10' : 'SDR';
+  bool get framePacingEnabled => _framePacingEnabled;
+  String get framePacingLabel => _framePacingEnabled ? 'AFP ON' : 'AFP OFF';
 
   String get chromaLabel {
     final raw = (_data.chroma ?? '').trim().toUpperCase();
@@ -4103,6 +4106,13 @@ class QualityMonitorModel with ChangeNotifier {
     }
   }
 
+  void setFramePacing(bool enabled) {
+    if (_framePacingEnabled != enabled) {
+      _framePacingEnabled = enabled;
+      notifyListeners();
+    }
+  }
+
   Future<void> refreshDisplayOptions(SessionID sessionId) async {
     final rawHdr = await bind.sessionGetOption(
         sessionId: sessionId, arg: 'solunar-hdr10');
@@ -4111,6 +4121,14 @@ class QualityMonitorModel with ChangeNotifier {
         : (rawHdr == 'Y' || rawHdr.toLowerCase() == 'true');
     final i444 = bind.sessionGetToggleOptionSync(
         sessionId: sessionId, arg: 'i444');
+    if (!SolunarDirectMetalBridge.framePacingInitialized) {
+      final rawPacing = await bind.mainGetOption(key: 'solunar-frame-pacing');
+      final pacing = rawPacing == null || rawPacing.isEmpty
+          ? true
+          : (rawPacing != 'N' && rawPacing.toLowerCase() != 'false');
+      await SolunarDirectMetalBridge.setFramePacing(pacing);
+    }
+    final pacing = SolunarDirectMetalBridge.framePacingEnabled;
     var changed = false;
     if (_hdr10Enabled != hdr) {
       _hdr10Enabled = hdr;
@@ -4118,6 +4136,10 @@ class QualityMonitorModel with ChangeNotifier {
     }
     if (_i444Preferred != i444) {
       _i444Preferred = i444;
+      changed = true;
+    }
+    if (_framePacingEnabled != pacing) {
+      _framePacingEnabled = pacing;
       changed = true;
     }
     if (changed) {

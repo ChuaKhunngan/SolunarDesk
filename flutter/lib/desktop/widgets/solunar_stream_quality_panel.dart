@@ -80,6 +80,7 @@ class _SolunarStreamQualityPanelState extends State<SolunarStreamQualityPanel> {
   };
   bool _i444 = false;
   bool _hdr10 = true;
+  bool _framePacing = SolunarDirectMetalBridge.framePacingEnabled;
 
   SessionID get _sessionId => widget.ffi.sessionId;
 
@@ -117,6 +118,15 @@ class _SolunarStreamQualityPanelState extends State<SolunarStreamQualityPanel> {
       final hdr10 = hdr10Raw == null || hdr10Raw.isEmpty
           ? true
           : (hdr10Raw == 'Y' || hdr10Raw.toLowerCase() == 'true');
+      if (!SolunarDirectMetalBridge.framePacingInitialized) {
+        final pacingRaw = await bind.mainGetOption(key: 'solunar-frame-pacing');
+        final pacing = pacingRaw == null || pacingRaw.isEmpty
+            ? true
+            : (pacingRaw != 'N' && pacingRaw.toLowerCase() != 'false');
+        await SolunarDirectMetalBridge.setFramePacing(pacing);
+      }
+      final framePacing = SolunarDirectMetalBridge.framePacingEnabled;
+      widget.ffi.qualityMonitorModel.setFramePacing(framePacing);
 
       final parsedFps = int.tryParse(fpsRaw ?? '') ?? 60;
       final snappedFps = _snapFps(parsedFps);
@@ -152,6 +162,7 @@ class _SolunarStreamQualityPanelState extends State<SolunarStreamQualityPanel> {
         _codecSupport = support;
         _i444 = i444;
         _hdr10 = hdr10;
+        _framePacing = framePacing;
         _loaded = true;
       });
     } catch (_) {
@@ -198,6 +209,7 @@ class _SolunarStreamQualityPanelState extends State<SolunarStreamQualityPanel> {
       _bitrateMbps = spec.bitrateMbps;
       _i444 = spec.i444;
       _hdr10 = spec.hdr10;
+      _framePacing = spec.framePacing;
       _codec = wantCodec;
     });
 
@@ -223,6 +235,7 @@ class _SolunarStreamQualityPanelState extends State<SolunarStreamQualityPanel> {
     // for the current session without altering global Auto mode.
     SolunarDirectMetalBridge.setSharpness(spec.gpuSharpening ? 0.35 : 0.0);
     SolunarDirectMetalBridge.setFramePacing(spec.framePacing);
+    widget.ffi.qualityMonitorModel.setFramePacing(spec.framePacing);
     if (needToggleI444) {
       await bind.sessionToggleOption(sessionId: _sessionId, value: 'i444');
       widget.ffi.qualityMonitorModel.setI444(spec.i444);
@@ -275,6 +288,17 @@ class _SolunarStreamQualityPanelState extends State<SolunarStreamQualityPanel> {
     widget.ffi.qualityMonitorModel.setI444(value);
     await bind.sessionToggleOption(sessionId: _sessionId, value: 'i444');
     await bind.sessionChangePreferCodec(sessionId: _sessionId);
+  }
+
+  Future<void> _toggleFramePacing(bool value) async {
+    if (_framePacing == value) return;
+    setState(() => _framePacing = value);
+    widget.ffi.qualityMonitorModel.setFramePacing(value);
+    await SolunarDirectMetalBridge.setFramePacing(value);
+    await bind.mainSetOption(
+      key: 'solunar-frame-pacing',
+      value: value ? 'Y' : 'N',
+    );
   }
 
   @override
@@ -496,6 +520,13 @@ class _SolunarStreamQualityPanelState extends State<SolunarStreamQualityPanel> {
                   value: _i444,
                   enabled: true,
                   onChanged: _toggleI444,
+                  accent: accent,
+                ),
+                _toggleRow(
+                  label: st('自适应帧步调稳帧 (Frame Pacer)'),
+                  value: _framePacing,
+                  enabled: true,
+                  onChanged: _toggleFramePacing,
                   accent: accent,
                 ),
               ],

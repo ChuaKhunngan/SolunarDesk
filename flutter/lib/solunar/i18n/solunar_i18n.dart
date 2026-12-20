@@ -1157,6 +1157,7 @@ class SolunarI18n {
     '帧率 / 上限': ['幀率 / 上限', 'FPS / Cap', 'FPS / 上限', 'FPS / 상한', 'FPS / Límite'],
     '视频编码 / 色度': ['視訊編碼 / 色度', 'Codec / Chroma', 'コーデック / 色度', '코덱 / 크로마', 'Códec / Croma'],
     '动态范围 (HDR)': ['動態範圍 (HDR)', 'Dynamic Range (HDR)', 'ダイナミックレンジ (HDR)', '다이내믹 레인지 (HDR)', 'Rango dinámico (HDR)'],
+    '自适应帧步调 (AFP)': ['自適應幀步調 (AFP)', 'Adaptive Frame Pacing (AFP)', '適応型フレームペーシング (AFP)', '적응형 프레임 페이싱 (AFP)', 'Sincronización adaptativa (AFP)'],
     '分辨率 / 码率上限': ['解析度 / 碼率上限', 'Resolution / Cap', '解像度 / 帯域上限', '해상도 / 비트레이트 상한', 'Resolución / Límite'],
     '端到端延迟': ['端到端延遲', 'E2E Pipeline', 'エンドツーエンド遅延', '종단간 지연', 'Latencia E2E'],
     '两端处理 (去网络)': ['兩端處理 (去網路)', 'Host+Client (No Net)', '処理遅延 (網除外)', '양단 처리 (망 제외)', 'Proceso (sin red)'],

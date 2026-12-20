@@ -636,8 +636,10 @@ class QualityMonitor extends StatelessWidget {
             final codec = qualityMonitorModel.codecLabel;
             final chroma = qualityMonitorModel.chromaLabel;
             final hdr = qualityMonitorModel.hdrLabel;
+            final afp = qualityMonitorModel.framePacingLabel;
             final is444 = chroma == '4:4:4';
             final isHdr = hdr == 'HDR10';
+            final isAfp = qualityMonitorModel.framePacingEnabled;
             final res = qualityMonitorModel.resolutionLabel;
             final speed = (d.speed ?? '').trim();
             final tgt = _fmtBitrateShort(d.targetBitrate);
@@ -751,6 +753,19 @@ class QualityMonitor extends StatelessWidget {
                               : const Color(0x14FFFFFF),
                           border: isHdr
                               ? const Color(0x52FBBF24)
+                              : const Color(0x24FFFFFF),
+                        ),
+                        const SizedBox(width: 5),
+                        _badge(
+                          afp,
+                          fg: isAfp
+                              ? const Color(0xFF34D399)
+                              : const Color(0xFFB8C2DC),
+                          bg: isAfp
+                              ? const Color(0x2210B981)
+                              : const Color(0x14FFFFFF),
+                          border: isAfp
+                              ? const Color(0x4D34D399)
                               : const Color(0x24FFFFFF),
                         ),
                         if (row1TailParts.isNotEmpty)
