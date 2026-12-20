@@ -60,6 +60,7 @@ extern "C" int ffmpeg_ram_get_linesize_offset_length(int pix_fmt, int width,
                                                      int *linesize, int *offset,
                                                      int *length) {
   AVFrame *frame = NULL;
+  AVPixelFormat norm_fmt = normalize_ram_pixfmt(pix_fmt);
   int ioffset[AV_NUM_DATA_POINTERS] = {0};
   int ilength = 0;
   int ret = -1;
@@ -69,7 +70,6 @@ extern "C" int ffmpeg_ram_get_linesize_offset_length(int pix_fmt, int width,
     goto _exit;
   }
 
-  AVPixelFormat norm_fmt = normalize_ram_pixfmt(pix_fmt);
   frame->format = norm_fmt;
   frame->width = width;
   frame->height = height;
