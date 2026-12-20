@@ -2,7 +2,7 @@
 <html lang="en" data-theme="dark">
 <head>
 <meta charset="UTF-8" />
-<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
 <title>SolunarDesk — Ultra-Low-Latency Open-Source Remote Desktop</title>
 <meta name="description" content="Ultra-low-latency open-source remote desktop built for modern 64-bit Windows and Apple Silicon Macs. 480 Hz / 1000 Mbps GPU zero-copy, Solunar Pulse v1.7.7 4Hz predictive BBRv3, Auto Display P3, and true 10-bit HDR10." />
 <link rel="alternate" hreflang="en" href="index.html" />
@@ -3151,6 +3151,289 @@
     .lang-btn { padding: 7px 10px; font-size: 12.5px; }
   }
 
+
+  /* ── Mobile & iOS Safari Responsive Optimization (Desktop > 960px unchanged) ── */
+  html, body {
+    overflow-x: clip;
+    -webkit-text-size-adjust: 100%;
+  }
+  .page-main {
+    overflow-x: clip;
+  }
+  .afp-showcase > *,
+  .color-showcase > *,
+  .pulse-grid > *,
+  .pillar-grid > *,
+  .bento-grid > *,
+  .dl-grid > *,
+  .mac-drawer-body > *,
+  .afp-compare-card,
+  .afp-side-stack,
+  .afp-lanes,
+  .afp-lane,
+  .afp-track-viewport {
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  @media (max-width: 960px) {
+    .afp-showcase,
+    .color-showcase,
+    .pulse-grid,
+    .pillar-grid,
+    .bento-grid,
+    .dl-grid,
+    .mac-drawer-body {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    /* Keep consistent Visual-top / Text-bottom rhythm on mobile across #color-strip & #afp-strip */
+    .afp-compare-card {
+      order: -1;
+    }
+  }
+
+  @media (max-width: 640px) {
+    /* Single-row sleek iOS navbar */
+    .site-nav-inner {
+      padding: 10px 14px;
+      gap: 8px;
+    }
+    .nav-brand {
+      font-size: 14.5px;
+      gap: 8px;
+    }
+    .nav-brand img {
+      width: 24px;
+      height: 24px;
+    }
+    .nav-ver,
+    .nav-ctas .cta-btn.ghost {
+      display: none;
+    }
+    .nav-ctas {
+      gap: 6px;
+    }
+    .cta-btn {
+      padding: 7px 11px;
+      font-size: 12px;
+      border-radius: 9px;
+    }
+    .lang-btn {
+      padding: 6px 9px;
+      font-size: 12px;
+    }
+
+    /* Container & section rhythm */
+    .page-main {
+      padding: 0 16px 64px;
+    }
+    .hero {
+      padding: 40px 0 24px;
+    }
+    .hero-badge {
+      font-size: 11.5px;
+      padding: 5px 12px;
+      margin-bottom: 16px;
+    }
+    .hero h1 {
+      font-size: clamp(28px, 7.6vw, 38px);
+      line-height: 1.12;
+    }
+    .hero-sub {
+      margin-top: 14px;
+      font-size: 15px;
+      line-height: 1.55;
+    }
+    .hero-actions {
+      margin-top: 22px;
+      gap: 10px;
+      width: 100%;
+    }
+    .hero-actions .cta-btn.lg {
+      padding: 11px 16px;
+      font-size: 14px;
+      flex: 1 1 auto;
+      justify-content: center;
+    }
+    .pillar-grid {
+      margin-top: 24px;
+      gap: 10px;
+    }
+    .pillar-card {
+      padding: 16px 18px;
+    }
+    .pillar-title {
+      font-size: 16.5px;
+    }
+
+    .showcase-section {
+      padding-top: 52px;
+    }
+    .sec-head {
+      gap: 14px;
+      margin-bottom: 18px;
+    }
+    .sec-title {
+      font-size: clamp(22px, 6.2vw, 28px);
+    }
+    .sec-desc {
+      font-size: 14.5px;
+      line-height: 1.55;
+    }
+    .s-pill {
+      padding: 5px 10px;
+      font-size: 11px;
+    }
+
+    /* Scaled interactive stages */
+    .stage-shell {
+      border-radius: 12px;
+    }
+
+    /* Pulse chart & proof cards */
+    .pulse-chart-card {
+      padding: 16px;
+      border-radius: 16px;
+    }
+    .pulse-legend {
+      gap: 10px;
+      font-size: 11px;
+      flex-wrap: wrap;
+    }
+
+    /* Display P3 before/after card: prevent top badge collision */
+    .p3-compare-card {
+      border-radius: 14px;
+    }
+    .p3-badge {
+      top: 8px;
+      padding: 4px 8px;
+      font-size: 10px;
+      max-width: calc(50% - 14px);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .p3-badge.before { left: 8px; }
+    .p3-badge.after { right: 8px; }
+    .p3-hint {
+      bottom: 8px;
+      padding: 3px 9px;
+      font-size: 10px;
+      white-space: nowrap;
+    }
+    .p3-handle {
+      width: 32px;
+      height: 32px;
+      font-size: 11px;
+    }
+    .color-side-stack .bento-tile,
+    .afp-side-stack .bento-tile {
+      padding: 18px;
+    }
+
+    /* Adaptive Frame Pacing 3-lane danmaku card */
+    .afp-compare-card {
+      border-radius: 14px;
+    }
+    .afp-toolbar {
+      padding: 9px 12px;
+      gap: 8px;
+    }
+    .afp-toolbar-left {
+      font-size: 12.5px;
+    }
+    .afp-ctrl-btn {
+      padding: 4px 9px;
+      font-size: 11.5px;
+    }
+    .afp-lane {
+      padding: 8px 0 9px;
+    }
+    .afp-lane-head {
+      padding: 0 12px 5px;
+    }
+    .afp-badge {
+      font-size: 11.5px;
+      padding: 2px 9px;
+    }
+    .afp-lane-sub {
+      font-size: 11.5px;
+    }
+    .afp-track-viewport,
+    .afp-track-group {
+      height: 34px;
+    }
+    .afp-dm-item {
+      font-size: 13.5px;
+    }
+    .afp-dm-item.dim {
+      font-size: 13px;
+    }
+    .afp-dm-tag {
+      font-size: 10.5px;
+    }
+
+    /* Swipeable single-row workspace tabs */
+    .ws-tabs {
+      flex-wrap: nowrap;
+      overflow-x: auto;
+      -webkit-overflow-scrolling: touch;
+      scrollbar-width: none;
+      gap: 8px;
+      padding-bottom: 4px;
+    }
+    .ws-tabs::-webkit-scrollbar {
+      display: none;
+    }
+    .ws-tab-btn {
+      flex: 0 0 auto;
+      white-space: nowrap;
+      padding: 8px 13px;
+      font-size: 12.5px;
+    }
+    .ws-caption {
+      flex-direction: column;
+      align-items: flex-start;
+      gap: 8px;
+      font-size: 13px;
+    }
+
+    /* Bento, downloads, macOS drawer & footer */
+    .bento-tile,
+    .dl-card {
+      padding: 18px;
+      border-radius: 16px;
+    }
+    .bento-title {
+      font-size: 19px !important;
+    }
+    .bento-desc {
+      font-size: 14px;
+    }
+    .mac-drawer-body {
+      padding: 16px;
+      gap: 16px;
+    }
+    .mac-cmd-box {
+      padding: 10px 12px;
+      font-size: 12px;
+      min-width: 0;
+    }
+    .site-footer {
+      padding: 28px 16px calc(36px + env(safe-area-inset-bottom));
+      flex-direction: column;
+      align-items: flex-start;
+      gap: 12px;
+    }
+  }
+
+  @media (max-width: 480px) {
+    .color-compare,
+    .privacy-dual {
+      grid-template-columns: 1fr;
+    }
+  }
 </style>
 </head>
 <body>
