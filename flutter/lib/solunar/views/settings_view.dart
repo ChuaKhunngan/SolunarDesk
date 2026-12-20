@@ -1163,6 +1163,7 @@ class _NetworkPaneState extends State<_NetworkPane> {
               const SizedBox(width: 12),
               SolunarSwitch(
                 value: autoOn,
+                activeColor: c.accentSolar,
                 onChanged: (v) => state.setAutoNetworkMode(v),
               ),
             ],

@@ -457,7 +457,11 @@ class _ControlSwitchCard extends StatelessWidget {
                     ),
                   ],
                 ),
-                SolunarSwitch(value: value, onChanged: onChanged),
+                SolunarSwitch(
+                  value: value,
+                  onChanged: onChanged,
+                  activeColor: isSolarAccent ? c.accentSolar : null,
+                ),
               ],
             ),
             const SizedBox(height: 7),
