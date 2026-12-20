@@ -2748,6 +2748,269 @@
     .p3-stage { min-height: 240px; aspect-ratio: 16 / 9; }
   }
 
+
+  /* ── Interactive 3-Lane Scrolling Danmaku: Adaptive Frame Pacing Showcase ── */
+  .afp-showcase {
+    margin-top: 20px;
+    display: grid;
+    grid-template-columns: 1.55fr 0.85fr;
+    gap: 18px;
+    align-items: stretch;
+  }
+  .afp-compare-card {
+    position: relative;
+    border-radius: 18px;
+    overflow: hidden;
+    border: 1px solid rgba(124, 140, 255, 0.28);
+    background: #090D18;
+    box-shadow: 0 24px 60px rgba(0, 0, 0, 0.5);
+    display: flex;
+    flex-direction: column;
+  }
+  .afp-toolbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 12px 16px;
+    background: rgba(13, 18, 32, 0.88);
+    border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+    flex-wrap: wrap;
+  }
+  .afp-toolbar-left {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    font-size: 12.5px;
+    font-weight: 700;
+    color: #E2E8F0;
+    letter-spacing: 0.01em;
+  }
+  .afp-live-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: #7C8CFF;
+    box-shadow: 0 0 10px rgba(124, 140, 255, 0.85);
+    flex-shrink: 0;
+  }
+  .afp-live-dot.paused {
+    background: #64748B;
+    box-shadow: none;
+  }
+  .afp-controls {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .afp-ctrl-btn {
+    appearance: none;
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    background: rgba(255, 255, 255, 0.04);
+    color: #CBD5E1;
+    border-radius: 999px;
+    padding: 4px 11px;
+    font-size: 11px;
+    font-weight: 700;
+    cursor: pointer;
+    transition: background 0.16s, border-color 0.16s, color 0.16s;
+  }
+  .afp-ctrl-btn:hover {
+    background: rgba(124, 140, 255, 0.14);
+    border-color: rgba(124, 140, 255, 0.4);
+    color: #FFFFFF;
+  }
+  .afp-ctrl-btn.active {
+    background: rgba(124, 140, 255, 0.22);
+    border-color: rgba(124, 140, 255, 0.6);
+    color: #E0E7FF;
+  }
+  .afp-lanes {
+    display: flex;
+    flex-direction: column;
+    flex: 1;
+  }
+  .afp-lane {
+    position: relative;
+    padding: 10px 0 12px;
+    background: #070A13;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+  }
+  .afp-lane:last-child {
+    border-bottom: none;
+  }
+  .afp-lane.lane-off {
+    background: linear-gradient(90deg, rgba(248, 113, 113, 0.05) 0%, #070A13 32%);
+  }
+  .afp-lane.lane-on {
+    background: linear-gradient(90deg, rgba(124, 140, 255, 0.065) 0%, #070A13 32%);
+  }
+  .afp-lane.lane-native {
+    background: linear-gradient(90deg, rgba(52, 211, 153, 0.055) 0%, #070A13 32%);
+  }
+  .afp-lane-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 0 16px 7px;
+  }
+  .afp-lane-label {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .afp-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 3px 10px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.02em;
+  }
+  .afp-badge.off {
+    background: rgba(248, 113, 113, 0.14);
+    border: 1px solid rgba(248, 113, 113, 0.42);
+    color: #FCA5A5;
+  }
+  .afp-badge.on {
+    background: rgba(124, 140, 255, 0.16);
+    border: 1px solid rgba(124, 140, 255, 0.52);
+    color: #C7D0FF;
+  }
+  .afp-badge.native {
+    background: rgba(52, 211, 153, 0.14);
+    border: 1px solid rgba(52, 211, 153, 0.45);
+    color: #6EE7B7;
+  }
+  .afp-lane-sub {
+    font-size: 11px;
+    color: #8E96B0;
+    font-weight: 500;
+  }
+  .afp-lane-stat {
+    font-size: 10.5px;
+    color: #64748B;
+    white-space: nowrap;
+  }
+  .afp-track-viewport {
+    position: relative;
+    width: 100%;
+    height: 62px;
+    overflow: hidden;
+    user-select: none;
+    -webkit-user-select: none;
+    mask-image: linear-gradient(90deg, transparent 0%, #000 5%, #000 95%, transparent 100%);
+    -webkit-mask-image: linear-gradient(90deg, transparent 0%, #000 5%, #000 95%, transparent 100%);
+  }
+  .afp-track-viewport::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background-image: repeating-linear-gradient(
+      90deg,
+      rgba(255, 255, 255, 0.03) 0px,
+      rgba(255, 255, 255, 0.03) 1px,
+      transparent 1px,
+      transparent 120px
+    );
+    pointer-events: none;
+  }
+  .afp-track-mover {
+    position: absolute;
+    top: 0;
+    left: 0;
+    height: 100%;
+    display: flex;
+    align-items: center;
+    will-change: transform;
+    transform: translate3d(0, 0, 0);
+  }
+  .afp-track-group {
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    height: 54px;
+    padding: 2px 0;
+    flex-shrink: 0;
+  }
+  .afp-dm-row {
+    display: flex;
+    align-items: center;
+    gap: 28px;
+    white-space: nowrap;
+    padding-right: 28px;
+  }
+  .afp-dm-row.row-2 {
+    padding-left: 84px;
+  }
+  .afp-dm-item {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 13px;
+    font-weight: 600;
+    color: #E2E8F0;
+    text-shadow: 0 1px 3px rgba(0, 0, 0, 0.85);
+    letter-spacing: 0.01em;
+  }
+  .afp-dm-item.dim {
+    color: #94A3B8;
+    font-weight: 500;
+    font-size: 12.5px;
+  }
+  .afp-dm-tag {
+    display: inline-block;
+    padding: 1px 6px;
+    border-radius: 5px;
+    font-size: 10px;
+    font-weight: 700;
+    background: rgba(124, 140, 255, 0.16);
+    border: 1px solid rgba(124, 140, 255, 0.32);
+    color: #C7D0FF;
+  }
+  .afp-dm-tag.gold {
+    background: rgba(245, 185, 99, 0.14);
+    border-color: rgba(245, 185, 99, 0.34);
+    color: #FCD34D;
+  }
+  .afp-dm-tag.mint {
+    background: rgba(52, 211, 153, 0.14);
+    border-color: rgba(52, 211, 153, 0.34);
+    color: #6EE7B7;
+  }
+  .afp-foot-note {
+    padding: 9px 16px;
+    background: rgba(11, 15, 27, 0.9);
+    border-top: 1px solid rgba(255, 255, 255, 0.06);
+    font-size: 11px;
+    color: #8E96B0;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+  .afp-side-stack {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+  .afp-side-stack .bento-tile {
+    flex: 1;
+    padding: 24px 26px;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+  }
+  @media (max-width: 960px) {
+    .afp-showcase { grid-template-columns: 1fr; }
+    .afp-lane-stat { display: none; }
+  }
+
   /* ── Flagship 02: Color & Codec Spotlight Strip ── */
   .spotlight-duo {
     margin-top: 18px;
@@ -3276,6 +3539,7 @@
           </div>
 
           <div class="tel-kv"><span class="k">Frame Rate Mode</span><span class="v" style="color:#818CF8;">Constant (CFR · Smooth)</span></div>
+          <div class="tel-kv"><span class="k">Adaptive Frame Pacing</span><span class="v" id="telAfpVal" style="color:#34D399;">Active</span></div>
           <div class="tel-kv"><span class="k">FPS / Cap</span><span class="v mono">120 / 120 fps</span></div>
           <div class="tel-kv"><span class="k">Codec / Chroma</span><span class="v" style="color:#34D399;">H.265 HW · YUV 4:4:4</span></div>
           <div class="tel-kv"><span class="k">Dynamic Range (HDR)</span><span class="v" style="color:#FBBF24;">HDR10 · 10-bit</span></div>
@@ -3349,6 +3613,10 @@
           <div class="pop-toggle">
             <span>True Color (YUV 4:4:4)</span>
             <div class="sol-switch" id="sw444" onclick="this.classList.toggle('on')"></div>
+          </div>
+          <div class="pop-toggle">
+            <span>Adaptive Frame Pacing</span>
+            <div class="sol-switch on" id="swAfp" onclick="toggleAfpSwitch(this)"></div>
           </div>
         </div>
 
@@ -3445,6 +3713,91 @@
               <span>Pantallas macOS ↔ Windows</span>
               <span style="color:#475569;">→</span>
               <span><strong style="color:#F5B963;">Sin Cambios Manuales de ICC</strong></span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="afp-showcase" id="afp-strip" data-pause-label="Pausar" data-resume-label="Reanudar">
+      <div class="afp-compare-card">
+        <div class="afp-toolbar">
+          <div class="afp-toolbar-left">
+            <span class="afp-live-dot" id="afpLiveDot"></span>
+            <span>Movimiento Danmaku · Comparativa Simultánea en 3 Modos</span>
+          </div>
+          <div class="afp-controls">
+            <button type="button" class="afp-ctrl-btn active" id="afpSpd1" onclick="setAfpSpeed(1)">1×</button>
+            <button type="button" class="afp-ctrl-btn" id="afpSpd15" onclick="setAfpSpeed(1.5)">1.5×</button>
+            <button type="button" class="afp-ctrl-btn" id="afpPauseBtn" onclick="toggleAfpPlay()">⏸ Pausar</button>
+          </div>
+        </div>
+
+        <div class="afp-lanes">
+          <div class="afp-lane lane-off">
+            <div class="afp-lane-head">
+              <div class="afp-lane-label">
+                <span class="afp-badge off">AFP DESACT. · Remoto Sin Cadencia</span>
+                <span class="afp-lane-sub">Llegadas por ráfagas y saltos irregulares</span>
+              </div>
+              <span class="afp-lane-stat mono">Saltos de 16–50 ms</span>
+            </div>
+            <div class="afp-track-viewport">
+              <div class="afp-track-mover" id="afpTrackOff"><div class="afp-track-group"><div class="afp-dm-row row-1"><span class="afp-dm-item"><span class="afp-dm-tag mono">4K60</span>Sigue esta misma línea en los tres carriles a la vez</span><span class="afp-dm-item dim"><span class="afp-dm-tag gold mono">VSync</span>Adaptive Frame Pacing suaviza las ráfagas del streaming</span><span class="afp-dm-item"><span class="afp-dm-tag mint mono">HDR10</span>Compara los saltos de AFP OFF frente a AFP ON</span><span class="afp-dm-item dim"><span class="afp-dm-tag mono">120Hz</span>Aún no es una pantalla nativa, pero sí mucho más estable</span></div><div class="afp-dm-row row-2"><span class="afp-dm-item"><span class="afp-dm-tag mint mono">KCP</span>Activación en vivo desde la barra · estado real en HUD</span><span class="afp-dm-item dim"><span class="afp-dm-tag mono">CFR</span>Sin cambiar de pestaña: los 3 modos visibles a la vez</span><span class="afp-dm-item"><span class="afp-dm-tag gold mono">P3</span>Pensado para texto en scroll, danmaku y paneos rápidos</span><span class="afp-dm-item dim"><span class="afp-dm-tag mono">AFP</span>Sin exageraciones: una mejora real y visible al instante</span></div></div><div class="afp-track-group"><div class="afp-dm-row row-1"><span class="afp-dm-item"><span class="afp-dm-tag mono">4K60</span>Sigue esta misma línea en los tres carriles a la vez</span><span class="afp-dm-item dim"><span class="afp-dm-tag gold mono">VSync</span>Adaptive Frame Pacing suaviza las ráfagas del streaming</span><span class="afp-dm-item"><span class="afp-dm-tag mint mono">HDR10</span>Compara los saltos de AFP OFF frente a AFP ON</span><span class="afp-dm-item dim"><span class="afp-dm-tag mono">120Hz</span>Aún no es una pantalla nativa, pero sí mucho más estable</span></div><div class="afp-dm-row row-2"><span class="afp-dm-item"><span class="afp-dm-tag mint mono">KCP</span>Activación en vivo desde la barra · estado real en HUD</span><span class="afp-dm-item dim"><span class="afp-dm-tag mono">CFR</span>Sin cambiar de pestaña: los 3 modos visibles a la vez</span><span class="afp-dm-item"><span class="afp-dm-tag gold mono">P3</span>Pensado para texto en scroll, danmaku y paneos rápidos</span><span class="afp-dm-item dim"><span class="afp-dm-tag mono">AFP</span>Sin exageraciones: una mejora real y visible al instante</span></div></div></div>
+            </div>
+          </div>
+
+          <div class="afp-lane lane-on">
+            <div class="afp-lane-head">
+              <div class="afp-lane-label">
+                <span class="afp-badge on">AFP ACTIVO · SolunarDesk</span>
+                <span class="afp-lane-sub">Cadencia cuantizada a VSync · más estable</span>
+              </div>
+              <span class="afp-lane-stat mono">Ritmo estable · leve pulso remoto</span>
+            </div>
+            <div class="afp-track-viewport">
+              <div class="afp-track-mover" id="afpTrackOn"><div class="afp-track-group"><div class="afp-dm-row row-1"><span class="afp-dm-item"><span class="afp-dm-tag mono">4K60</span>Sigue esta misma línea en los tres carriles a la vez</span><span class="afp-dm-item dim"><span class="afp-dm-tag gold mono">VSync</span>Adaptive Frame Pacing suaviza las ráfagas del streaming</span><span class="afp-dm-item"><span class="afp-dm-tag mint mono">HDR10</span>Compara los saltos de AFP OFF frente a AFP ON</span><span class="afp-dm-item dim"><span class="afp-dm-tag mono">120Hz</span>Aún no es una pantalla nativa, pero sí mucho más estable</span></div><div class="afp-dm-row row-2"><span class="afp-dm-item"><span class="afp-dm-tag mint mono">KCP</span>Activación en vivo desde la barra · estado real en HUD</span><span class="afp-dm-item dim"><span class="afp-dm-tag mono">CFR</span>Sin cambiar de pestaña: los 3 modos visibles a la vez</span><span class="afp-dm-item"><span class="afp-dm-tag gold mono">P3</span>Pensado para texto en scroll, danmaku y paneos rápidos</span><span class="afp-dm-item dim"><span class="afp-dm-tag mono">AFP</span>Sin exageraciones: una mejora real y visible al instante</span></div></div><div class="afp-track-group"><div class="afp-dm-row row-1"><span class="afp-dm-item"><span class="afp-dm-tag mono">4K60</span>Sigue esta misma línea en los tres carriles a la vez</span><span class="afp-dm-item dim"><span class="afp-dm-tag gold mono">VSync</span>Adaptive Frame Pacing suaviza las ráfagas del streaming</span><span class="afp-dm-item"><span class="afp-dm-tag mint mono">HDR10</span>Compara los saltos de AFP OFF frente a AFP ON</span><span class="afp-dm-item dim"><span class="afp-dm-tag mono">120Hz</span>Aún no es una pantalla nativa, pero sí mucho más estable</span></div><div class="afp-dm-row row-2"><span class="afp-dm-item"><span class="afp-dm-tag mint mono">KCP</span>Activación en vivo desde la barra · estado real en HUD</span><span class="afp-dm-item dim"><span class="afp-dm-tag mono">CFR</span>Sin cambiar de pestaña: los 3 modos visibles a la vez</span><span class="afp-dm-item"><span class="afp-dm-tag gold mono">P3</span>Pensado para texto en scroll, danmaku y paneos rápidos</span><span class="afp-dm-item dim"><span class="afp-dm-tag mono">AFP</span>Sin exageraciones: una mejora real y visible al instante</span></div></div></div>
+            </div>
+          </div>
+
+          <div class="afp-lane lane-native">
+            <div class="afp-lane-head">
+              <div class="afp-lane-label">
+                <span class="afp-badge native">Pantalla Física Nativa · Referencia</span>
+                <span class="afp-lane-sub">VSync local 1:1 continuo subpíxel</span>
+              </div>
+              <span class="afp-lane-stat mono">VSync nativo continuo</span>
+            </div>
+            <div class="afp-track-viewport">
+              <div class="afp-track-mover" id="afpTrackNative"><div class="afp-track-group"><div class="afp-dm-row row-1"><span class="afp-dm-item"><span class="afp-dm-tag mono">4K60</span>Sigue esta misma línea en los tres carriles a la vez</span><span class="afp-dm-item dim"><span class="afp-dm-tag gold mono">VSync</span>Adaptive Frame Pacing suaviza las ráfagas del streaming</span><span class="afp-dm-item"><span class="afp-dm-tag mint mono">HDR10</span>Compara los saltos de AFP OFF frente a AFP ON</span><span class="afp-dm-item dim"><span class="afp-dm-tag mono">120Hz</span>Aún no es una pantalla nativa, pero sí mucho más estable</span></div><div class="afp-dm-row row-2"><span class="afp-dm-item"><span class="afp-dm-tag mint mono">KCP</span>Activación en vivo desde la barra · estado real en HUD</span><span class="afp-dm-item dim"><span class="afp-dm-tag mono">CFR</span>Sin cambiar de pestaña: los 3 modos visibles a la vez</span><span class="afp-dm-item"><span class="afp-dm-tag gold mono">P3</span>Pensado para texto en scroll, danmaku y paneos rápidos</span><span class="afp-dm-item dim"><span class="afp-dm-tag mono">AFP</span>Sin exageraciones: una mejora real y visible al instante</span></div></div><div class="afp-track-group"><div class="afp-dm-row row-1"><span class="afp-dm-item"><span class="afp-dm-tag mono">4K60</span>Sigue esta misma línea en los tres carriles a la vez</span><span class="afp-dm-item dim"><span class="afp-dm-tag gold mono">VSync</span>Adaptive Frame Pacing suaviza las ráfagas del streaming</span><span class="afp-dm-item"><span class="afp-dm-tag mint mono">HDR10</span>Compara los saltos de AFP OFF frente a AFP ON</span><span class="afp-dm-item dim"><span class="afp-dm-tag mono">120Hz</span>Aún no es una pantalla nativa, pero sí mucho más estable</span></div><div class="afp-dm-row row-2"><span class="afp-dm-item"><span class="afp-dm-tag mint mono">KCP</span>Activación en vivo desde la barra · estado real en HUD</span><span class="afp-dm-item dim"><span class="afp-dm-tag mono">CFR</span>Sin cambiar de pestaña: los 3 modos visibles a la vez</span><span class="afp-dm-item"><span class="afp-dm-tag gold mono">P3</span>Pensado para texto en scroll, danmaku y paneos rápidos</span><span class="afp-dm-item dim"><span class="afp-dm-tag mono">AFP</span>Sin exageraciones: una mejora real y visible al instante</span></div></div></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="afp-foot-note">
+          <span>Sigue la misma línea desplazándose en vertical en los 3 carriles, sin cambiar de pestaña.</span>
+          <span class="mono" style="color:#64748B;">Simulación ilustrativa de cadencia</span>
+        </div>
+      </div>
+
+      <div class="afp-side-stack">
+        <div class="bento-tile">
+          <div>
+            <div class="bento-kicker" style="color:#818CF8;">Cadencia y Fluidez de Movimiento</div>
+            <div class="bento-title" style="font-size:21px;">Adaptive Frame Pacing (AFP)</div>
+            <div class="bento-desc" style="margin-top:10px;line-height:1.65;">Alinea dinámicamente los fotogramas remotos decodificados con la cadencia VSync de tu pantalla local, reduciendo tirones por ráfagas y saltos en diente de sierra. Siendo honestos, incluso con AFP activo el streaming remoto aún no iguala a una pantalla física nativa; pero frente a tenerlo desactivado, el texto en movimiento y los paneos rápidos se ven claramente más estables.</div>
+          </div>
+          <div>
+            <div class="mini-pills" style="margin-top:16px;">
+              <span class="m-pill hi">Cuantizado a VSync</span>
+              <span class="m-pill em">Menos Tirones</span>
+              <span class="m-pill am">Interruptor en Barra</span>
+              <span class="m-pill">Estado Real en HUD</span>
+            </div>
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-top:16px;padding-top:12px;border-top:1px solid rgba(255,255,255,0.06);font-size:12px;color:#94A3B8;">
+              <span>Remoto Sin Cadencia</span>
+              <span style="color:#475569;">→</span>
+              <span><strong style="color:#818CF8;">Más Estable · Más Cerca del Nativo</strong></span>
             </div>
           </div>
         </div>
@@ -4951,9 +5304,155 @@ function toggleHostBg() {
     if (e.key === 'Escape') closeLangMenu();
   });
 
+
+  function toggleAfpSwitch(el) {
+    if (!el) return;
+    el.classList.toggle('on');
+    const isOn = el.classList.contains('on');
+    const tel = document.getElementById('telAfpVal');
+    if (tel) {
+      tel.textContent = isOn ? 'Active' : 'Off';
+      tel.style.color = isOn ? '#34D399' : '#8E96B0';
+    }
+  }
+
+  // ── 3-Lane Synchronized Scrolling Danmaku: Adaptive Frame Pacing Showcase ──
+  const afpState = {
+    playing: true,
+    inView: true,
+    speed: 1,
+    basePos: 0,
+    posOff: 0,
+    posOn: 0,
+    offAccum: 0,
+    offIdx: 0,
+    onAccum: 0,
+    onStepCount: 0,
+    cycleWidth: 0,
+    lastTs: 0,
+    rafId: null
+  };
+  // Deterministic unpaced remote burst/stall intervals (ms) simulating sawtooth & network jitter
+  const AFP_OFF_PATTERN = [46, 11, 52, 13, 38, 12, 58, 10, 42, 14, 49, 12];
+
+  function measureAfpCycle() {
+    const track = document.getElementById('afpTrackNative');
+    if (!track) return;
+    const firstGroup = track.querySelector('.afp-track-group');
+    if (firstGroup) {
+      const w = firstGroup.getBoundingClientRect().width;
+      if (w > 100) afpState.cycleWidth = w;
+    }
+  }
+
+  function setAfpSpeed(mult) {
+    afpState.speed = mult;
+    const b1 = document.getElementById('afpSpd1');
+    const b15 = document.getElementById('afpSpd15');
+    if (b1) b1.classList.toggle('active', mult === 1);
+    if (b15) b15.classList.toggle('active', mult === 1.5);
+  }
+
+  function toggleAfpPlay() {
+    afpState.playing = !afpState.playing;
+    const strip = document.getElementById('afp-strip');
+    const btn = document.getElementById('afpPauseBtn');
+    const dot = document.getElementById('afpLiveDot');
+    const pauseLbl = strip ? (strip.dataset.pauseLabel || 'Pause') : 'Pause';
+    const resumeLbl = strip ? (strip.dataset.resumeLabel || 'Resume') : 'Resume';
+    if (btn) btn.textContent = afpState.playing ? ('⏸ ' + pauseLbl) : ('▶ ' + resumeLbl);
+    if (dot) dot.classList.toggle('paused', !afpState.playing);
+    if (afpState.playing) {
+      afpState.lastTs = 0;
+      startAfpLoop();
+    }
+  }
+
+  function stepAfpDemo(ts) {
+    afpState.rafId = null;
+    if (!afpState.playing || !afpState.inView) return;
+
+    const elOff = document.getElementById('afpTrackOff');
+    const elOn = document.getElementById('afpTrackOn');
+    const elNat = document.getElementById('afpTrackNative');
+    if (!elOff || !elOn || !elNat) return;
+
+    if (!afpState.cycleWidth) measureAfpCycle();
+    const cycle = afpState.cycleWidth || 1200;
+
+    if (!afpState.lastTs) {
+      afpState.lastTs = ts;
+      afpState.rafId = requestAnimationFrame(stepAfpDemo);
+      return;
+    }
+
+    const dt = Math.min(ts - afpState.lastTs, 80);
+    afpState.lastTs = ts;
+
+    // Synchronized base velocity (px/sec)
+    const velocity = 148 * afpState.speed;
+    afpState.basePos = (afpState.basePos + (velocity * dt) / 1000) % cycle;
+
+    // 1) Native Physical Display: continuous sub-pixel rAF motion
+    const posNative = afpState.basePos;
+
+    // 2) AFP OFF: holds frames across irregular 38-58ms stalls, then jumps ahead in bursts
+    afpState.offAccum += dt;
+    const offThresh = AFP_OFF_PATTERN[afpState.offIdx % AFP_OFF_PATTERN.length];
+    if (afpState.offAccum >= offThresh) {
+      afpState.offAccum %= offThresh;
+      afpState.offIdx = (afpState.offIdx + 1) % AFP_OFF_PATTERN.length;
+      // Add slight sawtooth phase jitter (+/- 2.5px) around quantized catch-up
+      const jitter = (afpState.offIdx % 3 === 0) ? -2.6 : 1.4;
+      afpState.posOff = (afpState.basePos + jitter + cycle) % cycle;
+    }
+
+    // 3) AFP ON: steady ~60Hz VSync-quantized cadence (16.67ms) with rare honest 1-frame remote micro-beat
+    afpState.onAccum += dt;
+    const isMicroBeat = (afpState.onStepCount > 0 && afpState.onStepCount % 78 === 0);
+    const onThresh = isMicroBeat ? 27.5 : 16.67;
+    if (afpState.onAccum >= onThresh) {
+      afpState.onAccum %= onThresh;
+      afpState.onStepCount++;
+      afpState.posOn = afpState.basePos;
+    }
+
+    elOff.style.transform = `translate3d(${-afpState.posOff.toFixed(2)}px, 0, 0)`;
+    elOn.style.transform = `translate3d(${-afpState.posOn.toFixed(2)}px, 0, 0)`;
+    elNat.style.transform = `translate3d(${-posNative.toFixed(2)}px, 0, 0)`;
+
+    afpState.rafId = requestAnimationFrame(stepAfpDemo);
+  }
+
+  function startAfpLoop() {
+    if (!afpState.rafId && afpState.playing && afpState.inView) {
+      afpState.rafId = requestAnimationFrame(stepAfpDemo);
+    }
+  }
+
+  function initAfpShowcase() {
+    const strip = document.getElementById('afp-strip');
+    if (!strip) return;
+    measureAfpCycle();
+    if ('IntersectionObserver' in window) {
+      const io = new IntersectionObserver((entries) => {
+        for (const entry of entries) {
+          afpState.inView = entry.isIntersecting;
+          if (afpState.inView && afpState.playing) {
+            afpState.lastTs = 0;
+            startAfpLoop();
+          }
+        }
+      }, { threshold: 0.05 });
+      io.observe(strip);
+    }
+    startAfpLoop();
+  }
+
   (function initLanding() {
     fitStages();
     syncLatestRelease();
+    initAfpShowcase();
     try {
       if (typeof renderAllAuras === 'function') renderAllAuras();
     } catch (err) {
@@ -4961,6 +5460,7 @@ function toggleHostBg() {
     }
   })();
   window.addEventListener('resize', fitStages);
+  window.addEventListener('resize', measureAfpCycle);
 </script>
 </body>
 </html>
