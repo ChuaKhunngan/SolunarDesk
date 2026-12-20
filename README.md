@@ -106,9 +106,9 @@ Install from the [**Microsoft Store**](https://apps.microsoft.com/detail/9pd71br
 ### ✨ Color Management, Gaming &amp; Privacy Highlights
 
 <div align="center">
-  <img src="docs/screenshots/06-feature-bento.png" alt="Auto Display P3, 125 Hz Gamepad, Privacy Screen &amp; Cross-OS" width="100%" />
+  <img src="docs/screenshots/06-feature-bento.png" alt="125 Hz Gamepad, Privacy Screen + Virtual Displays &amp; Cross-Platform" width="100%" />
   <br />
-  <sub>🎨 Automatic Display P3 &amp; 10-bit HDR10, 125 Hz gamepad + mute-safe audio, Privacy Screen with virtual displays, and Windows / macOS / Linux self-hosting.</sub>
+  <sub>🎮 125 Hz gamepad + mute-safe 5 ms audio, Privacy Screen with zero-flash virtual displays, and Windows / macOS / Linux self-hosting.</sub>
 </div>
 
 ---
@@ -132,6 +132,14 @@ First, huge thanks to the **RustDesk** team and open-source community — Soluna
 ---
 
 <h2 id="color-management">🎨 End-to-End Zero-Copy Color Management &amp; Auto Display P3</h2>
+
+<div align="center">
+  <img src="docs/screenshots/07-color-p3.png" alt="Automatic Display P3 &amp; 10-Bit HDR10 vs Legacy ICC Drift" width="100%" />
+  <br />
+  <sub>🎨 Hardware-normalized Display P3 &amp; 10-bit PQ HDR10 without breaking GPU zero-copy — eliminating washed-out reds and cross-display ICC drift automatically.</sub>
+</div>
+
+<br />
 
 > **A problem even Apple's built-in macOS Screen Sharing doesn't solve**
 
@@ -157,6 +165,12 @@ SolunarDesk solves this **end-to-end in hardware without breaking GPU zero-copy*
 
 ### 1. Pure-Rust Transport Kernel (`Solunar Pulse v1.7.7` / `SLNP`)
 > *Flight-Control-Inspired 4Hz Congestion Engine — BBRv3 + Delay-Gradient (`dQ/dt`) 3-Zone Continuous Controller*
+
+<div align="center">
+  <img src="docs/screenshots/08-pulse-engine.png" alt="Solunar Pulse v1.7.7 — Flight-Control-Inspired 4Hz Congestion Engine" width="100%" />
+</div>
+
+<br />
 
 - **Zero-KCP, Zero-TCP, Zero-C-Dependency Data Plane**: Built in pure Rust with automatic **`LinkClass` detection** (`Wired` / `Strong Wi-Fi` / `Wi-Fi` / `WAN`) and a **4Hz continuous closed-loop controller** backed by isolated, unpaced **`PING/PONG` physical-link probes** that estimate true queueing delay (`Q`) and queue slope (`dQ/dt`) — immune to 3–6 ms delayed-ACK and sender self-queueing bias.
 - **3-Zone Continuous Pacing** *(replaces brittle cliff thresholds and sawtooth overshoot)*:
