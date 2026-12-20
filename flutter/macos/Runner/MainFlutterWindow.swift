@@ -236,7 +236,7 @@ final class SolunarMetalDirectView: NSView {
         // directly into Display P3 / XDR primaries.
         metalLayer.colorspace = CGColorSpace(name: CGColorSpace.sRGB)
         metalLayer.framebufferOnly = true
-        metalLayer.displaySyncEnabled = false
+        metalLayer.displaySyncEnabled = SolunarFramePacer.globalEnabled
         metalLayer.allowsNextDrawableTimeout = false
         metalLayer.wantsExtendedDynamicRangeContent = true
         metalLayer.isOpaque = true
@@ -383,6 +383,14 @@ final class SolunarMetalDirectRenderer {
         os_unfair_lock_unlock(&lock)
     }
 
+    func setFramePacing(_ enabled: Bool) {
+        SolunarFramePacer.setGlobalEnabled(enabled)
+        SolunarCvTextureRegistryStore.shared.setFramePacingEnabled(enabled)
+        DispatchQueue.main.async { [weak self] in
+            self?.metalView?.metalLayer.displaySyncEnabled = enabled
+        }
+    }
+
     /// Detects the YCbCr->RGB matrix from VideoToolbox VUI attachments.
     /// Returns 1 for BT.709, or 0 for BT.601 (SMPTE 170M, matching Solunar SDR encoders).
     private func detectYuvMatrixMode(for pixelBuffer: CVPixelBuffer) -> UInt32 {
@@ -499,13 +507,13 @@ final class SolunarMetalDirectRenderer {
         os_unfair_lock_lock(&windowedLock)
         defer { os_unfair_lock_unlock(&windowedLock) }
 
-        if windowedRingWidth != width || windowedRingHeight != height || windowedRing.count != 2 {
+        if windowedRingWidth != width || windowedRingHeight != height || windowedRing.count != 3 {
             windowedRing.removeAll()
             let attrs: [CFString: Any] = [
                 kCVPixelBufferMetalCompatibilityKey: true,
                 kCVPixelBufferIOSurfacePropertiesKey: [:] as CFDictionary,
             ]
-            for _ in 0..<2 {
+            for _ in 0..<3 {
                 var pb: CVPixelBuffer?
                 let st = CVPixelBufferCreate(
                     kCFAllocatorDefault,
@@ -523,9 +531,9 @@ final class SolunarMetalDirectRenderer {
             windowedRingHeight = height
             windowedRingIndex = 0
         }
-        guard windowedRing.count == 2 else { return nil }
+        guard windowedRing.count == 3 else { return nil }
         let outPb = windowedRing[windowedRingIndex]
-        windowedRingIndex = (windowedRingIndex + 1) & 1
+        windowedRingIndex = (windowedRingIndex + 1) % 3
 
         var outCvTex: CVMetalTexture?
         let outStatus = CVMetalTextureCacheCreateTextureFromImage(
@@ -871,16 +879,380 @@ final class SolunarMetalDirectRenderer {
     }
 }
 
+/// Flight-control-inspired adaptive VSync frame pacer for macOS display-sync delivery.
+/// Smooths out network/decode arrival jitter into steady display-locked cadence (60/120/240/480Hz)
+/// using an asymmetric jitter envelope and a razor-thin dynamic margin, while preserving
+/// 0ms wakeup from VFR idle pauses and instant bypass when disabled.
+final class SolunarFramePacer {
+    private static var globalLock = os_unfair_lock_s()
+    private static var _globalEnabled: Bool = true
+
+    static var globalEnabled: Bool {
+        os_unfair_lock_lock(&globalLock)
+        let v = _globalEnabled
+        os_unfair_lock_unlock(&globalLock)
+        return v
+    }
+
+    static func setGlobalEnabled(_ enabled: Bool) {
+        os_unfair_lock_lock(&globalLock)
+        _globalEnabled = enabled
+        os_unfair_lock_unlock(&globalLock)
+    }
+
+    private struct QueuedFrame {
+        let buffer: CVPixelBuffer
+        let arrivalTime: CFTimeInterval
+        let readyTime: CFTimeInterval
+    }
+
+    private let onDeliver: (CVPixelBuffer) -> Void
+    private let lifecycleQueue = DispatchQueue(label: "com.solunar.framepacer.lifecycle", qos: .userInteractive)
+    private var lock = os_unfair_lock_s()
+    private var queue: [QueuedFrame] = []
+    private var displayLink: CVDisplayLink?
+    private var currentDisplayId: CGDirectDisplayID = 0
+    private var isRunning: Bool = false
+    private var isShutdown: Bool = false
+
+    // Adaptive flight-control timing state
+    private var refreshPeriodSec: CFTimeInterval = 1.0 / 60.0
+    private var lastArrivalTime: CFTimeInterval = 0
+    private var emaInterval: CFTimeInterval = 1.0 / 60.0
+    private var jitterEnvelope: CFTimeInterval = 0.001
+    private var consecutiveTwoCount: Int = 0
+
+    private let maxQueueCapacity = 4
+    private let idleSleepTimeoutSec: CFTimeInterval = 1.5
+
+    init(onDeliver: @escaping (CVPixelBuffer) -> Void) {
+        self.onDeliver = onDeliver
+        self.queue.reserveCapacity(4)
+    }
+
+    deinit {
+        shutdown()
+    }
+
+    func updateDisplay(screen: NSScreen?) {
+        var newPeriod: CFTimeInterval = 1.0 / 60.0
+        var newDisplayId: CGDirectDisplayID = 0
+
+        if let screen = screen {
+            if #available(macOS 12.0, *) {
+                let fps = Double(screen.maximumFramesPerSecond)
+                if fps >= 30.0 && fps <= 480.0 {
+                    newPeriod = 1.0 / fps
+                }
+            }
+            if let num = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber {
+                newDisplayId = CGDirectDisplayID(num.uint32Value)
+            }
+        }
+
+        var linkToUpdate: CVDisplayLink?
+        os_unfair_lock_lock(&lock)
+        refreshPeriodSec = newPeriod
+        if newDisplayId != 0 && newDisplayId != currentDisplayId {
+            currentDisplayId = newDisplayId
+            linkToUpdate = displayLink
+        }
+        os_unfair_lock_unlock(&lock)
+
+        if let link = linkToUpdate, newDisplayId != 0 {
+            lifecycleQueue.async {
+                CVDisplayLinkSetCurrentCGDisplay(link, newDisplayId)
+            }
+        }
+    }
+
+    func enqueue(_ buffer: CVPixelBuffer) {
+        let now = CACurrentMediaTime()
+        var linkToStart: CVDisplayLink?
+        var needCreateLink = false
+        var targetDisplayId: CGDirectDisplayID = 0
+
+        os_unfair_lock_lock(&lock)
+        if isShutdown {
+            os_unfair_lock_unlock(&lock)
+            return
+        }
+
+        let period = refreshPeriodSec
+        let dt = lastArrivalTime > 0 ? (now - lastArrivalTime) : 0
+        let vfrIdleThreshold = max(period * 2.5, 0.035)
+
+        let readyTime: CFTimeInterval
+        if lastArrivalTime == 0 || dt > vfrIdleThreshold {
+            // Zone 0: VFR Idle Instant Wakeup — flush stale state, 0ms hold.
+            queue.removeAll(keepingCapacity: true)
+            emaInterval = period
+            jitterEnvelope = max(0.0005, jitterEnvelope * 0.5)
+            consecutiveTwoCount = 0
+            readyTime = now
+        } else {
+            if dt >= 0.0005 && dt <= 0.1 {
+                let deviation = abs(dt - emaInterval)
+                emaInterval = emaInterval * 0.85 + dt * 0.15
+                if deviation > jitterEnvelope {
+                    // Fast asymmetric attack on jitter spike
+                    jitterEnvelope = jitterEnvelope * 0.65 + deviation * 0.35
+                } else {
+                    // Smooth exponential decay when steady
+                    jitterEnvelope = jitterEnvelope * 0.96 + deviation * 0.04
+                }
+            }
+            let minMargin = min(0.0015, period * 0.25)
+            let maxMargin = min(0.012, period * 0.95)
+            let dynamicMargin = min(maxMargin, max(minMargin, jitterEnvelope * 1.25))
+            readyTime = now + dynamicMargin
+        }
+
+        lastArrivalTime = now
+        if queue.count >= maxQueueCapacity {
+            queue.removeFirst()
+        }
+        queue.append(QueuedFrame(buffer: buffer, arrivalTime: now, readyTime: readyTime))
+
+        if !isRunning {
+            if let existing = displayLink {
+                isRunning = true
+                linkToStart = existing
+            } else {
+                needCreateLink = true
+                targetDisplayId = currentDisplayId
+            }
+        }
+        os_unfair_lock_unlock(&lock)
+
+        if needCreateLink {
+            createAndStartDisplayLink(displayId: targetDisplayId)
+        } else if let link = linkToStart {
+            lifecycleQueue.async { [weak self] in
+                guard let self = self else { return }
+                os_unfair_lock_lock(&self.lock)
+                let stillRunning = self.isRunning && !self.isShutdown
+                os_unfair_lock_unlock(&self.lock)
+                if stillRunning {
+                    CVDisplayLinkStart(link)
+                }
+            }
+        }
+    }
+
+    func setEnabled(_ enabled: Bool) {
+        guard !enabled else { return }
+        var latestFrame: CVPixelBuffer?
+        var linkToStop: CVDisplayLink?
+
+        os_unfair_lock_lock(&lock)
+        if let last = queue.last {
+            latestFrame = last.buffer
+        }
+        queue.removeAll(keepingCapacity: true)
+        consecutiveTwoCount = 0
+        if isRunning, let link = displayLink {
+            isRunning = false
+            linkToStop = link
+        }
+        os_unfair_lock_unlock(&lock)
+
+        if let link = linkToStop {
+            lifecycleQueue.async { [weak self] in
+                guard let self = self else {
+                    CVDisplayLinkStop(link)
+                    return
+                }
+                os_unfair_lock_lock(&self.lock)
+                let shouldStop = !self.isRunning || self.isShutdown
+                os_unfair_lock_unlock(&self.lock)
+                if shouldStop {
+                    CVDisplayLinkStop(link)
+                }
+            }
+        }
+        if let frame = latestFrame {
+            onDeliver(frame)
+        }
+    }
+
+    func shutdown() {
+        var linkToStop: CVDisplayLink?
+        os_unfair_lock_lock(&lock)
+        isShutdown = true
+        isRunning = false
+        queue.removeAll()
+        linkToStop = displayLink
+        displayLink = nil
+        os_unfair_lock_unlock(&lock)
+
+        if let link = linkToStop {
+            CVDisplayLinkStop(link)
+        }
+    }
+
+    private func createAndStartDisplayLink(displayId: CGDirectDisplayID) {
+        var created: CVDisplayLink?
+        let status: CVReturn
+        if displayId != 0 {
+            status = CVDisplayLinkCreateWithCGDisplay(displayId, &created)
+        } else {
+            status = CVDisplayLinkCreateWithActiveCGDisplays(&created)
+        }
+        guard status == kCVReturnSuccess, let link = created else { return }
+
+        let callback: CVDisplayLinkOutputCallback = { _, _, _, _, _, userInfo -> CVReturn in
+            guard let userInfo = userInfo else { return kCVReturnSuccess }
+            let pacer = Unmanaged<SolunarFramePacer>.fromOpaque(userInfo).takeUnretainedValue()
+            pacer.onVSync()
+            return kCVReturnSuccess
+        }
+        let userInfo = Unmanaged.passUnretained(self).toOpaque()
+        CVDisplayLinkSetOutputCallback(link, callback, userInfo)
+
+        var shouldStart = false
+        os_unfair_lock_lock(&lock)
+        if !isShutdown && displayLink == nil {
+            displayLink = link
+            isRunning = true
+            shouldStart = true
+        }
+        os_unfair_lock_unlock(&lock)
+
+        if shouldStart {
+            lifecycleQueue.async { [weak self] in
+                guard let self = self else { return }
+                os_unfair_lock_lock(&self.lock)
+                let stillRunning = self.isRunning && !self.isShutdown
+                os_unfair_lock_unlock(&self.lock)
+                if stillRunning {
+                    CVDisplayLinkStart(link)
+                }
+            }
+        }
+    }
+
+    private func onVSync() {
+        let now = CACurrentMediaTime()
+        var frameToDeliver: CVPixelBuffer?
+        var linkToStop: CVDisplayLink?
+
+        os_unfair_lock_lock(&lock)
+        if isShutdown {
+            os_unfair_lock_unlock(&lock)
+            return
+        }
+
+        if queue.isEmpty {
+            if lastArrivalTime > 0 && (now - lastArrivalTime) > idleSleepTimeoutSec {
+                if isRunning, let link = displayLink {
+                    isRunning = false
+                    linkToStop = link
+                }
+            }
+            os_unfair_lock_unlock(&lock)
+            if let link = linkToStop {
+                // Never call CVDisplayLinkStop synchronously from the CVDisplayLink callback thread.
+                lifecycleQueue.async { [weak self] in
+                    guard let self = self else {
+                        CVDisplayLinkStop(link)
+                        return
+                    }
+                    os_unfair_lock_lock(&self.lock)
+                    let shouldStop = !self.isRunning || self.isShutdown
+                    os_unfair_lock_unlock(&self.lock)
+                    if shouldStop {
+                        CVDisplayLinkStop(link)
+                    }
+                }
+            }
+            return
+        }
+
+        let period = refreshPeriodSec
+        let maxMargin = min(0.012, period * 0.95)
+
+        if queue.count >= 3 {
+            // Zone 2: Burst overrun catch-up — trim backlog while keeping 1 frame cushion.
+            while queue.count > 2 {
+                queue.removeFirst()
+            }
+            frameToDeliver = queue.removeFirst().buffer
+            consecutiveTwoCount = 0
+        } else if queue.count == 2 {
+            // Zone 1: Cruise lock — 1:1 cadence with gentle clock-drift trim.
+            consecutiveTwoCount += 1
+            if consecutiveTwoCount >= 4 {
+                queue.removeFirst()
+                frameToDeliver = queue.removeFirst().buffer
+                consecutiveTwoCount = 0
+            } else {
+                frameToDeliver = queue.removeFirst().buffer
+            }
+        } else {
+            // 1 frame queued: deliver once dynamic margin elapsed (or immediately on VFR wakeup).
+            consecutiveTwoCount = 0
+            let head = queue[0]
+            if now >= head.readyTime || (now - head.arrivalTime) >= maxMargin {
+                frameToDeliver = queue.removeFirst().buffer
+            }
+        }
+        os_unfair_lock_unlock(&lock)
+
+        if let buf = frameToDeliver {
+            onDeliver(buf)
+        }
+    }
+}
+
 // Zero-copy CVPixelBuffer FlutterTexture bridge for macOS VideoToolbox hardware decoding.
 final class SolunarCvTexture: NSObject, FlutterTexture {
     private let registry: FlutterTextureRegistry
     private var lock = os_unfair_lock_s()
     private var currentBuffer: CVPixelBuffer?
     var textureId: Int64 = -1
+    private lazy var pacer: SolunarFramePacer = SolunarFramePacer { [weak self] buf in
+        self?.deliverDisplayBuffer(buf)
+    }
 
     init(registry: FlutterTextureRegistry) {
         self.registry = registry
         super.init()
+    }
+
+    deinit {
+        pacer.shutdown()
+    }
+
+    func updateDisplay(screen: NSScreen?) {
+        pacer.updateDisplay(screen: screen)
+    }
+
+    func setFramePacingEnabled(_ enabled: Bool) {
+        pacer.setEnabled(enabled)
+    }
+
+    func shutdown() {
+        pacer.shutdown()
+    }
+
+    private func deliverDisplayBuffer(_ buffer: CVPixelBuffer) {
+        os_unfair_lock_lock(&lock)
+        let id = textureId
+        os_unfair_lock_unlock(&lock)
+        guard id >= 0 else { return }
+
+        let displayBuffer: CVPixelBuffer
+        if let sharpened = SolunarMetalDirectRenderer.shared.sharpenForWindowed(buffer) {
+            displayBuffer = sharpened
+        } else {
+            SolunarMetalDirectRenderer.shared.ensureSdrColorAttachments(on: buffer)
+            displayBuffer = buffer
+        }
+        os_unfair_lock_lock(&lock)
+        currentBuffer = displayBuffer
+        os_unfair_lock_unlock(&lock)
+        registry.textureFrameAvailable(id)
     }
 
     func setPixelBuffer(_ buffer: CVPixelBuffer) {
@@ -894,17 +1266,11 @@ final class SolunarCvTexture: NSObject, FlutterTexture {
                 os_unfair_lock_unlock(&lock)
                 return
             }
-            let displayBuffer: CVPixelBuffer
-            if let sharpened = SolunarMetalDirectRenderer.shared.sharpenForWindowed(buffer) {
-                displayBuffer = sharpened
+            if SolunarFramePacer.globalEnabled {
+                pacer.enqueue(buffer)
             } else {
-                SolunarMetalDirectRenderer.shared.ensureSdrColorAttachments(on: buffer)
-                displayBuffer = buffer
+                deliverDisplayBuffer(buffer)
             }
-            os_unfair_lock_lock(&lock)
-            currentBuffer = displayBuffer
-            os_unfair_lock_unlock(&lock)
-            registry.textureFrameAvailable(id)
         } else {
             os_unfair_lock_lock(&lock)
             currentBuffer = buffer
@@ -937,11 +1303,30 @@ final class SolunarCvTextureRegistryStore {
         let tex = SolunarCvTexture(registry: registry)
         let id = registry.register(tex)
         tex.textureId = id
+        tex.updateDisplay(screen: NSScreen.main)
         os_unfair_lock_lock(&lock)
         textures[id] = (tex, registry)
         os_unfair_lock_unlock(&lock)
         let ptr = Int(bitPattern: Unmanaged.passUnretained(tex).toOpaque())
         return (id, ptr)
+    }
+
+    func updateDisplay(screen: NSScreen?) {
+        os_unfair_lock_lock(&lock)
+        let all = Array(textures.values)
+        os_unfair_lock_unlock(&lock)
+        for entry in all {
+            entry.texture.updateDisplay(screen: screen)
+        }
+    }
+
+    func setFramePacingEnabled(_ enabled: Bool) {
+        os_unfair_lock_lock(&lock)
+        let all = Array(textures.values)
+        os_unfair_lock_unlock(&lock)
+        for entry in all {
+            entry.texture.setFramePacingEnabled(enabled)
+        }
     }
 
     func currentPixelBuffer(for textureId: Int64) -> CVPixelBuffer? {
@@ -964,6 +1349,7 @@ final class SolunarCvTextureRegistryStore {
         let entry = textures.removeValue(forKey: textureId)
         os_unfair_lock_unlock(&lock)
         if let entry = entry {
+            entry.texture.shutdown()
             entry.registry.unregisterTexture(textureId)
         }
     }
@@ -1015,6 +1401,10 @@ final class SolunarCvTextureRegistryStore {
             case "setSharpness":
                 let sharp = (call.arguments as? NSNumber)?.floatValue ?? 0.35
                 SolunarMetalDirectRenderer.shared.setSharpness(sharp)
+                result(true)
+            case "setFramePacing":
+                let enabled = (call.arguments as? Bool) ?? true
+                SolunarMetalDirectRenderer.shared.setFramePacing(enabled)
                 result(true)
             default:
                 result(FlutterMethodNotImplemented)
@@ -1222,6 +1612,10 @@ class MainFlutterWindow: NSWindow {
                 let sharp = (call.arguments as? NSNumber)?.floatValue ?? 0.35
                 SolunarMetalDirectRenderer.shared.setSharpness(sharp)
                 result(true)
+            case "setFramePacing":
+                let enabled = (call.arguments as? Bool) ?? true
+                SolunarMetalDirectRenderer.shared.setFramePacing(enabled)
+                result(true)
             default:
                 result(FlutterMethodNotImplemented)
             }
@@ -1230,16 +1624,25 @@ class MainFlutterWindow: NSWindow {
             forName: NSWindow.didEnterFullScreenNotification,
             object: self,
             queue: .main
-        ) { _ in
+        ) { [weak self] _ in
+            SolunarCvTextureRegistryStore.shared.updateDisplay(screen: self?.screen)
             solunarWindowChannel.invokeMethod("onFullScreenChanged", arguments: true)
         }
         NotificationCenter.default.addObserver(
             forName: NSWindow.didExitFullScreenNotification,
             object: self,
             queue: .main
-        ) { _ in
+        ) { [weak self] _ in
             SolunarMetalDirectRenderer.shared.disableFromSystemEvent()
+            SolunarCvTextureRegistryStore.shared.updateDisplay(screen: self?.screen)
             solunarWindowChannel.invokeMethod("onFullScreenChanged", arguments: false)
+        }
+        NotificationCenter.default.addObserver(
+            forName: NSWindow.didChangeScreenNotification,
+            object: self,
+            queue: .main
+        ) { [weak self] _ in
+            SolunarCvTextureRegistryStore.shared.updateDisplay(screen: self?.screen)
         }
 
         RegisterGeneratedPlugins(registry: flutterViewController)

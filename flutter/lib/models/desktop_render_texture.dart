@@ -77,6 +77,16 @@ class SolunarDirectMetalBridge {
     } catch (_) {}
   }
 
+  static bool framePacingEnabled = true;
+
+  static Future<void> setFramePacing(bool enabled) async {
+    framePacingEnabled = enabled;
+    if (isWeb || !Platform.isMacOS) return;
+    try {
+      await _channel.invokeMethod<bool>('setFramePacing', framePacingEnabled);
+    } catch (_) {}
+  }
+
   static Future<void> update({
     required bool enable,
     required int textureId,
