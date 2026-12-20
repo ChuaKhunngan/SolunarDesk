@@ -103,7 +103,7 @@ Install from the [**Microsoft Store**](https://apps.microsoft.com/detail/9pd71br
   <sub>⚡ Switch live between Solunar Pulse (SLNP), RustDesk Native, or external C-ABI v4 plugins with automatic Proxy TUN bypass and Smart Auto Mode.</sub>
 </div>
 
-### ✨ Color Management, Gaming &amp; Privacy Highlights
+### ✨ Gaming Peripherals, Privacy &amp; Cross-Platform
 
 <div align="center">
   <img src="docs/screenshots/06-feature-bento.png" alt="125 Hz Gamepad, Privacy Screen + Virtual Displays &amp; Cross-Platform" width="100%" />
