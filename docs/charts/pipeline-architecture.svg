@@ -33,7 +33,7 @@
   <text x="242" y="52" fill="#A5B4FC" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10" font-weight="600">02 · HW ENCODE</text>
   <text x="242" y="74" fill="#F8FAFC" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, sans-serif" font-size="13" font-weight="600">NVENC · AMF · QSV · VT</text>
   <text x="242" y="93" fill="#94A3B8" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, sans-serif" font-size="11">H.265 · AV1 · YUV 4:4:4</text>
-  <text x="242" y="110" fill="#64748B" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="9.5">Up to 480Hz · 500Mbps</text>
+  <text x="242" y="110" fill="#64748B" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="9.5">Up to 480Hz · 1000Mbps</text>
 
   <!-- Arrow 2->3 -->
   <line x1="412" y1="75" x2="438" y2="75" stroke="#6B7CFF" stroke-width="1.6" marker-end="url(#arrow)"/>
