@@ -639,7 +639,7 @@ class QualityMonitor extends StatelessWidget {
             final afp = qualityMonitorModel.framePacingLabel;
             final is444 = chroma == '4:4:4';
             final isHdr = hdr == 'HDR10';
-            final isAfp = qualityMonitorModel.framePacingEnabled;
+            final isAfp = qualityMonitorModel.framePacingActive;
             final res = qualityMonitorModel.resolutionLabel;
             final speed = (d.speed ?? '').trim();
             final tgt = _fmtBitrateShort(d.targetBitrate);

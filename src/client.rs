@@ -4134,6 +4134,22 @@ impl LoginConfigHandler {
         msg.special_fields
             .mut_unknown_fields()
             .add_varint(solunar_transport::OPTION_WIDE_GAMUT_P3_FIELD, wide_gamut_p3_cap);
+        let hdr10_opt = self
+            .options
+            .get("solunar-hdr10")
+            .filter(|v| !v.is_empty())
+            .cloned()
+            .or_else(|| {
+                let g = Config::get_option("solunar-hdr10");
+                (!g.is_empty()).then_some(g)
+            });
+        let hdr10_val: u64 = match hdr10_opt {
+            Some(v) if v == "N" || v.eq_ignore_ascii_case("false") => 1,
+            _ => 2,
+        };
+        msg.special_fields
+            .mut_unknown_fields()
+            .add_varint(solunar_transport::OPTION_HDR10_FIELD, hdr10_val);
         let view_only = self.get_toggle_option("view-only");
         if view_only {
             msg.disable_keyboard = BoolOption::Yes.into();

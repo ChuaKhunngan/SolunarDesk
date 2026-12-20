@@ -277,6 +277,9 @@ class TextureModel {
 
   TextureModel(this.parent);
 
+  bool isGpuTextureActive(int display) =>
+      _control[display]?.isGpuTexture ?? false;
+
   setTextureType({required int display, required bool gpuTexture}) {
     debugPrint("setTextureType: display=$display, isGpuTexture=$gpuTexture");
     ensureControl(display);
@@ -292,6 +295,12 @@ class TextureModel {
         ensureControl(currentDisplay);
         _control[currentDisplay]?.setTextureType(gpuTexture: gpuTexture);
       }
+    }
+    final cur = ffi.ffiModel.pi.currentDisplay;
+    if (display == cur ||
+        cur == kAllDisplayValue ||
+        !ffi.ffiModel.pi.isSupportMultiDisplay) {
+      ffi.qualityMonitorModel.setGpuTextureActive(gpuTexture);
     }
   }
 

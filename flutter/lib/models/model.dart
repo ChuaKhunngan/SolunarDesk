@@ -4068,6 +4068,7 @@ class QualityMonitorModel with ChangeNotifier {
   bool _hdr10Enabled = true;
   bool _i444Preferred = false;
   bool _framePacingEnabled = SolunarDirectMetalBridge.framePacingEnabled;
+  bool _gpuTextureActive = false;
 
   bool get show => _show;
   QualityMonitorData get data => _data;
@@ -4075,7 +4076,12 @@ class QualityMonitorModel with ChangeNotifier {
   bool get hdr10Active => _data.hdr10 == true;
   String get hdrLabel => hdr10Active ? 'HDR10' : 'SDR';
   bool get framePacingEnabled => _framePacingEnabled;
-  String get framePacingLabel => _framePacingEnabled ? 'AFP ON' : 'AFP OFF';
+  bool get framePacingActive =>
+      !isWeb &&
+      (isMacOS || isWindows) &&
+      _framePacingEnabled &&
+      _gpuTextureActive;
+  String get framePacingLabel => framePacingActive ? 'AFP ON' : 'AFP OFF';
 
   String get chromaLabel {
     final raw = (_data.chroma ?? '').trim().toUpperCase();
@@ -4113,6 +4119,13 @@ class QualityMonitorModel with ChangeNotifier {
     }
   }
 
+  void setGpuTextureActive(bool active) {
+    if (_gpuTextureActive != active) {
+      _gpuTextureActive = active;
+      notifyListeners();
+    }
+  }
+
   Future<void> refreshDisplayOptions(SessionID sessionId) async {
     final rawHdr = await bind.sessionGetOption(
         sessionId: sessionId, arg: 'solunar-hdr10');
@@ -4129,6 +4142,10 @@ class QualityMonitorModel with ChangeNotifier {
       await SolunarDirectMetalBridge.setFramePacing(pacing);
     }
     final pacing = SolunarDirectMetalBridge.framePacingEnabled;
+    final curDisplay = parent.target?.ffiModel.pi.currentDisplay ?? 0;
+    final gpuActive = parent.target?.textureModel.isGpuTextureActive(
+            curDisplay == kAllDisplayValue ? 0 : curDisplay) ??
+        false;
     var changed = false;
     if (_hdr10Enabled != hdr) {
       _hdr10Enabled = hdr;
@@ -4140,6 +4157,10 @@ class QualityMonitorModel with ChangeNotifier {
     }
     if (_framePacingEnabled != pacing) {
       _framePacingEnabled = pacing;
+      changed = true;
+    }
+    if (_gpuTextureActive != gpuActive) {
+      _gpuTextureActive = gpuActive;
       changed = true;
     }
     if (changed) {
