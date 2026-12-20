@@ -3747,6 +3747,7 @@
           <div class="afp-controls">
             <button type="button" class="afp-ctrl-btn active" id="afpSpd1" onclick="setAfpSpeed(1)">1×</button>
             <button type="button" class="afp-ctrl-btn" id="afpSpd15" onclick="setAfpSpeed(1.5)">1.5×</button>
+            <button type="button" class="afp-ctrl-btn" id="afpSpd2" onclick="setAfpSpeed(2)">2×</button>
             <button type="button" class="afp-ctrl-btn" id="afpPauseBtn" onclick="toggleAfpPlay()">⏸ 一時停止</button>
           </div>
         </div>
@@ -5346,8 +5347,10 @@ function toggleHostBg() {
     afpState.speed = mult;
     const b1 = document.getElementById('afpSpd1');
     const b15 = document.getElementById('afpSpd15');
+    const b2 = document.getElementById('afpSpd2');
     if (b1) b1.classList.toggle('active', mult === 1);
     if (b15) b15.classList.toggle('active', mult === 1.5);
+    if (b2) b2.classList.toggle('active', mult === 2);
   }
 
   function toggleAfpPlay() {
@@ -5387,7 +5390,7 @@ function toggleHostBg() {
     afpState.lastTs = ts;
 
     // Synchronized base velocity (px/sec)
-    const velocity = 220 * afpState.speed;
+    const velocity = 110 * afpState.speed;
     afpState.basePos = (afpState.basePos + (velocity * dt) / 1000) % cycle;
 
     // 1) Native Physical Display: continuous sub-pixel rAF motion (100% smooth reference)
