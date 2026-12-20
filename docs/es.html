@@ -3719,21 +3719,20 @@
       <div class="afp-side-stack">
         <div class="bento-tile">
           <div>
-            <div class="bento-kicker" style="color:#818CF8;">Cadencia y Fluidez de Movimiento</div>
-            <div class="bento-title" style="font-size:19px;">Adaptive Frame Pacing (AFP)</div>
-            <div class="bento-desc" style="margin-top:8px;line-height:1.58;font-size:13px;">Alinea dinámicamente los fotogramas remotos decodificados con la cadencia VSync de tu pantalla local, reduciendo tirones por ráfagas y saltos en diente de sierra. Siendo honestos, incluso con AFP activo el streaming remoto aún no iguala a una pantalla física nativa; pero frente a tenerlo desactivado, el texto en movimiento y los paneos rápidos se ven claramente más estables.</div>
+            <div class="bento-kicker" style="color:#818CF8;">Cadencia de Cuadro</div>
+            <div class="bento-title" style="font-size:19px;">Adaptive Frame Pacing</div>
+            <div class="bento-desc" style="margin-top:8px;line-height:1.58;font-size:13px;">Alinea los fotogramas remotos al VSync local para reducir tirones. Aún por debajo de una pantalla nativa, pero claramente más estable que desactivado.</div>
           </div>
           <div>
             <div class="mini-pills" style="margin-top:12px;">
-              <span class="m-pill hi">Cuantizado a VSync</span>
+              <span class="m-pill hi">Ritmo VSync</span>
               <span class="m-pill em">Menos Tirones</span>
-              <span class="m-pill am">Interruptor en Barra</span>
-              <span class="m-pill">Estado Real en HUD</span>
+              <span class="m-pill am">Toggle en Vivo</span>
             </div>
             <div style="display:flex;justify-content:space-between;align-items:center;margin-top:12px;padding-top:10px;border-top:1px solid rgba(255,255,255,0.06);font-size:12px;color:#94A3B8;">
-              <span>Remoto Sin Cadencia</span>
+              <span>AFP Desact.</span>
               <span style="color:#475569;">→</span>
-              <span><strong style="color:#818CF8;">Más Estable · Más Cerca del Nativo</strong></span>
+              <span><strong style="color:#818CF8;">Más Cerca del Nativo</strong></span>
             </div>
           </div>
         </div>
@@ -3743,7 +3742,7 @@
         <div class="afp-toolbar">
           <div class="afp-toolbar-left">
             <span class="afp-live-dot" id="afpLiveDot"></span>
-            <span>Movimiento Danmaku · Comparativa Simultánea en 3 Modos</span>
+            <span>Comparativa Danmaku (3 Modos)</span>
           </div>
           <div class="afp-controls">
             <button type="button" class="afp-ctrl-btn active" id="afpSpd1" onclick="setAfpSpeed(1)">1×</button>
@@ -3756,46 +3755,46 @@
           <div class="afp-lane lane-off">
             <div class="afp-lane-head">
               <div class="afp-lane-label">
-                <span class="afp-badge off">AFP DESACT. · Remoto Sin Cadencia</span>
-                <span class="afp-lane-sub">Llegadas por ráfagas y saltos irregulares</span>
+                <span class="afp-badge off">AFP DESACT.</span>
+                <span class="afp-lane-sub">Saltos irregulares</span>
               </div>
-              <span class="afp-lane-stat mono">Saltos de 16–50 ms</span>
+              <span class="afp-lane-stat mono">14–48 ms jitter</span>
             </div>
             <div class="afp-track-viewport">
-              <div class="afp-track-mover" id="afpTrackOff"><div class="afp-track-group"><div class="afp-dm-row row-1"><span class="afp-dm-item"><span class="afp-dm-tag mono">4K60</span>Sigue esta misma línea en los tres carriles a la vez</span><span class="afp-dm-item dim"><span class="afp-dm-tag gold mono">VSync</span>Adaptive Frame Pacing suaviza las ráfagas del streaming</span><span class="afp-dm-item"><span class="afp-dm-tag mint mono">HDR10</span>Compara los saltos de AFP OFF frente a AFP ON</span><span class="afp-dm-item dim"><span class="afp-dm-tag mono">120Hz</span>Aún no es una pantalla nativa, pero sí mucho más estable</span></div></div><div class="afp-track-group"><div class="afp-dm-row row-1"><span class="afp-dm-item"><span class="afp-dm-tag mono">4K60</span>Sigue esta misma línea en los tres carriles a la vez</span><span class="afp-dm-item dim"><span class="afp-dm-tag gold mono">VSync</span>Adaptive Frame Pacing suaviza las ráfagas del streaming</span><span class="afp-dm-item"><span class="afp-dm-tag mint mono">HDR10</span>Compara los saltos de AFP OFF frente a AFP ON</span><span class="afp-dm-item dim"><span class="afp-dm-tag mono">120Hz</span>Aún no es una pantalla nativa, pero sí mucho más estable</span></div></div></div>
+              <div class="afp-track-mover" id="afpTrackOff"><div class="afp-track-group"><div class="afp-dm-row row-1"><span class="afp-dm-item"><span class="afp-dm-tag mono">4K60</span>Sigue esta línea en los 3 carriles</span><span class="afp-dm-item dim"><span class="afp-dm-tag gold mono">VSync</span>AFP suaviza las ráfagas del streaming</span><span class="afp-dm-item"><span class="afp-dm-tag mint mono">HDR10</span>Bajo pantalla nativa, pero mucho más estable</span><span class="afp-dm-item dim"><span class="afp-dm-tag mono">120Hz</span>Toggle en barra · estado real en HUD</span></div></div><div class="afp-track-group"><div class="afp-dm-row row-1"><span class="afp-dm-item"><span class="afp-dm-tag mono">4K60</span>Sigue esta línea en los 3 carriles</span><span class="afp-dm-item dim"><span class="afp-dm-tag gold mono">VSync</span>AFP suaviza las ráfagas del streaming</span><span class="afp-dm-item"><span class="afp-dm-tag mint mono">HDR10</span>Bajo pantalla nativa, pero mucho más estable</span><span class="afp-dm-item dim"><span class="afp-dm-tag mono">120Hz</span>Toggle en barra · estado real en HUD</span></div></div></div>
             </div>
           </div>
 
           <div class="afp-lane lane-on">
             <div class="afp-lane-head">
               <div class="afp-lane-label">
-                <span class="afp-badge on">AFP ACTIVO · SolunarDesk</span>
-                <span class="afp-lane-sub">Cadencia cuantizada a VSync · más estable</span>
+                <span class="afp-badge on">AFP ACTIVO</span>
+                <span class="afp-lane-sub">Ritmo VSync</span>
               </div>
-              <span class="afp-lane-stat mono">Ritmo estable · leve pulso remoto</span>
+              <span class="afp-lane-stat mono">Estable · leve pulso</span>
             </div>
             <div class="afp-track-viewport">
-              <div class="afp-track-mover" id="afpTrackOn"><div class="afp-track-group"><div class="afp-dm-row row-1"><span class="afp-dm-item"><span class="afp-dm-tag mono">4K60</span>Sigue esta misma línea en los tres carriles a la vez</span><span class="afp-dm-item dim"><span class="afp-dm-tag gold mono">VSync</span>Adaptive Frame Pacing suaviza las ráfagas del streaming</span><span class="afp-dm-item"><span class="afp-dm-tag mint mono">HDR10</span>Compara los saltos de AFP OFF frente a AFP ON</span><span class="afp-dm-item dim"><span class="afp-dm-tag mono">120Hz</span>Aún no es una pantalla nativa, pero sí mucho más estable</span></div></div><div class="afp-track-group"><div class="afp-dm-row row-1"><span class="afp-dm-item"><span class="afp-dm-tag mono">4K60</span>Sigue esta misma línea en los tres carriles a la vez</span><span class="afp-dm-item dim"><span class="afp-dm-tag gold mono">VSync</span>Adaptive Frame Pacing suaviza las ráfagas del streaming</span><span class="afp-dm-item"><span class="afp-dm-tag mint mono">HDR10</span>Compara los saltos de AFP OFF frente a AFP ON</span><span class="afp-dm-item dim"><span class="afp-dm-tag mono">120Hz</span>Aún no es una pantalla nativa, pero sí mucho más estable</span></div></div></div>
+              <div class="afp-track-mover" id="afpTrackOn"><div class="afp-track-group"><div class="afp-dm-row row-1"><span class="afp-dm-item"><span class="afp-dm-tag mono">4K60</span>Sigue esta línea en los 3 carriles</span><span class="afp-dm-item dim"><span class="afp-dm-tag gold mono">VSync</span>AFP suaviza las ráfagas del streaming</span><span class="afp-dm-item"><span class="afp-dm-tag mint mono">HDR10</span>Bajo pantalla nativa, pero mucho más estable</span><span class="afp-dm-item dim"><span class="afp-dm-tag mono">120Hz</span>Toggle en barra · estado real en HUD</span></div></div><div class="afp-track-group"><div class="afp-dm-row row-1"><span class="afp-dm-item"><span class="afp-dm-tag mono">4K60</span>Sigue esta línea en los 3 carriles</span><span class="afp-dm-item dim"><span class="afp-dm-tag gold mono">VSync</span>AFP suaviza las ráfagas del streaming</span><span class="afp-dm-item"><span class="afp-dm-tag mint mono">HDR10</span>Bajo pantalla nativa, pero mucho más estable</span><span class="afp-dm-item dim"><span class="afp-dm-tag mono">120Hz</span>Toggle en barra · estado real en HUD</span></div></div></div>
             </div>
           </div>
 
           <div class="afp-lane lane-native">
             <div class="afp-lane-head">
               <div class="afp-lane-label">
-                <span class="afp-badge native">Pantalla Física Nativa · Referencia</span>
-                <span class="afp-lane-sub">VSync local 1:1 continuo subpíxel</span>
+                <span class="afp-badge native">Pantalla Nativa</span>
+                <span class="afp-lane-sub">Referencia 1:1</span>
               </div>
-              <span class="afp-lane-stat mono">VSync nativo continuo</span>
+              <span class="afp-lane-stat mono">VSync continuo</span>
             </div>
             <div class="afp-track-viewport">
-              <div class="afp-track-mover" id="afpTrackNative"><div class="afp-track-group"><div class="afp-dm-row row-1"><span class="afp-dm-item"><span class="afp-dm-tag mono">4K60</span>Sigue esta misma línea en los tres carriles a la vez</span><span class="afp-dm-item dim"><span class="afp-dm-tag gold mono">VSync</span>Adaptive Frame Pacing suaviza las ráfagas del streaming</span><span class="afp-dm-item"><span class="afp-dm-tag mint mono">HDR10</span>Compara los saltos de AFP OFF frente a AFP ON</span><span class="afp-dm-item dim"><span class="afp-dm-tag mono">120Hz</span>Aún no es una pantalla nativa, pero sí mucho más estable</span></div></div><div class="afp-track-group"><div class="afp-dm-row row-1"><span class="afp-dm-item"><span class="afp-dm-tag mono">4K60</span>Sigue esta misma línea en los tres carriles a la vez</span><span class="afp-dm-item dim"><span class="afp-dm-tag gold mono">VSync</span>Adaptive Frame Pacing suaviza las ráfagas del streaming</span><span class="afp-dm-item"><span class="afp-dm-tag mint mono">HDR10</span>Compara los saltos de AFP OFF frente a AFP ON</span><span class="afp-dm-item dim"><span class="afp-dm-tag mono">120Hz</span>Aún no es una pantalla nativa, pero sí mucho más estable</span></div></div></div>
+              <div class="afp-track-mover" id="afpTrackNative"><div class="afp-track-group"><div class="afp-dm-row row-1"><span class="afp-dm-item"><span class="afp-dm-tag mono">4K60</span>Sigue esta línea en los 3 carriles</span><span class="afp-dm-item dim"><span class="afp-dm-tag gold mono">VSync</span>AFP suaviza las ráfagas del streaming</span><span class="afp-dm-item"><span class="afp-dm-tag mint mono">HDR10</span>Bajo pantalla nativa, pero mucho más estable</span><span class="afp-dm-item dim"><span class="afp-dm-tag mono">120Hz</span>Toggle en barra · estado real en HUD</span></div></div><div class="afp-track-group"><div class="afp-dm-row row-1"><span class="afp-dm-item"><span class="afp-dm-tag mono">4K60</span>Sigue esta línea en los 3 carriles</span><span class="afp-dm-item dim"><span class="afp-dm-tag gold mono">VSync</span>AFP suaviza las ráfagas del streaming</span><span class="afp-dm-item"><span class="afp-dm-tag mint mono">HDR10</span>Bajo pantalla nativa, pero mucho más estable</span><span class="afp-dm-item dim"><span class="afp-dm-tag mono">120Hz</span>Toggle en barra · estado real en HUD</span></div></div></div>
             </div>
           </div>
         </div>
 
         <div class="afp-foot-note">
-          <span>Sigue la misma línea desplazándose en vertical en los 3 carriles, sin cambiar de pestaña.</span>
-          <span class="mono" style="color:#64748B;">Simulación ilustrativa de cadencia</span>
+          <span>Sigue la misma línea en vertical en los 3 carriles.</span>
+          <span class="mono" style="color:#64748B;">Simulación de cadencia</span>
         </div>
       </div>
     </div>

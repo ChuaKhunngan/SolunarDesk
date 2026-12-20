@@ -3719,21 +3719,20 @@
       <div class="afp-side-stack">
         <div class="bento-tile">
           <div>
-            <div class="bento-kicker" style="color:#818CF8;">フレームペーシング制御</div>
+            <div class="bento-kicker" style="color:#818CF8;">フレーム同期</div>
             <div class="bento-title" style="font-size:19px;">アダプティブ・フレームペーシング</div>
-            <div class="bento-desc" style="margin-top:8px;line-height:1.58;font-size:13px;">デコード済みリモートフレームをローカル画面の VSync 周期へ動的に合わせ、バースト遅延やノコギリ状のカクつきを抑えます。率直に言えば、AFP を有効にしてもネイティブ物理ディスプレイと完全同等には達しませんが、オフ時と比べると弾幕スクロールや素早いパン操作の安定感がはっきり向上します。</div>
+            <div class="bento-desc" style="margin-top:8px;line-height:1.58;font-size:13px;">遠隔フレームを VSync に合わせてカクつきを低減。物理画面には及ばないものの、オフ時より明確に安定します。</div>
           </div>
           <div>
             <div class="mini-pills" style="margin-top:12px;">
-              <span class="m-pill hi">VSync 量子化</span>
+              <span class="m-pill hi">VSync 同期</span>
               <span class="m-pill em">カクつき低減</span>
-              <span class="m-pill am">ツールバー即時切替</span>
-              <span class="m-pill">HUD 実状態表示</span>
+              <span class="m-pill am">即時切替</span>
             </div>
             <div style="display:flex;justify-content:space-between;align-items:center;margin-top:12px;padding-top:10px;border-top:1px solid rgba(255,255,255,0.06);font-size:12px;color:#94A3B8;">
-              <span>未同期リモート</span>
+              <span>AFP オフ</span>
               <span style="color:#475569;">→</span>
-              <span><strong style="color:#818CF8;">より安定 · ネイティブに接近</strong></span>
+              <span><strong style="color:#818CF8;">より安定 · 物理に接近</strong></span>
             </div>
           </div>
         </div>
@@ -3743,7 +3742,7 @@
         <div class="afp-toolbar">
           <div class="afp-toolbar-left">
             <span class="afp-live-dot" id="afpLiveDot"></span>
-            <span>スクロール弾幕モーション · 3モード同時比較</span>
+            <span>3モード弾幕比較</span>
           </div>
           <div class="afp-controls">
             <button type="button" class="afp-ctrl-btn active" id="afpSpd1" onclick="setAfpSpeed(1)">1×</button>
@@ -3756,46 +3755,46 @@
           <div class="afp-lane lane-off">
             <div class="afp-lane-head">
               <div class="afp-lane-label">
-                <span class="afp-badge off">AFP オフ · 未調整リモート</span>
-                <span class="afp-lane-sub">バースト到着によるガタつき・コマ飛び</span>
+                <span class="afp-badge off">AFP オフ</span>
+                <span class="afp-lane-sub">間隔が不規則</span>
               </div>
-              <span class="afp-lane-stat mono">16–50ms の不規則な揺らぎ</span>
+              <span class="afp-lane-stat mono">14–48ms 揺らぎ</span>
             </div>
             <div class="afp-track-viewport">
-              <div class="afp-track-mover" id="afpTrackOff"><div class="afp-track-group"><div class="afp-dm-row row-1"><span class="afp-dm-item"><span class="afp-dm-tag mono">4K60</span>同じ弾幕を縦に見比べて3つの滑らかさを確認</span><span class="afp-dm-item dim"><span class="afp-dm-tag gold mono">VSync</span>AFP オンでリモート特有のコマ飛びを大幅に軽減</span><span class="afp-dm-item"><span class="afp-dm-tag mint mono">HDR10</span>AFP オフの引っかかりとオンの安定感を比較</span><span class="afp-dm-item dim"><span class="afp-dm-tag mono">120Hz</span>物理画面ほどではないが、オフより確実に滑らか</span></div></div><div class="afp-track-group"><div class="afp-dm-row row-1"><span class="afp-dm-item"><span class="afp-dm-tag mono">4K60</span>同じ弾幕を縦に見比べて3つの滑らかさを確認</span><span class="afp-dm-item dim"><span class="afp-dm-tag gold mono">VSync</span>AFP オンでリモート特有のコマ飛びを大幅に軽減</span><span class="afp-dm-item"><span class="afp-dm-tag mint mono">HDR10</span>AFP オフの引っかかりとオンの安定感を比較</span><span class="afp-dm-item dim"><span class="afp-dm-tag mono">120Hz</span>物理画面ほどではないが、オフより確実に滑らか</span></div></div></div>
+              <div class="afp-track-mover" id="afpTrackOff"><div class="afp-track-group"><div class="afp-dm-row row-1"><span class="afp-dm-item"><span class="afp-dm-tag mono">4K60</span>同じ弾幕を縦に見比べて3レーン比較</span><span class="afp-dm-item dim"><span class="afp-dm-tag gold mono">VSync</span>AFP オンでバースト揺らぎを低減</span><span class="afp-dm-item"><span class="afp-dm-tag mint mono">HDR10</span>物理画面未満でもオフより明確に安定</span><span class="afp-dm-item dim"><span class="afp-dm-tag mono">120Hz</span>ツールバー即時切替・HUD 状態表示</span></div></div><div class="afp-track-group"><div class="afp-dm-row row-1"><span class="afp-dm-item"><span class="afp-dm-tag mono">4K60</span>同じ弾幕を縦に見比べて3レーン比較</span><span class="afp-dm-item dim"><span class="afp-dm-tag gold mono">VSync</span>AFP オンでバースト揺らぎを低減</span><span class="afp-dm-item"><span class="afp-dm-tag mint mono">HDR10</span>物理画面未満でもオフより明確に安定</span><span class="afp-dm-item dim"><span class="afp-dm-tag mono">120Hz</span>ツールバー即時切替・HUD 状態表示</span></div></div></div>
             </div>
           </div>
 
           <div class="afp-lane lane-on">
             <div class="afp-lane-head">
               <div class="afp-lane-label">
-                <span class="afp-badge on">AFP オン · SolunarDesk</span>
-                <span class="afp-lane-sub">VSync 量子化ペーシング · 明確に滑らか</span>
+                <span class="afp-badge on">AFP オン</span>
+                <span class="afp-lane-sub">VSync 同期</span>
               </div>
-              <span class="afp-lane-stat mono">安定したリズム · わずかな配信揺らぎ</span>
+              <span class="afp-lane-stat mono">安定 · 微小な揺らぎ</span>
             </div>
             <div class="afp-track-viewport">
-              <div class="afp-track-mover" id="afpTrackOn"><div class="afp-track-group"><div class="afp-dm-row row-1"><span class="afp-dm-item"><span class="afp-dm-tag mono">4K60</span>同じ弾幕を縦に見比べて3つの滑らかさを確認</span><span class="afp-dm-item dim"><span class="afp-dm-tag gold mono">VSync</span>AFP オンでリモート特有のコマ飛びを大幅に軽減</span><span class="afp-dm-item"><span class="afp-dm-tag mint mono">HDR10</span>AFP オフの引っかかりとオンの安定感を比較</span><span class="afp-dm-item dim"><span class="afp-dm-tag mono">120Hz</span>物理画面ほどではないが、オフより確実に滑らか</span></div></div><div class="afp-track-group"><div class="afp-dm-row row-1"><span class="afp-dm-item"><span class="afp-dm-tag mono">4K60</span>同じ弾幕を縦に見比べて3つの滑らかさを確認</span><span class="afp-dm-item dim"><span class="afp-dm-tag gold mono">VSync</span>AFP オンでリモート特有のコマ飛びを大幅に軽減</span><span class="afp-dm-item"><span class="afp-dm-tag mint mono">HDR10</span>AFP オフの引っかかりとオンの安定感を比較</span><span class="afp-dm-item dim"><span class="afp-dm-tag mono">120Hz</span>物理画面ほどではないが、オフより確実に滑らか</span></div></div></div>
+              <div class="afp-track-mover" id="afpTrackOn"><div class="afp-track-group"><div class="afp-dm-row row-1"><span class="afp-dm-item"><span class="afp-dm-tag mono">4K60</span>同じ弾幕を縦に見比べて3レーン比較</span><span class="afp-dm-item dim"><span class="afp-dm-tag gold mono">VSync</span>AFP オンでバースト揺らぎを低減</span><span class="afp-dm-item"><span class="afp-dm-tag mint mono">HDR10</span>物理画面未満でもオフより明確に安定</span><span class="afp-dm-item dim"><span class="afp-dm-tag mono">120Hz</span>ツールバー即時切替・HUD 状態表示</span></div></div><div class="afp-track-group"><div class="afp-dm-row row-1"><span class="afp-dm-item"><span class="afp-dm-tag mono">4K60</span>同じ弾幕を縦に見比べて3レーン比較</span><span class="afp-dm-item dim"><span class="afp-dm-tag gold mono">VSync</span>AFP オンでバースト揺らぎを低減</span><span class="afp-dm-item"><span class="afp-dm-tag mint mono">HDR10</span>物理画面未満でもオフより明確に安定</span><span class="afp-dm-item dim"><span class="afp-dm-tag mono">120Hz</span>ツールバー即時切替・HUD 状態表示</span></div></div></div>
             </div>
           </div>
 
           <div class="afp-lane lane-native">
             <div class="afp-lane-head">
               <div class="afp-lane-label">
-                <span class="afp-badge native">ネイティブ物理ディスプレイ · 基準</span>
-                <span class="afp-lane-sub">ローカル 1:1 サブピクセル VSync 基準</span>
+                <span class="afp-badge native">物理ディスプレイ</span>
+                <span class="afp-lane-sub">ネイティブ基準</span>
               </div>
-              <span class="afp-lane-stat mono">連続ネイティブ VSync</span>
+              <span class="afp-lane-stat mono">連続 VSync</span>
             </div>
             <div class="afp-track-viewport">
-              <div class="afp-track-mover" id="afpTrackNative"><div class="afp-track-group"><div class="afp-dm-row row-1"><span class="afp-dm-item"><span class="afp-dm-tag mono">4K60</span>同じ弾幕を縦に見比べて3つの滑らかさを確認</span><span class="afp-dm-item dim"><span class="afp-dm-tag gold mono">VSync</span>AFP オンでリモート特有のコマ飛びを大幅に軽減</span><span class="afp-dm-item"><span class="afp-dm-tag mint mono">HDR10</span>AFP オフの引っかかりとオンの安定感を比較</span><span class="afp-dm-item dim"><span class="afp-dm-tag mono">120Hz</span>物理画面ほどではないが、オフより確実に滑らか</span></div></div><div class="afp-track-group"><div class="afp-dm-row row-1"><span class="afp-dm-item"><span class="afp-dm-tag mono">4K60</span>同じ弾幕を縦に見比べて3つの滑らかさを確認</span><span class="afp-dm-item dim"><span class="afp-dm-tag gold mono">VSync</span>AFP オンでリモート特有のコマ飛びを大幅に軽減</span><span class="afp-dm-item"><span class="afp-dm-tag mint mono">HDR10</span>AFP オフの引っかかりとオンの安定感を比較</span><span class="afp-dm-item dim"><span class="afp-dm-tag mono">120Hz</span>物理画面ほどではないが、オフより確実に滑らか</span></div></div></div>
+              <div class="afp-track-mover" id="afpTrackNative"><div class="afp-track-group"><div class="afp-dm-row row-1"><span class="afp-dm-item"><span class="afp-dm-tag mono">4K60</span>同じ弾幕を縦に見比べて3レーン比較</span><span class="afp-dm-item dim"><span class="afp-dm-tag gold mono">VSync</span>AFP オンでバースト揺らぎを低減</span><span class="afp-dm-item"><span class="afp-dm-tag mint mono">HDR10</span>物理画面未満でもオフより明確に安定</span><span class="afp-dm-item dim"><span class="afp-dm-tag mono">120Hz</span>ツールバー即時切替・HUD 状態表示</span></div></div><div class="afp-track-group"><div class="afp-dm-row row-1"><span class="afp-dm-item"><span class="afp-dm-tag mono">4K60</span>同じ弾幕を縦に見比べて3レーン比較</span><span class="afp-dm-item dim"><span class="afp-dm-tag gold mono">VSync</span>AFP オンでバースト揺らぎを低減</span><span class="afp-dm-item"><span class="afp-dm-tag mint mono">HDR10</span>物理画面未満でもオフより明確に安定</span><span class="afp-dm-item dim"><span class="afp-dm-tag mono">120Hz</span>ツールバー即時切替・HUD 状態表示</span></div></div></div>
             </div>
           </div>
         </div>
 
         <div class="afp-foot-note">
-          <span>同じ弾幕を目で縦に見比べてください。タブ切り替えなしで3モードを同時確認できます。</span>
-          <span class="mono" style="color:#64748B;">フレーム間隔の視覚シミュレーション</span>
+          <span>同じ弾幕を縦に見比べてください。</span>
+          <span class="mono" style="color:#64748B;">リズム再現</span>
         </div>
       </div>
     </div>

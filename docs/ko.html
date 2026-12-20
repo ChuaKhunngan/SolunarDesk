@@ -3719,21 +3719,20 @@
       <div class="afp-side-stack">
         <div class="bento-tile">
           <div>
-            <div class="bento-kicker" style="color:#818CF8;">프레임 케이던스 및 모션</div>
+            <div class="bento-kicker" style="color:#818CF8;">프레임 동기화</div>
             <div class="bento-title" style="font-size:19px;">적응형 프레임 페이싱 (AFP)</div>
-            <div class="bento-desc" style="margin-top:8px;line-height:1.58;font-size:13px;">디코딩된 원격 프레임을 로컬 디스플레이 VSync 박자에 동적으로 맞춰 네트워크 버스트 지터와 톱니형 끊김을 줄입니다. 솔직히 AFP를 켜더라도 네이티브 물리 디스플레이와 완전히 같아지지는 않지만, 끈 상태와 비교하면 스크롤 텍스트·탄막·빠른 화면 이동의 안정감이 눈에 띄게 개선됩니다.</div>
+            <div class="bento-desc" style="margin-top:8px;line-height:1.58;font-size:13px;">원격 프레임을 로컬 VSync에 맞춰 끊김을 줄입니다. 물리 모니터급은 아니지만 꺼짐 대비 확연히 안정적입니다.</div>
           </div>
           <div>
             <div class="mini-pills" style="margin-top:12px;">
-              <span class="m-pill hi">VSync 박자 정렬</span>
-              <span class="m-pill em">톱니형 끊김 완화</span>
-              <span class="m-pill am">툴바 실시간 토글</span>
-              <span class="m-pill">HUD 실제 상태 표시</span>
+              <span class="m-pill hi">VSync 정렬</span>
+              <span class="m-pill em">끊김 완화</span>
+              <span class="m-pill am">실시간 토글</span>
             </div>
             <div style="display:flex;justify-content:space-between;align-items:center;margin-top:12px;padding-top:10px;border-top:1px solid rgba(255,255,255,0.06);font-size:12px;color:#94A3B8;">
-              <span>비동기 원격</span>
+              <span>AFP 꺼짐</span>
               <span style="color:#475569;">→</span>
-              <span><strong style="color:#818CF8;">더 안정적 · 네이티브에 근접</strong></span>
+              <span><strong style="color:#818CF8;">더 안정적 · 네이티브 근접</strong></span>
             </div>
           </div>
         </div>
@@ -3743,7 +3742,7 @@
         <div class="afp-toolbar">
           <div class="afp-toolbar-left">
             <span class="afp-live-dot" id="afpLiveDot"></span>
-            <span>스크롤 탄막 모션 · 3모드 동시 실시간 비교</span>
+            <span>3모드 탄막 비교</span>
           </div>
           <div class="afp-controls">
             <button type="button" class="afp-ctrl-btn active" id="afpSpd1" onclick="setAfpSpeed(1)">1×</button>
@@ -3756,46 +3755,46 @@
           <div class="afp-lane lane-off">
             <div class="afp-lane-head">
               <div class="afp-lane-label">
-                <span class="afp-badge off">AFP 꺼짐 · 비동기 원격</span>
-                <span class="afp-lane-sub">버스트 도착 및 톱니형 프레임 튐</span>
+                <span class="afp-badge off">AFP 꺼짐</span>
+                <span class="afp-lane-sub">불규칙 간격</span>
               </div>
-              <span class="afp-lane-stat mono">16–50ms 불규칙 간격</span>
+              <span class="afp-lane-stat mono">14–48ms 지터</span>
             </div>
             <div class="afp-track-viewport">
-              <div class="afp-track-mover" id="afpTrackOff"><div class="afp-track-group"><div class="afp-dm-row row-1"><span class="afp-dm-item"><span class="afp-dm-tag mono">4K60</span>같은 탄막을 세로로 보며 세 트랙의 부드러움을 비교</span><span class="afp-dm-item dim"><span class="afp-dm-tag gold mono">VSync</span>AFP 켜짐으로 원격 특유의 프레임 튐과 끊김 완화</span><span class="afp-dm-item"><span class="afp-dm-tag mint mono">HDR10</span>AFP 꺼짐의 불규칙한 튐과 켜짐의 안정감 차이 확인</span><span class="afp-dm-item dim"><span class="afp-dm-tag mono">120Hz</span>물리 모니터급은 아니지만 꺼짐 대비 분명한 향상</span></div></div><div class="afp-track-group"><div class="afp-dm-row row-1"><span class="afp-dm-item"><span class="afp-dm-tag mono">4K60</span>같은 탄막을 세로로 보며 세 트랙의 부드러움을 비교</span><span class="afp-dm-item dim"><span class="afp-dm-tag gold mono">VSync</span>AFP 켜짐으로 원격 특유의 프레임 튐과 끊김 완화</span><span class="afp-dm-item"><span class="afp-dm-tag mint mono">HDR10</span>AFP 꺼짐의 불규칙한 튐과 켜짐의 안정감 차이 확인</span><span class="afp-dm-item dim"><span class="afp-dm-tag mono">120Hz</span>물리 모니터급은 아니지만 꺼짐 대비 분명한 향상</span></div></div></div>
+              <div class="afp-track-mover" id="afpTrackOff"><div class="afp-track-group"><div class="afp-dm-row row-1"><span class="afp-dm-item"><span class="afp-dm-tag mono">4K60</span>같은 탄막을 세로로 보며 3트랙 비교</span><span class="afp-dm-item dim"><span class="afp-dm-tag gold mono">VSync</span>AFP 켜짐으로 원격 버스트 끊김 완화</span><span class="afp-dm-item"><span class="afp-dm-tag mint mono">HDR10</span>물리 화면 미만이나 꺼짐보다 분명히 안정</span><span class="afp-dm-item dim"><span class="afp-dm-tag mono">120Hz</span>툴바 실시간 토글 · HUD 상태 표시</span></div></div><div class="afp-track-group"><div class="afp-dm-row row-1"><span class="afp-dm-item"><span class="afp-dm-tag mono">4K60</span>같은 탄막을 세로로 보며 3트랙 비교</span><span class="afp-dm-item dim"><span class="afp-dm-tag gold mono">VSync</span>AFP 켜짐으로 원격 버스트 끊김 완화</span><span class="afp-dm-item"><span class="afp-dm-tag mint mono">HDR10</span>물리 화면 미만이나 꺼짐보다 분명히 안정</span><span class="afp-dm-item dim"><span class="afp-dm-tag mono">120Hz</span>툴바 실시간 토글 · HUD 상태 표시</span></div></div></div>
             </div>
           </div>
 
           <div class="afp-lane lane-on">
             <div class="afp-lane-head">
               <div class="afp-lane-label">
-                <span class="afp-badge on">AFP 켜짐 · SolunarDesk</span>
-                <span class="afp-lane-sub">VSync 양자화 케이던스 · 확연히 안정적</span>
+                <span class="afp-badge on">AFP 켜짐</span>
+                <span class="afp-lane-sub">VSync 박자 정렬</span>
               </div>
-              <span class="afp-lane-stat mono">안정된 리듬 · 미세한 원격 박자</span>
+              <span class="afp-lane-stat mono">안정적 · 미세 박자</span>
             </div>
             <div class="afp-track-viewport">
-              <div class="afp-track-mover" id="afpTrackOn"><div class="afp-track-group"><div class="afp-dm-row row-1"><span class="afp-dm-item"><span class="afp-dm-tag mono">4K60</span>같은 탄막을 세로로 보며 세 트랙의 부드러움을 비교</span><span class="afp-dm-item dim"><span class="afp-dm-tag gold mono">VSync</span>AFP 켜짐으로 원격 특유의 프레임 튐과 끊김 완화</span><span class="afp-dm-item"><span class="afp-dm-tag mint mono">HDR10</span>AFP 꺼짐의 불규칙한 튐과 켜짐의 안정감 차이 확인</span><span class="afp-dm-item dim"><span class="afp-dm-tag mono">120Hz</span>물리 모니터급은 아니지만 꺼짐 대비 분명한 향상</span></div></div><div class="afp-track-group"><div class="afp-dm-row row-1"><span class="afp-dm-item"><span class="afp-dm-tag mono">4K60</span>같은 탄막을 세로로 보며 세 트랙의 부드러움을 비교</span><span class="afp-dm-item dim"><span class="afp-dm-tag gold mono">VSync</span>AFP 켜짐으로 원격 특유의 프레임 튐과 끊김 완화</span><span class="afp-dm-item"><span class="afp-dm-tag mint mono">HDR10</span>AFP 꺼짐의 불규칙한 튐과 켜짐의 안정감 차이 확인</span><span class="afp-dm-item dim"><span class="afp-dm-tag mono">120Hz</span>물리 모니터급은 아니지만 꺼짐 대비 분명한 향상</span></div></div></div>
+              <div class="afp-track-mover" id="afpTrackOn"><div class="afp-track-group"><div class="afp-dm-row row-1"><span class="afp-dm-item"><span class="afp-dm-tag mono">4K60</span>같은 탄막을 세로로 보며 3트랙 비교</span><span class="afp-dm-item dim"><span class="afp-dm-tag gold mono">VSync</span>AFP 켜짐으로 원격 버스트 끊김 완화</span><span class="afp-dm-item"><span class="afp-dm-tag mint mono">HDR10</span>물리 화면 미만이나 꺼짐보다 분명히 안정</span><span class="afp-dm-item dim"><span class="afp-dm-tag mono">120Hz</span>툴바 실시간 토글 · HUD 상태 표시</span></div></div><div class="afp-track-group"><div class="afp-dm-row row-1"><span class="afp-dm-item"><span class="afp-dm-tag mono">4K60</span>같은 탄막을 세로로 보며 3트랙 비교</span><span class="afp-dm-item dim"><span class="afp-dm-tag gold mono">VSync</span>AFP 켜짐으로 원격 버스트 끊김 완화</span><span class="afp-dm-item"><span class="afp-dm-tag mint mono">HDR10</span>물리 화면 미만이나 꺼짐보다 분명히 안정</span><span class="afp-dm-item dim"><span class="afp-dm-tag mono">120Hz</span>툴바 실시간 토글 · HUD 상태 표시</span></div></div></div>
             </div>
           </div>
 
           <div class="afp-lane lane-native">
             <div class="afp-lane-head">
               <div class="afp-lane-label">
-                <span class="afp-badge native">네이티브 물리 디스플레이 · 기준</span>
-                <span class="afp-lane-sub">로컬 1:1 서브픽셀 VSync 기준선</span>
+                <span class="afp-badge native">물리 디스플레이</span>
+                <span class="afp-lane-sub">네이티브 기준</span>
               </div>
-              <span class="afp-lane-stat mono">연속 네이티브 VSync</span>
+              <span class="afp-lane-stat mono">연속 VSync</span>
             </div>
             <div class="afp-track-viewport">
-              <div class="afp-track-mover" id="afpTrackNative"><div class="afp-track-group"><div class="afp-dm-row row-1"><span class="afp-dm-item"><span class="afp-dm-tag mono">4K60</span>같은 탄막을 세로로 보며 세 트랙의 부드러움을 비교</span><span class="afp-dm-item dim"><span class="afp-dm-tag gold mono">VSync</span>AFP 켜짐으로 원격 특유의 프레임 튐과 끊김 완화</span><span class="afp-dm-item"><span class="afp-dm-tag mint mono">HDR10</span>AFP 꺼짐의 불규칙한 튐과 켜짐의 안정감 차이 확인</span><span class="afp-dm-item dim"><span class="afp-dm-tag mono">120Hz</span>물리 모니터급은 아니지만 꺼짐 대비 분명한 향상</span></div></div><div class="afp-track-group"><div class="afp-dm-row row-1"><span class="afp-dm-item"><span class="afp-dm-tag mono">4K60</span>같은 탄막을 세로로 보며 세 트랙의 부드러움을 비교</span><span class="afp-dm-item dim"><span class="afp-dm-tag gold mono">VSync</span>AFP 켜짐으로 원격 특유의 프레임 튐과 끊김 완화</span><span class="afp-dm-item"><span class="afp-dm-tag mint mono">HDR10</span>AFP 꺼짐의 불규칙한 튐과 켜짐의 안정감 차이 확인</span><span class="afp-dm-item dim"><span class="afp-dm-tag mono">120Hz</span>물리 모니터급은 아니지만 꺼짐 대비 분명한 향상</span></div></div></div>
+              <div class="afp-track-mover" id="afpTrackNative"><div class="afp-track-group"><div class="afp-dm-row row-1"><span class="afp-dm-item"><span class="afp-dm-tag mono">4K60</span>같은 탄막을 세로로 보며 3트랙 비교</span><span class="afp-dm-item dim"><span class="afp-dm-tag gold mono">VSync</span>AFP 켜짐으로 원격 버스트 끊김 완화</span><span class="afp-dm-item"><span class="afp-dm-tag mint mono">HDR10</span>물리 화면 미만이나 꺼짐보다 분명히 안정</span><span class="afp-dm-item dim"><span class="afp-dm-tag mono">120Hz</span>툴바 실시간 토글 · HUD 상태 표시</span></div></div><div class="afp-track-group"><div class="afp-dm-row row-1"><span class="afp-dm-item"><span class="afp-dm-tag mono">4K60</span>같은 탄막을 세로로 보며 3트랙 비교</span><span class="afp-dm-item dim"><span class="afp-dm-tag gold mono">VSync</span>AFP 켜짐으로 원격 버스트 끊김 완화</span><span class="afp-dm-item"><span class="afp-dm-tag mint mono">HDR10</span>물리 화면 미만이나 꺼짐보다 분명히 안정</span><span class="afp-dm-item dim"><span class="afp-dm-tag mono">120Hz</span>툴바 실시간 토글 · HUD 상태 표시</span></div></div></div>
             </div>
           </div>
         </div>
 
         <div class="afp-foot-note">
-          <span>같은 탄막 문장을 세로로 따라보며 탭 전환 없이 3가지 모드를 한눈에 비교해 보세요.</span>
-          <span class="mono" style="color:#64748B;">프레임 케이던스 시각화 시뮬레이션</span>
+          <span>같은 탄막을 세로로 따라보며 3개 트랙을 비교하세요.</span>
+          <span class="mono" style="color:#64748B;">케이던스 시뮬레이션</span>
         </div>
       </div>
     </div>

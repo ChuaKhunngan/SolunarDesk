@@ -3719,21 +3719,20 @@
       <div class="afp-side-stack">
         <div class="bento-tile">
           <div>
-            <div class="bento-kicker" style="color:#818CF8;">Frame Cadence & Motion</div>
+            <div class="bento-kicker" style="color:#818CF8;">Frame Cadence</div>
             <div class="bento-title" style="font-size:19px;">Adaptive Frame Pacing</div>
-            <div class="bento-desc" style="margin-top:8px;line-height:1.58;font-size:13px;">Dynamically aligns decoded remote frames to your local display VSync cadence, suppressing burst jitter and sawtooth stutter. To be candid: even with AFP enabled, remote streaming still does not match a native physical display—yet compared to leaving AFP off, scrolling text, danmaku, and fast camera pans feel noticeably steadier.</div>
+            <div class="bento-desc" style="margin-top:8px;line-height:1.58;font-size:13px;">Aligns decoded remote frames to local VSync to curb burst jitter. Still shy of a native physical display, yet visibly steadier than AFP off.</div>
           </div>
           <div>
             <div class="mini-pills" style="margin-top:12px;">
-              <span class="m-pill hi">VSync-Quantized</span>
-              <span class="m-pill em">Less Sawtooth Stutter</span>
-              <span class="m-pill am">Live Toolbar Toggle</span>
-              <span class="m-pill">Real-Time HUD State</span>
+              <span class="m-pill hi">VSync-Paced</span>
+              <span class="m-pill em">Less Jitter</span>
+              <span class="m-pill am">Live Toggle</span>
             </div>
             <div style="display:flex;justify-content:space-between;align-items:center;margin-top:12px;padding-top:10px;border-top:1px solid rgba(255,255,255,0.06);font-size:12px;color:#94A3B8;">
-              <span>Unpaced Remote</span>
+              <span>AFP Off</span>
               <span style="color:#475569;">→</span>
-              <span><strong style="color:#818CF8;">Steadier · Closer to Native</strong></span>
+              <span><strong style="color:#818CF8;">Closer to Native</strong></span>
             </div>
           </div>
         </div>
@@ -3743,7 +3742,7 @@
         <div class="afp-toolbar">
           <div class="afp-toolbar-left">
             <span class="afp-live-dot" id="afpLiveDot"></span>
-            <span>Scrolling Danmaku Motion · 3-Mode Live Comparison</span>
+            <span>Danmaku Cadence Compare</span>
           </div>
           <div class="afp-controls">
             <button type="button" class="afp-ctrl-btn active" id="afpSpd1" onclick="setAfpSpeed(1)">1×</button>
@@ -3756,13 +3755,13 @@
           <div class="afp-lane lane-off">
             <div class="afp-lane-head">
               <div class="afp-lane-label">
-                <span class="afp-badge off">AFP OFF · Unpaced Remote</span>
-                <span class="afp-lane-sub">Burst arrivals & sawtooth frame jumps</span>
+                <span class="afp-badge off">AFP OFF</span>
+                <span class="afp-lane-sub">Unpaced jitter</span>
               </div>
-              <span class="afp-lane-stat mono">Uneven 16–50ms steps</span>
+              <span class="afp-lane-stat mono">14–48ms uneven</span>
             </div>
             <div class="afp-track-viewport">
-              <div class="afp-track-mover" id="afpTrackOff"><div class="afp-track-group"><div class="afp-dm-row row-1"><span class="afp-dm-item"><span class="afp-dm-tag mono">4K60</span>Track this scrolling line across all three lanes</span><span class="afp-dm-item dim"><span class="afp-dm-tag gold mono">VSync</span>Adaptive Frame Pacing smooths bursty remote cadence</span><span class="afp-dm-item"><span class="afp-dm-tag mint mono">HDR10</span>Notice the sawtooth jumps on AFP OFF vs AFP ON</span><span class="afp-dm-item dim"><span class="afp-dm-tag mono">120Hz</span>Still not native physical glass—but clearly steadier</span></div></div><div class="afp-track-group"><div class="afp-dm-row row-1"><span class="afp-dm-item"><span class="afp-dm-tag mono">4K60</span>Track this scrolling line across all three lanes</span><span class="afp-dm-item dim"><span class="afp-dm-tag gold mono">VSync</span>Adaptive Frame Pacing smooths bursty remote cadence</span><span class="afp-dm-item"><span class="afp-dm-tag mint mono">HDR10</span>Notice the sawtooth jumps on AFP OFF vs AFP ON</span><span class="afp-dm-item dim"><span class="afp-dm-tag mono">120Hz</span>Still not native physical glass—but clearly steadier</span></div></div></div>
+              <div class="afp-track-mover" id="afpTrackOff"><div class="afp-track-group"><div class="afp-dm-row row-1"><span class="afp-dm-item"><span class="afp-dm-tag mono">4K60</span>Track this line across all 3 lanes</span><span class="afp-dm-item dim"><span class="afp-dm-tag gold mono">VSync</span>AFP tames remote burst jitter</span><span class="afp-dm-item"><span class="afp-dm-tag mint mono">HDR10</span>Smoother than OFF, below Native</span><span class="afp-dm-item dim"><span class="afp-dm-tag mono">120Hz</span>Live toolbar toggle + HUD status</span></div></div><div class="afp-track-group"><div class="afp-dm-row row-1"><span class="afp-dm-item"><span class="afp-dm-tag mono">4K60</span>Track this line across all 3 lanes</span><span class="afp-dm-item dim"><span class="afp-dm-tag gold mono">VSync</span>AFP tames remote burst jitter</span><span class="afp-dm-item"><span class="afp-dm-tag mint mono">HDR10</span>Smoother than OFF, below Native</span><span class="afp-dm-item dim"><span class="afp-dm-tag mono">120Hz</span>Live toolbar toggle + HUD status</span></div></div></div>
             </div>
           </div>
 
@@ -3770,32 +3769,32 @@
             <div class="afp-lane-head">
               <div class="afp-lane-label">
                 <span class="afp-badge on">AFP ON · SolunarDesk</span>
-                <span class="afp-lane-sub">VSync-quantized cadence · visibly steadier</span>
+                <span class="afp-lane-sub">VSync-paced</span>
               </div>
-              <span class="afp-lane-stat mono">Steady cadence · minor remote beat</span>
+              <span class="afp-lane-stat mono">Steadier · minor beat</span>
             </div>
             <div class="afp-track-viewport">
-              <div class="afp-track-mover" id="afpTrackOn"><div class="afp-track-group"><div class="afp-dm-row row-1"><span class="afp-dm-item"><span class="afp-dm-tag mono">4K60</span>Track this scrolling line across all three lanes</span><span class="afp-dm-item dim"><span class="afp-dm-tag gold mono">VSync</span>Adaptive Frame Pacing smooths bursty remote cadence</span><span class="afp-dm-item"><span class="afp-dm-tag mint mono">HDR10</span>Notice the sawtooth jumps on AFP OFF vs AFP ON</span><span class="afp-dm-item dim"><span class="afp-dm-tag mono">120Hz</span>Still not native physical glass—but clearly steadier</span></div></div><div class="afp-track-group"><div class="afp-dm-row row-1"><span class="afp-dm-item"><span class="afp-dm-tag mono">4K60</span>Track this scrolling line across all three lanes</span><span class="afp-dm-item dim"><span class="afp-dm-tag gold mono">VSync</span>Adaptive Frame Pacing smooths bursty remote cadence</span><span class="afp-dm-item"><span class="afp-dm-tag mint mono">HDR10</span>Notice the sawtooth jumps on AFP OFF vs AFP ON</span><span class="afp-dm-item dim"><span class="afp-dm-tag mono">120Hz</span>Still not native physical glass—but clearly steadier</span></div></div></div>
+              <div class="afp-track-mover" id="afpTrackOn"><div class="afp-track-group"><div class="afp-dm-row row-1"><span class="afp-dm-item"><span class="afp-dm-tag mono">4K60</span>Track this line across all 3 lanes</span><span class="afp-dm-item dim"><span class="afp-dm-tag gold mono">VSync</span>AFP tames remote burst jitter</span><span class="afp-dm-item"><span class="afp-dm-tag mint mono">HDR10</span>Smoother than OFF, below Native</span><span class="afp-dm-item dim"><span class="afp-dm-tag mono">120Hz</span>Live toolbar toggle + HUD status</span></div></div><div class="afp-track-group"><div class="afp-dm-row row-1"><span class="afp-dm-item"><span class="afp-dm-tag mono">4K60</span>Track this line across all 3 lanes</span><span class="afp-dm-item dim"><span class="afp-dm-tag gold mono">VSync</span>AFP tames remote burst jitter</span><span class="afp-dm-item"><span class="afp-dm-tag mint mono">HDR10</span>Smoother than OFF, below Native</span><span class="afp-dm-item dim"><span class="afp-dm-tag mono">120Hz</span>Live toolbar toggle + HUD status</span></div></div></div>
             </div>
           </div>
 
           <div class="afp-lane lane-native">
             <div class="afp-lane-head">
               <div class="afp-lane-label">
-                <span class="afp-badge native">Native Physical Display · Reference</span>
-                <span class="afp-lane-sub">Local 1:1 sub-pixel VSync baseline</span>
+                <span class="afp-badge native">Native Display</span>
+                <span class="afp-lane-sub">1:1 reference</span>
               </div>
-              <span class="afp-lane-stat mono">Continuous native VSync</span>
+              <span class="afp-lane-stat mono">Native VSync</span>
             </div>
             <div class="afp-track-viewport">
-              <div class="afp-track-mover" id="afpTrackNative"><div class="afp-track-group"><div class="afp-dm-row row-1"><span class="afp-dm-item"><span class="afp-dm-tag mono">4K60</span>Track this scrolling line across all three lanes</span><span class="afp-dm-item dim"><span class="afp-dm-tag gold mono">VSync</span>Adaptive Frame Pacing smooths bursty remote cadence</span><span class="afp-dm-item"><span class="afp-dm-tag mint mono">HDR10</span>Notice the sawtooth jumps on AFP OFF vs AFP ON</span><span class="afp-dm-item dim"><span class="afp-dm-tag mono">120Hz</span>Still not native physical glass—but clearly steadier</span></div></div><div class="afp-track-group"><div class="afp-dm-row row-1"><span class="afp-dm-item"><span class="afp-dm-tag mono">4K60</span>Track this scrolling line across all three lanes</span><span class="afp-dm-item dim"><span class="afp-dm-tag gold mono">VSync</span>Adaptive Frame Pacing smooths bursty remote cadence</span><span class="afp-dm-item"><span class="afp-dm-tag mint mono">HDR10</span>Notice the sawtooth jumps on AFP OFF vs AFP ON</span><span class="afp-dm-item dim"><span class="afp-dm-tag mono">120Hz</span>Still not native physical glass—but clearly steadier</span></div></div></div>
+              <div class="afp-track-mover" id="afpTrackNative"><div class="afp-track-group"><div class="afp-dm-row row-1"><span class="afp-dm-item"><span class="afp-dm-tag mono">4K60</span>Track this line across all 3 lanes</span><span class="afp-dm-item dim"><span class="afp-dm-tag gold mono">VSync</span>AFP tames remote burst jitter</span><span class="afp-dm-item"><span class="afp-dm-tag mint mono">HDR10</span>Smoother than OFF, below Native</span><span class="afp-dm-item dim"><span class="afp-dm-tag mono">120Hz</span>Live toolbar toggle + HUD status</span></div></div><div class="afp-track-group"><div class="afp-dm-row row-1"><span class="afp-dm-item"><span class="afp-dm-tag mono">4K60</span>Track this line across all 3 lanes</span><span class="afp-dm-item dim"><span class="afp-dm-tag gold mono">VSync</span>AFP tames remote burst jitter</span><span class="afp-dm-item"><span class="afp-dm-tag mint mono">HDR10</span>Smoother than OFF, below Native</span><span class="afp-dm-item dim"><span class="afp-dm-tag mono">120Hz</span>Live toolbar toggle + HUD status</span></div></div></div>
             </div>
           </div>
         </div>
 
         <div class="afp-foot-note">
-          <span>Follow the same scrolling line vertically across all 3 tracks—no tab switching needed.</span>
-          <span class="mono" style="color:#64748B;">Illustrative cadence simulation</span>
+          <span>Track the same line vertically across all 3 lanes.</span>
+          <span class="mono" style="color:#64748B;">Cadence simulation</span>
         </div>
       </div>
     </div>

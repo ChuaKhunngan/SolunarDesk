@@ -3719,21 +3719,20 @@
       <div class="afp-side-stack">
         <div class="bento-tile">
           <div>
-            <div class="bento-kicker" style="color:#818CF8;">动态帧节奏同步</div>
+            <div class="bento-kicker" style="color:#818CF8;">帧节奏同步</div>
             <div class="bento-title" style="font-size:19px;">自适应帧同步（AFP）</div>
-            <div class="bento-desc" style="margin-top:8px;line-height:1.58;font-size:13px;">将远端解码帧动态对齐至本地显示器的 VSync 节拍，抑制网络抖动与锯齿状顿挫。坦诚而言，即便开启 AFP，远程串流目前仍无法完全等同于原生物理屏的丝滑度；但与关闭状态相比，滚动弹幕、长文滑动与镜头平移的连贯性已有肉眼可见的提升。</div>
+            <div class="bento-desc" style="margin-top:8px;line-height:1.58;font-size:13px;">将远端帧对齐本地 VSync 节拍以缓解抖动。仍不及原生物理屏，但比关闭时明显更稳。</div>
           </div>
           <div>
             <div class="mini-pills" style="margin-top:12px;">
-              <span class="m-pill hi">VSync 节拍对齐</span>
-              <span class="m-pill em">抑制锯齿顿挫</span>
-              <span class="m-pill am">工具栏实时开关</span>
-              <span class="m-pill">HUD 真实状态回显</span>
+              <span class="m-pill hi">VSync 对齐</span>
+              <span class="m-pill em">缓解顿挫</span>
+              <span class="m-pill am">实时开关</span>
             </div>
             <div style="display:flex;justify-content:space-between;align-items:center;margin-top:12px;padding-top:10px;border-top:1px solid rgba(255,255,255,0.06);font-size:12px;color:#94A3B8;">
-              <span>未同步串流</span>
+              <span>关闭 AFP</span>
               <span style="color:#475569;">→</span>
-              <span><strong style="color:#818CF8;">更稳更连贯 · 贴近原生</strong></span>
+              <span><strong style="color:#818CF8;">更稳 · 贴近原生</strong></span>
             </div>
           </div>
         </div>
@@ -3743,7 +3742,7 @@
         <div class="afp-toolbar">
           <div class="afp-toolbar-left">
             <span class="afp-live-dot" id="afpLiveDot"></span>
-            <span>滚动弹幕流畅度 · 三模式同屏实时对比</span>
+            <span>三模式弹幕对比</span>
           </div>
           <div class="afp-controls">
             <button type="button" class="afp-ctrl-btn active" id="afpSpd1" onclick="setAfpSpeed(1)">1×</button>
@@ -3756,46 +3755,46 @@
           <div class="afp-lane lane-off">
             <div class="afp-lane-head">
               <div class="afp-lane-label">
-                <span class="afp-badge off">未开启 AFP · 无帧节奏同步</span>
-                <span class="afp-lane-sub">网络/解码突发到达，明显掉帧跳动</span>
+                <span class="afp-badge off">未开启 AFP</span>
+                <span class="afp-lane-sub">帧间隔不均</span>
               </div>
-              <span class="afp-lane-stat mono">16–50ms 不均匀跳变</span>
+              <span class="afp-lane-stat mono">14–48ms 抖动</span>
             </div>
             <div class="afp-track-viewport">
-              <div class="afp-track-mover" id="afpTrackOff"><div class="afp-track-group"><div class="afp-dm-row row-1"><span class="afp-dm-item"><span class="afp-dm-tag mono">4K60</span>纵向盯住同一条弹幕，直接对比三条轨道的流畅度</span><span class="afp-dm-item dim"><span class="afp-dm-tag gold mono">VSync</span>开启自适应帧同步，明显缓解锯齿状卡顿与跳帧</span><span class="afp-dm-item"><span class="afp-dm-tag mint mono">HDR10</span>未开启 AFP 时文字容易重影跳动，开启后更跟手</span><span class="afp-dm-item dim"><span class="afp-dm-tag mono">120Hz</span>坦白说还不及原生物理屏，但比没开顺滑一截</span></div></div><div class="afp-track-group"><div class="afp-dm-row row-1"><span class="afp-dm-item"><span class="afp-dm-tag mono">4K60</span>纵向盯住同一条弹幕，直接对比三条轨道的流畅度</span><span class="afp-dm-item dim"><span class="afp-dm-tag gold mono">VSync</span>开启自适应帧同步，明显缓解锯齿状卡顿与跳帧</span><span class="afp-dm-item"><span class="afp-dm-tag mint mono">HDR10</span>未开启 AFP 时文字容易重影跳动，开启后更跟手</span><span class="afp-dm-item dim"><span class="afp-dm-tag mono">120Hz</span>坦白说还不及原生物理屏，但比没开顺滑一截</span></div></div></div>
+              <div class="afp-track-mover" id="afpTrackOff"><div class="afp-track-group"><div class="afp-dm-row row-1"><span class="afp-dm-item"><span class="afp-dm-tag mono">4K60</span>纵向盯住这条弹幕，直接对比三轨</span><span class="afp-dm-item dim"><span class="afp-dm-tag gold mono">VSync</span>开启 AFP，明显缓解不均匀抖动</span><span class="afp-dm-item"><span class="afp-dm-tag mint mono">HDR10</span>虽不及物理屏，但比没开稳一截</span><span class="afp-dm-item dim"><span class="afp-dm-tag mono">120Hz</span>工具栏实时开关 · HUD 状态回显</span></div></div><div class="afp-track-group"><div class="afp-dm-row row-1"><span class="afp-dm-item"><span class="afp-dm-tag mono">4K60</span>纵向盯住这条弹幕，直接对比三轨</span><span class="afp-dm-item dim"><span class="afp-dm-tag gold mono">VSync</span>开启 AFP，明显缓解不均匀抖动</span><span class="afp-dm-item"><span class="afp-dm-tag mint mono">HDR10</span>虽不及物理屏，但比没开稳一截</span><span class="afp-dm-item dim"><span class="afp-dm-tag mono">120Hz</span>工具栏实时开关 · HUD 状态回显</span></div></div></div>
             </div>
           </div>
 
           <div class="afp-lane lane-on">
             <div class="afp-lane-head">
               <div class="afp-lane-label">
-                <span class="afp-badge on">已开启 AFP · SolunarDesk</span>
-                <span class="afp-lane-sub">VSync 量化节拍 · 观感较未开启明显改善</span>
+                <span class="afp-badge on">已开启 AFP</span>
+                <span class="afp-lane-sub">VSync 节拍对齐</span>
               </div>
-              <span class="afp-lane-stat mono">节奏更稳 · 仍有轻微串流微顿</span>
+              <span class="afp-lane-stat mono">更稳 · 仍有微顿</span>
             </div>
             <div class="afp-track-viewport">
-              <div class="afp-track-mover" id="afpTrackOn"><div class="afp-track-group"><div class="afp-dm-row row-1"><span class="afp-dm-item"><span class="afp-dm-tag mono">4K60</span>纵向盯住同一条弹幕，直接对比三条轨道的流畅度</span><span class="afp-dm-item dim"><span class="afp-dm-tag gold mono">VSync</span>开启自适应帧同步，明显缓解锯齿状卡顿与跳帧</span><span class="afp-dm-item"><span class="afp-dm-tag mint mono">HDR10</span>未开启 AFP 时文字容易重影跳动，开启后更跟手</span><span class="afp-dm-item dim"><span class="afp-dm-tag mono">120Hz</span>坦白说还不及原生物理屏，但比没开顺滑一截</span></div></div><div class="afp-track-group"><div class="afp-dm-row row-1"><span class="afp-dm-item"><span class="afp-dm-tag mono">4K60</span>纵向盯住同一条弹幕，直接对比三条轨道的流畅度</span><span class="afp-dm-item dim"><span class="afp-dm-tag gold mono">VSync</span>开启自适应帧同步，明显缓解锯齿状卡顿与跳帧</span><span class="afp-dm-item"><span class="afp-dm-tag mint mono">HDR10</span>未开启 AFP 时文字容易重影跳动，开启后更跟手</span><span class="afp-dm-item dim"><span class="afp-dm-tag mono">120Hz</span>坦白说还不及原生物理屏，但比没开顺滑一截</span></div></div></div>
+              <div class="afp-track-mover" id="afpTrackOn"><div class="afp-track-group"><div class="afp-dm-row row-1"><span class="afp-dm-item"><span class="afp-dm-tag mono">4K60</span>纵向盯住这条弹幕，直接对比三轨</span><span class="afp-dm-item dim"><span class="afp-dm-tag gold mono">VSync</span>开启 AFP，明显缓解不均匀抖动</span><span class="afp-dm-item"><span class="afp-dm-tag mint mono">HDR10</span>虽不及物理屏，但比没开稳一截</span><span class="afp-dm-item dim"><span class="afp-dm-tag mono">120Hz</span>工具栏实时开关 · HUD 状态回显</span></div></div><div class="afp-track-group"><div class="afp-dm-row row-1"><span class="afp-dm-item"><span class="afp-dm-tag mono">4K60</span>纵向盯住这条弹幕，直接对比三轨</span><span class="afp-dm-item dim"><span class="afp-dm-tag gold mono">VSync</span>开启 AFP，明显缓解不均匀抖动</span><span class="afp-dm-item"><span class="afp-dm-tag mint mono">HDR10</span>虽不及物理屏，但比没开稳一截</span><span class="afp-dm-item dim"><span class="afp-dm-tag mono">120Hz</span>工具栏实时开关 · HUD 状态回显</span></div></div></div>
             </div>
           </div>
 
           <div class="afp-lane lane-native">
             <div class="afp-lane-head">
               <div class="afp-lane-label">
-                <span class="afp-badge native">原生物理屏 · 参考基准</span>
-                <span class="afp-lane-sub">本地显示器 1:1 连续亚像素刷新</span>
+                <span class="afp-badge native">原生物理屏</span>
+                <span class="afp-lane-sub">本地参考基准</span>
               </div>
-              <span class="afp-lane-stat mono">原生连续 VSync</span>
+              <span class="afp-lane-stat mono">原生连续刷新</span>
             </div>
             <div class="afp-track-viewport">
-              <div class="afp-track-mover" id="afpTrackNative"><div class="afp-track-group"><div class="afp-dm-row row-1"><span class="afp-dm-item"><span class="afp-dm-tag mono">4K60</span>纵向盯住同一条弹幕，直接对比三条轨道的流畅度</span><span class="afp-dm-item dim"><span class="afp-dm-tag gold mono">VSync</span>开启自适应帧同步，明显缓解锯齿状卡顿与跳帧</span><span class="afp-dm-item"><span class="afp-dm-tag mint mono">HDR10</span>未开启 AFP 时文字容易重影跳动，开启后更跟手</span><span class="afp-dm-item dim"><span class="afp-dm-tag mono">120Hz</span>坦白说还不及原生物理屏，但比没开顺滑一截</span></div></div><div class="afp-track-group"><div class="afp-dm-row row-1"><span class="afp-dm-item"><span class="afp-dm-tag mono">4K60</span>纵向盯住同一条弹幕，直接对比三条轨道的流畅度</span><span class="afp-dm-item dim"><span class="afp-dm-tag gold mono">VSync</span>开启自适应帧同步，明显缓解锯齿状卡顿与跳帧</span><span class="afp-dm-item"><span class="afp-dm-tag mint mono">HDR10</span>未开启 AFP 时文字容易重影跳动，开启后更跟手</span><span class="afp-dm-item dim"><span class="afp-dm-tag mono">120Hz</span>坦白说还不及原生物理屏，但比没开顺滑一截</span></div></div></div>
+              <div class="afp-track-mover" id="afpTrackNative"><div class="afp-track-group"><div class="afp-dm-row row-1"><span class="afp-dm-item"><span class="afp-dm-tag mono">4K60</span>纵向盯住这条弹幕，直接对比三轨</span><span class="afp-dm-item dim"><span class="afp-dm-tag gold mono">VSync</span>开启 AFP，明显缓解不均匀抖动</span><span class="afp-dm-item"><span class="afp-dm-tag mint mono">HDR10</span>虽不及物理屏，但比没开稳一截</span><span class="afp-dm-item dim"><span class="afp-dm-tag mono">120Hz</span>工具栏实时开关 · HUD 状态回显</span></div></div><div class="afp-track-group"><div class="afp-dm-row row-1"><span class="afp-dm-item"><span class="afp-dm-tag mono">4K60</span>纵向盯住这条弹幕，直接对比三轨</span><span class="afp-dm-item dim"><span class="afp-dm-tag gold mono">VSync</span>开启 AFP，明显缓解不均匀抖动</span><span class="afp-dm-item"><span class="afp-dm-tag mint mono">HDR10</span>虽不及物理屏，但比没开稳一截</span><span class="afp-dm-item dim"><span class="afp-dm-tag mono">120Hz</span>工具栏实时开关 · HUD 状态回显</span></div></div></div>
             </div>
           </div>
         </div>
 
         <div class="afp-foot-note">
-          <span>目光纵向盯住同一条弹幕，同屏直观对比三种模式，无需切换标签。</span>
-          <span class="mono" style="color:#64748B;">帧节奏示意模拟</span>
+          <span>纵向盯住同一条弹幕，同屏直看三档差距。</span>
+          <span class="mono" style="color:#64748B;">帧节奏示意</span>
         </div>
       </div>
     </div>
