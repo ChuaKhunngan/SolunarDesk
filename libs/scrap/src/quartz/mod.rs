@@ -92,22 +92,39 @@ pub fn host_hdr_metadata() -> (u32, u32) {
     )
 }
 
+#[cfg(feature = "hwcodec")]
+extern "C" {
+    fn solunar_sck_display_hdr_info(display_id: u32, is_hdr: *mut i32, max_nits: *mut i32) -> i32;
+}
+
+/// Probes a specific macOS display's EDR/HDR capability and estimated peak luminance.
+/// Returns `(is_hdr_capable, max_cll_nits, max_fall_nits)`.
+pub fn probe_display_hdr_info(display_id: u32) -> (bool, u32, u32) {
+    #[cfg(feature = "hwcodec")]
+    {
+        let mut is_hdr: i32 = 0;
+        let mut max_nits: i32 = 0;
+        let ret = unsafe { solunar_sck_display_hdr_info(display_id, &mut is_hdr, &mut max_nits) };
+        if ret != 0 && is_hdr != 0 {
+            let max_cll = if max_nits > 0 { max_nits as u32 } else { 1000 };
+            let max_fall = (max_cll * 4 / 10).max(200);
+            return (true, max_cll, max_fall);
+        }
+        return (false, 0, 0);
+    }
+    #[cfg(not(feature = "hwcodec"))]
+    {
+        if display_id != 0 && display_is_wide_gamut(display_id) {
+            (true, 1000, 400)
+        } else {
+            (false, 0, 0)
+        }
+    }
+}
+
 /// Probes the local primary macOS display's EDR/HDR capability and peak luminance.
 /// Returns `(is_hdr_capable, max_cll_nits, max_fall_nits)`.
 pub fn probe_primary_display_hdr() -> (bool, u32, u32) {
-    let max_cll = HOST_HDR_MAX_CLL.load(Ordering::Relaxed);
-    let max_fall = HOST_HDR_MAX_FALL.load(Ordering::Relaxed);
-    if HOST_DISPLAY_HDR_ACTIVE.load(Ordering::Relaxed) || max_cll > 0 {
-        return (
-            true,
-            if max_cll > 0 { max_cll } else { 1000 },
-            if max_fall > 0 { max_fall } else { 400 },
-        );
-    }
-    let main_id = Display::primary().map(|d| d.id()).unwrap_or(0);
-    if main_id != 0 && display_is_wide_gamut(main_id) {
-        (true, 1000, 400)
-    } else {
-        (false, 0, 0)
-    }
+    let main_id = Display::primary().id();
+    probe_display_hdr_info(main_id)
 }

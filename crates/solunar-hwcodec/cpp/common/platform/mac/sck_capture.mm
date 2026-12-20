@@ -1,3 +1,4 @@
+#import <AppKit/AppKit.h>
 #import <CoreGraphics/CoreGraphics.h>
 #import <CoreMedia/CoreMedia.h>
 #import <CoreVideo/CoreVideo.h>
@@ -6,14 +7,17 @@
 #import <ScreenCaptureKit/ScreenCaptureKit.h>
 
 #include <atomic>
+#include <cmath>
 #include <cstdint>
 
 extern "C" {
 typedef void (*SolunarSckFrameCallback)(void *iosurface, void *user_data);
 int solunar_sck_display_is_wide_gamut(uint32_t display_id);
+int solunar_sck_display_hdr_info(uint32_t display_id, int *is_hdr,
+                                 int *max_nits);
 void *solunar_sck_start(uint32_t display_id, int width, int height, int max_fps,
-                        int wide_gamut_p3, SolunarSckFrameCallback cb,
-                        void *user_data);
+                        int wide_gamut_p3, int hdr10,
+                        SolunarSckFrameCallback cb, void *user_data);
 void solunar_sck_stop(void *handle);
 }
 
@@ -25,6 +29,52 @@ extern "C" int solunar_sck_display_is_wide_gamut(uint32_t display_id) {
   bool wide = CGColorSpaceIsWideGamutRGB(cs);
   CGColorSpaceRelease(cs);
   return wide ? 1 : 0;
+}
+
+extern "C" int solunar_sck_display_hdr_info(uint32_t display_id, int *is_hdr,
+                                            int *max_nits) {
+  if (is_hdr) {
+    *is_hdr = 0;
+  }
+  if (max_nits) {
+    *max_nits = 0;
+  }
+  @autoreleasepool {
+    NSArray<NSScreen *> *screens = [NSScreen screens];
+    NSScreen *matched = nil;
+    for (NSScreen *screen in screens) {
+      NSNumber *num = screen.deviceDescription[@"NSScreenNumber"];
+      if (num && num.unsignedIntValue == display_id) {
+        matched = screen;
+        break;
+      }
+    }
+    if (!matched) {
+      matched = [NSScreen mainScreen];
+    }
+    if (!matched) {
+      return 0;
+    }
+    if (@available(macOS 10.15, *)) {
+      CGFloat potentialEdr =
+          matched.maximumPotentialExtendedDynamicRangeColorComponentValue;
+      if (potentialEdr > 1.05) {
+        if (is_hdr) {
+          *is_hdr = 1;
+        }
+        // macOS SDR reference white is nominally 100 nits; scale EDR headroom
+        // into a practical HDR10 MaxCLL estimate clamped to [400, 10000] nits.
+        int nits = (int)std::llround(potentialEdr * 100.0);
+        if (nits < 400) nits = 400;
+        if (nits > 10000) nits = 10000;
+        if (max_nits) {
+          *max_nits = nits;
+        }
+        return 1;
+      }
+    }
+  }
+  return 0;
 }
 
 API_AVAILABLE(macos(12.3))
@@ -99,7 +149,7 @@ struct API_AVAILABLE(macos(12.3)) SolunarSckSession {
 }  // namespace
 
 extern "C" void *solunar_sck_start(uint32_t display_id, int width, int height,
-                                   int max_fps, int wide_gamut_p3,
+                                   int max_fps, int wide_gamut_p3, int hdr10,
                                    SolunarSckFrameCallback cb,
                                    void *user_data) {
   if (!cb || width <= 0 || height <= 0) {
@@ -141,13 +191,33 @@ extern "C" void *solunar_sck_start(uint32_t display_id, int width, int height,
       SCStreamConfiguration *cfg = [[SCStreamConfiguration alloc] init];
       cfg.width = (size_t)width;
       cfg.height = (size_t)height;
-      cfg.pixelFormat = kCVPixelFormatType_32BGRA;
-      // Convert from the host display's native ICC profile (including third-party
-      // monitors) into canonical Display P3 (when auto-negotiated on wide-gamut
-      // pairs) or canonical sRGB directly inside WindowServer's GPU compositor
-      // so the zero-copy IOSurface carries device-independent color.
-      cfg.colorSpaceName =
-          wide_gamut_p3 ? kCGColorSpaceDisplayP3 : kCGColorSpaceSRGB;
+      bool hdr_configured = false;
+      if (hdr10) {
+        if (@available(macOS 15.0, *)) {
+          SEL setRangeSel = NSSelectorFromString(@"setCaptureDynamicRange:");
+          if ([cfg respondsToSelector:setRangeSel]) {
+            // SCCaptureDynamicRangeHDRCanonicalDisplay == 2
+            [cfg setValue:@(2) forKey:@"captureDynamicRange"];
+            cfg.pixelFormat = kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange;
+            cfg.colorSpaceName = kCGColorSpaceITUR_2100_PQ;
+            hdr_configured = true;
+          }
+        }
+        if (!hdr_configured) {
+          // macOS < 15.0 lacks ScreenCaptureKit HDR dynamic range capture;
+          // return nullptr so the Rust capturer cleanly falls back to SDR/P3.
+          return nullptr;
+        }
+      }
+      if (!hdr_configured) {
+        cfg.pixelFormat = kCVPixelFormatType_32BGRA;
+        // Convert from the host display's native ICC profile (including third-party
+        // monitors) into canonical Display P3 (when auto-negotiated on wide-gamut
+        // pairs) or canonical sRGB directly inside WindowServer's GPU compositor
+        // so the zero-copy IOSurface carries device-independent color.
+        cfg.colorSpaceName =
+            wide_gamut_p3 ? kCGColorSpaceDisplayP3 : kCGColorSpaceSRGB;
+      }
       cfg.showsCursor = NO;
       cfg.queueDepth = 4;
       int clampedFps = (max_fps > 0 && max_fps <= 240) ? max_fps : 120;

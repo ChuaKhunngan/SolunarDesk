@@ -237,6 +237,7 @@ pub enum Pixfmt {
     I420,
     NV12,
     I444,
+    P010,
 }
 
 impl Pixfmt {
@@ -245,7 +246,7 @@ impl Pixfmt {
             Pixfmt::BGRA | Pixfmt::RGBA => 32,
             Pixfmt::RGB565LE => 16,
             Pixfmt::I420 | Pixfmt::NV12 => 12,
-            Pixfmt::I444 => 24,
+            Pixfmt::I444 | Pixfmt::P010 => 24,
         }
     }
 

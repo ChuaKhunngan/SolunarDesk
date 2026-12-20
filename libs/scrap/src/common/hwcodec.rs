@@ -160,11 +160,23 @@ impl EncoderApi for HwRamEncoder {
                     Self::bitrate(&config.name, config.width, config.height, config.quality);
                 bitrate = Self::check_bitrate_range(&config, bitrate);
                 let gop = config.keyframe_interval.unwrap_or(DEFAULT_GOP as _) as i32;
-                // Hardware True-Color YUV 4:4:4 on NVENC (H.264 High 4:4:4 / HEVC RExt) with automatic NV12 fallback.
+                // Hardware True-Color YUV 4:4:4 on NVENC (H.264 High 4:4:4 / HEVC RExt)
+                // and 10-bit PQ HDR10 (P010LE) on macOS VideoToolbox HEVC Main10,
+                // both with automatic NV12 fallback.
                 let prefer_hw_444 = i444
                     && config.name.contains("nvenc")
                     && (config.name.contains("h264") || config.name.contains("hevc"));
-                let pixfmt = if prefer_hw_444 {
+                #[cfg(target_os = "macos")]
+                let prefer_macos_hdr10 = crate::quartz::HDR10_ACTIVE
+                    .load(std::sync::atomic::Ordering::Relaxed)
+                    && !crate::quartz::HDR10_ENCODE_UNSUPPORTED
+                        .load(std::sync::atomic::Ordering::Relaxed)
+                    && config.name.contains("hevc_videotoolbox");
+                #[cfg(not(target_os = "macos"))]
+                let prefer_macos_hdr10 = false;
+                let pixfmt = if prefer_macos_hdr10 {
+                    AVPixelFormat::AV_PIX_FMT_P010LE
+                } else if prefer_hw_444 {
                     AVPixelFormat::AV_PIX_FMT_YUV444P
                 } else {
                     DEFAULT_PIXFMT
@@ -201,11 +213,24 @@ impl EncoderApi for HwRamEncoder {
                         bitrate,
                         config,
                     }),
-                    Err(_) if prefer_hw_444 => {
-                        log::warn!(
-                            "Hardware YUV 4:4:4 failed on {}; falling back to NV12",
-                            config.name
-                        );
+                    Err(_) if prefer_macos_hdr10 || prefer_hw_444 => {
+                        if prefer_macos_hdr10 {
+                            log::warn!(
+                                "10-bit P010LE HDR10 encode failed on {}; latching unsupported and falling back to NV12",
+                                config.name
+                            );
+                            #[cfg(target_os = "macos")]
+                            {
+                                crate::quartz::HDR10_ENCODE_UNSUPPORTED
+                                    .store(true, std::sync::atomic::Ordering::Relaxed);
+                                crate::quartz::set_hdr10_active(false);
+                            }
+                        } else {
+                            log::warn!(
+                                "Hardware YUV 4:4:4 failed on {}; falling back to NV12",
+                                config.name
+                            );
+                        }
                         ctx.pixfmt = DEFAULT_PIXFMT;
                         match Encoder::new(ctx.clone()) {
                             Ok(encoder) => Ok(HwRamEncoder {
@@ -259,6 +284,7 @@ impl EncoderApi for HwRamEncoder {
     fn yuvfmt(&self) -> crate::EncodeYuvFormat {
         let pixfmt = match self.pixfmt {
             AVPixelFormat::AV_PIX_FMT_NV12 => Pixfmt::NV12,
+            AVPixelFormat::AV_PIX_FMT_P010LE => Pixfmt::P010,
             AVPixelFormat::AV_PIX_FMT_YUV444P => Pixfmt::I444,
             _ => Pixfmt::I420,
         };
@@ -275,7 +301,7 @@ impl EncoderApi for HwRamEncoder {
             h: self.encoder.ctx.height as _,
             stride,
             u: self.encoder.offset[0] as _,
-            v: if pixfmt == Pixfmt::NV12 {
+            v: if matches!(pixfmt, Pixfmt::NV12 | Pixfmt::P010) {
                 0
             } else {
                 self.encoder.offset[1] as _
@@ -664,9 +690,10 @@ impl HwRamDecoderImage<'_> {
                     height,
                 ));
             }
-            AVPixelFormat::AV_PIX_FMT_VIDEOTOOLBOX_CV
+            AVPixelFormat::AV_PIX_FMT_P010LE
+            | AVPixelFormat::AV_PIX_FMT_VIDEOTOOLBOX_CV
             | AVPixelFormat::AV_PIX_FMT_VIDEOTOOLBOX_CV_444 => {
-                bail!("CVPixelBuffer zero-copy frame should be rendered via GPU texture path")
+                bail!("10-bit P010 / CVPixelBuffer zero-copy frame should be rendered via GPU texture path")
             }
         }
         Ok(())

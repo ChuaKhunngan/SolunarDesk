@@ -237,6 +237,35 @@ pub fn convert_to_yuv(
                 ));
             }
         }
+        (crate::Pixfmt::P010, crate::Pixfmt::P010) => {
+            if src_stride.len() < 3 {
+                bail!("P010 source missing plane strides/offset");
+            }
+            let src_y_stride = src_stride[0];
+            let src_uv_stride = src_stride[1];
+            let src_uv_offset = src_stride[2];
+            let dst_y_stride = dst_fmt.stride[0];
+            let dst_uv_stride = dst_fmt.stride[1];
+            let uv_rows = (src_height + 1) / 2;
+            let dst_uv_offset = dst_fmt.u;
+            let total_dst = dst_uv_offset + dst_uv_stride * ((dst_fmt.h + 1) / 2);
+            dst.resize(total_dst, 0);
+            let row_bytes = src_width * 2;
+            for y in 0..src_height {
+                let s0 = y * src_y_stride;
+                let d0 = y * dst_y_stride;
+                if s0 + row_bytes <= src.len() && d0 + row_bytes <= dst.len() {
+                    dst[d0..d0 + row_bytes].copy_from_slice(&src[s0..s0 + row_bytes]);
+                }
+            }
+            for y in 0..uv_rows {
+                let s0 = src_uv_offset + y * src_uv_stride;
+                let d0 = dst_uv_offset + y * dst_uv_stride;
+                if s0 + row_bytes <= src.len() && d0 + row_bytes <= dst.len() {
+                    dst[d0..d0 + row_bytes].copy_from_slice(&src[s0..s0 + row_bytes]);
+                }
+            }
+        }
         _ => {
             bail!(unsupported);
         }
