@@ -5,6 +5,13 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <title>SolunarDesk — Ultra-Low-Latency Open-Source Remote Desktop</title>
 <meta name="description" content="Ultra-low-latency open-source remote desktop built for modern 64-bit Windows and Apple Silicon Macs. 480 Hz / 1000 Mbps GPU zero-copy, Solunar Pulse v1.7.7 4Hz predictive BBRv3, Auto Display P3, and true 10-bit HDR10." />
+<link rel="alternate" hreflang="en" href="index.html" />
+<link rel="alternate" hreflang="zh-CN" href="zh-CN.html" />
+<link rel="alternate" hreflang="zh-TW" href="zh-TW.html" />
+<link rel="alternate" hreflang="ja" href="ja.html" />
+<link rel="alternate" hreflang="ko" href="ko.html" />
+<link rel="alternate" hreflang="es" href="es.html" />
+<link rel="alternate" hreflang="x-default" href="index.html" />
 <style>
 
   :root, [data-theme="dark"] {
@@ -2800,6 +2807,103 @@
     .pulse-proof-bar { grid-template-columns: repeat(2, 1fr); }
   }
 
+
+  /* Language Switcher */
+  .lang-switcher {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+  }
+  .lang-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 8px 12px;
+    border-radius: 10px;
+    font-family: inherit;
+    font-size: 13px;
+    font-weight: 600;
+    color: #E2E8F0;
+    background: rgba(255,255,255,0.05);
+    border: 1px solid rgba(255,255,255,0.12);
+    cursor: pointer;
+    transition: all 0.16s ease;
+    white-space: nowrap;
+  }
+  .lang-btn:hover,
+  .lang-switcher.open .lang-btn {
+    background: rgba(255,255,255,0.1);
+    border-color: rgba(124,140,255,0.45);
+    color: #FFFFFF;
+  }
+  .lang-btn svg {
+    flex-shrink: 0;
+    opacity: 0.85;
+  }
+  .lang-btn .lang-caret {
+    font-size: 10px;
+    opacity: 0.72;
+    transition: transform 0.16s ease;
+  }
+  .lang-switcher.open .lang-btn .lang-caret {
+    transform: rotate(180deg);
+  }
+  .lang-menu {
+    position: absolute;
+    top: calc(100% + 8px);
+    right: 0;
+    min-width: 158px;
+    padding: 6px;
+    border-radius: 12px;
+    background: rgba(13, 17, 29, 0.96);
+    border: 1px solid rgba(255,255,255,0.12);
+    box-shadow: 0 18px 42px rgba(0, 0, 0, 0.55), 0 0 0 1px rgba(124,140,255,0.12);
+    backdrop-filter: blur(20px);
+    -webkit-backdrop-filter: blur(20px);
+    display: none;
+    flex-direction: column;
+    gap: 2px;
+    z-index: 1200;
+  }
+  .lang-switcher.open .lang-menu {
+    display: flex;
+  }
+  .lang-option {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 8px 11px;
+    border-radius: 8px;
+    color: #CBD5E1;
+    text-decoration: none;
+    font-size: 13px;
+    font-weight: 550;
+    transition: background 0.14s ease, color 0.14s ease;
+    white-space: nowrap;
+  }
+  .lang-option:hover {
+    background: rgba(124,140,255,0.16);
+    color: #FFFFFF;
+  }
+  .lang-option.active {
+    background: rgba(124,140,255,0.22);
+    color: #FFFFFF;
+    font-weight: 650;
+  }
+  .lang-option .lang-check {
+    color: #818CF8;
+    font-size: 12px;
+    font-weight: 700;
+  }
+  @media (max-width: 720px) {
+    .site-nav-inner { padding: 12px 16px; gap: 10px; }
+    .nav-links { display: none; }
+    .nav-ctas { gap: 6px; }
+    .cta-btn { padding: 8px 11px; font-size: 12.5px; }
+    .lang-btn { padding: 7px 10px; font-size: 12.5px; }
+  }
+
 </style>
 </head>
 <body>
@@ -2819,6 +2923,21 @@
       <a href="#features">More</a>
     </nav>
     <div class="nav-ctas">
+      <div class="lang-switcher" id="langSwitcher">
+        <button type="button" class="lang-btn" id="langBtn" aria-haspopup="menu" aria-expanded="false" aria-label="Switch language" onclick="toggleLangMenu(event)">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M2 12h20"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
+          <span>English</span>
+          <span class="lang-caret">▾</span>
+        </button>
+        <div class="lang-menu" role="menu">
+          <a class="lang-option active" role="menuitem" href="index.html" onclick="switchLang('en', 'index.html', event)"><span>English</span><span class="lang-check">✓</span></a>
+          <a class="lang-option" role="menuitem" href="zh-CN.html" onclick="switchLang('zh-CN', 'zh-CN.html', event)"><span>简体中文</span></a>
+          <a class="lang-option" role="menuitem" href="zh-TW.html" onclick="switchLang('zh-TW', 'zh-TW.html', event)"><span>繁體中文</span></a>
+          <a class="lang-option" role="menuitem" href="ja.html" onclick="switchLang('ja', 'ja.html', event)"><span>日本語</span></a>
+          <a class="lang-option" role="menuitem" href="ko.html" onclick="switchLang('ko', 'ko.html', event)"><span>한국어</span></a>
+          <a class="lang-option" role="menuitem" href="es.html" onclick="switchLang('es', 'es.html', event)"><span>Español</span></a>
+        </div>
+      </div>
       <a class="cta-btn ghost" href="https://github.com/ChuaKhunngan/SolunarDesk" target="_blank" rel="noopener">GitHub</a>
       <a class="cta-btn primary" href="#download" onclick="goToDownload(event)">Download</a>
     </div>
@@ -4801,6 +4920,36 @@ function toggleHostBg() {
       if (paneId === 'ws-aura') renderAllAuras();
     });
   }
+
+
+  function toggleLangMenu(e) {
+    if (e) e.stopPropagation();
+    const wrap = document.getElementById('langSwitcher');
+    const btn = document.getElementById('langBtn');
+    if (!wrap || !btn) return;
+    const isOpen = wrap.classList.toggle('open');
+    btn.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
+  }
+  function closeLangMenu() {
+    const wrap = document.getElementById('langSwitcher');
+    const btn = document.getElementById('langBtn');
+    if (!wrap || !btn) return;
+    wrap.classList.remove('open');
+    btn.setAttribute('aria-expanded', 'false');
+  }
+  function switchLang(code, href, e) {
+    if (e) e.preventDefault();
+    try { localStorage.setItem('solunar_lang', code); } catch (_) {}
+    const hash = window.location.hash || '';
+    window.location.href = href + hash;
+  }
+  document.addEventListener('click', (e) => {
+    const wrap = document.getElementById('langSwitcher');
+    if (wrap && !wrap.contains(e.target)) closeLangMenu();
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') closeLangMenu();
+  });
 
   (function initLanding() {
     fitStages();

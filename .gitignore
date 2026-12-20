@@ -61,3 +61,8 @@ flutter/*.sh
 /docs/*
 !/docs/screenshots/
 !/docs/index.html
+!/docs/zh-CN.html
+!/docs/zh-TW.html
+!/docs/ja.html
+!/docs/ko.html
+!/docs/es.html
