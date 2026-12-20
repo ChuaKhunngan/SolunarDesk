@@ -178,6 +178,74 @@ class _AutoTag extends StatelessWidget {
   }
 }
 
+class _AutoModeBanner extends StatelessWidget {
+  const _AutoModeBanner({
+    required this.state,
+    required this.onSubtitle,
+    required this.offSubtitle,
+  });
+
+  final SolunarAppState state;
+  final String onSubtitle;
+  final String offSubtitle;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.solunar;
+    final autoOn = state.autoNetworkMode;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 13),
+      decoration: BoxDecoration(
+        color: autoOn ? c.accentSolarSoft : c.bgSurface,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(
+          color: autoOn ? c.accentSolar.withOpacity(0.35) : c.borderSubtle,
+        ),
+      ),
+      child: Row(
+        children: [
+          Container(
+            width: 28,
+            height: 28,
+            decoration: BoxDecoration(
+              color: c.accentSolarSoft,
+              borderRadius: BorderRadius.circular(7),
+            ),
+            child: Icon(Icons.bolt_rounded, size: 15, color: c.accentSolar),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  st('自动模式'),
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                    color: c.textPrimary,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  autoOn ? onSubtitle : offSubtitle,
+                  style: TextStyle(fontSize: 11.5, color: c.textTertiary),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 12),
+          SolunarSwitch(
+            value: autoOn,
+            activeColor: c.accentSolar,
+            onChanged: (v) => state.setAutoNetworkMode(v),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 class _SettingCard extends StatelessWidget {
   const _SettingCard({required this.children});
   final List<Widget> children;
@@ -627,6 +695,11 @@ class _SecurityPane extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
+        _AutoModeBanner(
+          state: state,
+          onSubtitle: st('托管项：局域网发现与直接 IP 访问，确保局域网与直连通道可用'),
+          offSubtitle: st('当前为手动配置 · 开启后将恢复局域网发现与直接 IP 访问默认策略'),
+        ),
         const _SectionTitle('权限 (Permissions)'),
         _SettingCard(
           children: [
@@ -1108,66 +1181,14 @@ class _NetworkPaneState extends State<_NetworkPane> {
     final state = widget.state;
     final autoOn = state.autoNetworkMode;
     final isRustDeskNative = state.activeNetModule == 'rustdesk-native';
-    final sceneTitle = st(state.activeSceneSpec.title);
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        // Auto mode bidirectional sync banner
-        Container(
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 13),
-          decoration: BoxDecoration(
-            color: autoOn ? c.accentSolarSoft : c.bgSurface,
-            borderRadius: BorderRadius.circular(12),
-            border: Border.all(
-              color: autoOn
-                  ? c.accentSolar.withOpacity(0.35)
-                  : c.borderSubtle,
-            ),
-          ),
-          child: Row(
-            children: [
-              Container(
-                width: 28,
-                height: 28,
-                decoration: BoxDecoration(
-                  color: c.accentSolarSoft,
-                  borderRadius: BorderRadius.circular(7),
-                ),
-                child: Icon(Icons.bolt_rounded, size: 15, color: c.accentSolar),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(st('智能自动模式（全局推荐配置）'),
-                        style: TextStyle(
-                            fontSize: 13,
-                            fontWeight: FontWeight.w600,
-                            color: c.textPrimary)),
-                    const SizedBox(height: 2),
-                    Text(
-                      autoOn
-                          ? st(
-                              '当前场景：{scene} · 自动应用 Solunar Pulse、硬件加速与该场景推荐参数；手动修改托管项将切为手动模式',
-                              {'scene': sceneTitle})
-                          : st(
-                              '当前为手动配置 · 开启后将在当前场景（{scene}）下恢复推荐网络内核与串流参数',
-                              {'scene': sceneTitle}),
-                      style: TextStyle(fontSize: 11.5, color: c.textTertiary),
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(width: 12),
-              SolunarSwitch(
-                value: autoOn,
-                activeColor: c.accentSolar,
-                onChanged: (v) => state.setAutoNetworkMode(v),
-              ),
-            ],
-          ),
+        _AutoModeBanner(
+          state: state,
+          onSubtitle: st('托管项：Solunar P2P 内核与 P2P 绕过代理 TUN；修改托管项将切为手动模式'),
+          offSubtitle: st('当前为手动配置 · 开启后将恢复 Solunar P2P 推荐内核与直连策略'),
         ),
 
         const _SectionTitle('网络传输模块（可热拔插 · Hot-Swappable）'),
@@ -1585,6 +1606,17 @@ class _StreamPaneState extends State<_StreamPane> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
+        _AutoModeBanner(
+          state: state,
+          onSubtitle: st(
+            '当前场景：{scene} · 托管帧率、码率、硬件加速、稳帧与跨平台键鼠自适应',
+            {'scene': st(activeScene.title)},
+          ),
+          offSubtitle: st(
+            '当前为手动配置 · 开启后将按当前场景（{scene}）恢复推荐画质、渲染与跨平台键鼠预设',
+            {'scene': st(activeScene.title)},
+          ),
+        ),
         // 1. Default Streaming Scene + Collapsible Advanced Drawer
         const _SectionTitle('默认串流场景'),
         _SettingCard(
@@ -1592,7 +1624,7 @@ class _StreamPaneState extends State<_StreamPane> {
             _SettingRow(
               title: '新会话默认场景',
               hint: autoOn
-                  ? st('智能自动模式已开启 · 切换场景将自动应用该场景的帧率、码率、锐化与稳帧预设')
+                  ? st('自动模式已开启 · 切换场景将自动应用该场景的帧率、码率、锐化与稳帧预设')
                   : st('为新连接选择默认场景预设，会话中仍可在悬浮窗随时单独覆写'),
               showDivider: false,
               trailing: Row(

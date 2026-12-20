@@ -1362,7 +1362,7 @@ class SolunarAppState extends ChangeNotifier {
     _pushNetworkConfig();
     if (notify) {
       showToast(value
-          ? st('已开启智能自动模式（当前场景：{scene}）', {'scene': st(activeSceneSpec.title)})
+          ? st('已开启自动模式（当前场景：{scene}）', {'scene': st(activeSceneSpec.title)})
           : st('已关闭自动模式：可自由微调网络与串流参数'));
     } else {
       notifyListeners();

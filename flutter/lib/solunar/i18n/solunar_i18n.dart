@@ -2271,6 +2271,77 @@ class SolunarI18n {
       '로컬 키보드 레이아웃 유형: {value}',
       'Distribución de teclado local: {value}',
     ],
+    // ── Unified Auto Mode Banner & Tab-Specific Subtitles ──
+    '已开启 · 自动托管直连安全、网络内核与串流参数': [
+      '已開啟 · 自動託管直連安全、網路核心與串流參數',
+      'On · Auto-manages direct access, net kernel & streaming',
+      'オン · 直接接続の安全・通信カーネル・配信設定を自動管理',
+      '켜짐 · 직접 연결 보안·네트워크 커널·스트리밍 자동 관리',
+      'Activado · Gestiona acceso directo, núcleo de red y transmisión',
+    ],
+    '已关闭 · 使用「设置」中的手动配置': [
+      '已關閉 · 使用「設定」中的手動設定',
+      'Off · Using manual configuration in Settings',
+      'オフ ·「設定」の手動構成を使用中',
+      '꺼짐 ·「설정」의 수동 구성을 사용 중',
+      'Desactivado · Usando la configuración manual de Ajustes',
+    ],
+    '托管项：局域网发现与直接 IP 访问，确保局域网与直连通道可用': [
+      '託管項：區域網路探索與直接 IP 存取，確保區域網路與直連通道可用',
+      'Manages LAN discovery & direct IP access to keep local and direct connections reachable',
+      '管理対象：LAN 検出と直接 IP アクセス（ローカル・直連経路を確保）',
+      '관리 항목: LAN 검색 및 직접 IP 접속 (로컬 및 직접 연결 경로 유지)',
+      'Gestiona detección LAN y acceso directo por IP para mantener conexiones locales y directas',
+    ],
+    '当前为手动配置 · 开启后将恢复局域网发现与直接 IP 访问默认策略': [
+      '目前為手動設定 · 開啟後將恢復區域網路探索與直接 IP 存取預設策略',
+      'Manual mode · Enable to restore default LAN discovery & direct IP access policies',
+      '手動設定中 · オンにすると LAN 検出と直接 IP アクセスの既定ポリシーを復元します',
+      '수동 설정 중 · 활성화하면 LAN 검색 및 직접 IP 접속 기본 정책을 복원합니다',
+      'Modo manual · Actívalo para restaurar las políticas de detección LAN y acceso directo por IP',
+    ],
+    '托管项：Solunar P2P 内核与 P2P 绕过代理 TUN；修改托管项将切为手动模式': [
+      '託管項：Solunar P2P 核心與 P2P 繞過代理 TUN；修改託管項將切為手動模式',
+      'Manages Solunar P2P kernel & proxy TUN bypass; changing managed options switches to manual',
+      '管理対象：Solunar P2P カーネルとプロキシ TUN バイパス（手動変更で手動モードへ）',
+      '관리 항목: Solunar P2P 커널 및 프록시 TUN 우회 (관리 항목 수정 시 수동 모드 전환)',
+      'Gestiona el núcleo Solunar P2P y la omisión de TUN proxy; editarlas pasa a modo manual',
+    ],
+    '当前为手动配置 · 开启后将恢复 Solunar P2P 推荐内核与直连策略': [
+      '目前為手動設定 · 開啟後將恢復 Solunar P2P 推薦核心與直連策略',
+      'Manual mode · Enable to restore the recommended Solunar P2P kernel & direct-link strategy',
+      '手動設定中 · オンにすると推奨 Solunar P2P カーネルと直連ポリシーを復元します',
+      '수동 설정 중 · 활성화하면 권장 Solunar P2P 커널과 직접 연결 정책을 복원합니다',
+      'Modo manual · Actívalo para restaurar el núcleo Solunar P2P recomendado y la estrategia directa',
+    ],
+    '当前场景：{scene} · 托管帧率、码率、硬件加速、稳帧与跨平台键鼠自适应': [
+      '目前場景：{scene} · 託管幀率、碼率、硬體加速、穩幀與跨平台鍵鼠自適應',
+      'Scene: {scene} · Manages FPS, bitrate, HW acceleration, frame pacing & cross-OS input',
+      'シーン：{scene} · FPS・ビットレート・HW加速・フレームペーシング・OS間入力を自動管理',
+      '현재 장면: {scene} · FPS·비트레이트·HW 가속·프레임 페이싱 및 크로스 OS 입력 자동 관리',
+      'Escena: {scene} · Gestiona FPS, bitrate, aceleración HW, sincronización y entrada entre sistemas',
+    ],
+    '当前为手动配置 · 开启后将按当前场景（{scene}）恢复推荐画质、渲染与跨平台键鼠预设': [
+      '目前為手動設定 · 開啟後將依目前場景（{scene}）恢復推薦畫質、算繪與跨平台鍵鼠預設',
+      'Manual mode · Enable to restore recommended quality, rendering & cross-OS input presets for {scene}',
+      '手動設定中 · オンにすると現在のシーン（{scene}）の推奨画質・描画・OS間入力を復元します',
+      '수동 설정 중 · 활성화하면 현재 장면({scene})의 권장 화질·렌더링·크로스 OS 입력 프리셋을 복원합니다',
+      'Modo manual · Actívalo para restaurar calidad, renderizado y entrada entre sistemas para {scene}',
+    ],
+    '自动模式已开启 · 切换场景将自动应用该场景的帧率、码率、锐化与稳帧预设': [
+      '自動模式已開啟 · 切換場景將自動套用該場景的幀率、碼率、銳化與穩幀預設',
+      'Auto Mode is on · Switching scenes applies that scene\'s FPS, bitrate, sharpening & frame pacing defaults',
+      '自動モード有効 · シーン切替で FPS・ビットレート・シャープニング・フレームペーシングを自動適用',
+      '자동 모드 켜짐 · 장면을 바꾸면 해당 장면의 FPS·비트레이트·선명화·프레임 페이싱이 자동 적용됩니다',
+      'Modo automático activo · Cambiar de escena aplica FPS, bitrate, nitidez y sincronización recomendados',
+    ],
+    '已开启自动模式（当前场景：{scene}）': [
+      '已開啟自動模式（目前場景：{scene}）',
+      'Auto Mode enabled (Scene: {scene})',
+      '自動モードを有効化（シーン：{scene}）',
+      '자동 모드 활성화됨 (현재 장면: {scene})',
+      'Modo automático activado (Escena: {scene})',
+    ],
   };
 }
 
