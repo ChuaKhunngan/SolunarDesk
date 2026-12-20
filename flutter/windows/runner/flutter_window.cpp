@@ -20,6 +20,7 @@
 #include <optional>
 #include <memory>
 
+#include "solunar_win_hdr_direct.h"
 #include "solunar_win_pacer.h"
 #include "win32_desktop.h"
 
@@ -352,6 +353,7 @@ bool FlutterWindow::OnCreate() {
 
 void FlutterWindow::OnDestroy() {
   KillTimer(GetHandle(), kForceRedrawTimerId);
+  SolunarWinHdrShutdown();
   if (flutter_controller_) {
     flutter_controller_ = nullptr;
   }

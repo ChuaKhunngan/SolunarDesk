@@ -1,6 +1,7 @@
 #include "solunar_win_pacer.h"
 
 #include "solunar_d3d_cas.h"
+#include "solunar_win_hdr_direct.h"
 
 #include <d3d11.h>
 #include <dwmapi.h>
@@ -360,11 +361,14 @@ class SolunarWinFramePacer {
         }
       }
       if (!flushed.empty()) {
+        const float sharp = last_sharpness_.load(std::memory_order_relaxed);
         std::lock_guard<std::mutex> dlock(deliver_mutex_);
         for (auto& item : flushed) {
           if (IsOutputRegisteredLocked(item.first) && item.second.first &&
               item.second.second) {
-            item.second.first(item.first, item.second.second.Get());
+            if (SolunarWinHdrTryPresent(item.second.second.Get(), sharp) == 0) {
+              item.second.first(item.first, item.second.second.Get());
+            }
           }
         }
       }
@@ -372,14 +376,18 @@ class SolunarWinFramePacer {
   }
 
   void SetTargetWindow(HWND hwnd) {
-    std::lock_guard<std::mutex> lock(window_mutex_);
-    target_hwnd_ = hwnd;
-    cached_monitor_ = nullptr;
-    cached_dxgi_output_.Reset();
+    {
+      std::lock_guard<std::mutex> lock(window_mutex_);
+      target_hwnd_ = hwnd;
+      cached_monitor_ = nullptr;
+      cached_dxgi_output_.Reset();
+    }
+    SolunarWinHdrSetTargetWindow(hwnd);
   }
 
   void SetFullscreenMode(bool fullscreen) {
     fullscreen_.store(fullscreen, std::memory_order_release);
+    SolunarWinHdrSetFullscreen(fullscreen ? 1 : 0);
   }
 
   void SubmitTexture(void* output_ptr,
@@ -387,14 +395,17 @@ class SolunarWinFramePacer {
                      float sharpness,
                      SolunarWinDeliverTextureFn deliver_fn) {
     if (!output_ptr || !d3d11_tex || !deliver_fn) return;
+    last_sharpness_.store(sharpness, std::memory_order_relaxed);
 
     // Fast bypass path when Frame Pacer is disabled (0ms buffering).
     if (!enabled_.load(std::memory_order_acquire)) {
-      void* out_tex = d3d11_tex;
-      if (sharpness > 0.001f) {
-        out_tex = SolunarWinProcessCasTexture(d3d11_tex, sharpness);
+      if (SolunarWinHdrTryPresent(d3d11_tex, sharpness) == 0) {
+        void* out_tex = d3d11_tex;
+        if (sharpness > 0.001f) {
+          out_tex = SolunarWinProcessCasTexture(d3d11_tex, sharpness);
+        }
+        deliver_fn(output_ptr, out_tex);
       }
-      deliver_fn(output_ptr, out_tex);
       const double now = NowSeconds();
       std::string log_line;
       {
@@ -596,6 +607,7 @@ class SolunarWinFramePacer {
       dxgi_device_ref_.Reset();
       cached_monitor_ = nullptr;
     }
+    SolunarWinHdrShutdown();
     {
       // Allow the process-wide singleton to restart cleanly for later windows.
       std::lock_guard<std::mutex> qlock(queue_mutex_);
@@ -825,10 +837,13 @@ class SolunarWinFramePacer {
         }
 
         if (!batch.empty()) {
+          const float sharp = last_sharpness_.load(std::memory_order_relaxed);
           std::lock_guard<std::mutex> dlock(deliver_mutex_);
           for (auto& item : batch) {
             if (IsOutputRegisteredLocked(item.output_ptr)) {
-              item.deliver_fn(item.output_ptr, item.texture.Get());
+              if (SolunarWinHdrTryPresent(item.texture.Get(), sharp) == 0) {
+                item.deliver_fn(item.output_ptr, item.texture.Get());
+              }
             }
           }
         }
@@ -851,6 +866,7 @@ class SolunarWinFramePacer {
   std::atomic<bool> enabled_{true};
   std::atomic<bool> fullscreen_{false};
   std::atomic<double> refresh_period_sec_{1.0 / 60.0};
+  std::atomic<float> last_sharpness_{0.35f};
 
   std::mutex queue_mutex_;
   std::mutex deliver_mutex_;
