@@ -159,10 +159,17 @@ struct GpuCopyRing {
   }
 };
 
+HMODULE ResolveCoreModule() {
+  if (HMODULE dll = GetModuleHandleW(L"libsolunardesk.dll")) {
+    return dll;
+  }
+  return GetModuleHandleW(nullptr);
+}
+
 bool IsDebugLogMode() {
   using IsDebugFn = int (*)();
   static IsDebugFn fn = []() -> IsDebugFn {
-    HMODULE mod = GetModuleHandleW(nullptr);
+    HMODULE mod = ResolveCoreModule();
     if (!mod) return nullptr;
     return reinterpret_cast<IsDebugFn>(
         GetProcAddress(mod, "solunar_is_debug_mode"));
@@ -173,7 +180,7 @@ bool IsDebugLogMode() {
 void EmitPacerLog(const std::string& line) {
   using LogStatsFn = void (*)(const char*);
   static LogStatsFn fn = []() -> LogStatsFn {
-    HMODULE mod = GetModuleHandleW(nullptr);
+    HMODULE mod = ResolveCoreModule();
     if (!mod) return nullptr;
     return reinterpret_cast<LogStatsFn>(
         GetProcAddress(mod, "solunar_log_pacer_stats"));
@@ -202,6 +209,7 @@ struct QueuedFrame {
 struct OutputStreamState {
   SolunarWinDeliverTextureFn deliver_fn = nullptr;
   std::deque<QueuedFrame> queue;
+  bool delivered_first_frame = false;
   double last_arrival_time = 0.0;
   double ema_interval = 1.0 / 60.0;
   double jitter_envelope = 0.001;
@@ -351,10 +359,12 @@ class SolunarWinFramePacer {
     // Produce an owned VRAM frame inside a 6-slot shared ring so decoder reuse
     // never corrupts queued textures waiting for VSync.
     ComPtr<ID3D11Texture2D> owned_tex;
+    bool used_cas = false;
     if (sharpness > 0.001f) {
       void* cas_out = SolunarWinProcessCasTexture(d3d11_tex, sharpness);
       if (cas_out && cas_out != d3d11_tex) {
         owned_tex = static_cast<ID3D11Texture2D*>(cas_out);
+        used_cas = true;
       }
     }
     if (!owned_tex) {
@@ -377,6 +387,7 @@ class SolunarWinFramePacer {
     }
 
     const double now = NowSeconds();
+    bool deliver_sync_first = false;
     {
       std::lock_guard<std::mutex> lock(queue_mutex_);
       if (shutdown_) {
@@ -386,48 +397,79 @@ class SolunarWinFramePacer {
 
       auto& st = streams_[output_ptr];
       st.deliver_fn = deliver_fn;
-
-      const double period = refresh_period_sec_.load(std::memory_order_relaxed);
-      const double dt =
-          (st.last_arrival_time > 0.0) ? (now - st.last_arrival_time) : 0.0;
-      const double vfr_idle_threshold = (std::max)(period * 3.0, 0.045);
-
-      if (st.last_arrival_time == 0.0 || dt > vfr_idle_threshold) {
-        // Zone 0: VFR Idle Instant Wakeup -- flush stale state, 0ms hold.
-        st.queue.clear();
-        st.ema_interval = period;
-        st.jitter_envelope = (std::max)(0.0005, st.jitter_envelope * 0.5);
-        st.consecutive_two_count = 0;
-        st.consecutive_three_count = 0;
+      if (!st.delivered_first_frame) {
+        // Deliver the very first frame synchronously before returning so
+        // D3D11Output::EnsureTexture initializes surface_desc_ (DXGI shared
+        // handle, width, height) before EventToUI::Texture mounts the widget.
+        st.delivered_first_frame = true;
+        st.last_arrival_time = now;
+        st.stats_last_del_time = now;
+        st.stats_in_count += 1;
+        st.stats_out_count += 1;
+        last_global_activity_ = now;
+        deliver_sync_first = true;
       } else {
-        if (dt >= 0.0002 && dt <= 0.5) {
-          st.stats_arr_ms.push_back(dt * 1000.0);
-        }
-        if (dt >= 0.0005 && dt <= 0.1) {
-          const double deviation = std::fabs(dt - st.ema_interval);
-          st.ema_interval = st.ema_interval * 0.85 + dt * 0.15;
-          if (deviation > st.jitter_envelope) {
-            st.jitter_envelope = st.jitter_envelope * 0.65 + deviation * 0.35;
-          } else {
-            st.jitter_envelope = st.jitter_envelope * 0.96 + deviation * 0.04;
+        const double period = refresh_period_sec_.load(std::memory_order_relaxed);
+        const double dt =
+            (st.last_arrival_time > 0.0) ? (now - st.last_arrival_time) : 0.0;
+        const double vfr_idle_threshold = (std::max)(period * 3.0, 0.045);
+
+        if (st.last_arrival_time == 0.0 || dt > vfr_idle_threshold) {
+          // Zone 0: VFR Idle Instant Wakeup -- flush stale state, 0ms hold.
+          st.queue.clear();
+          st.ema_interval = period;
+          st.jitter_envelope = (std::max)(0.0005, st.jitter_envelope * 0.5);
+          st.consecutive_two_count = 0;
+          st.consecutive_three_count = 0;
+        } else {
+          if (dt >= 0.0002 && dt <= 0.5) {
+            st.stats_arr_ms.push_back(dt * 1000.0);
+          }
+          if (dt >= 0.0005 && dt <= 0.1) {
+            const double deviation = std::fabs(dt - st.ema_interval);
+            st.ema_interval = st.ema_interval * 0.85 + dt * 0.15;
+            if (deviation > st.jitter_envelope) {
+              st.jitter_envelope = st.jitter_envelope * 0.65 + deviation * 0.35;
+            } else {
+              st.jitter_envelope = st.jitter_envelope * 0.96 + deviation * 0.04;
+            }
           }
         }
-      }
 
-      st.last_arrival_time = now;
-      st.stats_in_count += 1;
-      if (st.queue.size() >= kMaxQueueCapacity) {
-        st.queue.pop_front();
-        st.stats_drops += 1;
+        st.last_arrival_time = now;
+        st.stats_in_count += 1;
+        if (st.queue.size() >= kMaxQueueCapacity) {
+          st.queue.pop_front();
+          st.stats_drops += 1;
+        }
+        QueuedFrame qf{};
+        qf.texture = owned_tex;
+        qf.arrival_time = now;
+        st.queue.push_back(std::move(qf));
+        if (st.queue.size() > st.stats_max_q) {
+          st.stats_max_q = st.queue.size();
+        }
+        last_global_activity_ = now;
       }
-      QueuedFrame qf{};
-      qf.texture = owned_tex;
-      qf.arrival_time = now;
-      st.queue.push_back(std::move(qf));
-      if (st.queue.size() > st.stats_max_q) {
-        st.stats_max_q = st.queue.size();
+    }
+
+    if (deliver_sync_first) {
+      if (IsDebugLogMode()) {
+        D3D11_TEXTURE2D_DESC desc{};
+        owned_tex->GetDesc(&desc);
+        char buf[192];
+        std::snprintf(
+            buf, sizeof(buf),
+            "Windows first-frame sync deliver: %ux%u fmt=%u bind=0x%x misc=0x%x cas=%d sharp=%.2f",
+            desc.Width, desc.Height, static_cast<unsigned>(desc.Format),
+            desc.BindFlags, desc.MiscFlags, used_cas ? 1 : 0, sharpness);
+        EmitPacerLog(buf);
       }
-      last_global_activity_ = now;
+      std::lock_guard<std::mutex> dlock(deliver_mutex_);
+      if (IsOutputRegisteredLocked(output_ptr)) {
+        deliver_fn(output_ptr, owned_tex.Get());
+      }
+      return;
     }
 
     cv_.notify_one();

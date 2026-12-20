@@ -59,7 +59,7 @@ float4 PSMain(float4 svPos : SV_Position) : SV_Target {
     float3 weight = amp * peak;
 
     float3 outRgb = (c + (n + s + w + e) * weight) * rcp(1.0 + 4.0 * weight);
-    return float4(max(outRgb, float3(0.0, 0.0, 0.0)), center.a);
+    return float4(saturate(outRgb), 1.0);
 }
 )HLSL";
 
