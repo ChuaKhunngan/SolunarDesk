@@ -8,6 +8,7 @@ import 'package:flutter_hbb/common/widgets/dialog.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 import '../i18n/solunar_i18n.dart';
 import '../state/app_state.dart';
+import '../state/settings_registry.dart';
 import '../theme/solunar_theme.dart';
 import '../widgets/common_widgets.dart';
 import '../widgets/modals.dart';
@@ -47,7 +48,7 @@ class SettingsView extends StatelessWidget {
                 SettingsTab.security => _SecurityPane(
                     state: state, onOpenSetPassword: onOpenSetPassword),
                 SettingsTab.network => _NetworkPane(state: state),
-                SettingsTab.display => _DisplayPane(state: state),
+                SettingsTab.display => _StreamPane(state: state),
                 SettingsTab.about => _AboutPane(state: state),
               },
             ],
@@ -66,7 +67,7 @@ class _SettingsTabs extends StatelessWidget {
     (SettingsTab.general, '常规'),
     (SettingsTab.security, '安全'),
     (SettingsTab.network, '网络'),
-    (SettingsTab.display, '显示'),
+    (SettingsTab.display, '串流'),
     (SettingsTab.about, '关于'),
   ];
 
@@ -122,7 +123,7 @@ class _SectionTitle extends StatelessWidget {
   Widget build(BuildContext context) {
     final c = context.solunar;
     return Padding(
-      padding: const EdgeInsets.only(top: 12, bottom: 8),
+      padding: const EdgeInsets.only(top: 14, bottom: 8),
       child: Text(
         st(text).toUpperCase(),
         style: TextStyle(
@@ -130,6 +131,31 @@ class _SectionTitle extends StatelessWidget {
           fontWeight: FontWeight.w600,
           letterSpacing: 0.6,
           color: c.textTertiary,
+        ),
+      ),
+    );
+  }
+}
+
+class _AutoTag extends StatelessWidget {
+  const _AutoTag();
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.solunar;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1.5),
+      decoration: BoxDecoration(
+        color: c.accentSolarSoft,
+        borderRadius: BorderRadius.circular(4),
+        border: Border.all(color: c.accentSolar.withOpacity(0.32)),
+      ),
+      child: Text(
+        st('Auto 托管'),
+        style: TextStyle(
+          fontSize: 10,
+          fontWeight: FontWeight.w600,
+          color: c.accentSolar,
         ),
       ),
     );
@@ -162,6 +188,7 @@ class _SettingRow extends StatelessWidget {
     required this.trailing,
     this.showDivider = true,
     this.unimplemented = false,
+    this.autoManaged = false,
   });
 
   final String title;
@@ -169,6 +196,7 @@ class _SettingRow extends StatelessWidget {
   final Widget trailing;
   final bool showDivider;
   final bool unimplemented;
+  final bool autoManaged;
 
   @override
   Widget build(BuildContext context) {
@@ -196,6 +224,10 @@ class _SettingRow extends StatelessWidget {
                               fontWeight: FontWeight.w500,
                               color: c.textPrimary)),
                     ),
+                    if (autoManaged) ...[
+                      const SizedBox(width: 8),
+                      const _AutoTag(),
+                    ],
                     if (unimplemented) ...[
                       const SizedBox(width: 8),
                       const SolunarUnimplementedTag(),
@@ -214,6 +246,64 @@ class _SettingRow extends StatelessWidget {
           Opacity(
             opacity: unimplemented ? 0.65 : 1.0,
             child: trailing,
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Standardized reserved slot banner for upcoming dedicated channel switches
+/// (Audio channel / Input channel) so future controls drop in cleanly.
+class _ReservedChannelNotice extends StatelessWidget {
+  const _ReservedChannelNotice({
+    required this.icon,
+    required this.title,
+    required this.hint,
+  });
+
+  final IconData icon;
+  final String title;
+  final String hint;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.solunar;
+    return Container(
+      margin: const EdgeInsets.only(top: 4, bottom: 12),
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+      decoration: BoxDecoration(
+        color: c.bgInput,
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: c.borderSubtle),
+      ),
+      child: Row(
+        children: [
+          Icon(icon, size: 16, color: c.textTertiary),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  st(title),
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    color: c.textSecondary,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  st(hint),
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    color: c.textTertiary,
+                    height: 1.35,
+                  ),
+                ),
+              ],
+            ),
           ),
         ],
       ),
@@ -270,10 +360,12 @@ class _ToggleGrid extends StatelessWidget {
   const _ToggleGrid({
     required this.items,
     required this.onToggle,
+    this.autoManagedLabels = const {},
   });
 
   final Map<String, bool> items;
   final void Function(String key, bool val) onToggle;
+  final Set<String> autoManagedLabels;
 
   @override
   Widget build(BuildContext context) {
@@ -310,6 +402,7 @@ class _ToggleGrid extends StatelessWidget {
   }
 
   Widget _cell(SolunarColors c, String label, bool val) {
+    final showAuto = autoManagedLabels.contains(label);
     return Container(
       constraints: const BoxConstraints(minHeight: 44),
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
@@ -322,8 +415,18 @@ class _ToggleGrid extends StatelessWidget {
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
           Expanded(
-            child: Text(st(label),
-                style: TextStyle(fontSize: 12.5, color: c.textPrimary)),
+            child: Row(
+              children: [
+                Flexible(
+                  child: Text(st(label),
+                      style: TextStyle(fontSize: 12.5, color: c.textPrimary)),
+                ),
+                if (showAuto) ...[
+                  const SizedBox(width: 6),
+                  const _AutoTag(),
+                ],
+              ],
+            ),
           ),
           const SizedBox(width: 10),
           SolunarSwitch(
@@ -343,12 +446,36 @@ class _GeneralPane extends StatelessWidget {
   const _GeneralPane({required this.state});
   final SolunarAppState state;
 
+  static const _sessionHelperGeneralKeys = [
+    '在新标签页中打开连接',
+    '关闭多个标签页前确认',
+    '允许远程工具栏停靠到任意窗口边缘',
+    '折叠工具栏时自动贴边隐藏',
+    '连接结束时询问备注',
+    '在会话之间同步剪贴板',
+  ];
+
+  static const _sessionHelperDisplayKeys = [
+    '折叠工具栏',
+    '允许文件复制粘贴',
+    '禁用剪贴板',
+    '断开连接时保留终端会话',
+    '允许终端应用复制到剪贴板',
+  ];
+
   @override
   Widget build(BuildContext context) {
+    final sessionHelperItems = <String, bool>{
+      for (final k in _sessionHelperGeneralKeys)
+        k: state.generalOtherOptions[k] ?? false,
+      for (final k in _sessionHelperDisplayKeys)
+        k: state.displayOtherOptions[k] ?? false,
+    };
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        const _SectionTitle('基础与服务'),
+        const _SectionTitle('外观与语言'),
         _SettingCard(
           children: [
             _SettingRow(
@@ -374,12 +501,28 @@ class _GeneralPane extends StatelessWidget {
             ),
             _SettingRow(
               title: '界面语言',
+              showDivider: !state.isMsixPackaged,
               trailing: _SettingDropdown(
                 value: state.appLanguage,
                 options: SolunarI18n.supportedLanguages,
                 onChanged: state.setAppLanguage,
               ),
             ),
+            if (!state.isMsixPackaged)
+              _SettingRow(
+                title: '启动时检查软件更新',
+                showDivider: false,
+                trailing: SolunarSwitch(
+                  value: state.generalOtherOptions['启动时检查软件更新'] ?? true,
+                  onChanged: (v) =>
+                      state.toggleGeneralOption('启动时检查软件更新', v),
+                ),
+              ),
+          ],
+        ),
+        const _SectionTitle('系统与服务'),
+        _SettingCard(
+          children: [
             _SettingRow(
               title: '开机自启（无人值守）',
               hint: state.autoStartDaemonInstalled
@@ -400,59 +543,37 @@ class _GeneralPane extends StatelessWidget {
               ),
             ),
             _SettingRow(
-              title: '启用硬件编解码',
-              hint: 'VideoToolbox / NVENC / VAAPI',
+              title: '主控会话期间保持屏幕常亮',
               trailing: SolunarSwitch(
-                value: state.hwCodecEnabled,
-                onChanged: state.setHwCodec,
+                value:
+                    state.generalOtherOptions['主控会话期间保持屏幕常亮'] ?? true,
+                onChanged: (v) =>
+                    state.toggleGeneralOption('主控会话期间保持屏幕常亮', v),
               ),
             ),
             _SettingRow(
-              title: 'GPU 锐化 (FidelityFX CAS)',
-              hint: '1-Pass 硬件锐化，显著提升缩放文字与画面清晰度',
-              trailing: SolunarSwitch(
-                value: state.gpuSharpeningEnabled,
-                onChanged: state.setGpuSharpening,
-              ),
-            ),
-            _SettingRow(
-              title: '自适应帧步调稳帧 (Frame Pacer)',
-              hint: 'VSync 锁相平滑帧间隔抖动，消除 120Hz+ 波动顿挫（默认开启，竞技低延迟可关）',
+              title: '接入会话期间保持屏幕常亮',
               showDivider: false,
               trailing: SolunarSwitch(
-                value: state.framePacingEnabled,
-                onChanged: state.setFramePacing,
+                value: state.securityExtra['接入会话期间保持屏幕常亮'] ?? true,
+                onChanged: (v) =>
+                    state.toggleSecurityExtra('接入会话期间保持屏幕常亮', v),
               ),
             ),
           ],
         ),
-        const _SectionTitle('音频与录制'),
-        _SettingCard(
-          children: [
-            _SettingRow(
-              title: '会话自动录屏',
-              hint: Platform.isWindows
-                  ? r'保存目录：%USERPROFILE%\Videos\SolunarDesk'
-                  : '保存目录：~/Movies/SolunarDesk',
-              showDivider: false,
-              trailing: SolunarSwitch(
-                value: state.autoRecordSession,
-                onChanged: state.setAutoRecord,
-              ),
-            ),
-          ],
-        ),
-        const _SectionTitle('其他 (Other)'),
+        const _SectionTitle('会话与辅助'),
         _SettingCard(
           children: [
             _ToggleGrid(
-              items: state.isMsixPackaged
-                  ? Map.fromEntries(
-                      state.generalOtherOptions.entries
-                          .where((e) => e.key != '启动时检查软件更新'),
-                    )
-                  : state.generalOtherOptions,
-              onToggle: state.toggleGeneralOption,
+              items: sessionHelperItems,
+              onToggle: (k, v) {
+                if (_sessionHelperGeneralKeys.contains(k)) {
+                  state.toggleGeneralOption(k, v);
+                } else {
+                  state.toggleDisplayOption(k, v);
+                }
+              },
             ),
           ],
         ),
@@ -473,9 +594,20 @@ class _SecurityPane extends StatelessWidget {
   final SolunarAppState state;
   final VoidCallback onOpenSetPassword;
 
+  static const _defaultSessionSafetyKeys = [
+    '仅查看模式',
+    '隐私模式',
+    '会话结束后锁定屏幕',
+  ];
+
   @override
   Widget build(BuildContext context) {
     final c = context.solunar;
+    final defaultSafetyItems = <String, bool>{
+      for (final k in _defaultSessionSafetyKeys)
+        k: state.displayOtherOptions[k] ?? false,
+    };
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -628,21 +760,33 @@ class _SecurityPane extends StatelessWidget {
           ],
         ),
 
-        const _SectionTitle('安全 (Security)'),
+        const _SectionTitle('访问控制与防窥'),
         _SettingCard(
           children: [
-            for (int i = 0; i < state.securityExtra.length; i++)
-              _SettingRow(
-                title: state.securityExtra.keys.elementAt(i),
-                showDivider: true,
-                trailing: SolunarSwitch(
-                  value: state.securityExtra.values.elementAt(i),
-                  onChanged: (v) {
-                    final k = state.securityExtra.keys.elementAt(i);
-                    state.toggleSecurityExtra(k, v);
-                  },
-                ),
+            _SettingRow(
+              title: '禁止局域网发现',
+              autoManaged: state.autoNetworkMode,
+              trailing: SolunarSwitch(
+                value: state.securityExtra['禁止局域网发现'] ?? false,
+                onChanged: (v) => state.toggleSecurityExtra('禁止局域网发现', v),
               ),
+            ),
+            _SettingRow(
+              title: '允许直接 IP 访问',
+              autoManaged: state.autoNetworkMode,
+              trailing: SolunarSwitch(
+                value: state.securityExtra['允许直接 IP 访问'] ?? true,
+                onChanged: (v) => state.toggleSecurityExtra('允许直接 IP 访问', v),
+              ),
+            ),
+            _SettingRow(
+              title: '用户无操作时自动关闭接入会话',
+              trailing: SolunarSwitch(
+                value: state.securityExtra['用户无操作时自动关闭接入会话'] ?? false,
+                onChanged: (v) =>
+                    state.toggleSecurityExtra('用户无操作时自动关闭接入会话', v),
+              ),
+            ),
             _SettingRow(
               title: '防窥屏自定义壁纸 (Privacy screen wallpaper)',
               hint: state.privacyWallpaperPath.isEmpty
@@ -677,6 +821,16 @@ class _SecurityPane extends StatelessWidget {
                   ),
                 ],
               ),
+            ),
+          ],
+        ),
+
+        const _SectionTitle('新会话默认安全'),
+        _SettingCard(
+          children: [
+            _ToggleGrid(
+              items: defaultSafetyItems,
+              onToggle: state.toggleDisplayOption,
             ),
           ],
         ),
@@ -775,6 +929,14 @@ class _NetworkPane extends StatefulWidget {
 }
 
 class _NetworkPaneState extends State<_NetworkPane> {
+  static const _rustDeskCompatKeys = [
+    '启用 WebRTC P2P 连接',
+    '启用 TCP 打洞',
+    '启用 UDP 打洞',
+    '启用 IPv6 P2P 连接',
+    '端口转发复用同一连接',
+  ];
+
   late final TextEditingController _idCtrl;
   late final TextEditingController _relayCtrl;
   late final TextEditingController _keyCtrl;
@@ -803,9 +965,6 @@ class _NetworkPaneState extends State<_NetworkPane> {
   @override
   void didUpdateWidget(covariant _NetworkPane oldWidget) {
     super.didUpdateWidget(oldWidget);
-    // Only sync from backend state when the user has no unsaved local edits
-    // AND the underlying backend value actually changed. Never snap back fields
-    // the user intentionally cleared.
     if (!_hasUnsavedServerEdits) {
       if (widget.state.idServerAddr != _lastSyncedId) {
         _lastSyncedId = widget.state.idServerAddr;
@@ -899,7 +1058,9 @@ class _NetworkPaneState extends State<_NetworkPane> {
         }
         return '';
       }
-      _idCtrl.text = pick(['signal_server', 'id_server', 'custom-rendezvous-server', 'host']);
+
+      _idCtrl.text =
+          pick(['signal_server', 'id_server', 'custom-rendezvous-server', 'host']);
       _keyCtrl.text = pick(['signal_key', 'key', 'public_key', 'publicKey']);
       _relayCtrl.text = pick(['relay_server', 'relay-server', 'relay']);
       _relayKeyCtrl.text = pick(['relay_key', 'relay-key']);
@@ -930,6 +1091,8 @@ class _NetworkPaneState extends State<_NetworkPane> {
     final c = context.solunar;
     final state = widget.state;
     final autoOn = state.autoNetworkMode;
+    final isRustDeskNative = state.activeNetModule == 'rustdesk-native';
+    final sceneTitle = st(state.activeSceneSpec.title);
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -970,8 +1133,12 @@ class _NetworkPaneState extends State<_NetworkPane> {
                     const SizedBox(height: 2),
                     Text(
                       autoOn
-                          ? st('与左栏开关同步 · 自动启用 Solunar Pulse、硬件编解码、纹理渲染、自适应分辨率与高刷码率；手动修改任意托管项将切为手动模式')
-                          : st('当前为手动配置 · 开启后将一键恢复推荐网络内核、硬件加速与高刷画质默认参数'),
+                          ? st(
+                              '当前场景：{scene} · 自动应用 Solunar Pulse、硬件加速与该场景推荐参数；手动修改托管项将切为手动模式',
+                              {'scene': sceneTitle})
+                          : st(
+                              '当前为手动配置 · 开启后将在当前场景（{scene}）下恢复推荐网络内核与串流参数',
+                              {'scene': sceneTitle}),
                       style: TextStyle(fontSize: 11.5, color: c.textTertiary),
                     ),
                   ],
@@ -991,6 +1158,7 @@ class _NetworkPaneState extends State<_NetworkPane> {
           children: [
             _SettingRow(
               title: '当前活跃网络模块',
+              autoManaged: autoOn,
               hint: () {
                 final k = _localizedKernelLabel(state.kernelLabel);
                 final base = st('当前内核：{kernel}', {'kernel': k});
@@ -1164,6 +1332,7 @@ class _NetworkPaneState extends State<_NetworkPane> {
             _SettingRow(
               title: 'P2P 绕过代理 TUN',
               hint: '开启代理 TUN 时直连物理网卡防打洞降级；若需通过 Tailscale / WireGuard 虚拟内网互连请关闭',
+              autoManaged: autoOn,
               showDivider: false,
               trailing: SolunarSwitch(
                 value: state.netBypassTun,
@@ -1172,6 +1341,40 @@ class _NetworkPaneState extends State<_NetworkPane> {
             ),
           ],
         ),
+
+        // Kernel-conditional compatibility card: ONLY visible when RustDesk Native
+        // is selected, preventing accidental WebRTC->TCP fallback on Solunar Pulse.
+        if (isRustDeskNative) ...[
+          const _SectionTitle('RustDesk 原生内核兼容选项'),
+          _SettingCard(
+            children: [
+              Padding(
+                padding: const EdgeInsets.only(top: 12),
+                child: Row(
+                  children: [
+                    Icon(Icons.info_outline_rounded,
+                        size: 14, color: c.textTertiary),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        st('以下选项仅在「RustDesk 原生」兼容模式下生效；使用 Solunar P2P 内核时由传输层自动管理'),
+                        style:
+                            TextStyle(fontSize: 11.5, color: c.textTertiary),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              _ToggleGrid(
+                items: {
+                  for (final k in _rustDeskCompatKeys)
+                    k: state.generalOtherOptions[k] ?? false,
+                },
+                onToggle: state.toggleGeneralOption,
+              ),
+            ],
+          ),
+        ],
       ],
     );
   }
@@ -1314,24 +1517,368 @@ class _NetworkPaneState extends State<_NetworkPane> {
 }
 
 // =============================================================================
-// 4. 显示 (Display)
+// 4. 串流 (Streaming — Scene-First + Video/Multi-Display + Audio + Input)
 // =============================================================================
-class _DisplayPane extends StatelessWidget {
-  const _DisplayPane({required this.state});
+class _StreamPane extends StatefulWidget {
+  const _StreamPane({required this.state});
   final SolunarAppState state;
+
+  @override
+  State<_StreamPane> createState() => _StreamPaneState();
+}
+
+class _StreamPaneState extends State<_StreamPane> {
+  bool _advancedExpanded = false;
+
+  static const _videoMultiDisplayKeys = [
+    '显示远程光标',
+    '跟随远程光标',
+    '跟随远程窗口焦点',
+    '缩放光标',
+    '显示画质监控',
+    '以独立窗口显示各显示器',
+    '使用所有显示器进行远程会话',
+  ];
+
+  static const _inputToggleKeys = [
+    '反转鼠标滚轮',
+    '交换鼠标左右键',
+  ];
 
   @override
   Widget build(BuildContext context) {
     final c = context.solunar;
+    final state = widget.state;
+    final autoOn = state.autoNetworkMode;
+    final activeScene = state.activeSceneSpec;
+    final isCustom = state.isCurrentStreamCustom;
+
+    final videoGridItems = <String, bool>{
+      for (final k in _videoMultiDisplayKeys)
+        k: state.displayOtherOptions[k] ?? false,
+      '在主工具栏显示显示器切换按钮':
+          state.generalOtherOptions['在主工具栏显示显示器切换按钮'] ?? false,
+    };
+
+    final inputGridItems = <String, bool>{
+      for (final k in _inputToggleKeys)
+        k: state.displayOtherOptions[k] ?? false,
+    };
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        const _SectionTitle('视图与画面编码'),
+        // 1. Default Streaming Scene + Collapsible Advanced Drawer
+        const _SectionTitle('默认串流场景'),
         _SettingCard(
           children: [
             _SettingRow(
+              title: '新会话默认场景',
+              hint: autoOn
+                  ? st('智能自动模式已开启 · 切换场景将自动应用该场景的帧率、码率、锐化与稳帧预设')
+                  : st('为新连接选择默认场景预设，会话中仍可在悬浮窗随时单独覆写'),
+              showDivider: false,
+              trailing: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                    decoration: BoxDecoration(
+                      color: isCustom
+                          ? c.accentSolarSoft
+                          : c.accentPrimarySoft,
+                      borderRadius: BorderRadius.circular(99),
+                      border: Border.all(
+                        color: isCustom
+                            ? c.accentSolar.withOpacity(0.35)
+                            : c.borderAccent,
+                      ),
+                    ),
+                    child: Text(
+                      isCustom
+                          ? st('已微调')
+                          : st('当前：{scene}', {'scene': st(activeScene.title)}),
+                      style: TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w600,
+                        color: isCustom ? c.accentSolar : c.accentPrimary,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  SolunarButton(
+                    label: '应用到所有已保存设备',
+                    small: true,
+                    onPressed: state.applyCurrentStreamDefaultsToAllPeers,
+                  ),
+                ],
+              ),
+            ),
+
+            // 2x2 Scene Preset Cards
+            Padding(
+              padding: const EdgeInsets.only(bottom: 14),
+              child: Column(
+                children: [
+                  Row(
+                    children: [
+                      _sceneCard(c, StreamSceneRegistry.office, activeScene.id),
+                      const SizedBox(width: 10),
+                      _sceneCard(
+                          c, StreamSceneRegistry.balanced, activeScene.id),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                  Row(
+                    children: [
+                      _sceneCard(
+                          c, StreamSceneRegistry.editing, activeScene.id),
+                      const SizedBox(width: 10),
+                      _sceneCard(c, StreamSceneRegistry.gaming, activeScene.id),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+
+            Divider(color: c.borderSubtle, height: 1),
+
+            // Collapsible Advanced Streaming & Rendering Tuning Drawer
+            MouseRegion(
+              cursor: SystemMouseCursors.click,
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: () =>
+                    setState(() => _advancedExpanded = !_advancedExpanded),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 12),
+                  child: Row(
+                    children: [
+                      Icon(
+                        _advancedExpanded
+                            ? Icons.keyboard_arrow_down_rounded
+                            : Icons.keyboard_arrow_right_rounded,
+                        size: 18,
+                        color: c.textSecondary,
+                      ),
+                      const SizedBox(width: 6),
+                      Text(
+                        st('高级串流与渲染微调'),
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w600,
+                          color: c.textPrimary,
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          st('修改以下参数将覆盖当前场景默认值，并自动切换为手动模式'),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            color: c.textTertiary,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+
+            if (_advancedExpanded) ...[
+              Divider(color: c.borderSubtle, height: 1),
+              _SettingRow(
+                title: '默认画质 (Default image quality)',
+                hint: '控制新会话默认编码码率倍率与弱网降帧策略，可在悬浮窗场景预设中随时覆写',
+                autoManaged: autoOn,
+                trailing: SolunarSegment(
+                  options: const ['画质优先', '均衡', '响应优先'],
+                  selected: state.defaultQuality,
+                  onSelected: state.setDefaultQuality,
+                ),
+              ),
+              _SettingRow(
+                title: '默认帧率模式 (Frame rate mode)',
+                hint: '新会话默认使用 VFR（省流按需帧）或 CFR（恒定高帧），可在悬浮窗随时覆写',
+                autoManaged: autoOn,
+                trailing: SolunarSegment(
+                  options: const ['随场景自动', '可变帧率 (VFR)', '固定帧率 (CFR)'],
+                  selected: state.defaultFpsModeSetting,
+                  onSelected: state.setDefaultFpsMode,
+                ),
+              ),
+              _SettingRow(
+                title: '默认帧率上限 (Default FPS cap)',
+                hint: '新会话默认帧率上限（需被控端与显示器刷新率支持）',
+                autoManaged: autoOn,
+                trailing: Column(
+                  crossAxisAlignment: CrossAxisAlignment.end,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    SolunarSegment(
+                      options: const ['30 fps', '60 fps', '90 fps', '120 fps'],
+                      selected: state.defaultFpsCap,
+                      onSelected: state.setDefaultFpsCap,
+                    ),
+                    const SizedBox(height: 6),
+                    SolunarSegment(
+                      options: const [
+                        '144 fps',
+                        '240 fps',
+                        '360 fps',
+                        '480 fps'
+                      ],
+                      selected: state.defaultFpsCap,
+                      onSelected: state.setDefaultFpsCap,
+                    ),
+                  ],
+                ),
+              ),
+              _SettingRow(
+                title: '默认码率上限 (Default max bitrate)',
+                hint: '设为「自动」由拥塞控制自适应，或手动锁定 Mbps 上限',
+                autoManaged: autoOn,
+                trailing: SizedBox(
+                  width: 280,
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Slider(
+                          min: 0,
+                          max: (SolunarAppState.bitrateStopsMbps.length - 1)
+                              .toDouble(),
+                          divisions:
+                              SolunarAppState.bitrateStopsMbps.length - 1,
+                          value: SolunarAppState.bitrateStopIndex(
+                                  state.defaultMaxBitrateMbps)
+                              .toDouble(),
+                          activeColor: c.accentPrimary,
+                          onChanged: (v) {
+                            final idx = v.round().clamp(
+                                0,
+                                SolunarAppState.bitrateStopsMbps.length - 1);
+                            state.setDefaultMaxBitrateMbps(
+                                SolunarAppState.bitrateStopsMbps[idx]);
+                          },
+                        ),
+                      ),
+                      SizedBox(
+                        width: 64,
+                        child: Text(
+                          state.defaultMaxBitrateMbps == 0
+                              ? st('自动')
+                              : '${state.defaultMaxBitrateMbps} Mbps',
+                          textAlign: TextAlign.right,
+                          style: TextStyle(
+                            fontFamily: SolunarTheme.monoFont,
+                            fontSize: 12.5,
+                            color: c.textPrimary,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              _SettingRow(
+                title: '默认编解码器 (Default codec)',
+                autoManaged: autoOn,
+                trailing: SolunarSegment(
+                  options: const ['Auto', 'AV1', 'H265', 'VP9', 'H264'],
+                  selected: state.defaultCodec,
+                  onSelected: state.setDefaultCodec,
+                ),
+              ),
+              _SettingRow(
+                title: '真彩色 (4:4:4)',
+                hint: '无损色度采样，适合剪辑、调色与小字文档（略增编解码开销）',
+                autoManaged: autoOn,
+                trailing: SolunarSwitch(
+                  value: state.displayOtherOptions['真彩色 (4:4:4)'] ?? false,
+                  onChanged: (v) =>
+                      state.toggleDisplayOption('真彩色 (4:4:4)', v),
+                ),
+              ),
+              _SettingRow(
+                title: 'HDR10 高动态范围',
+                hint: '新会话默认启用 10-bit HDR10 传输（需两端硬件支持）',
+                autoManaged: autoOn,
+                trailing: SolunarSwitch(
+                  value: state.defaultHdr10,
+                  onChanged: state.setDefaultHdr10,
+                ),
+              ),
+              _SettingRow(
+                title: '自适应码率',
+                hint: '弱网波动时动态调节码率以优先保持画面流畅',
+                autoManaged: autoOn,
+                trailing: SolunarSwitch(
+                  value: state.generalOtherOptions['自适应码率'] ?? true,
+                  onChanged: (v) => state.toggleGeneralOption('自适应码率', v),
+                ),
+              ),
+              _SettingRow(
+                title: '自适应远程分辨率',
+                hint: '连接时自动匹配本机窗口比例与分辨率',
+                autoManaged: autoOn,
+                trailing: SolunarSwitch(
+                  value: state.defaultAdaptiveResolution,
+                  onChanged: state.setDefaultAdaptiveResolution,
+                ),
+              ),
+              _SettingRow(
+                title: 'GPU 锐化 (FidelityFX CAS)',
+                hint: '1-Pass 硬件锐化，显著提升缩放文字与画面清晰度',
+                autoManaged: autoOn,
+                trailing: SolunarSwitch(
+                  value: state.gpuSharpeningEnabled,
+                  onChanged: state.setGpuSharpening,
+                ),
+              ),
+              _SettingRow(
+                title: '自适应帧步调稳帧 (Frame Pacer)',
+                hint: 'VSync 锁相平滑帧间隔抖动，消除 120Hz+ 波动顿挫（默认开启，竞技低延迟可关）',
+                autoManaged: autoOn,
+                showDivider: false,
+                trailing: SolunarSwitch(
+                  value: state.framePacingEnabled,
+                  onChanged: state.setFramePacing,
+                ),
+              ),
+            ],
+          ],
+        ),
+
+        // 2. Video & Multi-Display
+        const _SectionTitle('视频与多屏'),
+        _SettingCard(
+          children: [
+            _SettingRow(
+              title: '启用硬件编解码',
+              hint: 'VideoToolbox / NVENC / VAAPI',
+              autoManaged: autoOn,
+              trailing: SolunarSwitch(
+                value: state.hwCodecEnabled,
+                onChanged: state.setHwCodec,
+              ),
+            ),
+            _SettingRow(
+              title: '使用纹理渲染',
+              hint: '启用 GPU 零拷贝纹理直通渲染管线',
+              autoManaged: autoOn,
+              trailing: SolunarSwitch(
+                value: state.generalOtherOptions['使用纹理渲染'] ?? true,
+                onChanged: (v) => state.toggleGeneralOption('使用纹理渲染', v),
+              ),
+            ),
+            _SettingRow(
               title: '默认视图样式 (Default view style)',
               hint: '控制远程画面在窗口中的默认缩放方式',
+              autoManaged: autoOn,
               trailing: SolunarSegment(
                 options: const ['原始比例', '自适应比例'],
                 selected: state.defaultViewStyle,
@@ -1347,101 +1894,52 @@ class _DisplayPane extends StatelessWidget {
                 onSelected: state.setDefaultScrollStyle,
               ),
             ),
-            _SettingRow(
-              title: '默认画质 (Default image quality)',
-              hint: '控制新会话默认编码码率倍率与弱网降帧策略，可在悬浮窗场景预设中随时覆写',
-              trailing: SolunarSegment(
-                options: const ['画质优先', '均衡', '响应优先'],
-                selected: state.defaultQuality,
-                onSelected: state.setDefaultQuality,
-              ),
-            ),
-            _SettingRow(
-              title: '默认帧率模式 (Frame rate mode)',
-              hint: '新会话默认使用 VFR（省流按需帧）或 CFR（恒定高帧），可在悬浮窗随时覆写',
-              trailing: SolunarSegment(
-                options: const ['随场景自动', '可变帧率 (VFR)', '固定帧率 (CFR)'],
-                selected: state.defaultFpsModeSetting,
-                onSelected: state.setDefaultFpsMode,
-              ),
-            ),
-            _SettingRow(
-              title: '默认帧率上限 (Default FPS cap)',
-              hint: '新会话默认帧率上限（需被控端与显示器刷新率支持）',
-              trailing: Column(
-                crossAxisAlignment: CrossAxisAlignment.end,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  SolunarSegment(
-                    options: const ['30 fps', '60 fps', '90 fps', '120 fps'],
-                    selected: state.defaultFpsCap,
-                    onSelected: state.setDefaultFpsCap,
-                  ),
-                  const SizedBox(height: 6),
-                  SolunarSegment(
-                    options: const ['144 fps', '240 fps', '360 fps', '480 fps'],
-                    selected: state.defaultFpsCap,
-                    onSelected: state.setDefaultFpsCap,
-                  ),
-                ],
-              ),
-            ),
-            _SettingRow(
-              title: '默认码率上限 (Default max bitrate)',
-              hint: '设为「自动」由拥塞控制自适应，或手动锁定 Mbps 上限',
-              trailing: SizedBox(
-                width: 280,
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: Slider(
-                        min: 0,
-                        max: (SolunarAppState.bitrateStopsMbps.length - 1)
-                            .toDouble(),
-                        divisions: SolunarAppState.bitrateStopsMbps.length - 1,
-                        value: SolunarAppState.bitrateStopIndex(
-                                state.defaultMaxBitrateMbps)
-                            .toDouble(),
-                        activeColor: c.accentPrimary,
-                        onChanged: (v) {
-                          final idx = v.round().clamp(
-                              0, SolunarAppState.bitrateStopsMbps.length - 1);
-                          state.setDefaultMaxBitrateMbps(
-                              SolunarAppState.bitrateStopsMbps[idx]);
-                        },
-                      ),
-                    ),
-                    SizedBox(
-                      width: 64,
-                      child: Text(
-                        state.defaultMaxBitrateMbps == 0
-                            ? st('自动')
-                            : '${state.defaultMaxBitrateMbps} Mbps',
-                        textAlign: TextAlign.right,
-                        style: TextStyle(
-                          fontFamily: SolunarTheme.monoFont,
-                          fontSize: 12.5,
-                          color: c.textPrimary,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-            _SettingRow(
-              title: '默认编解码器 (Default codec)',
-              showDivider: false,
-              trailing: SolunarSegment(
-                options: const ['Auto', 'AV1', 'H265', 'VP9', 'H264'],
-                selected: state.defaultCodec,
-                onSelected: state.setDefaultCodec,
-              ),
+            _ToggleGrid(
+              items: videoGridItems,
+              onToggle: (k, v) {
+                if (k == '在主工具栏显示显示器切换按钮') {
+                  state.toggleGeneralOption(k, v);
+                } else {
+                  state.toggleDisplayOption(k, v);
+                }
+              },
             ),
           ],
         ),
 
-        const _SectionTitle('输入与交互'),
+        // 3. Audio Channel (with reserved extensibility slot)
+        const _SectionTitle('音频通道'),
+        _SettingCard(
+          children: [
+            _SettingRow(
+              title: '静音',
+              hint: '新会话连接时默认静音远程音频，可在会话工具栏随时开启',
+              trailing: SolunarSwitch(
+                value: state.displayOtherOptions['静音'] ?? false,
+                onChanged: (v) => state.toggleDisplayOption('静音', v),
+              ),
+            ),
+            _SettingRow(
+              title: '会话自动录屏',
+              hint: Platform.isWindows
+                  ? r'保存目录：%USERPROFILE%\Videos\SolunarDesk'
+                  : '保存目录：~/Movies/SolunarDesk',
+              showDivider: false,
+              trailing: SolunarSwitch(
+                value: state.autoRecordSession,
+                onChanged: state.setAutoRecord,
+              ),
+            ),
+            const _ReservedChannelNotice(
+              icon: Icons.graphic_eq_rounded,
+              title: '独立音频通道高级选项（预留扩展位）',
+              hint: '后续将在此接入独立音频通道开关、输出设备选择、采样码率与低延迟缓冲配置',
+            ),
+          ],
+        ),
+
+        // 4. Keyboard & Mouse Input Channel (with reserved extensibility slot)
+        const _SectionTitle('键鼠与输入通道'),
         _SettingCard(
           children: [
             _SettingRow(
@@ -1478,7 +1976,6 @@ class _DisplayPane extends StatelessWidget {
             ),
             _SettingRow(
               title: '键盘模式 (Keyboard mode)',
-              showDivider: false,
               trailing: _SettingDropdown(
                 value: state.keyboardMode,
                 options: const [
@@ -1489,25 +1986,118 @@ class _DisplayPane extends StatelessWidget {
                 onChanged: state.setKeyboardMode,
               ),
             ),
-          ],
-        ),
-
-        const _SectionTitle('其他默认选项 (Other default options)'),
-        _SettingCard(
-          children: [
             _ToggleGrid(
-              items: state.displayOtherOptions,
+              items: inputGridItems,
               onToggle: state.toggleDisplayOption,
+            ),
+            const _ReservedChannelNotice(
+              icon: Icons.keyboard_alt_outlined,
+              title: '独立键鼠通道高级选项（预留扩展位）',
+              hint: '后续将在此接入独立键鼠传输通道、相对鼠标锁定、手柄透传与跨平台快捷键映射',
             ),
           ],
         ),
       ],
     );
   }
+
+  Widget _sceneCard(
+      SolunarColors c, StreamSceneSpec spec, String activeSceneId) {
+    final active = activeSceneId == spec.id;
+    return Expanded(
+      child: MouseRegion(
+        cursor: SystemMouseCursors.click,
+        child: GestureDetector(
+          onTap: () => widget.state.selectDefaultScene(spec.id),
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 150),
+            padding: const EdgeInsets.all(13),
+            constraints: const BoxConstraints(minHeight: 82),
+            decoration: BoxDecoration(
+              color: active ? c.accentPrimarySoft : c.bgInput,
+              borderRadius: BorderRadius.circular(9),
+              border: Border.all(
+                color: active ? c.borderAccent : c.borderSubtle,
+              ),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Row(
+                  children: [
+                    Flexible(
+                      child: Text(
+                        st(spec.title),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w600,
+                          color: c.textPrimary,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 6, vertical: 1.5),
+                      decoration: BoxDecoration(
+                        color: active
+                            ? c.accentPrimary.withOpacity(0.18)
+                            : c.bgSurface,
+                        borderRadius: BorderRadius.circular(4),
+                      ),
+                      child: Text(
+                        spec.summaryBadge,
+                        style: TextStyle(
+                          fontFamily: SolunarTheme.monoFont,
+                          fontSize: 10.5,
+                          fontWeight: FontWeight.w500,
+                          color: active ? c.accentPrimary : c.textSecondary,
+                        ),
+                      ),
+                    ),
+                    const Spacer(),
+                    if (active)
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 7, vertical: 2),
+                        decoration: BoxDecoration(
+                          color: c.accentPrimary,
+                          borderRadius: BorderRadius.circular(99),
+                        ),
+                        child: Text(
+                          st('使用中'),
+                          style: const TextStyle(
+                            fontSize: 10,
+                            fontWeight: FontWeight.w600,
+                            color: Colors.white,
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  st(spec.subtitle),
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    color: c.textTertiary,
+                    height: 1.35,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
 }
 
 // =============================================================================
-// 5. 关于 (About)
+// 5. 关于 (About + Diagnostics & Debug Mode)
 // =============================================================================
 class _AboutPane extends StatelessWidget {
   const _AboutPane({required this.state});
@@ -1515,40 +2105,64 @@ class _AboutPane extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return _SettingCard(
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        _SettingRow(
-          title: 'SolunarDesk v${SolunarAppState.appVersion} (Flutter Native)',
-          hint: '面向 Win10/11 (x64) & macOS 14+ (Apple Silicon) 现代架构',
-          showDivider: false,
-          trailing: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              SolunarButton(
+        const _SectionTitle('版本与更新'),
+        _SettingCard(
+          children: [
+            _SettingRow(
+              title: 'SolunarDesk v${SolunarAppState.appVersion} (Flutter Native)',
+              hint: '面向 Win10/11 (x64) & macOS 14+ (Apple Silicon) 现代架构',
+              showDivider: false,
+              trailing: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (!state.isMsixPackaged) ...[
+                    if (state.availableUpdate != null)
+                      SolunarButton(
+                        label: st('更新 {tag}',
+                            {'tag': state.availableUpdate!.tagName}),
+                        small: true,
+                        variant: SolunarButtonVariant.primary,
+                        onPressed: () => showUpdateModal(context, state),
+                      )
+                    else
+                      SolunarButton(
+                        label: state.checkingUpdates ? '检查中...' : '检查更新',
+                        small: true,
+                        onPressed: state.checkingUpdates
+                            ? () {}
+                            : () => state.checkForUpdates(manual: true),
+                      ),
+                  ],
+                ],
+              ),
+            ),
+          ],
+        ),
+        const _SectionTitle('诊断与调试'),
+        _SettingCard(
+          children: [
+            _SettingRow(
+              title: 'Debug 模式',
+              hint: '开启后输出详细诊断日志用于排查问题；日常使用建议关闭以保持轻量',
+              trailing: SolunarSwitch(
+                value: state.debugModeEnabled,
+                onChanged: state.setDebugMode,
+              ),
+            ),
+            _SettingRow(
+              title: '本地日志目录',
+              hint: '打开本机日志文件夹，方便查看或导出连接与渲染诊断日志',
+              showDivider: false,
+              trailing: SolunarButton(
                 label: '打开日志',
                 small: true,
                 onPressed: state.openLocalLogDirectory,
               ),
-              if (!state.isMsixPackaged) ...[
-                const SizedBox(width: 8),
-                if (state.availableUpdate != null)
-                  SolunarButton(
-                    label: st('更新 {tag}', {'tag': state.availableUpdate!.tagName}),
-                    small: true,
-                    variant: SolunarButtonVariant.primary,
-                    onPressed: () => showUpdateModal(context, state),
-                  )
-                else
-                  SolunarButton(
-                    label: state.checkingUpdates ? '检查中...' : '检查更新',
-                    small: true,
-                    onPressed: state.checkingUpdates
-                        ? () {}
-                        : () => state.checkForUpdates(manual: true),
-                  ),
-              ],
-            ],
-          ),
+            ),
+          ],
         ),
       ],
     );

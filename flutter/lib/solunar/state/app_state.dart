@@ -8,6 +8,7 @@ import '../backend/backend_models.dart';
 import '../backend/mock_solunar_backend.dart';
 import '../backend/solunar_backend.dart';
 import '../i18n/solunar_i18n.dart';
+import 'settings_registry.dart';
 
 enum AppView { home, remote, terminal, files, settings }
 
@@ -256,7 +257,6 @@ class SolunarAppState extends ChangeNotifier {
 
   static const Map<String, ({String key, bool defaultTrue})> _displayOptionKeys = {
     '仅查看模式': (key: 'view_only', defaultTrue: false),
-    '在工具栏显示显示器': (key: 'show_monitors_toolbar', defaultTrue: false),
     '折叠工具栏': (key: 'collapse_toolbar', defaultTrue: false),
     '显示远程光标': (key: 'show_remote_cursor', defaultTrue: false),
     '跟随远程光标': (key: 'follow_remote_cursor', defaultTrue: false),
@@ -330,6 +330,22 @@ class SolunarAppState extends ChangeNotifier {
       framePacingEnabled = _decodeBoolOption(pacingRaw, defaultTrue: true);
     }
     unawaited(SolunarDirectMetalBridge.setFramePacing(framePacingEnabled));
+    final debugRaw = await backend.readSetting('solunar-debug-mode');
+    if (debugRaw != null) {
+      debugModeEnabled = _decodeBoolOption(debugRaw, defaultTrue: false);
+    }
+    final sceneRaw = await backend.readSetting('solunar-scene-policy');
+    if (sceneRaw != null && sceneRaw.trim().isNotEmpty) {
+      defaultScenePolicy = StreamSceneRegistry.byId(sceneRaw).id;
+    }
+    final hdr10Raw = await backend.readSetting('solunar-hdr10');
+    if (hdr10Raw != null) {
+      defaultHdr10 = _decodeBoolOption(hdr10Raw, defaultTrue: false);
+    }
+    final adaptiveResRaw = await backend.readSetting('solunar-adaptive-resolution');
+    if (adaptiveResRaw != null) {
+      defaultAdaptiveResolution = _decodeBoolOption(adaptiveResRaw, defaultTrue: true);
+    }
     final recRaw = await backend.readSetting('allow-auto-record-outgoing');
     if (recRaw != null) {
       autoRecordSession = _decodeBoolOption(recRaw, defaultTrue: false);
@@ -702,11 +718,15 @@ class SolunarAppState extends ChangeNotifier {
   late String _oneTimePw;
   String get oneTimePw => _oneTimePw;
 
-  // General Settings
+  // General & Streaming Settings
   String appLanguage = SolunarI18n.displayName;
   bool hwCodecEnabled = true;
   bool gpuSharpeningEnabled = true;
   bool framePacingEnabled = true;
+  bool debugModeEnabled = false;
+  String defaultScenePolicy = StreamSceneRegistry.defaultSceneId;
+  bool defaultHdr10 = false;
+  bool defaultAdaptiveResolution = true;
   String audioOutputDevice = '系统默认输出';
   bool autoRecordSession = false;
   final Map<String, bool> generalOtherOptions = {
@@ -781,7 +801,6 @@ class SolunarAppState extends ChangeNotifier {
   String keyboardMode = 'Map mode（键位映射）';
   final Map<String, bool> displayOtherOptions = {
     '仅查看模式': false,
-    '在工具栏显示显示器': false,
     '折叠工具栏': false,
     '显示远程光标': false,
     '跟随远程光标': false,
@@ -1195,6 +1214,104 @@ class SolunarAppState extends ChangeNotifier {
     backend.syncSetting('solunar-auto-mode', 'N');
   }
 
+  StreamSceneSpec get activeSceneSpec =>
+      StreamSceneRegistry.byId(defaultScenePolicy);
+
+  static String _qualityLabelForRust(String rustQuality) {
+    switch (rustQuality) {
+      case 'best':
+        return '画质优先';
+      case 'low':
+        return '响应优先';
+      default:
+        return '均衡';
+    }
+  }
+
+  static String _fpsModeLabelForRust(String rustFpsMode) {
+    switch (rustFpsMode.toLowerCase()) {
+      case 'cfr':
+        return '固定帧率 (CFR)';
+      case 'vfr':
+        return '可变帧率 (VFR)';
+      default:
+        return '随场景自动';
+    }
+  }
+
+  static String _codecLabelForRust(String rustCodec) {
+    final lower = rustCodec.toLowerCase();
+    if (lower == 'auto' || lower.isEmpty) return 'Auto';
+    return lower.toUpperCase();
+  }
+
+  /// True when any stream/render parameter diverges from [activeSceneSpec].
+  bool get isCurrentStreamCustom {
+    final s = activeSceneSpec;
+    final expectedFpsMode = _fpsModeLabelForRust(s.fpsMode);
+    final expectedQuality = _qualityLabelForRust(s.imageQuality);
+    final expectedCodec = _codecLabelForRust(s.codec);
+    final curI444 = displayOtherOptions['真彩色 (4:4:4)'] ?? false;
+    final curAbr = generalOtherOptions['自适应码率'] ?? true;
+    return defaultFpsModeSetting != expectedFpsMode ||
+        defaultFpsCap != '${s.fpsCap} fps' ||
+        defaultMaxBitrateMbps != s.bitrateMbps ||
+        defaultQuality != expectedQuality ||
+        defaultCodec != expectedCodec ||
+        curI444 != s.i444 ||
+        defaultHdr10 != s.hdr10 ||
+        curAbr != s.abr ||
+        gpuSharpeningEnabled != s.gpuSharpening ||
+        framePacingEnabled != s.framePacing;
+  }
+
+  void _applySceneSpecToDefaults(StreamSceneSpec spec) {
+    defaultScenePolicy = spec.id;
+    defaultQuality = _qualityLabelForRust(spec.imageQuality);
+    defaultFpsModeSetting = _fpsModeLabelForRust(spec.fpsMode);
+    defaultFpsCap = '${spec.fpsCap} fps';
+    defaultMaxBitrateMbps = spec.bitrateMbps;
+    defaultCodec = _codecLabelForRust(spec.codec);
+    displayOtherOptions['真彩色 (4:4:4)'] = spec.i444;
+    defaultHdr10 = spec.hdr10;
+    generalOtherOptions['自适应码率'] = spec.abr;
+    gpuSharpeningEnabled = spec.gpuSharpening;
+    framePacingEnabled = spec.framePacing;
+
+    backend.syncSetting('solunar-scene-policy', spec.id);
+    backend.syncSetting('image_quality', spec.imageQuality);
+    backend.syncSetting('solunar-fps-mode', spec.fpsMode);
+    backend.syncSetting('custom-fps', '${spec.fpsCap}');
+    backend.syncSetting('solunar-max-bitrate-kbps', '${spec.bitrateMbps * 1000}');
+    backend.syncSetting('codec-preference', spec.codec);
+    backend.syncSetting('i444', _encodeBoolOption(spec.i444, defaultTrue: false));
+    backend.syncSetting('solunar-hdr10', spec.hdr10 ? 'Y' : 'N');
+    backend.syncSetting('enable-abr', _encodeBoolOption(spec.abr, defaultTrue: true));
+    backend.syncSetting(
+      'solunar-gpu-sharpening',
+      _encodeBoolOption(spec.gpuSharpening, defaultTrue: true),
+    );
+    backend.syncSetting(
+      'solunar-frame-pacing',
+      _encodeBoolOption(spec.framePacing, defaultTrue: true),
+    );
+    unawaited(
+        SolunarDirectMetalBridge.setSharpness(spec.gpuSharpening ? 0.35 : 0.0));
+    unawaited(SolunarDirectMetalBridge.setFramePacing(spec.framePacing));
+  }
+
+  /// Selects one of the 4 streaming scenes. Preserves [autoNetworkMode] (Auto
+  /// operates *within* the active scene rather than overwriting it).
+  void selectDefaultScene(String sceneId) {
+    final spec = StreamSceneRegistry.byId(sceneId);
+    _applySceneSpecToDefaults(spec);
+    notifyListeners();
+    showToast(st('已切换默认场景：{scene}（{summary}）', {
+      'scene': st(spec.title),
+      'summary': spec.summaryBadge,
+    }));
+  }
+
   void setAutoNetworkMode(bool value, {bool notify = true}) {
     autoNetworkMode = value;
     if (value) {
@@ -1206,41 +1323,33 @@ class SolunarAppState extends ChangeNotifier {
         netDisableUdp = false;
       }
       netBypassTun = true;
-      backend.syncSetting('solunar-bypass-tun', 'Y');
-      // Full-stack aggressive smart auto preset:
-      // enable hardware acceleration, ABR, LAN discovery, Direct IP, Best Quality,
-      // 120Hz auto-pacing, 200 Mbps Safe Cruise cap, Auto codec, and adaptive HiDPI scaling.
       hwCodecEnabled = true;
       generalOtherOptions['使用纹理渲染'] = true;
-      generalOtherOptions['自适应码率'] = true;
       generalOtherOptions['启用 UDP 打洞'] = true;
       securityExtra['禁止局域网发现'] = false;
       securityExtra['允许直接 IP 访问'] = true;
-      defaultQuality = '画质优先';
-      defaultFpsModeSetting = '随场景自动';
-      defaultFpsCap = '120 fps';
-      defaultMaxBitrateMbps = 200;
-      defaultCodec = 'Auto';
       defaultViewStyle = '自适应比例';
+      defaultAdaptiveResolution = true;
+
+      backend.syncSetting('solunar-bypass-tun', 'Y');
       backend.syncSetting('enable-hwcodec', 'Y');
       backend.syncSetting('use-texture-render', 'Y');
-      backend.syncSetting('enable-abr', 'Y');
       backend.syncSetting('enable-udp-punch', 'Y');
       backend.syncSetting('enable-lan-discovery', 'Y');
       backend.syncSetting('direct-server', 'Y');
-      backend.syncSetting('image_quality', 'best');
-      backend.syncSetting('solunar-fps-mode', 'auto');
-      backend.syncSetting('custom-fps', '120');
-      backend.syncSetting('solunar-max-bitrate-kbps', '200000');
-      backend.syncSetting('codec-preference', 'auto');
       backend.syncSetting('solunar-adaptive-resolution', 'Y');
       backend.syncSetting('view_style', 'adaptive');
+
+      // Apply recommended streaming params for the user's CURRENT scene
+      // (defaults to 'balanced' if none was explicitly chosen).
+      final scene = activeSceneSpec;
+      _applySceneSpecToDefaults(scene);
     }
     _pushNetworkConfig();
     if (notify) {
       showToast(value
-          ? st('已开启智能自动模式：已启用 Solunar Pulse、硬件加速、高刷串流与跨平台键位自适应')
-          : st('已关闭自动模式：可自由调整网络与串流参数'));
+          ? st('已开启智能自动模式（当前场景：{scene}）', {'scene': st(activeSceneSpec.title)})
+          : st('已关闭自动模式：可自由微调网络与串流参数'));
     } else {
       notifyListeners();
     }
@@ -1639,6 +1748,7 @@ class SolunarAppState extends ChangeNotifier {
 
   void setGpuSharpening(bool val) {
     gpuSharpeningEnabled = val;
+    if (val != activeSceneSpec.gpuSharpening) _disableAutoModeOnManualChange();
     backend.syncSetting(
       'solunar-gpu-sharpening',
       _encodeBoolOption(val, defaultTrue: true),
@@ -1650,6 +1760,7 @@ class SolunarAppState extends ChangeNotifier {
 
   void setFramePacing(bool val) {
     framePacingEnabled = val;
+    if (val != activeSceneSpec.framePacing) _disableAutoModeOnManualChange();
     backend.syncSetting(
       'solunar-frame-pacing',
       _encodeBoolOption(val, defaultTrue: true),
@@ -1657,6 +1768,64 @@ class SolunarAppState extends ChangeNotifier {
     unawaited(SolunarDirectMetalBridge.setFramePacing(val));
     notifyListeners();
     showToast(st(val ? '已开启自适应帧步调稳帧' : '已关闭自适应帧步调稳帧（直通模式）'));
+  }
+
+  void setDefaultHdr10(bool val) {
+    defaultHdr10 = val;
+    if (val != activeSceneSpec.hdr10) _disableAutoModeOnManualChange();
+    backend.syncSetting('solunar-hdr10', val ? 'Y' : 'N');
+    notifyListeners();
+    showToast(st(val ? '已开启默认 HDR10' : '已关闭默认 HDR10'));
+  }
+
+  void setDefaultAdaptiveResolution(bool val) {
+    defaultAdaptiveResolution = val;
+    if (!val) _disableAutoModeOnManualChange();
+    backend.syncSetting('solunar-adaptive-resolution', val ? 'Y' : 'N');
+    notifyListeners();
+    showToast(st(val ? '已开启自适应分辨率' : '已关闭自适应分辨率'));
+  }
+
+  void setDebugMode(bool val) {
+    debugModeEnabled = val;
+    backend.syncSetting('solunar-debug-mode', val ? 'Y' : 'N');
+    notifyListeners();
+    showToast(st(val ? '已开启 Debug 诊断模式' : '已关闭 Debug 诊断模式（普通日志）'));
+  }
+
+  Future<void> applyCurrentStreamDefaultsToAllPeers() async {
+    final fps =
+        int.tryParse(defaultFpsCap.replaceAll(RegExp(r'[^0-9]'), '')) ?? 60;
+    final rustFpsMode = defaultFpsModeSetting.contains('CFR')
+        ? 'cfr'
+        : defaultFpsModeSetting.contains('VFR')
+            ? 'vfr'
+            : 'auto';
+    final rustQuality = defaultQuality == '画质优先'
+        ? 'best'
+        : defaultQuality == '响应优先'
+            ? 'low'
+            : 'balanced';
+    final i444On = displayOtherOptions['真彩色 (4:4:4)'] ?? false;
+    final res = await backend.applyStreamDefaultsToAllPeers({
+      'solunar-scene-policy': defaultScenePolicy,
+      'image_quality': rustQuality,
+      'solunar-fps-mode': rustFpsMode,
+      'custom-fps': '$fps',
+      'solunar-max-bitrate-kbps': '${defaultMaxBitrateMbps * 1000}',
+      'codec-preference': defaultCodec.toLowerCase(),
+      'i444': i444On ? 'Y' : '',
+      'solunar-hdr10': defaultHdr10 ? 'Y' : 'N',
+      'solunar-adaptive-resolution': defaultAdaptiveResolution ? 'Y' : 'N',
+    });
+    if (res.isError) {
+      showToast(res.message ?? st('应用到已保存设备失败'));
+      return;
+    }
+    final count = res.data ?? 0;
+    showToast(count > 0
+        ? st('已将当前串流配置应用到 {count} 台已保存设备', {'count': '$count'})
+        : st('当前暂无已保存设备，新连接将直接使用此配置'));
   }
 
   void setAutoRecord(bool val) {
@@ -1752,7 +1921,9 @@ class SolunarAppState extends ChangeNotifier {
 
   void setDefaultQuality(String v) {
     defaultQuality = v;
-    if (v != '画质优先') _disableAutoModeOnManualChange();
+    if (v != _qualityLabelForRust(activeSceneSpec.imageQuality)) {
+      _disableAutoModeOnManualChange();
+    }
     final rustVal = v == '画质优先'
         ? 'best'
         : v == '响应优先'
@@ -1764,7 +1935,9 @@ class SolunarAppState extends ChangeNotifier {
 
   void setDefaultFpsMode(String v) {
     defaultFpsModeSetting = v;
-    if (v != '随场景自动') _disableAutoModeOnManualChange();
+    if (v != _fpsModeLabelForRust(activeSceneSpec.fpsMode)) {
+      _disableAutoModeOnManualChange();
+    }
     final rustVal = v.contains('CFR')
         ? 'cfr'
         : v.contains('VFR')
@@ -1777,7 +1950,9 @@ class SolunarAppState extends ChangeNotifier {
 
   void setDefaultFpsCap(String v) {
     defaultFpsCap = v;
-    if (v != '120 fps') _disableAutoModeOnManualChange();
+    if (v != '${activeSceneSpec.fpsCap} fps') {
+      _disableAutoModeOnManualChange();
+    }
     final fps = int.tryParse(v.replaceAll(RegExp(r'[^0-9]'), '')) ?? 60;
     backend.syncSetting('custom-fps', fps.toString());
     notifyListeners();
@@ -1809,7 +1984,9 @@ class SolunarAppState extends ChangeNotifier {
 
   void setDefaultMaxBitrateMbps(int mbps) {
     defaultMaxBitrateMbps = snapBitrateStopMbps(mbps.clamp(0, 1000));
-    if (defaultMaxBitrateMbps != 200) _disableAutoModeOnManualChange();
+    if (defaultMaxBitrateMbps != activeSceneSpec.bitrateMbps) {
+      _disableAutoModeOnManualChange();
+    }
     backend.syncSetting(
         'solunar-max-bitrate-kbps', '${defaultMaxBitrateMbps * 1000}');
     notifyListeners();
@@ -1817,7 +1994,9 @@ class SolunarAppState extends ChangeNotifier {
 
   void setDefaultCodec(String v) {
     defaultCodec = v;
-    if (v != 'Auto') _disableAutoModeOnManualChange();
+    if (v != _codecLabelForRust(activeSceneSpec.codec)) {
+      _disableAutoModeOnManualChange();
+    }
     backend.syncSetting('codec-preference', v.toLowerCase());
     showToast(st('默认编解码器：{value}', {'value': st(v)}));
   }
@@ -1841,6 +2020,9 @@ class SolunarAppState extends ChangeNotifier {
 
   void toggleDisplayOption(String label, bool val) {
     displayOtherOptions[label] = val;
+    if (label == '真彩色 (4:4:4)' && val != activeSceneSpec.i444) {
+      _disableAutoModeOnManualChange();
+    }
     final meta = _displayOptionKeys[label];
     if (meta != null) {
       backend.syncSetting(

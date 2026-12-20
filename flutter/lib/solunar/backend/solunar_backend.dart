@@ -147,6 +147,13 @@ abstract class SolunarBackend {
 
   Future<String?> readSetting(String key) async => null;
 
+  /// Propagates the given L4 per-peer stream defaults to all saved peers so
+  /// previously connected devices pick up the user's updated scene/stream config.
+  Future<BackendResult<int>> applyStreamDefaultsToAllPeers(
+    Map<String, String> peerOptions,
+  ) async =>
+      const BackendResult.ok(0);
+
   bool isAutoStartDaemonInstalled() => false;
 
   Future<BackendResult<void>> setAutoStartDaemon(bool enable) async =>

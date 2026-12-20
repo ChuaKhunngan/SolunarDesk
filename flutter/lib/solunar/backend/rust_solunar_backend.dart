@@ -8,6 +8,7 @@ import 'package:flutter_hbb/utils/multi_window_manager.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../i18n/solunar_i18n.dart';
+import '../state/settings_registry.dart';
 import 'backend_models.dart';
 import 'solunar_backend.dart';
 
@@ -147,62 +148,7 @@ class RustSolunarBackend extends SolunarBackend {
     }
   }
 
-  static const Set<String> _localOptionKeys = {
-    'lang',
-    'solunar-lang',
-    'theme',
-    'enable-confirm-closing-tabs',
-    'enable-open-new-connections-in-tabs',
-    'allow-multi-edge-toolbar-dock',
-    'allow-toolbar-collapse-edge-hide',
-    'allow-monitor-switch-main-toolbar',
-    'use-texture-render',
-    'enable-check-update',
-    'enable-tcp-punch',
-    'enable-udp-punch',
-    'enable-ipv6-punch',
-    'enable-port-forward-mux',
-    'enable-webrtc',
-    'relay-fallback-delay',
-    'allow-sync-clipboard-between-sessions',
-    'keep-awake-during-outgoing-sessions',
-    'allow-ask-for-note',
-    'allow-auto-record-outgoing',
-    'allow-terminal-clipboard-write',
-    'solunar-gpu-sharpening',
-    'solunar-frame-pacing',
-  };
-
-  /// Keys stored in Rust's `UserDefaultConfig` (`SolunarDesk_default.toml`),
-  /// which `PeerConfig::load` reads as defaults for newly created sessions.
-  static const Set<String> _userDefaultOptionKeys = {
-    'view_style',
-    'scroll_style',
-    'image_quality',
-    'custom_image_quality',
-    'codec-preference',
-    'trackpad-speed',
-    'keyboard_mode',
-    'view_only',
-    'show_monitors_toolbar',
-    'collapse_toolbar',
-    'show_remote_cursor',
-    'follow_remote_cursor',
-    'follow_remote_window',
-    'zoom-cursor',
-    'show_quality_monitor',
-    'disable_audio',
-    'enable-file-copy-paste',
-    'disable_clipboard',
-    'lock_after_session_end',
-    'privacy_mode',
-    'i444',
-    'reverse_mouse_wheel',
-    'swap-left-right-mouse',
-    'displays_as_individual_windows',
-    'use_all_my_displays_for_the_remote_session',
-    'terminal-persistent',
-  };
+  // Storage-layer routing is centralized in SettingsRegistry (settings_registry.dart).
 
   static String _normalizeProfile(String raw) {
     switch (raw.trim().toLowerCase()) {
@@ -578,15 +524,22 @@ class RustSolunarBackend extends SolunarBackend {
         try {
           bind.mainChangeTheme(dark: strVal);
         } catch (_) {}
-      } else if (key == 'custom-fps') {
-        await bind.mainSetUserDefaultOption(key: key, value: strVal);
-        await bind.mainSetOption(key: key, value: strVal);
-      } else if (_userDefaultOptionKeys.contains(key)) {
-        await bind.mainSetUserDefaultOption(key: key, value: strVal);
-      } else if (_localOptionKeys.contains(key)) {
-        await bind.mainSetLocalOption(key: key, value: strVal);
-      } else {
-        await bind.mainSetOption(key: key, value: strVal);
+        return const BackendResult.ok();
+      }
+      switch (SettingsRegistry.layerFor(key)) {
+        case SettingStorageLayer.dualL1AndL3:
+          await bind.mainSetUserDefaultOption(key: key, value: strVal);
+          await bind.mainSetOption(key: key, value: strVal);
+          break;
+        case SettingStorageLayer.userDefaultL3:
+          await bind.mainSetUserDefaultOption(key: key, value: strVal);
+          break;
+        case SettingStorageLayer.localL2:
+          await bind.mainSetLocalOption(key: key, value: strVal);
+          break;
+        case SettingStorageLayer.serviceL1:
+          await bind.mainSetOption(key: key, value: strVal);
+          break;
       }
       return const BackendResult.ok();
     } catch (e) {
@@ -597,20 +550,49 @@ class RustSolunarBackend extends SolunarBackend {
   @override
   Future<String?> readSetting(String key) async {
     try {
-      if (key == 'custom-fps') {
-        final v = bind.mainGetUserDefaultOption(key: key);
-        if (v.isNotEmpty) return v;
-        return await bind.mainGetOption(key: key);
+      switch (SettingsRegistry.layerFor(key)) {
+        case SettingStorageLayer.dualL1AndL3:
+          final v = bind.mainGetUserDefaultOption(key: key);
+          if (v.isNotEmpty) return v;
+          return await bind.mainGetOption(key: key);
+        case SettingStorageLayer.userDefaultL3:
+          return bind.mainGetUserDefaultOption(key: key);
+        case SettingStorageLayer.localL2:
+          return bind.mainGetLocalOption(key: key);
+        case SettingStorageLayer.serviceL1:
+          return await bind.mainGetOption(key: key);
       }
-      if (_userDefaultOptionKeys.contains(key)) {
-        return bind.mainGetUserDefaultOption(key: key);
-      }
-      if (_localOptionKeys.contains(key)) {
-        return bind.mainGetLocalOption(key: key);
-      }
-      return await bind.mainGetOption(key: key);
     } catch (_) {
       return null;
+    }
+  }
+
+  @override
+  Future<BackendResult<int>> applyStreamDefaultsToAllPeers(
+    Map<String, String> peerOptions,
+  ) async {
+    try {
+      await bind.mainLoadRecentPeers();
+      await bind.mainLoadFavPeers();
+      final Set<String> peerIds = {};
+      for (final p in gFFI.recentPeersModel.peers) {
+        if (p.id.isNotEmpty) peerIds.add(p.id);
+      }
+      for (final p in gFFI.favoritePeersModel.peers) {
+        if (p.id.isNotEmpty) peerIds.add(p.id);
+      }
+      for (final id in peerIds) {
+        for (final entry in peerOptions.entries) {
+          await bind.mainSetPeerOption(
+            id: id,
+            key: entry.key,
+            value: entry.value,
+          );
+        }
+      }
+      return BackendResult.ok(peerIds.length);
+    } catch (e) {
+      return BackendResult.error('应用到已保存设备失败: $e');
     }
   }
 
