@@ -1,12 +1,16 @@
+import 'dart:convert';
 import 'dart:io' show exit;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/models/desktop_render_texture.dart';
+import 'package:flutter_hbb/models/model.dart';
 import 'package:get/get.dart';
 import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/desktop/widgets/tabbar_widget.dart';
 import 'package:flutter_hbb/utils/multi_window_manager.dart';
 import 'package:window_manager/window_manager.dart';
+import 'package:window_size/window_size.dart' as window_size;
 import 'backend/mock_solunar_backend.dart';
 import 'backend/solunar_backend.dart';
 import 'state/app_state.dart';
@@ -98,13 +102,141 @@ class _SolunarDeskShellHostState extends State<SolunarDeskShellHost>
   void initState() {
     super.initState();
     windowManager.addListener(this);
+    if (isDesktop && isMainDesktopWindow) {
+      rustDeskWinManager.registerActiveWindow(kMainWindowId);
+      rustDeskWinManager.setMethodHandler(_handleMultiWindowMethod);
+    }
   }
 
   @override
   void dispose() {
+    if (isDesktop && isMainDesktopWindow) {
+      rustDeskWinManager.setMethodHandler(null);
+    }
     windowManager.removeListener(this);
     _state.dispose();
     super.dispose();
+  }
+
+  Future<dynamic> _handleMultiWindowMethod(
+      MethodCall call, int fromWindowId) async {
+    switch (call.method) {
+      case kWindowEventOpenMonitorSession:
+        final params =
+            jsonDecode(call.arguments as String) as Map<String, dynamic>;
+        final int windowId =
+            (params['window_id'] as num?)?.toInt() ?? fromWindowId;
+        final String peerId = params['peer_id'] as String;
+        final int display = (params['display'] as num).toInt();
+        final int displayCount = (params['display_count'] as num).toInt();
+        final int windowType = (params['window_type'] as num?)?.toInt() ??
+            WindowType.RemoteDesktop.index;
+        final Rect? screenRect = parseParamScreenRect(params);
+        await rustDeskWinManager.openMonitorSession(
+          windowId,
+          peerId,
+          display,
+          displayCount,
+          screenRect,
+          windowType,
+        );
+        return true;
+      case kWindowEventGetCachedSessionData:
+        final params =
+            jsonDecode(call.arguments as String) as Map<String, dynamic>;
+        final String peerId = params['id'] as String;
+        final bool close = params['close'] == true;
+        String? cached;
+        if (Get.isRegistered<FFI>(tag: peerId)) {
+          cached =
+              Get.find<FFI>(tag: peerId).ffiModel.cachedPeerData.toString();
+        }
+        if (close) {
+          final target = _state.openSessions
+              .where((s) => s.peerId == peerId && s.mode == 'control')
+              .firstOrNull;
+          if (target != null) {
+            _state.closeEmbeddedSession(target.key);
+          }
+        }
+        return cached;
+      case kWindowEventMoveTabToNewWindow:
+        final params =
+            jsonDecode(call.arguments as String) as Map<String, dynamic>;
+        final int windowId =
+            (params['window_id'] as num?)?.toInt() ?? fromWindowId;
+        final String peerId = params['peer_id'] as String;
+        final String sessionId = params['session_id'] as String;
+        final int wtIdx = (params['window_type'] as num?)?.toInt() ??
+            WindowType.RemoteDesktop.index;
+        await rustDeskWinManager.moveTabToNewWindow(
+          windowId,
+          peerId,
+          sessionId,
+          wtIdx.windowType,
+        );
+        return true;
+      case kWindowEventHide:
+        final id =
+            (call.arguments is Map) ? (call.arguments['id'] as int?) : null;
+        if (id != null) {
+          await rustDeskWinManager.unregisterActiveWindow(id);
+        }
+        return true;
+      case kWindowEventShow:
+        final id =
+            (call.arguments is Map) ? (call.arguments['id'] as int?) : null;
+        if (id != null) {
+          await rustDeskWinManager.registerActiveWindow(id);
+        }
+        return true;
+      case kWindowGetScreenList:
+        final screens = await window_size.getScreenList();
+        return jsonEncode(screens
+            .map((s) => {
+                  'scaleFactor': s.scaleFactor,
+                  'frame': {
+                    'l': s.frame.left,
+                    't': s.frame.top,
+                    'r': s.frame.right,
+                    'b': s.frame.bottom,
+                  },
+                })
+            .toList());
+      case kWindowEventRemoteWindowCoords:
+        final wId =
+            int.tryParse(call.arguments?.toString() ?? '') ?? fromWindowId;
+        final coords =
+            await rustDeskWinManager.getOtherRemoteWindowCoords(wId);
+        return jsonEncode(coords);
+      case kWindowBumpMouse:
+        try {
+          return await kMacOSPermChannel.invokeMethod(
+              'bumpMouse', call.arguments);
+        } catch (_) {
+          return false;
+        }
+      case kWindowConnect:
+        if (call.arguments is Map) {
+          final m = call.arguments as Map;
+          final id = (m['id'] ?? '').toString();
+          if (id.isNotEmpty) {
+            final mode = m['isFileTransfer'] == true
+                ? 'file'
+                : (m['isTerminal'] == true
+                    ? 'terminal'
+                    : (m['isViewCamera'] == true ? 'camera' : 'control'));
+            await _state.connectToPeer(
+              id,
+              password: (m['password'] ?? '').toString(),
+              mode: mode,
+            );
+          }
+        }
+        return true;
+      default:
+        return null;
+    }
   }
 
   @override

@@ -340,6 +340,73 @@ bool FlutterWindow::OnCreate() {
         registry->GetRegistrarForPlugin("TextureRgbaRendererPlugin"));
     FlutterGpuTextureRendererPluginCApiRegisterWithRegistrar(
         registry->GetRegistrarForPlugin("FlutterGpuTextureRendererPluginCApi"));
+    // Register org.solunar.solunardesk/host on sub-windows for multi-monitor parity.
+    HWND sub_hwnd = flutter_view_controller->view()
+                        ? GetAncestor(flutter_view_controller->view()->GetNativeWindow(), GA_ROOT)
+                        : nullptr;
+    auto sub_channel = std::make_shared<flutter::MethodChannel<>>(
+        registry->messenger(),
+        "org.solunar.solunardesk/host",
+        &flutter::StandardMethodCodec::GetInstance());
+    sub_channel->SetMethodCallHandler(
+        [sub_hwnd, sub_channel](const flutter::MethodCall<>& call,
+                                std::unique_ptr<flutter::MethodResult<>> result) {
+          if (call.method_name() == "bumpMouse") {
+            int dx = 0, dy = 0;
+            if (call.arguments() &&
+                std::holds_alternative<flutter::EncodableMap>(*call.arguments())) {
+              auto argsMap = std::get<flutter::EncodableMap>(*call.arguments());
+              auto dxIt = argsMap.find(flutter::EncodableValue("dx"));
+              auto dyIt = argsMap.find(flutter::EncodableValue("dy"));
+              if (dxIt != argsMap.end() && std::holds_alternative<int>(dxIt->second)) {
+                dx = std::get<int>(dxIt->second);
+              }
+              if (dyIt != argsMap.end() && std::holds_alternative<int>(dyIt->second)) {
+                dy = std::get<int>(dyIt->second);
+              }
+            }
+            result->Success(Win32Desktop::BumpMouse(dx, dy));
+          } else if (call.method_name() == "setFramePacing") {
+            bool enabled = true;
+            if (call.arguments() && std::holds_alternative<bool>(*call.arguments())) {
+              enabled = std::get<bool>(*call.arguments());
+            }
+            SolunarWinSetFramePacing(enabled ? 1 : 0);
+            result->Success(true);
+          } else if (call.method_name() == "setFullscreenMode") {
+            bool fullscreen = false;
+            if (call.arguments() && std::holds_alternative<bool>(*call.arguments())) {
+              fullscreen = std::get<bool>(*call.arguments());
+            }
+            if (sub_hwnd) {
+              SolunarWinSetTargetWindow(sub_hwnd);
+            }
+            SolunarWinSetFullscreenMode(fullscreen ? 1 : 0);
+            result->Success(true);
+          } else if (call.method_name() == "getCursorRelativeToWindow") {
+            POINT pt;
+            RECT rect;
+            if (sub_hwnd && GetCursorPos(&pt) && GetWindowRect(sub_hwnd, &rect)) {
+              HMONITOR monitor = MonitorFromWindow(sub_hwnd, MONITOR_DEFAULTTONEAREST);
+              UINT dpi = GetEffectiveDpi(sub_hwnd, monitor);
+              double scale = dpi > 0 ? static_cast<double>(dpi) / 96.0 : 1.0;
+              flutter::EncodableMap resp;
+              resp[flutter::EncodableValue("dx")] =
+                  flutter::EncodableValue(static_cast<double>(pt.x - rect.left) / scale);
+              resp[flutter::EncodableValue("dy")] =
+                  flutter::EncodableValue(static_cast<double>(pt.y - rect.top) / scale);
+              resp[flutter::EncodableValue("width")] =
+                  flutter::EncodableValue(static_cast<double>(rect.right - rect.left) / scale);
+              resp[flutter::EncodableValue("height")] =
+                  flutter::EncodableValue(static_cast<double>(rect.bottom - rect.top) / scale);
+              result->Success(flutter::EncodableValue(resp));
+            } else {
+              result->Success();
+            }
+          } else {
+            result->NotImplemented();
+          }
+        });
   });
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
 

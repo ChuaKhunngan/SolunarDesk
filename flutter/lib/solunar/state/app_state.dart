@@ -279,6 +279,10 @@ class SolunarAppState extends ChangeNotifier {
       key: 'use_all_my_displays_for_the_remote_session',
       defaultTrue: false
     ),
+    '连接时自动进入全屏': (
+      key: 'solunar-auto-fullscreen-on-connect',
+      defaultTrue: false
+    ),
     '断开连接时保留终端会话': (key: 'terminal-persistent', defaultTrue: false),
     '允许终端应用复制到剪贴板': (
       key: 'allow-terminal-clipboard-write',
@@ -829,6 +833,7 @@ class SolunarAppState extends ChangeNotifier {
     '交换鼠标左右键': false,
     '以独立窗口显示各显示器': false,
     '使用所有显示器进行远程会话': false,
+    '连接时自动进入全屏': false,
     '断开连接时保留终端会话': false,
     '允许终端应用复制到剪贴板': false,
   };
@@ -1084,9 +1089,10 @@ class SolunarAppState extends ChangeNotifier {
     activeSessionKey = tab.key;
     notifyListeners();
     if (tab.mode == 'control') {
-      // Enter fullscreen by default when connecting to a Remote Desktop session
-      // (user can manually exit fullscreen at any time via toolbar or Esc).
-      if (!isRemoteFullscreen) {
+      // Decouple windowed vs fullscreen: only auto-enter fullscreen when
+      // explicitly opted in via Settings -> Display -> 连接时自动进入全屏.
+      if ((displayOtherOptions['连接时自动进入全屏'] ?? false) &&
+          !isRemoteFullscreen) {
         setRemoteFullscreen(true, notifyToast: false);
       }
     } else {

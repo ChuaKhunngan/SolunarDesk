@@ -29,6 +29,7 @@ class _SolunarDisplayPanelState extends State<SolunarDisplayPanel> {
   int _currentDisplay = 0;
   String _viewMode = 'adaptive'; // 'adaptive' | 'original' | 'scroll'
   bool _individualWindows = false;
+  bool _useAllMyDisplays = false;
   bool _followRemoteCursor = false;
   bool _showRemoteCursor = true;
   bool _muteRemoteSpeakers = false;
@@ -77,6 +78,10 @@ class _SolunarDisplayPanelState extends State<SolunarDisplayPanel> {
       final individual =
           bind.sessionGetDisplaysAsIndividualWindows(sessionId: _sessionId) ==
               'Y';
+      final useAllMyDisplays = bind
+              .sessionGetUseAllMyDisplaysForTheRemoteSession(
+                  sessionId: _sessionId) ==
+          'Y';
       final followCursor = bind.sessionGetToggleOptionSync(
           sessionId: _sessionId, arg: 'follow-remote-cursor');
       final showCursor = bind.sessionGetToggleOptionSync(
@@ -107,6 +112,7 @@ class _SolunarDisplayPanelState extends State<SolunarDisplayPanel> {
         _currentDisplay = _pi.currentDisplay;
         _viewMode = viewMode;
         _individualWindows = individual;
+        _useAllMyDisplays = useAllMyDisplays;
         _followRemoteCursor = followCursor;
         _showRemoteCursor = showCursor;
         _muteRemoteSpeakers = muteRemoteSpeakers;
@@ -293,6 +299,25 @@ class _SolunarDisplayPanelState extends State<SolunarDisplayPanel> {
         sessionId: _sessionId, value: value ? 'Y' : 'N');
   }
 
+  Future<void> _toggleUseAllMyDisplays(bool value) async {
+    setState(() => _useAllMyDisplays = value);
+    await bind.sessionSetUseAllMyDisplaysForTheRemoteSession(
+        sessionId: _sessionId, value: value ? 'Y' : 'N');
+    if (value && _pi.displays.length > 1) {
+      await widget.ffi.ffiModel
+          .tryUseAllMyDisplaysForTheRemoteSession(widget.id, force: true);
+    }
+  }
+
+  void _openDisplayInNewWindow(int displayIdx) {
+    openMonitorInNewTabOrWindow(displayIdx, widget.id, _pi);
+  }
+
+  Future<void> _mapAllDisplays1to1() async {
+    await widget.ffi.ffiModel
+        .tryUseAllMyDisplaysForTheRemoteSession(widget.id, force: true);
+  }
+
   Future<void> _toggleFollowCursor(bool value) async {
     setState(() => _followRemoteCursor = value);
     await bind.sessionToggleOption(
@@ -460,6 +485,7 @@ class _SolunarDisplayPanelState extends State<SolunarDisplayPanel> {
         enabled: true,
         accent: accent,
         onTap: () => _switchDisplay(i),
+        onDetach: hasMultiDisplay ? () => _openDisplayInNewWindow(i) : null,
       ));
     }
     gridTiles.add(_displayTile(
@@ -469,6 +495,16 @@ class _SolunarDisplayPanelState extends State<SolunarDisplayPanel> {
       accent: accent,
       onTap: hasMultiDisplay ? () => _switchDisplay(kAllDisplayValue) : null,
     ));
+    if (hasMultiDisplay) {
+      gridTiles.add(_displayTile(
+        label: st('1:1 多屏映射'),
+        selected: false,
+        enabled: true,
+        badge: 'Multi',
+        accent: accent,
+        onTap: _mapAllDisplays1to1,
+      ));
+    }
     final privacyModeState = PrivacyModeState.find(widget.id);
     final privacyBlocksVirtualDisplay = privacyModeState.isNotEmpty &&
         !allowVirtualDisplayInPrivacyMode(_pi, privacyModeState.value);
@@ -565,7 +601,9 @@ class _SolunarDisplayPanelState extends State<SolunarDisplayPanel> {
                     ),
                     const Spacer(),
                     Text(
-                      '$displayCount ${st('块物理屏')}',
+                      virtualCount > 0
+                          ? '${(displayCount - virtualCount).clamp(0, displayCount)} ${st('物理')} + $virtualCount ${st('虚拟')}'
+                          : '$displayCount ${st('块物理屏')}',
                       style: TextStyle(
                         fontSize: 12,
                         color: mutedText,
@@ -673,6 +711,14 @@ class _SolunarDisplayPanelState extends State<SolunarDisplayPanel> {
                   accent: accent,
                 ),
                 _toggleRow(
+                  label: st('自动 1:1 映射到本机多屏'),
+                  value: _useAllMyDisplays,
+                  enabled: hasMultiDisplay,
+                  onChanged:
+                      hasMultiDisplay ? _toggleUseAllMyDisplays : null,
+                  accent: accent,
+                ),
+                _toggleRow(
                   label: st('跟随远程鼠标自动切屏'),
                   value: _followRemoteCursor,
                   enabled: hasMultiDisplay,
@@ -707,6 +753,7 @@ class _SolunarDisplayPanelState extends State<SolunarDisplayPanel> {
     required Color accent,
     String? badge,
     VoidCallback? onTap,
+    VoidCallback? onDetach,
   }) {
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
@@ -754,6 +801,24 @@ class _SolunarDisplayPanelState extends State<SolunarDisplayPanel> {
                   style: const TextStyle(
                     fontSize: 9.5,
                     color: Color(0xFF8E96B0),
+                  ),
+                ),
+              ),
+            ],
+            if (onDetach != null) ...[
+              const SizedBox(width: 4),
+              Tooltip(
+                message: st('在独立窗口打开此显示器'),
+                child: InkWell(
+                  onTap: onDetach,
+                  borderRadius: BorderRadius.circular(4),
+                  child: Padding(
+                    padding: const EdgeInsets.all(2),
+                    child: Icon(
+                      Icons.open_in_new_rounded,
+                      size: 13,
+                      color: selected ? accent : const Color(0xFF8E96B0),
+                    ),
                   ),
                 ),
               ),

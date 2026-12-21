@@ -1630,28 +1630,45 @@ class FfiModel with ChangeNotifier {
     }
   }
 
-  tryUseAllMyDisplaysForTheRemoteSession(String peerId) async {
-    if (bind.sessionGetUseAllMyDisplaysForTheRemoteSession(
-            sessionId: sessionId) !=
-        'Y') {
-      return;
+  Future<bool> tryUseAllMyDisplaysForTheRemoteSession(
+    String peerId, {
+    bool force = false,
+  }) async {
+    if (!force &&
+        bind.sessionGetUseAllMyDisplaysForTheRemoteSession(
+                sessionId: sessionId) !=
+            'Y') {
+      return false;
     }
 
     if (!_pi.isSupportMultiDisplay || _pi.displays.length <= 1) {
-      return;
+      return false;
     }
 
     final screenRectList = await getScreenRectList();
     if (screenRectList.length <= 1) {
-      return;
+      if (!force) {
+        return false;
+      }
+      // Single local monitor fallback when user explicitly requests multi-window split:
+      // keep display 0 in current window and pop out remaining displays in individual windows.
+      bind.sessionSwitchDisplay(
+        isDesktop: isDesktop,
+        sessionId: sessionId,
+        value: Int32List.fromList([0]),
+      );
+      _pi.currentDisplay = 0;
+      try {
+        CurrentDisplayState.find(peerId).value = _pi.currentDisplay;
+      } catch (_) {}
+      for (var i = 1; i < _pi.displays.length; i++) {
+        openMonitorInNewTabOrWindow(i, peerId, _pi);
+      }
+      return true;
     }
 
-    // to-do: peer currentDisplay is the primary display, but the primary display may not be the first display.
-    // local primary display also may not be the first display.
-    //
-    // 0 is assumed to be the primary display here, for now.
-
-    // move to the first display and set fullscreen
+    // Map remote display 0 to local screen 0 (fullscreen) and each additional
+    // remote display 1..min(remote, local)-1 to its own native window on local screen i.
     bind.sessionSwitchDisplay(
       isDesktop: isDesktop,
       sessionId: sessionId,
@@ -1660,9 +1677,7 @@ class FfiModel with ChangeNotifier {
     _pi.currentDisplay = 0;
     try {
       CurrentDisplayState.find(peerId).value = _pi.currentDisplay;
-    } catch (e) {
-      //
-    }
+    } catch (_) {}
     await tryMoveToScreenAndSetFullscreen(screenRectList[0]);
 
     final length = _pi.displays.length < screenRectList.length
@@ -1672,6 +1687,7 @@ class FfiModel with ChangeNotifier {
       openMonitorInNewTabOrWindow(i, peerId, _pi,
           screenRect: screenRectList[i]);
     }
+    return true;
   }
 
   tryShowAndroidActionsOverlay({int delayMSecs = 10}) {

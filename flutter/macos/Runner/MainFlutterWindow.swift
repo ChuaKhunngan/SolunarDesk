@@ -1657,25 +1657,29 @@ final class SolunarCvTexture: NSObject, FlutterTexture {
 final class SolunarCvTextureRegistryStore {
     static let shared = SolunarCvTextureRegistryStore()
     private var lock = os_unfair_lock_s()
-    private var textures: [Int64: (texture: SolunarCvTexture, registry: FlutterTextureRegistry)] = [:]
+    private var textures: [Int64: (texture: SolunarCvTexture, registry: FlutterTextureRegistry, ownerKey: ObjectIdentifier?)] = [:]
 
-    func register(with registry: FlutterTextureRegistry) -> (Int64, Int) {
+    func register(with registry: FlutterTextureRegistry, owner: AnyObject? = nil, initialScreen: NSScreen? = nil) -> (Int64, Int) {
         let tex = SolunarCvTexture(registry: registry)
         let id = registry.register(tex)
         tex.textureId = id
-        tex.updateDisplay(screen: NSScreen.main)
+        tex.updateDisplay(screen: initialScreen ?? NSScreen.main)
+        let key = owner.map { ObjectIdentifier($0) }
         os_unfair_lock_lock(&lock)
-        textures[id] = (tex, registry)
+        textures[id] = (tex, registry, key)
         os_unfair_lock_unlock(&lock)
         let ptr = Int(bitPattern: Unmanaged.passUnretained(tex).toOpaque())
         return (id, ptr)
     }
 
-    func updateDisplay(screen: NSScreen?) {
+    func updateDisplay(screen: NSScreen?, forOwner owner: AnyObject? = nil) {
+        let targetKey = owner.map { ObjectIdentifier($0) }
         os_unfair_lock_lock(&lock)
-        let all = Array(textures.values)
+        let matching = textures.values.filter { entry in
+            targetKey == nil || entry.ownerKey == nil || entry.ownerKey == targetKey
+        }
         os_unfair_lock_unlock(&lock)
-        for entry in all {
+        for entry in matching {
             entry.texture.updateDisplay(screen: screen)
         }
     }
@@ -1714,7 +1718,7 @@ final class SolunarCvTextureRegistryStore {
         }
     }
 
-    static func attachChannel(registrar: FlutterPluginRegistrar) {
+    static func attachChannel(registrar: FlutterPluginRegistrar, owner: AnyObject? = nil) {
         // Keep the @_cdecl C entry point alive against Release dead-stripping.
         _ = unsafeBitCast(
             SolunarCvTextureSetPixelBuffer as @convention(c) (UnsafeMutableRawPointer?, UnsafeMutableRawPointer?) -> Void,
@@ -1725,10 +1729,18 @@ final class SolunarCvTextureRegistryStore {
             binaryMessenger: registrar.messenger
         )
         let registry = registrar.textures
+        weak var weakOwner: AnyObject? = owner
+        weak var weakView: NSView? = registrar.view
         channel.setMethodCallHandler { call, result in
             switch call.method {
             case "registerTexture":
-                let (id, ptr) = SolunarCvTextureRegistryStore.shared.register(with: registry)
+                let effectiveOwner: AnyObject? = weakOwner ?? weakView?.window
+                let screen = (effectiveOwner as? NSWindow)?.screen ?? weakView?.window?.screen ?? NSScreen.main
+                let (id, ptr) = SolunarCvTextureRegistryStore.shared.register(
+                    with: registry,
+                    owner: effectiveOwner,
+                    initialScreen: screen
+                )
                 result(["textureId": id, "output": ptr])
             case "unregisterTexture":
                 if let id = (call.arguments as? NSNumber)?.int64Value {
@@ -1946,7 +1958,7 @@ class MainFlutterWindow: NSWindow {
         // register self method handler
         let registrar = flutterViewController.registrar(forPlugin: "RustDeskPlugin")
         setMethodHandler(registrar: registrar)
-        SolunarCvTextureRegistryStore.attachChannel(registrar: registrar)
+        SolunarCvTextureRegistryStore.attachChannel(registrar: registrar, owner: self)
         SolunarMacGamepadBridge.shared.start()
 
         let solunarWindowChannel = FlutterMethodChannel(
@@ -1985,7 +1997,7 @@ class MainFlutterWindow: NSWindow {
             object: self,
             queue: .main
         ) { [weak self] _ in
-            SolunarCvTextureRegistryStore.shared.updateDisplay(screen: self?.screen)
+            SolunarCvTextureRegistryStore.shared.updateDisplay(screen: self?.screen, forOwner: self)
             solunarWindowChannel.invokeMethod("onFullScreenChanged", arguments: true)
         }
         NotificationCenter.default.addObserver(
@@ -1994,7 +2006,7 @@ class MainFlutterWindow: NSWindow {
             queue: .main
         ) { [weak self] _ in
             SolunarMetalDirectRenderer.shared.disableFromSystemEvent()
-            SolunarCvTextureRegistryStore.shared.updateDisplay(screen: self?.screen)
+            SolunarCvTextureRegistryStore.shared.updateDisplay(screen: self?.screen, forOwner: self)
             solunarWindowChannel.invokeMethod("onFullScreenChanged", arguments: false)
         }
         NotificationCenter.default.addObserver(
@@ -2002,25 +2014,94 @@ class MainFlutterWindow: NSWindow {
             object: self,
             queue: .main
         ) { [weak self] _ in
-            SolunarCvTextureRegistryStore.shared.updateDisplay(screen: self?.screen)
+            SolunarCvTextureRegistryStore.shared.updateDisplay(screen: self?.screen, forOwner: self)
         }
 
         RegisterGeneratedPlugins(registry: flutterViewController)
 
         FlutterMultiWindowPlugin.setOnWindowCreatedCallback { controller in
             // Register the plugin which you want access from other isolate.
-            // DesktopLifecyclePlugin.register(with: controller.registrar(forPlugin: "DesktopLifecyclePlugin"))
-            // Note: copy below from above RegisterGeneratedPlugins
             let subRegistrar = controller.registrar(forPlugin: "RustDeskPlugin")
             self.setMethodHandler(registrar: subRegistrar)
-            SolunarCvTextureRegistryStore.attachChannel(registrar: subRegistrar)
+            let subWindow = controller.view.window
+            SolunarCvTextureRegistryStore.attachChannel(registrar: subRegistrar, owner: subWindow)
+
+            // Enable EDR on sub-window Metal layers for 10-bit/HDR multi-monitor setups.
+            if let rootLayer = controller.view.layer {
+                func enableSubEdr(_ layer: CALayer) {
+                    if let metalLayer = layer as? CAMetalLayer {
+                        metalLayer.wantsExtendedDynamicRangeContent = true
+                    }
+                    layer.sublayers?.forEach { enableSubEdr($0) }
+                }
+                enableSubEdr(rootLayer)
+            }
+
+            // Attach per-window solunar/window channel & screen/fullscreen observers so
+            // each detached display window paces to its own monitor's refresh rate.
+            let subWindowChannel = FlutterMethodChannel(
+                name: "solunar/window",
+                binaryMessenger: controller.engine.binaryMessenger
+            )
+            subWindowChannel.setMethodCallHandler { [weak controller] call, result in
+                guard let win = controller?.view.window else {
+                    result(false)
+                    return
+                }
+                switch call.method {
+                case "setFullScreen":
+                    let target = (call.arguments as? Bool) ?? false
+                    let isCurrentlyFullScreen = win.styleMask.contains(.fullScreen)
+                    if target != isCurrentlyFullScreen {
+                        win.toggleFullScreen(nil)
+                    }
+                    result(target)
+                case "isFullScreen":
+                    result(win.styleMask.contains(.fullScreen))
+                case "setSharpness":
+                    let sharp = (call.arguments as? NSNumber)?.floatValue ?? 0.35
+                    SolunarMetalDirectRenderer.shared.setSharpness(sharp)
+                    result(true)
+                case "setFramePacing":
+                    let enabled = (call.arguments as? Bool) ?? true
+                    SolunarMetalDirectRenderer.shared.setFramePacing(enabled)
+                    result(true)
+                default:
+                    result(FlutterMethodNotImplemented)
+                }
+            }
+            if let win = subWindow {
+                NotificationCenter.default.addObserver(
+                    forName: NSWindow.didEnterFullScreenNotification,
+                    object: win,
+                    queue: .main
+                ) { [weak win] _ in
+                    SolunarCvTextureRegistryStore.shared.updateDisplay(screen: win?.screen, forOwner: win)
+                    subWindowChannel.invokeMethod("onFullScreenChanged", arguments: true)
+                }
+                NotificationCenter.default.addObserver(
+                    forName: NSWindow.didExitFullScreenNotification,
+                    object: win,
+                    queue: .main
+                ) { [weak win] _ in
+                    SolunarCvTextureRegistryStore.shared.updateDisplay(screen: win?.screen, forOwner: win)
+                    subWindowChannel.invokeMethod("onFullScreenChanged", arguments: false)
+                }
+                NotificationCenter.default.addObserver(
+                    forName: NSWindow.didChangeScreenNotification,
+                    object: win,
+                    queue: .main
+                ) { [weak win] _ in
+                    SolunarCvTextureRegistryStore.shared.updateDisplay(screen: win?.screen, forOwner: win)
+                }
+            }
+
             DesktopDropPlugin.register(with: controller.registrar(forPlugin: "DesktopDropPlugin"))
             DeviceInfoPlusMacosPlugin.register(with: controller.registrar(forPlugin: "DeviceInfoPlusMacosPlugin"))
             FlutterCustomCursorPlugin.register(with: controller.registrar(forPlugin: "FlutterCustomCursorPlugin"))
             FPPPackageInfoPlusPlugin.register(with: controller.registrar(forPlugin: "FPPPackageInfoPlusPlugin"))
             PathProviderPlugin.register(with: controller.registrar(forPlugin: "PathProviderPlugin"))
             SqflitePlugin.register(with: controller.registrar(forPlugin: "SqflitePlugin"))
-            // TrayManagerPlugin.register(with: controller.registrar(forPlugin: "TrayManagerPlugin"))
             UniLinksDesktopPlugin.register(with: controller.registrar(forPlugin: "UniLinksDesktopPlugin"))
             UrlLauncherPlugin.register(with: controller.registrar(forPlugin: "UrlLauncherPlugin"))
             WakelockPlusMacosPlugin.register(with: controller.registrar(forPlugin: "WakelockPlusMacosPlugin"))

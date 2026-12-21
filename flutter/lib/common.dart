@@ -3383,9 +3383,11 @@ Future<List<Rect>> getScreenListNotWayland() async {
 }
 
 Future<List<Rect>> getScreenRectList() async {
-  return bind.mainCurrentIsWayland()
-      ? await getScreenListWayland()
-      : await getScreenListNotWayland();
+  if (Platform.isMacOS || bind.mainCurrentIsWayland()) {
+    final list = await getScreenListWayland();
+    if (list.isNotEmpty) return list;
+  }
+  return await getScreenListNotWayland();
 }
 
 openMonitorInTheSameTab(int i, FFI ffi, PeerInfo pi,
@@ -3460,10 +3462,26 @@ tryMoveToScreenAndSetFullscreen(Rect? screenRect) async {
   if (screenRect == null) {
     return;
   }
-  final wc = WindowController.fromWindowId(stateGlobal.windowId);
-  final curFrame = await wc.getFrame();
   final frame =
       Rect.fromLTWH(screenRect.left + 30, screenRect.top + 30, 600, 400);
+  if (stateGlobal.windowId == kMainWindowId) {
+    final curFrame = await windowManager.getBounds();
+    if (stateGlobal.fullscreen.isTrue &&
+        curFrame.left <= frame.left &&
+        curFrame.top <= frame.top &&
+        curFrame.width >= frame.width &&
+        curFrame.height >= frame.height) {
+      return;
+    }
+    await windowManager.setBounds(frame);
+    Future.delayed(const Duration(milliseconds: 300), () async {
+      await windowManager.setFullScreen(true);
+      stateGlobal.fullscreen.value = true;
+    });
+    return;
+  }
+  final wc = WindowController.fromWindowId(stateGlobal.windowId);
+  final curFrame = await wc.getFrame();
   if (stateGlobal.fullscreen.isTrue &&
       curFrame.left <= frame.left &&
       curFrame.top <= frame.top &&
@@ -3473,7 +3491,7 @@ tryMoveToScreenAndSetFullscreen(Rect? screenRect) async {
   }
   await wc.setFrame(frame);
   // An duration is needed to avoid the window being restored after fullscreen.
-  Future.delayed(Duration(milliseconds: 300), () async {
+  Future.delayed(const Duration(milliseconds: 300), () async {
     stateGlobal.setFullscreen(true);
   });
 }
