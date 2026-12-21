@@ -132,6 +132,13 @@ jobs:
           path: ~/.pub-cache
           key: pub-${{ runner.os }}-${{ hashFiles('flutter/pubspec.lock') }}
 
+      - name: WDK NuGet cache (SolunarVDD)
+        if: ${{ !inputs.upload-artifact }}
+        uses: actions/cache@v4
+        with:
+          path: wdk-nuget
+          key: wdk-nuget-${{ matrix.job.arch }}-10.0.26100.6584
+
       - name: Restore bridge files
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
@@ -267,17 +274,30 @@ jobs:
           Remove-Item -Path usbmmidd_v2\Win32 -Recurse
           Remove-Item -Path "usbmmidd_v2\deviceinstaller64.exe", "usbmmidd_v2\deviceinstaller.exe", "usbmmidd_v2\usbmmidd.bat"
           mv -Force .\usbmmidd_v2 ./solunardesk
-          # Optional: bundle SolunarVDD when WDK UMDF headers are present on the runner
-          if ((Test-Path 'drivers/solunar_vdd/build.ps1') -and (Test-Path 'C:\Program Files (x86)\Windows Kits\10\Include\wdf\umdf')) {
+          # Build and bundle SolunarVDD (uses system WDK if installed, otherwise restores official Microsoft WDK NuGet package)
+          if (Test-Path 'drivers/solunar_vdd/build.ps1') {
             $vddArch = if ('${{ matrix.job.arch }}' -eq 'aarch64') { 'ARM64' } else { 'x64' }
-            & powershell -NoProfile -ExecutionPolicy Bypass -File 'drivers/solunar_vdd/build.ps1' -Arch $vddArch
-            $vddDist = "drivers/solunar_vdd/dist/$vddArch"
-            if (Test-Path $vddDist) {
-              New-Item -ItemType Directory -Force -Path './solunardesk/solunar_vdd' | Out-Null
-              Copy-Item -Force "$vddDist\*" './solunardesk/solunar_vdd/'
+            $wdkNugetVersion = '10.0.26100.6584'
+            $wdkNugetDir = Join-Path $PWD 'wdk-nuget'
+            $buildArgs = @('-Arch', $vddArch, '-SelfSign')
+            if (-not (Test-Path 'C:\Program Files (x86)\Windows Kits\10\Include\wdf\umdf')) {
+              if (-not (Get-ChildItem -Path $wdkNugetDir -Directory -Filter "Microsoft.Windows.WDK.$vddArch.*" -ErrorAction SilentlyContinue)) {
+                Write-Host "Installing Microsoft.Windows.WDK.$vddArch ($wdkNugetVersion) via NuGet..."
+                nuget install "Microsoft.Windows.WDK.$vddArch" -Version $wdkNugetVersion -OutputDirectory $wdkNugetDir -NonInteractive
+                if ($LASTEXITCODE -ne 0) { throw "nuget install Microsoft.Windows.WDK.$vddArch failed with exit code $LASTEXITCODE" }
+              }
+              $buildArgs += @('-NuGetPackagesDir', $wdkNugetDir)
             }
-          } else {
-            Write-Host 'SolunarVDD WDK not present on runner; continuing with usbmmidd_v2 fallback.'
+            & powershell -NoProfile -ExecutionPolicy Bypass -File 'drivers/solunar_vdd/build.ps1' @buildArgs
+            if ($LASTEXITCODE -ne 0) { throw "SolunarVDD build failed with exit code $LASTEXITCODE" }
+            $vddDist = "drivers/solunar_vdd/dist/$vddArch"
+            New-Item -ItemType Directory -Force -Path './solunardesk/solunar_vdd' | Out-Null
+            Copy-Item -Force "$vddDist\*" './solunardesk/solunar_vdd/'
+            foreach ($req in @('SolunarVDD.dll', 'SolunarVDD.inf', 'solunarvdd.cat', 'SolunarVDD.cer')) {
+              if (-not (Test-Path "./solunardesk/solunar_vdd/$req")) {
+                throw "Missing bundled SolunarVDD artifact: $req"
+              }
+            }
           }
 
           # Download printer driver files and extract them to ./solunardesk
