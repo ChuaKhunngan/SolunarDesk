@@ -47,9 +47,9 @@ SolunarDesk is an open-source remote desktop client and server stack forked from
 Install from the [**Microsoft Store**](https://apps.microsoft.com/detail/9pd71brt505f?ocid=webpdpshare) (Windows) or download the latest desktop builds from [**GitHub Releases**](https://github.com/ChuaKhunngan/SolunarDesk/releases).
 
 ### Windows (10 / 11, x64)
-- **One-Click Installer (`*-install.exe`) — *Full Featured***: Download the Windows x64 installer from [**GitHub Releases**](https://github.com/ChuaKhunngan/SolunarDesk/releases) to install SolunarDesk, the Windows background service (for UAC &amp; unattended access), and the built-in **`SolunarVDD`** virtual display driver (**10-bit HDR10 + hardware cursor separation + 16:10 modes**) in one click.
-- **Portable Archive (`.zip`)**: Download the **Windows x64** archive from [**GitHub Releases**](https://github.com/ChuaKhunngan/SolunarDesk/releases), extract it, and run `SolunarDesk.exe`. Also bundles **`SolunarVDD`** (installed automatically when enabling the background service in **Settings → General**). In-app updates replace the app in-place automatically.
-- **Microsoft Store *(MSIX — Best for Smart App Control &amp; Auto-Updates)***: Install directly from the [**Microsoft Store**](https://apps.microsoft.com/detail/9pd71brt505f?ocid=webpdpshare) for automatic Store updates, native `StartupTask` auto-start, and clean uninstalls. To comply with Store driver policies without a WHQL-signed driver, the Store build excludes self-signed `SolunarVDD` and uses the WHQL-signed **Amyuni (`usbmmidd_v2`)** virtual display driver (SDR, standard virtual display).
+- **Installer (`*-install.exe`) *(Recommended)***: Download from [**GitHub Releases**](https://github.com/ChuaKhunngan/SolunarDesk/releases) for one-click setup with background service and full HDR virtual display support.
+- **Portable (`.zip`)**: Extract and run `SolunarDesk.exe` directly — no installation required.
+- **Microsoft Store**: Install from the [**Microsoft Store**](https://apps.microsoft.com/detail/9pd71brt505f?ocid=webpdpshare) for automatic updates and Smart App Control compatibility *(uses standard SDR virtual display)*.
 
 ### macOS (Apple Silicon)
 1. Download the `.zip` archive and drag **`SolunarDesk.app`** into `/Applications`.
