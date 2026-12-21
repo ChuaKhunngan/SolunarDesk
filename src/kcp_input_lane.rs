@@ -52,7 +52,14 @@ pub(crate) fn is_input(msg: &base::message_proto::Message) -> bool {
         .special_fields
         .unknown_fields()
         .iter()
-        .any(|(field_num, _)| field_num == solunar_transport::GAMEPAD_STATE_FIELD)
+        .any(|(field_num, _)| {
+            matches!(
+                field_num,
+                solunar_transport::GAMEPAD_STATE_FIELD
+                    | solunar_transport::GAMEPAD_RUMBLE_FIELD
+                    | solunar_transport::GAMEPAD_GYRO_FIELD
+            )
+        })
 }
 
 pub(crate) fn is_audio(msg: &base::message_proto::Message) -> bool {

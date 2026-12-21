@@ -1417,6 +1417,14 @@ impl Connection<'_> {
                             log::debug!("p2p: audio lane send failed; falling back to primary stream");
                             conn.audio_lane = None;
                         }
+                    } else if crate::kcp_input_lane::is_input(msg) {
+                        if let Some(lane) = conn.input_lane.as_mut() {
+                            if lane.send(msg).await.is_ok() {
+                                continue;
+                            }
+                            log::debug!("p2p: input lane reverse send failed; falling back to primary stream");
+                            conn.input_lane = None;
+                        }
                     }
                     if let Err(err) = conn.stream.send(msg).await {
                         conn.on_close(&err.to_string(), false).await;
@@ -4608,9 +4616,26 @@ impl Connection<'_> {
                                     if let Some(state) =
                                         solunar_transport::gamepad::GamepadState::decode(bytes)
                                     {
+                                        if let Some(tx) = self.inner.tx.as_ref() {
+                                            super::gamepad_service::register_rumble_sender(
+                                                self.inner.id(),
+                                                tx.clone(),
+                                            );
+                                        }
                                         super::gamepad_service::submit_state(
                                             self.inner.id(),
                                             state,
+                                        );
+                                    }
+                                }
+                            } else if field_num == solunar_transport::GAMEPAD_GYRO_FIELD {
+                                if let hbb_common::protobuf::UnknownValueRef::LengthDelimited(bytes) = value {
+                                    if let Some(gyro) =
+                                        solunar_transport::gamepad::GamepadGyro::decode(bytes)
+                                    {
+                                        super::gamepad_service::submit_gyro(
+                                            self.inner.id(),
+                                            gyro,
                                         );
                                     }
                                 }

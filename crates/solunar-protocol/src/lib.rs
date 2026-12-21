@@ -75,6 +75,10 @@ pub mod fields {
     pub const OPTION_FRAME_PACING_FIELD: u32 = 59;
     /// Custom varint unknown field on `OptionMessage`: audio quality / channel mode (`1` = Stereo Standard 96kbps, `2` = Stereo HD 192kbps, `3` = 5.1 Surround 384kbps, `4` = 7.1 Surround 512kbps).
     pub const OPTION_AUDIO_CHANNEL_MODE_FIELD: u32 = 60;
+    /// Length-delimited 8-byte gamepad haptic rumble feedback payload sent Host -> Viewer over `LANE_INPUT`.
+    pub const GAMEPAD_RUMBLE_FIELD: u32 = 62;
+    /// Length-delimited 28-byte gamepad 6-axis gyro/accelerometer telemetry sent Viewer -> Host over `LANE_INPUT`.
+    pub const GAMEPAD_GYRO_FIELD: u32 = 63;
 }
 
 /// Default rendezvous and relay port groups probed when no explicit port is configured.
@@ -269,6 +273,95 @@ pub mod gamepad {
             })
         }
     }
+
+    pub const GAMEPAD_RUMBLE_LEN: usize = 8;
+
+    /// Compact 8-byte Host -> Viewer haptic rumble payload.
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub struct GamepadRumble {
+        pub index: u8,
+        pub flags: u8,
+        pub large_motor: u8,
+        pub small_motor: u8,
+        pub duration_ms: u16,
+        pub reserved: u16,
+    }
+
+    impl GamepadRumble {
+        pub fn encode(&self) -> [u8; GAMEPAD_RUMBLE_LEN] {
+            let mut buf = [0u8; GAMEPAD_RUMBLE_LEN];
+            buf[0] = self.index & 0x03;
+            buf[1] = self.flags;
+            buf[2] = self.large_motor;
+            buf[3] = self.small_motor;
+            buf[4..6].copy_from_slice(&self.duration_ms.to_le_bytes());
+            buf[6..8].copy_from_slice(&self.reserved.to_le_bytes());
+            buf
+        }
+
+        pub fn decode(bytes: &[u8]) -> Option<Self> {
+            if bytes.len() != GAMEPAD_RUMBLE_LEN {
+                return None;
+            }
+            Some(Self {
+                index: bytes[0] & 0x03,
+                flags: bytes[1],
+                large_motor: bytes[2],
+                small_motor: bytes[3],
+                duration_ms: u16::from_le_bytes([bytes[4], bytes[5]]),
+                reserved: u16::from_le_bytes([bytes[6], bytes[7]]),
+            })
+        }
+    }
+
+    pub const GAMEPAD_GYRO_LEN: usize = 28;
+
+    /// Compact 28-byte Viewer -> Host 6-axis gyro (rad/s) & accelerometer (G) packet.
+    #[derive(Clone, Copy, Debug, Default, PartialEq)]
+    pub struct GamepadGyro {
+        pub index: u8,
+        pub flags: u8,
+        pub reserved: u16,
+        pub gyro_x: f32,
+        pub gyro_y: f32,
+        pub gyro_z: f32,
+        pub accel_x: f32,
+        pub accel_y: f32,
+        pub accel_z: f32,
+    }
+
+    impl GamepadGyro {
+        pub fn encode(&self) -> [u8; GAMEPAD_GYRO_LEN] {
+            let mut buf = [0u8; GAMEPAD_GYRO_LEN];
+            buf[0] = self.index & 0x03;
+            buf[1] = self.flags;
+            buf[2..4].copy_from_slice(&self.reserved.to_le_bytes());
+            buf[4..8].copy_from_slice(&self.gyro_x.to_le_bytes());
+            buf[8..12].copy_from_slice(&self.gyro_y.to_le_bytes());
+            buf[12..16].copy_from_slice(&self.gyro_z.to_le_bytes());
+            buf[16..20].copy_from_slice(&self.accel_x.to_le_bytes());
+            buf[20..24].copy_from_slice(&self.accel_y.to_le_bytes());
+            buf[24..28].copy_from_slice(&self.accel_z.to_le_bytes());
+            buf
+        }
+
+        pub fn decode(bytes: &[u8]) -> Option<Self> {
+            if bytes.len() != GAMEPAD_GYRO_LEN {
+                return None;
+            }
+            Some(Self {
+                index: bytes[0] & 0x03,
+                flags: bytes[1],
+                reserved: u16::from_le_bytes([bytes[2], bytes[3]]),
+                gyro_x: f32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]),
+                gyro_y: f32::from_le_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]),
+                gyro_z: f32::from_le_bytes([bytes[12], bytes[13], bytes[14], bytes[15]]),
+                accel_x: f32::from_le_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]),
+                accel_y: f32::from_le_bytes([bytes[20], bytes[21], bytes[22], bytes[23]]),
+                accel_z: f32::from_le_bytes([bytes[24], bytes[25], bytes[26], bytes[27]]),
+            })
+        }
+    }
 }
 
 /// Audio quality & multi-channel surround mode negotiated via `OPTION_AUDIO_CHANNEL_MODE_FIELD`.
@@ -431,6 +524,8 @@ mod tests {
             super::fields::TEST_DELAY_HDR_MAX_FALL_FIELD,
             super::fields::OPTION_FRAME_PACING_FIELD,
             super::fields::OPTION_AUDIO_CHANNEL_MODE_FIELD,
+            super::fields::GAMEPAD_RUMBLE_FIELD,
+            super::fields::GAMEPAD_GYRO_FIELD,
         ];
         let unique: std::collections::HashSet<u32> = fields.iter().copied().collect();
         assert_eq!(unique.len(), fields.len(), "duplicate protocol field number");

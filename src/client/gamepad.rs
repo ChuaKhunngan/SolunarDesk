@@ -1,16 +1,18 @@
-//! Viewer-side gamepad polling & Priority-0 `LANE_INPUT` forwarding.
+//! Viewer-side gamepad polling, gyro telemetry & reverse haptic rumble over Priority-0 `LANE_INPUT`.
 //!
 //! - On Windows: dynamically loads `xinput1_4.dll` (fallback `xinput1_3.dll` /
-//!   `xinput9_1_0.dll`) and polls XInput slots 0..3 at 125Hz with delta
-//!   compression (sends only when state changes).
+//!   `xinput9_1_0.dll`), polls XInput slots 0..3 at 125Hz with delta compression,
+//!   and executes incoming host rumble via `XInputSetState`.
 //! - On macOS: `MainFlutterWindow.swift` polls Apple `GameController.framework`
-//!   (DualSense, DualShock 4, Xbox, Switch Pro) and invokes
-//!   `solunar_push_gamepad_state`, which forwards directly into the active
-//!   control session's `LANE_INPUT`.
+//!   (DualSense, DualShock 4, Xbox, Switch Pro) + `GCMotion` gyro, invokes
+//!   `solunar_push_gamepad_state` / `solunar_push_gamepad_gyro`, and registers a
+//!   `CoreHaptics` rumble callback via `solunar_register_macos_rumble_callback`.
 
 use base::message_proto::Message;
 use hbb_common::tokio::sync::mpsc::UnboundedSender;
-use solunar_transport::gamepad::{GamepadState, FLAG_CONNECTED, GAMEPAD_PACKET_LEN};
+use solunar_transport::gamepad::{
+    GamepadGyro, GamepadRumble, GamepadState, FLAG_CONNECTED, GAMEPAD_GYRO_LEN, GAMEPAD_PACKET_LEN,
+};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc, Mutex,
@@ -18,8 +20,11 @@ use std::sync::{
 
 use crate::client::Data;
 
+pub type MacosRumbleCallback = extern "C" fn(u8, u8, u8, u16);
+
 lazy_static::lazy_static! {
     static ref ACTIVE_GAMEPAD_TX: Mutex<Option<UnboundedSender<Data>>> = Mutex::new(None);
+    static ref MACOS_RUMBLE_CB: Mutex<Option<MacosRumbleCallback>> = Mutex::new(None);
 }
 
 fn build_gamepad_message(state: GamepadState) -> Message {
@@ -29,6 +34,17 @@ fn build_gamepad_message(state: GamepadState) -> Message {
         .add_length_delimited(
             solunar_transport::GAMEPAD_STATE_FIELD,
             state.encode().to_vec(),
+        );
+    msg
+}
+
+fn build_gyro_message(gyro: GamepadGyro) -> Message {
+    let mut msg = Message::new();
+    msg.special_fields
+        .mut_unknown_fields()
+        .add_length_delimited(
+            solunar_transport::GAMEPAD_GYRO_FIELD,
+            gyro.encode().to_vec(),
         );
     msg
 }
@@ -52,6 +68,56 @@ pub extern "C" fn solunar_push_gamepad_state(ptr: *const u8, len: usize) {
     }
 }
 
+/// C-ABI entry point invoked by macOS `GCMotion` poller to push 28-byte 6-axis
+/// gyro & accelerometer telemetry onto Priority-0 `LANE_INPUT`.
+#[no_mangle]
+pub extern "C" fn solunar_push_gamepad_gyro(ptr: *const u8, len: usize) {
+    if ptr.is_null() || len != GAMEPAD_GYRO_LEN {
+        return;
+    }
+    let slice = unsafe { std::slice::from_raw_parts(ptr, len) };
+    let Some(gyro) = GamepadGyro::decode(slice) else {
+        return;
+    };
+    if let Ok(guard) = ACTIVE_GAMEPAD_TX.lock() {
+        if let Some(tx) = guard.as_ref() {
+            let _ = tx.send(Data::Message(build_gyro_message(gyro)));
+        }
+    }
+}
+
+/// Registers the macOS `CoreHaptics` rumble callback (`MainFlutterWindow.swift`).
+#[no_mangle]
+pub extern "C" fn solunar_register_macos_rumble_callback(cb: MacosRumbleCallback) {
+    if let Ok(mut guard) = MACOS_RUMBLE_CB.lock() {
+        *guard = Some(cb);
+    }
+}
+
+/// Dispatches an incoming Host -> Viewer `GamepadRumble` packet to the local
+/// controller (Windows `XInputSetState` or macOS `CoreHaptics`).
+pub fn handle_rumble(rumble: GamepadRumble) {
+    #[cfg(target_os = "windows")]
+    win_xinput_set_rumble(rumble);
+    #[cfg(target_os = "macos")]
+    {
+        if let Ok(guard) = MACOS_RUMBLE_CB.lock() {
+            if let Some(cb) = *guard {
+                cb(
+                    rumble.index,
+                    rumble.large_motor,
+                    rumble.small_motor,
+                    rumble.duration_ms,
+                );
+            }
+        }
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        let _ = rumble;
+    }
+}
+
 pub struct GamepadPollerGuard {
     stop: Arc<AtomicBool>,
 }
@@ -61,6 +127,13 @@ impl Drop for GamepadPollerGuard {
         self.stop.store(true, Ordering::Relaxed);
         if let Ok(mut guard) = ACTIVE_GAMEPAD_TX.lock() {
             *guard = None;
+        }
+        // Stop any active motors on disconnect.
+        for slot in 0..4u8 {
+            handle_rumble(GamepadRumble {
+                index: slot,
+                ..Default::default()
+            });
         }
     }
 }
@@ -79,6 +152,36 @@ pub fn start_poller(tx: UnboundedSender<Data>) -> GamepadPollerGuard {
             .ok();
     }
     GamepadPollerGuard { stop }
+}
+
+#[cfg(target_os = "windows")]
+fn win_xinput_set_rumble(rumble: GamepadRumble) {
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct XinputVibration {
+        w_left_motor_speed: u16,
+        w_right_motor_speed: u16,
+    }
+    type PfnXInputSetState = unsafe extern "system" fn(u32, *const XinputVibration) -> u32;
+
+    let lib = ["xinput1_4.dll", "xinput1_3.dll", "xinput9_1_0.dll"]
+        .iter()
+        .find_map(|name| hbb_common::dlopen::raw::Library::open(name).ok());
+    let Some(lib) = lib else {
+        return;
+    };
+    let Ok(xinput_set_state): Result<PfnXInputSetState, _> =
+        (unsafe { lib.symbol("XInputSetState") })
+    else {
+        return;
+    };
+    let vib = XinputVibration {
+        w_left_motor_speed: (rumble.large_motor as u16) * 257,
+        w_right_motor_speed: (rumble.small_motor as u16) * 257,
+    };
+    unsafe {
+        let _ = xinput_set_state(rumble.index as u32, &vib);
+    }
 }
 
 #[cfg(target_os = "windows")]

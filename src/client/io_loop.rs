@@ -594,6 +594,18 @@ impl<T: InvokeUiSession> Remote<T> {
                                         self.handler.handle_test_delay(t, lane).await;
                                     }
                                 }
+                                Some(msg) if crate::kcp_input_lane::is_input(&msg) => {
+                                    last_recv_time = Instant::now();
+                                    for (field_num, value) in msg.special_fields.unknown_fields().iter() {
+                                        if field_num == solunar_transport::GAMEPAD_RUMBLE_FIELD {
+                                            if let hbb_common::protobuf::UnknownValueRef::LengthDelimited(bytes) = value {
+                                                if let Some(rumble) = solunar_transport::gamepad::GamepadRumble::decode(bytes) {
+                                                    crate::client::gamepad::handle_rumble(rumble);
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
                                 _ => {
                                     self.handler.on_establish_connection_error("Direct input stream closed".to_owned());
                                     break;
@@ -2948,7 +2960,17 @@ impl<T: InvokeUiSession> Remote<T> {
                     }
                     self.handler.handle_terminal_response(response);
                 }
-                _ => {}
+                _ => {
+                    for (field_num, value) in msg_in.special_fields.unknown_fields().iter() {
+                        if field_num == solunar_transport::GAMEPAD_RUMBLE_FIELD {
+                            if let hbb_common::protobuf::UnknownValueRef::LengthDelimited(bytes) = value {
+                                if let Some(rumble) = solunar_transport::gamepad::GamepadRumble::decode(bytes) {
+                                    crate::client::gamepad::handle_rumble(rumble);
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
         true

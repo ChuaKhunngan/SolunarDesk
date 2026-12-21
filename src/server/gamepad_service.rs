@@ -1,16 +1,57 @@
-//! Virtual gamepad injection service for SolunarDesk Host.
+//! Virtual gamepad injection & reverse haptic/gyro service for SolunarDesk Host.
 //!
-//! On Windows, dynamically loads `ViGEmClient.dll` (zero static dependency) and
-//! injects incoming XInput / DualSense `GamepadState` packets into up to 4
-//! virtual Xbox 360 controllers (`XUSB_REPORT`) with <0.1ms latency.
-//! If `ViGEmClient.dll` or the ViGEmBus kernel driver is not installed, logs a
-//! single informational message and safely ignores gamepad packets.
+//! On Windows, dynamically loads `ViGEmClient.dll` (zero static dependency) and:
+//! - Injects incoming XInput / DualSense `GamepadState` packets into up to 4
+//!   virtual Xbox 360 controllers (`XUSB_REPORT`) with <0.1ms latency.
+//! - Registers `vigem_target_x360_register_notification` so game haptic rumble
+//!   (`large_motor`, `small_motor`) streams back to the viewer over `LANE_INPUT`.
+//! - Receives 6-axis `GamepadGyro` telemetry from macOS/DualSense viewers.
 
-use solunar_transport::gamepad::GamepadState;
+use base::message_proto::Message;
+use hbb_common::tokio::{sync::mpsc::UnboundedSender, time::Instant};
+use solunar_transport::gamepad::{GamepadGyro, GamepadRumble, GamepadState};
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+
+pub type RumbleSender = UnboundedSender<(Instant, Arc<Message>)>;
+
+lazy_static::lazy_static! {
+    static ref RUMBLE_SENDERS: Mutex<HashMap<i32, RumbleSender>> =
+        Mutex::new(HashMap::new());
+    static ref LATEST_GYRO: Mutex<HashMap<(i32, u8), GamepadGyro>> =
+        Mutex::new(HashMap::new());
+}
+
+pub fn register_rumble_sender(conn_id: i32, tx: RumbleSender) {
+    if let Ok(mut map) = RUMBLE_SENDERS.lock() {
+        map.insert(conn_id, tx);
+    }
+}
+
+pub fn emit_rumble(conn_id: i32, rumble: GamepadRumble) {
+    let mut msg = Message::new();
+    msg.special_fields
+        .mut_unknown_fields()
+        .add_length_delimited(
+            solunar_transport::GAMEPAD_RUMBLE_FIELD,
+            rumble.encode().to_vec(),
+        );
+    if let Ok(map) = RUMBLE_SENDERS.lock() {
+        if let Some(tx) = map.get(&conn_id) {
+            let _ = tx.send((Instant::now(), Arc::new(msg)));
+        }
+    }
+}
+
+pub fn submit_gyro(conn_id: i32, gyro: GamepadGyro) {
+    if let Ok(mut map) = LATEST_GYRO.lock() {
+        map.insert((conn_id, gyro.index & 0x03), gyro);
+    }
+}
 
 #[cfg(target_os = "windows")]
 mod win_vigem {
-    use super::GamepadState;
+    use super::{emit_rumble, GamepadRumble, GamepadState};
     use hbb_common::log;
     use solunar_transport::gamepad::FLAG_CONNECTED;
     use std::collections::HashMap;
@@ -31,6 +72,15 @@ mod win_vigem {
         s_thumb_ry: i16,
     }
 
+    type PfnX360Notification = unsafe extern "system" fn(
+        *mut c_void, // client
+        *mut c_void, // target
+        u8,          // large_motor
+        u8,          // small_motor
+        u8,          // led_number
+        *mut c_void, // user_data
+    );
+
     type PfnAlloc = unsafe extern "C" fn() -> *mut c_void;
     type PfnFree = unsafe extern "C" fn(*mut c_void);
     type PfnConnect = unsafe extern "C" fn(*mut c_void) -> u32;
@@ -41,6 +91,43 @@ mod win_vigem {
     type PfnTargetRemove = unsafe extern "C" fn(*mut c_void, *mut c_void) -> u32;
     type PfnTargetX360Update =
         unsafe extern "C" fn(*mut c_void, *mut c_void, XusbReport) -> u32;
+    type PfnTargetX360RegisterNotification = unsafe extern "C" fn(
+        *mut c_void,
+        *mut c_void,
+        PfnX360Notification,
+        *mut c_void,
+    ) -> u32;
+    type PfnTargetX360UnregisterNotification = unsafe extern "C" fn(*mut c_void);
+
+    struct RumbleContext {
+        conn_id: i32,
+        slot: u8,
+    }
+
+    unsafe extern "system" fn x360_rumble_callback(
+        _client: *mut c_void,
+        _target: *mut c_void,
+        large_motor: u8,
+        small_motor: u8,
+        _led_number: u8,
+        user_data: *mut c_void,
+    ) {
+        if user_data.is_null() {
+            return;
+        }
+        let ctx = &*(user_data as *const RumbleContext);
+        emit_rumble(
+            ctx.conn_id,
+            GamepadRumble {
+                index: ctx.slot,
+                flags: 0,
+                large_motor,
+                small_motor,
+                duration_ms: 0,
+                reserved: 0,
+            },
+        );
+    }
 
     struct VigemApi {
         _lib: hbb_common::dlopen::raw::Library,
@@ -53,6 +140,8 @@ mod win_vigem {
         target_add: PfnTargetAdd,
         target_remove: PfnTargetRemove,
         target_x360_update: PfnTargetX360Update,
+        target_x360_register_notification: Option<PfnTargetX360RegisterNotification>,
+        target_x360_unregister_notification: Option<PfnTargetX360UnregisterNotification>,
     }
 
     unsafe impl Send for VigemApi {}
@@ -85,18 +174,29 @@ mod win_vigem {
                     target_add: lib.symbol("vigem_target_add").ok()?,
                     target_remove: lib.symbol("vigem_target_remove").ok()?,
                     target_x360_update: lib.symbol("vigem_target_x360_update").ok()?,
+                    target_x360_register_notification: lib
+                        .symbol("vigem_target_x360_register_notification")
+                        .ok(),
+                    target_x360_unregister_notification: lib
+                        .symbol("vigem_target_x360_unregister_notification")
+                        .ok(),
                     _lib: lib,
                 })
             }
         }
     }
 
+    struct TargetEntry {
+        target: *mut c_void,
+        rumble_ctx: *mut RumbleContext,
+    }
+
     struct VigemManager {
         initialized: bool,
         api: Option<VigemApi>,
         client: *mut c_void,
-        /// Key: (conn_id, pad_index 0..3) -> PVIGEM_TARGET
-        targets: HashMap<(i32, u8), *mut c_void>,
+        /// Key: (conn_id, pad_index 0..3) -> TargetEntry
+        targets: HashMap<(i32, u8), TargetEntry>,
     }
 
     unsafe impl Send for VigemManager {}
@@ -136,10 +236,23 @@ mod win_vigem {
                     );
                     return false;
                 }
-                log::info!("ViGEmBus connected: virtual XInput 360 gamepad passthrough active");
+                log::info!("ViGEmBus connected: virtual XInput 360 gamepad passthrough + rumble active");
                 self.client = client;
                 self.api = Some(api);
                 true
+            }
+        }
+
+        fn remove_entry(api: &VigemApi, client: *mut c_void, entry: TargetEntry) {
+            unsafe {
+                if let Some(unreg) = api.target_x360_unregister_notification {
+                    unreg(entry.target);
+                }
+                let _ = (api.target_remove)(client, entry.target);
+                (api.target_free)(entry.target);
+                if !entry.rumble_ctx.is_null() {
+                    drop(Box::from_raw(entry.rumble_ctx));
+                }
             }
         }
 
@@ -154,11 +267,8 @@ mod win_vigem {
             };
 
             if !connected {
-                if let Some(target) = self.targets.remove(&key) {
-                    unsafe {
-                        let _ = (api.target_remove)(self.client, target);
-                        (api.target_free)(target);
-                    }
+                if let Some(entry) = self.targets.remove(&key) {
+                    Self::remove_entry(api, self.client, entry);
                     log::info!(
                         "Virtual X360 gamepad unplugged (conn={}, slot={})",
                         conn_id,
@@ -168,8 +278,8 @@ mod win_vigem {
                 return;
             }
 
-            let target = match self.targets.get(&key).copied() {
-                Some(t) => t,
+            let target = match self.targets.get(&key) {
+                Some(entry) => entry.target,
                 None => unsafe {
                     let t = (api.target_x360_alloc)();
                     if t.is_null() {
@@ -181,11 +291,31 @@ mod win_vigem {
                         log::warn!("vigem_target_add failed (rc=0x{:08x})", rc);
                         return;
                     }
-                    self.targets.insert(key, t);
+                    let mut ctx_ptr = std::ptr::null_mut();
+                    if let Some(reg) = api.target_x360_register_notification {
+                        let ctx = Box::into_raw(Box::new(RumbleContext {
+                            conn_id,
+                            slot: key.1,
+                        }));
+                        let nrc = reg(self.client, t, x360_rumble_callback, ctx as *mut c_void);
+                        if nrc == VIGEM_ERROR_NONE {
+                            ctx_ptr = ctx;
+                        } else {
+                            drop(Box::from_raw(ctx));
+                        }
+                    }
+                    self.targets.insert(
+                        key,
+                        TargetEntry {
+                            target: t,
+                            rumble_ctx: ctx_ptr,
+                        },
+                    );
                     log::info!(
-                        "Virtual X360 gamepad plugged in (conn={}, slot={})",
+                        "Virtual X360 gamepad plugged in (conn={}, slot={}, rumble={})",
                         conn_id,
-                        key.1
+                        key.1,
+                        !ctx_ptr.is_null()
                     );
                     t
                 },
@@ -216,11 +346,8 @@ mod win_vigem {
                 .filter(|(id, _)| *id == conn_id)
                 .collect();
             for k in keys {
-                if let Some(target) = self.targets.remove(&k) {
-                    unsafe {
-                        let _ = (api.target_remove)(self.client, target);
-                        (api.target_free)(target);
-                    }
+                if let Some(entry) = self.targets.remove(&k) {
+                    Self::remove_entry(api, self.client, entry);
                 }
             }
         }
@@ -229,11 +356,9 @@ mod win_vigem {
     impl Drop for VigemManager {
         fn drop(&mut self) {
             if let Some(api) = self.api.as_ref() {
-                for (_, target) in self.targets.drain() {
-                    unsafe {
-                        let _ = (api.target_remove)(self.client, target);
-                        (api.target_free)(target);
-                    }
+                let client = self.client;
+                for (_, entry) in self.targets.drain() {
+                    Self::remove_entry(api, client, entry);
                 }
                 if !self.client.is_null() {
                     unsafe {
@@ -273,6 +398,12 @@ pub fn submit_state(conn_id: i32, state: GamepadState) {
 }
 
 pub fn release_session(conn_id: i32) {
+    if let Ok(mut map) = RUMBLE_SENDERS.lock() {
+        map.remove(&conn_id);
+    }
+    if let Ok(mut map) = LATEST_GYRO.lock() {
+        map.retain(|(id, _), _| *id != conn_id);
+    }
     #[cfg(target_os = "windows")]
     win_vigem::release_session(conn_id);
     #[cfg(not(target_os = "windows"))]

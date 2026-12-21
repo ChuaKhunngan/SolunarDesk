@@ -1,5 +1,6 @@
 import Cocoa
 import AVFoundation
+import CoreHaptics
 import CoreVideo
 import Darwin
 import GameController
@@ -1824,22 +1825,46 @@ public func SolunarCvTextureSetPixelBuffer(
 }
 
 /// Polls Apple GameController.framework (DualSense, DualShock 4, Xbox, Switch Pro)
-/// at 125Hz and pushes delta-compressed 16-byte GamepadState packets into Rust
-/// (`solunar_push_gamepad_state`) for Priority-0 `LANE_INPUT` passthrough.
+/// at 125Hz, pushes delta-compressed 16-byte GamepadState & 28-byte GCMotion
+/// GamepadGyro packets into Rust (`solunar_push_gamepad_state` / `solunar_push_gamepad_gyro`),
+/// and executes reverse host haptic rumble via CoreHaptics.
 final class SolunarMacGamepadBridge {
     static let shared = SolunarMacGamepadBridge()
     private typealias PushFn = @convention(c) (UnsafePointer<UInt8>, Int) -> Void
+    private typealias RumbleCb = @convention(c) (UInt8, UInt8, UInt8, UInt16) -> Void
+    private typealias RegisterRumbleFn = @convention(c) (RumbleCb) -> Void
 
     private var timer: DispatchSourceTimer?
     private var pushFn: PushFn?
+    private var pushGyroFn: PushFn?
     private var lastPackets: [Int: [UInt8]] = [:]
+    private var gyroTick: Int = 0
+    private let hapticsQueue = DispatchQueue(label: "com.solunar.gamepad.haptics", qos: .userInteractive)
+    private var hapticEngines: [Int: CHHapticEngine] = [:]
+    private var hapticPlayers: [Int: CHHapticAdvancedPatternPlayer] = [:]
 
     func start() {
         if timer != nil { return }
-        if let sym = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "solunar_push_gamepad_state") {
+        let rtldDefault = UnsafeMutableRawPointer(bitPattern: -2)
+        if let sym = dlsym(rtldDefault, "solunar_push_gamepad_state") {
             pushFn = unsafeBitCast(sym, to: PushFn.self)
         } else {
             return
+        }
+        if let sym = dlsym(rtldDefault, "solunar_push_gamepad_gyro") {
+            pushGyroFn = unsafeBitCast(sym, to: PushFn.self)
+        }
+        if let sym = dlsym(rtldDefault, "solunar_register_macos_rumble_callback") {
+            let reg = unsafeBitCast(sym, to: RegisterRumbleFn.self)
+            let cb: RumbleCb = { slot, largeMotor, smallMotor, durationMs in
+                SolunarMacGamepadBridge.shared.applyRumble(
+                    slot: Int(slot),
+                    largeMotor: largeMotor,
+                    smallMotor: smallMotor,
+                    durationMs: durationMs
+                )
+            }
+            reg(cb)
         }
         let q = DispatchQueue(label: "com.solunar.gamepad", qos: .userInteractive)
         let t = DispatchSource.makeTimerSource(queue: q)
@@ -1851,8 +1876,75 @@ final class SolunarMacGamepadBridge {
         timer = t
     }
 
+    private func applyRumble(slot: Int, largeMotor: UInt8, smallMotor: UInt8, durationMs: UInt16) {
+        hapticsQueue.async { [weak self] in
+            guard let self = self else { return }
+            let controllers = GCController.controllers()
+            guard slot >= 0 && slot < controllers.count else { return }
+            let ctrl = controllers[slot]
+            guard let haptics = ctrl.haptics else { return }
+
+            if largeMotor == 0 && smallMotor == 0 {
+                try? self.hapticPlayers[slot]?.stop(atTime: CHHapticTimeImmediate)
+                self.hapticPlayers.removeValue(forKey: slot)
+                return
+            }
+
+            let intensity = Float(max(largeMotor, smallMotor)) / 255.0
+            let sharpness = (largeMotor == 0 && smallMotor > 0)
+                ? 0.85
+                : (Float(smallMotor) / 255.0 * 0.75 + 0.15)
+            let dur = durationMs == 0 ? 1.5 : max(0.05, min(5.0, Double(durationMs) / 1000.0))
+
+            let engine: CHHapticEngine
+            if let existing = self.hapticEngines[slot] {
+                engine = existing
+            } else if let created = haptics.createEngine(withLocality: .default) {
+                do {
+                    try created.start()
+                    self.hapticEngines[slot] = created
+                    engine = created
+                } catch {
+                    return
+                }
+            } else {
+                return
+            }
+
+            do {
+                try? self.hapticPlayers[slot]?.stop(atTime: CHHapticTimeImmediate)
+                let event = CHHapticEvent(
+                    eventType: .hapticContinuous,
+                    parameters: [
+                        CHHapticEventParameter(parameterID: .hapticIntensity, value: intensity),
+                        CHHapticEventParameter(parameterID: .hapticSharpness, value: sharpness),
+                    ],
+                    relativeTime: 0,
+                    duration: dur
+                )
+                let pattern = try CHHapticPattern(events: [event], parameters: [])
+                let player = try engine.makeAdvancedPlayer(with: pattern)
+                try player.start(atTime: CHHapticTimeImmediate)
+                self.hapticPlayers[slot] = player
+            } catch {
+                self.hapticEngines.removeValue(forKey: slot)
+                self.hapticPlayers.removeValue(forKey: slot)
+            }
+        }
+    }
+
+    private static func writeF32LE(_ value: Float, into buf: inout [UInt8], offset: Int) {
+        let bits = value.bitPattern
+        buf[offset] = UInt8(bits & 0xFF)
+        buf[offset + 1] = UInt8((bits >> 8) & 0xFF)
+        buf[offset + 2] = UInt8((bits >> 16) & 0xFF)
+        buf[offset + 3] = UInt8((bits >> 24) & 0xFF)
+    }
+
     private func pollOnce() {
         guard let push = pushFn else { return }
+        gyroTick &+= 1
+        let sendGyroThisTick = (gyroTick % 2 == 0) // ~62.5Hz gyro telemetry
         let controllers = GCController.controllers()
         var activeSlots = Set<Int>()
         for (idx, ctrl) in controllers.prefix(4).enumerated() {
@@ -1913,9 +2005,35 @@ final class SolunarMacGamepadBridge {
                     }
                 }
             }
+
+            if sendGyroThisTick, let pushGyro = pushGyroFn, let motion = ctrl.motion {
+                let rot = motion.rotationRate
+                let acc = motion.userAcceleration
+                let grav = motion.gravity
+                var gPkt = [UInt8](repeating: 0, count: 28)
+                gPkt[0] = UInt8(idx & 0x03)
+                gPkt[1] = 0x03 // bit0=gyro, bit1=accel
+                Self.writeF32LE(Float(rot.x), into: &gPkt, offset: 4)
+                Self.writeF32LE(Float(rot.y), into: &gPkt, offset: 8)
+                Self.writeF32LE(Float(rot.z), into: &gPkt, offset: 12)
+                Self.writeF32LE(Float(acc.x + grav.x), into: &gPkt, offset: 16)
+                Self.writeF32LE(Float(acc.y + grav.y), into: &gPkt, offset: 20)
+                Self.writeF32LE(Float(acc.z + grav.z), into: &gPkt, offset: 24)
+                gPkt.withUnsafeBufferPointer { buf in
+                    if let base = buf.baseAddress {
+                        pushGyro(base, 28)
+                    }
+                }
+            }
         }
         for oldSlot in Array(lastPackets.keys) where !activeSlots.contains(oldSlot) {
             lastPackets.removeValue(forKey: oldSlot)
+            hapticsQueue.async { [weak self] in
+                try? self?.hapticPlayers[oldSlot]?.stop(atTime: CHHapticTimeImmediate)
+                self?.hapticPlayers.removeValue(forKey: oldSlot)
+                self?.hapticEngines[oldSlot]?.stop(completionHandler: nil)
+                self?.hapticEngines.removeValue(forKey: oldSlot)
+            }
             var disc = [UInt8](repeating: 0, count: 16)
             disc[0] = UInt8(oldSlot & 0x03)
             disc.withUnsafeBufferPointer { buf in
