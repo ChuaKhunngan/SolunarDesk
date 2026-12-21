@@ -387,6 +387,9 @@ jobs:
           $msixDir = "./msix-staging"
           if (Test-Path $msixDir) { Remove-Item -Recurse -Force $msixDir }
           Copy-Item -Recurse -Force "./solunardesk" $msixDir
+          # Microsoft Store (MSIX) builds must not bundle the self-signed SolunarVDD driver;
+          # MSIX falls back to the WHQL-signed Amyuni IDD driver (usbmmidd_v2).
+          if (Test-Path "$msixDir/solunar_vdd") { Remove-Item -Recurse -Force "$msixDir/solunar_vdd" }
           Copy-Item -Recurse -Force "./res/msix/Assets" "$msixDir/Assets"
 
           $msixArch = if ('${{ matrix.job.arch }}' -eq 'aarch64') { 'arm64' } else { 'x64' }

@@ -4590,7 +4590,7 @@ fn get_uninstall_amyuni_idd() -> String {
 }
 
 fn get_install_solunar_vdd_cmd(exe: &str) -> String {
-    if is_win_10_or_greater() && !exe.is_empty() {
+    if is_win_10_or_greater() && !exe.is_empty() && !is_msix_packaged() {
         format!("\"{}\" --install-solunar-vdd", exe)
     } else {
         "".to_owned()
@@ -4598,6 +4598,9 @@ fn get_install_solunar_vdd_cmd(exe: &str) -> String {
 }
 
 fn get_uninstall_solunar_vdd() -> String {
+    if is_msix_packaged() {
+        return "".to_string();
+    }
     match std::env::current_exe() {
         Ok(path) => format!("\"{}\" --uninstall-solunar-vdd", path.to_str().unwrap_or("")),
         Err(e) => {

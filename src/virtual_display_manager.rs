@@ -14,7 +14,7 @@ const IDD_PLUG_OUT_ALL_INDEX: i32 = -1;
 
 #[inline]
 fn active_idd_impl() -> &'static str {
-    if solunar_vdd::is_available() {
+    if !crate::platform::windows::is_msix_packaged() && solunar_vdd::is_available() {
         IDD_IMPL_SOLUNAR_VDD
     } else {
         IDD_IMPL_AMYUNI
@@ -1370,6 +1370,9 @@ pub mod solunar_vdd {
     }
 
     pub fn is_available() -> bool {
+        if crate::platform::windows::is_msix_packaged() {
+            return false;
+        }
         is_driver_installed() || find_driver_file(INF_REL_PATH).is_some()
     }
 
@@ -1463,6 +1466,9 @@ pub mod solunar_vdd {
     }
 
     pub fn install_driver() -> ResultType<()> {
+        if crate::platform::windows::is_msix_packaged() {
+            bail!("SolunarVDD is disabled in MSIX builds.");
+        }
         let _l = INSTALL_LOCK.lock().unwrap();
         import_cert_if_present();
         let Some(inf_path) = find_driver_file(INF_REL_PATH) else {
@@ -1515,6 +1521,9 @@ pub mod solunar_vdd {
     }
 
     pub fn check_install_driver() -> ResultType<bool> {
+        if crate::platform::windows::is_msix_packaged() {
+            bail!("SolunarVDD is disabled in MSIX builds.");
+        }
         let _l = INSTALL_LOCK.lock().unwrap();
         if is_driver_installed() {
             return Ok(false);
