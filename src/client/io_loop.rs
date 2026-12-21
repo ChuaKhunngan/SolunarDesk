@@ -156,7 +156,9 @@ impl ParsedPeerInfo {
     fn is_support_virtual_display(&self) -> bool {
         self.is_installed
             && self.platform == "Windows"
-            && (self.idd_impl == "rustdesk_idd" || self.idd_impl == "amyuni_idd")
+            && (self.idd_impl == "rustdesk_idd"
+                || self.idd_impl == "amyuni_idd"
+                || self.idd_impl == "solunar_vdd")
     }
 }
 
@@ -1925,11 +1927,19 @@ impl<T: InvokeUiSession> Remote<T> {
                 || len > std::cmp::max(burst_tolerance, decode_fps / 2)
             {
                 ctl.idle_counter = 0;
-                return Some(false);
+                ctl.backlog_counter += 1;
+                // Require 3 consecutive backlog samples before throttling host FPS so
+                // transient jitter/keyframe bursts do not oscillate custom_fps.
+                if ctl.backlog_counter >= 3 {
+                    ctl.backlog_counter = 0;
+                    return Some(false);
+                }
+                return None;
             }
             if len <= burst_tolerance {
+                ctl.backlog_counter = 0;
                 ctl.idle_counter += 1;
-                if ctl.idle_counter > 3 && last_auto_fps + 3 <= limited_fps {
+                if ctl.idle_counter > 4 && last_auto_fps + 5 <= limited_fps {
                     return Some(true);
                 }
             }
@@ -1954,7 +1964,17 @@ impl<T: InvokeUiSession> Remote<T> {
             if auto_fps < 1 {
                 auto_fps = 1;
             }
-            if Some(auto_fps) != last_auto_fps {
+            // Hysteresis: avoid churning host QoS for minor (<10%) FPS nudges
+            // unless recovering all the way back to full requested custom_fps.
+            let meaningful_change = match last_auto_fps {
+                None => true,
+                Some(prev) => {
+                    auto_fps != prev
+                        && (auto_fps == custom_fps
+                            || prev.abs_diff(auto_fps) * 10 >= prev.max(10))
+                }
+            };
+            if meaningful_change {
                 let mut misc = Misc::new();
                 misc.set_option(OptionMessage {
                     custom_fps: auto_fps as _,
@@ -3477,6 +3497,7 @@ struct FpsControl {
     refresh_times: usize,
     last_refresh_instant: Option<Instant>,
     idle_counter: usize,
+    backlog_counter: usize,
     inactive_counter: usize,
 }
 
@@ -3594,9 +3615,13 @@ mod tests {
                     .handle_msg_from_ui(Data::Message(msg), &mut peer)
                     .await;
             } else {
-                remote
-                    .fps_control(true, HashMap::from([(0, 20)]), &mut peer)
-                    .await;
+                // Sustained backlog requires 3 consecutive samples before throttling
+                // host FPS to prevent transient jitter bursts from oscillating custom_fps.
+                for _ in 0..3 {
+                    remote
+                        .fps_control(true, HashMap::from([(0, 20)]), &mut peer)
+                        .await;
+                }
             }
             let bytes = timeout(1000, far.next())
                 .await

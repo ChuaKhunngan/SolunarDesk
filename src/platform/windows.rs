@@ -1983,6 +1983,8 @@ copy /Y \"{tmp_path}\\{app_name} Tray.lnk\" \"%PROGRAMDATA%\\Microsoft\\Windows\
         "".to_owned()
     };
 
+    let install_solunar_vdd = get_install_solunar_vdd_cmd(&exe);
+
     let after_install = get_after_install(
         &exe,
         Some(reg_value_start_menu_shortcuts),
@@ -1990,7 +1992,7 @@ copy /Y \"{tmp_path}\\{app_name} Tray.lnk\" \"%PROGRAMDATA%\\Microsoft\\Windows\
         Some(reg_value_printer),
     );
     let after_install = native_after_install_commands(
-        format!("{after_install}\r\n{install_remote_printer}"),
+        format!("{after_install}\r\n{install_remote_printer}\r\n{install_solunar_vdd}"),
         &exe,
         true,
     )?;
@@ -2051,8 +2053,14 @@ copy /Y \"{tmp_path}\\Uninstall {app_name}.lnk\" \"{path}\\\"
 
 pub fn run_after_install() -> ResultType<()> {
     let (_, _, _, exe) = get_install_info();
+    let after_install = get_after_install(&exe, None, None, None);
+    let install_solunar_vdd = get_install_solunar_vdd_cmd(&exe);
     run_cmds(
-        native_after_install_commands(get_after_install(&exe, None, None, None), &exe, false)?,
+        native_after_install_commands(
+            format!("{after_install}\r\n{install_solunar_vdd}"),
+            &exe,
+            false,
+        )?,
         true,
         "after_install",
     )
@@ -2137,6 +2145,7 @@ fn get_uninstall(kill_self: bool, uninstall_printer: bool) -> ResultType<String>
     {uninstall_cert_cmd}
     reg delete {subkey} /f
     {uninstall_amyuni_idd}
+    {uninstall_solunar_vdd}
     {remove_install_dir_cmd}
     if exist \"{start_menu}\" rd /s /q \"{start_menu}\"
     if exist \"%PUBLIC%\\Desktop\\{app_name}.lnk\" del /f /q \"%PUBLIC%\\Desktop\\{app_name}.lnk\"
@@ -2144,6 +2153,7 @@ fn get_uninstall(kill_self: bool, uninstall_printer: bool) -> ResultType<String>
     ",
         before_uninstall=get_before_uninstall(kill_self)?,
         uninstall_amyuni_idd=get_uninstall_amyuni_idd(),
+        uninstall_solunar_vdd=get_uninstall_solunar_vdd(),
         app_name = crate::get_app_name(),
     ))
 }
@@ -3679,9 +3689,11 @@ chcp 65001
 taskkill /F /IM {app_name}.exe{filter}
 {tray_shortcut_section}
 {import_config}
+{install_solunar_vdd}
 {create_service}
     ",
         import_config = get_import_config(exe),
+        install_solunar_vdd = get_install_solunar_vdd_cmd(exe),
         create_service = service_control_command("create-service-with-rollback", exe, false)?,
     );
     Ok(InstallCommands { script, files })
@@ -3911,6 +3923,7 @@ taskkill /F /IM {app_name}.exe{filter}
 {copy_exe}
 {rename_exe}
 {remove_meta_toml}
+{install_solunar_vdd}
 {restore_service_cmd}
 {uninstall_printer_cmd}
 {install_printer_cmd}
@@ -3920,6 +3933,7 @@ taskkill /F /IM {app_name}.exe{filter}
         copy_exe = copy_exe_cmd(&src_exe, &exe, &path)?,
         rename_exe = rename_exe_cmd(&src_exe, &path)?,
         remove_meta_toml = remove_meta_toml_cmd(is_msi.unwrap_or(true), &path),
+        install_solunar_vdd = get_install_solunar_vdd_cmd(&exe),
         sleep = if debug { "timeout 300" } else { "" },
     );
 
@@ -4570,6 +4584,24 @@ fn get_uninstall_amyuni_idd() -> String {
         Ok(path) => format!("\"{}\" --uninstall-amyuni-idd", path.to_str().unwrap_or("")),
         Err(e) => {
             log::warn!("Failed to get current exe path, cannot get command of uninstalling idd, Zzerror: {:?}", e);
+            "".to_string()
+        }
+    }
+}
+
+fn get_install_solunar_vdd_cmd(exe: &str) -> String {
+    if is_win_10_or_greater() && !exe.is_empty() {
+        format!("\"{}\" --install-solunar-vdd", exe)
+    } else {
+        "".to_owned()
+    }
+}
+
+fn get_uninstall_solunar_vdd() -> String {
+    match std::env::current_exe() {
+        Ok(path) => format!("\"{}\" --uninstall-solunar-vdd", path.to_str().unwrap_or("")),
+        Err(e) => {
+            log::warn!("Failed to get current exe path, cannot get command of uninstalling solunar vdd, error: {:?}", e);
             "".to_string()
         }
     }

@@ -21,6 +21,10 @@ pub struct QualityStatus {
     pub render_us: Option<u32>,
     /// Actual host 10-bit PQ HDR10 active state (`Some(true)` = HDR10, `Some(false)` = SDR).
     pub hdr10: Option<bool>,
+    /// Host HDR10 static metadata MaxCLL in nits (when HDR10 is active).
+    pub hdr_max_cll: Option<u32>,
+    /// Host HDR10 static metadata MaxFALL in nits (when HDR10 is active).
+    pub hdr_max_fall: Option<u32>,
     /// Host net-kernel congestion level (`0` = normal, `1` = elevated, `2` = congested).
     pub congestion_level: Option<u8>,
     /// Host net-kernel congestion target bitrate in kbps.

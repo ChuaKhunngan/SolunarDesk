@@ -31,7 +31,7 @@ use hbb_common::log;
 use std::{
     io, mem, ptr,
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU32, Ordering},
         OnceLock,
     },
     time::{Duration, Instant},
@@ -87,14 +87,103 @@ pub static HDR10_REQUESTED: AtomicBool = AtomicBool::new(false);
 /// `DXGI_FORMAT_R16G16B16A16_FLOAT` (Windows HDR enabled).
 pub static HDR_DISPLAY_ACTIVE: AtomicBool = AtomicBool::new(false);
 
-/// Active while a 10-bit P010 PQ VRAM encoder is running; instructs DXGI
-/// capture to pass `DXGI_FORMAT_R16G16B16A16_FLOAT` straight into the
-/// hardware VideoProcessor without SDR tonemapping.
+/// Active while at least one 10-bit P010 PQ VRAM encoder is running (used for
+/// telemetry reporting across single- or multi-display sessions). Per-display capture
+/// passthrough is controlled individually on each `dxgi::Capturer` instance.
 pub static HDR10_PASSTHROUGH: AtomicBool = AtomicBool::new(false);
+
+static HDR10_ACTIVE_COUNT: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
+pub fn register_hdr10_encoder() {
+    let prev = HDR10_ACTIVE_COUNT.fetch_add(1, Ordering::AcqRel);
+    if prev == 0 {
+        HDR10_PASSTHROUGH.store(true, Ordering::Release);
+    }
+}
+
+pub fn unregister_hdr10_encoder() {
+    let prev = HDR10_ACTIVE_COUNT
+        .fetch_update(Ordering::AcqRel, Ordering::Acquire, |c| Some(c.saturating_sub(1)))
+        .unwrap_or(0);
+    if prev <= 1 {
+        HDR10_PASSTHROUGH.store(false, Ordering::Release);
+    }
+}
 
 /// Latched true if this GPU/driver failed 10-bit P010 hardware encode init,
 /// preventing repeated encoder switch attempts.
 pub static HDR10_ENCODE_UNSUPPORTED: AtomicBool = AtomicBool::new(false);
+pub static SDR10_ENCODE_UNSUPPORTED: AtomicBool = AtomicBool::new(false);
+
+/// Set by the host when all connected viewers advertise HDR10/EDR display capability
+/// (`OPTION_VIEWER_HDR_CAP_FIELD == 2`).
+pub static VIEWER_HDR_CAPABLE: AtomicBool = AtomicBool::new(false);
+
+/// Minimum peak luminance (in nits) advertised across connected HDR-capable viewers.
+pub static VIEWER_HDR_MAX_NITS: AtomicU32 = AtomicU32::new(0);
+
+/// Host display static HDR10 MaxCLL in nits (`0` = unknown).
+pub static HOST_HDR_MAX_CLL: AtomicU32 = AtomicU32::new(0);
+
+/// Host display static HDR10 MaxFALL in nits (`0` = unknown).
+pub static HOST_HDR_MAX_FALL: AtomicU32 = AtomicU32::new(0);
+
+/// Returns the host display's static HDR10 metadata `(MaxCLL, MaxFALL)` in nits.
+#[inline]
+pub fn host_hdr_metadata() -> (u32, u32) {
+    (
+        HOST_HDR_MAX_CLL.load(Ordering::Relaxed),
+        HOST_HDR_MAX_FALL.load(Ordering::Relaxed),
+    )
+}
+
+/// Probes the primary Windows DXGI output for active HDR10 state and static luminance
+/// metadata (`(is_hdr, max_luminance_nits, max_full_frame_nits)`).
+pub fn probe_primary_display_hdr() -> (bool, u32, u32) {
+    unsafe {
+        let mut factory: *mut c_void = ptr::null_mut();
+        if CreateDXGIFactory1(&IID_IDXGIFactory1, &mut factory) != S_OK || factory.is_null() {
+            return (false, 0, 0);
+        }
+        let factory = ComPtr(factory as *mut IDXGIFactory1);
+        let mut adapter_index = 0;
+        loop {
+            let mut adapter = ptr::null_mut();
+            if (*factory.0).EnumAdapters1(adapter_index, &mut adapter) != S_OK {
+                break;
+            }
+            let adapter = ComPtr(adapter);
+            adapter_index += 1;
+            let mut output_index = 0;
+            loop {
+                let mut output = ptr::null_mut();
+                if (*adapter.0).EnumOutputs(output_index, &mut output) != S_OK {
+                    break;
+                }
+                let output = ComPtr(output);
+                output_index += 1;
+                let output6 = query_output6(output.0 as *mut IUnknown);
+                if !output6.is_null() {
+                    let mut desc: DXGI_OUTPUT_DESC1 = mem::zeroed();
+                    if (*output6.0).GetDesc1(&mut desc) == S_OK {
+                        let is_hdr = desc.ColorSpace == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020;
+                        let max_cll = desc.MaxLuminance.max(0.0).round() as u32;
+                        let max_fall = desc.MaxFullFrameLuminance.max(0.0).round() as u32;
+                        if is_hdr {
+                            return (
+                                true,
+                                if max_cll > 0 { max_cll } else { 1000 },
+                                if max_fall > 0 { max_fall } else { 400 },
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        (false, 0, 0)
+    }
+}
 
 const VS_SRC: &str = "\
 float4 main(uint id : SV_VertexID) : SV_Position {
@@ -445,7 +534,21 @@ unsafe fn output_is_hdr(output6: *mut IDXGIOutput6) -> Option<bool> {
     if (*output6).GetDesc1(&mut desc) != S_OK {
         return None;
     }
-    Some(desc.ColorSpace == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020)
+    let is_hdr = desc.ColorSpace == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020;
+    if is_hdr {
+        let max_cll = desc.MaxLuminance.max(0.0).round() as u32;
+        let max_fall = desc.MaxFullFrameLuminance.max(0.0).round() as u32;
+        if max_cll > 0 {
+            HOST_HDR_MAX_CLL.store(max_cll, Ordering::Relaxed);
+        }
+        if max_fall > 0 {
+            HOST_HDR_MAX_FALL.store(max_fall, Ordering::Relaxed);
+        }
+    } else {
+        HOST_HDR_MAX_CLL.store(0, Ordering::Relaxed);
+        HOST_HDR_MAX_FALL.store(0, Ordering::Relaxed);
+    }
+    Some(is_hdr)
 }
 
 unsafe fn query_output6(object: *mut IUnknown) -> ComPtr<IDXGIOutput6> {

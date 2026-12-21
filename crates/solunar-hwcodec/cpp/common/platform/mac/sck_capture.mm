@@ -1,3 +1,4 @@
+#import <AppKit/AppKit.h>
 #import <CoreGraphics/CoreGraphics.h>
 #import <CoreMedia/CoreMedia.h>
 #import <CoreVideo/CoreVideo.h>
@@ -5,15 +6,23 @@
 #import <IOSurface/IOSurface.h>
 #import <ScreenCaptureKit/ScreenCaptureKit.h>
 
+#include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <cstdint>
+#include <mutex>
+#include <vector>
 
 extern "C" {
 typedef void (*SolunarSckFrameCallback)(void *iosurface, void *user_data);
 int solunar_sck_display_is_wide_gamut(uint32_t display_id);
+int solunar_sck_display_hdr_info(uint32_t display_id, int *is_hdr,
+                                 int *max_nits);
 void *solunar_sck_start(uint32_t display_id, int width, int height, int max_fps,
-                        int wide_gamut_p3, SolunarSckFrameCallback cb,
+                        int wide_gamut_p3, int hdr10, int sdr_10bit,
+                        int queue_depth, SolunarSckFrameCallback cb,
                         void *user_data);
+void solunar_sck_set_queue_depth(int queue_depth);
 void solunar_sck_stop(void *handle);
 }
 
@@ -25,6 +34,52 @@ extern "C" int solunar_sck_display_is_wide_gamut(uint32_t display_id) {
   bool wide = CGColorSpaceIsWideGamutRGB(cs);
   CGColorSpaceRelease(cs);
   return wide ? 1 : 0;
+}
+
+extern "C" int solunar_sck_display_hdr_info(uint32_t display_id, int *is_hdr,
+                                            int *max_nits) {
+  if (is_hdr) {
+    *is_hdr = 0;
+  }
+  if (max_nits) {
+    *max_nits = 0;
+  }
+  @autoreleasepool {
+    NSArray<NSScreen *> *screens = [NSScreen screens];
+    NSScreen *matched = nil;
+    for (NSScreen *screen in screens) {
+      NSNumber *num = screen.deviceDescription[@"NSScreenNumber"];
+      if (num && num.unsignedIntValue == display_id) {
+        matched = screen;
+        break;
+      }
+    }
+    if (!matched) {
+      matched = [NSScreen mainScreen];
+    }
+    if (!matched) {
+      return 0;
+    }
+    if (@available(macOS 10.15, *)) {
+      CGFloat potentialEdr =
+          matched.maximumPotentialExtendedDynamicRangeColorComponentValue;
+      if (potentialEdr > 1.05) {
+        if (is_hdr) {
+          *is_hdr = 1;
+        }
+        // macOS SDR reference white is nominally 100 nits; scale EDR headroom
+        // into a practical HDR10 MaxCLL estimate clamped to [400, 10000] nits.
+        int nits = (int)std::llround(potentialEdr * 100.0);
+        if (nits < 400) nits = 400;
+        if (nits > 10000) nits = 10000;
+        if (max_nits) {
+          *max_nits = nits;
+        }
+        return 1;
+      }
+    }
+  }
+  return 0;
 }
 
 API_AVAILABLE(macos(12.3))
@@ -91,15 +146,26 @@ namespace {
 
 struct API_AVAILABLE(macos(12.3)) SolunarSckSession {
   SCStream *stream = nil;
+  SCStreamConfiguration *config = nil;
   SolunarSckOutputDelegate *delegate = nil;
   dispatch_queue_t queue = nil;
   std::atomic<bool> active{true};
 };
 
+std::mutex g_sck_sessions_mu;
+std::vector<void *> g_sck_sessions;
+
+int clamp_queue_depth(int q) {
+  if (q < 2) return 2;
+  if (q > 8) return 8;
+  return q;
+}
+
 }  // namespace
 
 extern "C" void *solunar_sck_start(uint32_t display_id, int width, int height,
-                                   int max_fps, int wide_gamut_p3,
+                                   int max_fps, int wide_gamut_p3, int hdr10,
+                                   int sdr_10bit, int queue_depth,
                                    SolunarSckFrameCallback cb,
                                    void *user_data) {
   if (!cb || width <= 0 || height <= 0) {
@@ -141,15 +207,37 @@ extern "C" void *solunar_sck_start(uint32_t display_id, int width, int height,
       SCStreamConfiguration *cfg = [[SCStreamConfiguration alloc] init];
       cfg.width = (size_t)width;
       cfg.height = (size_t)height;
-      cfg.pixelFormat = kCVPixelFormatType_32BGRA;
-      // Convert from the host display's native ICC profile (including third-party
-      // monitors) into canonical Display P3 (when auto-negotiated on wide-gamut
-      // pairs) or canonical sRGB directly inside WindowServer's GPU compositor
-      // so the zero-copy IOSurface carries device-independent color.
-      cfg.colorSpaceName =
-          wide_gamut_p3 ? kCGColorSpaceDisplayP3 : kCGColorSpaceSRGB;
+      bool hdr_configured = false;
+      if (hdr10) {
+        if (@available(macOS 15.0, *)) {
+          SEL setRangeSel = NSSelectorFromString(@"setCaptureDynamicRange:");
+          if ([cfg respondsToSelector:setRangeSel]) {
+            // SCCaptureDynamicRangeHDRCanonicalDisplay == 2
+            [cfg setValue:@(2) forKey:@"captureDynamicRange"];
+            cfg.pixelFormat = kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange;
+            cfg.colorSpaceName = kCGColorSpaceITUR_2100_PQ;
+            hdr_configured = true;
+          }
+        }
+        if (!hdr_configured) {
+          // macOS < 15.0 lacks ScreenCaptureKit HDR dynamic range capture;
+          // return nullptr so the Rust capturer cleanly falls back to SDR/P3.
+          return nullptr;
+        }
+      }
+      if (!hdr_configured) {
+        cfg.pixelFormat = sdr_10bit
+                              ? kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange
+                              : kCVPixelFormatType_32BGRA;
+        // Convert from the host display's native ICC profile (including third-party
+        // monitors) into canonical Display P3 (when auto-negotiated on wide-gamut
+        // pairs) or canonical sRGB directly inside WindowServer's GPU compositor
+        // so the zero-copy IOSurface carries device-independent color.
+        cfg.colorSpaceName =
+            wide_gamut_p3 ? kCGColorSpaceDisplayP3 : kCGColorSpaceSRGB;
+      }
       cfg.showsCursor = NO;
-      cfg.queueDepth = 4;
+      cfg.queueDepth = (NSInteger)clamp_queue_depth(queue_depth);
       int clampedFps = (max_fps > 0 && max_fps <= 240) ? max_fps : 120;
       cfg.minimumFrameInterval = CMTimeMake(1, clampedFps);
 
@@ -201,10 +289,38 @@ extern "C" void *solunar_sck_start(uint32_t display_id, int width, int height,
       }
 
       session->stream = stream;
+      session->config = cfg;
+      {
+        std::lock_guard<std::mutex> lock(g_sck_sessions_mu);
+        g_sck_sessions.push_back((void *)session);
+      }
       return (void *)session;
     }
   }
   return nullptr;
+}
+
+extern "C" void solunar_sck_set_queue_depth(int queue_depth) {
+  if (@available(macOS 12.3, *)) {
+    @autoreleasepool {
+      NSInteger target = (NSInteger)clamp_queue_depth(queue_depth);
+      std::lock_guard<std::mutex> lock(g_sck_sessions_mu);
+      for (void *raw : g_sck_sessions) {
+        auto *session = static_cast<SolunarSckSession *>(raw);
+        if (!session || !session->active.load(std::memory_order_acquire) ||
+            !session->stream || !session->config) {
+          continue;
+        }
+        if (session->config.queueDepth != target) {
+          session->config.queueDepth = target;
+          [session->stream updateConfiguration:session->config
+                              completionHandler:^(NSError *error) {
+                                (void)error;
+                              }];
+        }
+      }
+    }
+  }
 }
 
 extern "C" void solunar_sck_stop(void *handle) {
@@ -214,6 +330,12 @@ extern "C" void solunar_sck_stop(void *handle) {
   if (@available(macOS 12.3, *)) {
     @autoreleasepool {
       auto *session = static_cast<SolunarSckSession *>(handle);
+      {
+        std::lock_guard<std::mutex> lock(g_sck_sessions_mu);
+        g_sck_sessions.erase(std::remove(g_sck_sessions.begin(),
+                                         g_sck_sessions.end(), handle),
+                             g_sck_sessions.end());
+      }
       session->active.store(false, std::memory_order_release);
       if (session->stream) {
         dispatch_semaphore_t stopSem = dispatch_semaphore_create(0);
@@ -225,6 +347,7 @@ extern "C" void solunar_sck_stop(void *handle) {
             stopSem, dispatch_time(DISPATCH_TIME_NOW, 1 * NSEC_PER_SEC));
         session->stream = nil;
       }
+      session->config = nil;
       session->delegate = nil;
       session->queue = nil;
       delete session;

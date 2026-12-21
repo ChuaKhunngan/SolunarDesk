@@ -3909,7 +3909,7 @@ checksum = "9a3a5bfb195931eeb336b2a7b4d761daec841b97f947d34394601737a7bba5e4"
 
 [[package]]
 name = "hwcodec"
-version = "0.9.3"
+version = "0.9.4"
 dependencies = [
  "bindgen 0.59.2",
  "capture",
@@ -7871,7 +7871,7 @@ dependencies = [
 
 [[package]]
 name = "solunar-protocol"
-version = "0.2.1"
+version = "0.2.2"
 
 [[package]]
 name = "solunar-pulse"
@@ -7885,7 +7885,7 @@ dependencies = [
 
 [[package]]
 name = "solunar-transport"
-version = "0.5.2"
+version = "0.5.3"
 dependencies = [
  "default-net",
  "dlopen",

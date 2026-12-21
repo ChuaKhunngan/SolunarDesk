@@ -2,12 +2,21 @@ use std::{ops, ptr, slice};
 
 use super::ffi::*;
 
+/// FourCC for `kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange` (`'x420'`).
+const PIXFMT_X420: u32 = 0x7834_3230;
+/// FourCC for `kCVPixelFormatType_420YpCbCr10BiPlanarFullRange` (`'xf20'`).
+const PIXFMT_XF20: u32 = 0x7866_3230;
+
 pub struct Frame {
     surface: IOSurfaceRef,
     inner: &'static [u8],
-    /// Zero-copy slice directly backed by the locked read-only IOSurface plane 0.
+    /// Zero-copy slice directly backed by the locked read-only IOSurface plane 0
+    /// (or spanning plane 0 + plane 1 when capturing 10-bit bi-planar P010).
     plane0: &'static [u8],
     bgra_stride: usize,
+    uv_stride: usize,
+    uv_offset: usize,
+    is_p010: bool,
 }
 
 impl Frame {
@@ -20,12 +29,22 @@ impl Frame {
         let base = IOSurfaceGetBaseAddress(surface) as *const u8;
         let alloc_size = IOSurfaceGetAllocSize(surface);
         let inner = slice::from_raw_parts(base, alloc_size);
+        let fourcc = IOSurfaceGetPixelFormat(surface);
+        let plane_count = IOSurfaceGetPlaneCount(surface);
+        let is_p010 = (fourcc == PIXFMT_X420 || fourcc == PIXFMT_XF20) && plane_count >= 2;
 
         Frame {
             surface,
             inner,
             plane0: inner,
             bgra_stride: IOSurfaceGetBytesPerRowOfPlane(surface, 0),
+            uv_stride: if is_p010 {
+                IOSurfaceGetBytesPerRowOfPlane(surface, 1)
+            } else {
+                0
+            },
+            uv_offset: 0,
+            is_p010,
         }
     }
 
@@ -38,14 +57,42 @@ impl Frame {
         self.bgra_stride
     }
 
+    #[inline]
+    pub fn is_p010(&self) -> bool {
+        self.is_p010
+    }
+
+    #[inline]
+    pub fn uv_stride(&self) -> usize {
+        self.uv_stride
+    }
+
+    #[inline]
+    pub fn uv_offset(&self) -> usize {
+        self.uv_offset
+    }
+
     /// Zero-copy binding to plane 0 of the locked IOSurface (no heap alloc, no memcpy).
     pub fn surface_to_bgra<'a>(&'a mut self, h: usize) {
         unsafe {
             let plane0 = IOSurfaceGetBaseAddressOfPlane(self.surface, 0) as *const u8;
             let stride = IOSurfaceGetBytesPerRowOfPlane(self.surface, 0);
             let alloc_size = IOSurfaceGetAllocSize(self.surface);
-            let len = (stride * h).min(alloc_size);
             self.bgra_stride = stride;
+            if self.is_p010 {
+                let plane1 = IOSurfaceGetBaseAddressOfPlane(self.surface, 1) as *const u8;
+                let uv_stride = IOSurfaceGetBytesPerRowOfPlane(self.surface, 1);
+                self.uv_stride = uv_stride;
+                if !plane0.is_null() && !plane1.is_null() && (plane1 as usize) >= (plane0 as usize) {
+                    let uv_off = (plane1 as usize) - (plane0 as usize);
+                    let uv_rows = (h + 1) / 2;
+                    let total_len = (uv_off + uv_stride * uv_rows).min(alloc_size);
+                    self.uv_offset = uv_off;
+                    self.plane0 = slice::from_raw_parts(plane0, total_len);
+                    return;
+                }
+            }
+            let len = (stride * h).min(alloc_size);
             self.plane0 = if !plane0.is_null() && len > 0 {
                 slice::from_raw_parts(plane0, len)
             } else {

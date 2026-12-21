@@ -893,6 +893,20 @@ fn get_modifier_state(key: Key, en: &mut Enigo) -> bool {
     }
 }
 
+#[cfg(target_os = "macos")]
+struct PendingMacMouseMove {
+    evt: MouseEvent,
+    conn: i32,
+    username: String,
+    argb: u32,
+    simulate: bool,
+    show_cursor: bool,
+}
+
+#[cfg(target_os = "macos")]
+static PENDING_MAC_MOUSE_MOVE: std::sync::Mutex<Option<PendingMacMouseMove>> =
+    std::sync::Mutex::new(None);
+
 #[allow(unreachable_code)]
 pub fn handle_mouse(
     evt: &MouseEvent,
@@ -904,9 +918,55 @@ pub fn handle_mouse(
 ) {
     #[cfg(target_os = "macos")]
     {
-        // having GUI (--server has tray, it is GUI too), run main GUI thread, otherwise crash
+        // Coalesce consecutive MOUSE_TYPE_MOVE events so high-polling-rate clients
+        // never build up a backlog on Queue::main() during fast window drags, while
+        // flushing any pending move before button/wheel events to preserve exact order.
+        let evt_type = evt.mask & MOUSE_TYPE_MASK;
+        if evt_type == MOUSE_TYPE_MOVE {
+            let needs_schedule = {
+                let mut slot = PENDING_MAC_MOUSE_MOVE.lock().unwrap();
+                let was_empty = slot.is_none();
+                *slot = Some(PendingMacMouseMove {
+                    evt: evt.clone(),
+                    conn,
+                    username,
+                    argb,
+                    simulate,
+                    show_cursor,
+                });
+                was_empty
+            };
+            if needs_schedule {
+                QUEUE.exec_async(move || {
+                    if let Some(m) = PENDING_MAC_MOUSE_MOVE.lock().unwrap().take() {
+                        handle_mouse_(
+                            &m.evt,
+                            m.conn,
+                            m.username,
+                            m.argb,
+                            m.simulate,
+                            m.show_cursor,
+                        );
+                    }
+                });
+            }
+            return;
+        }
+        let pending = PENDING_MAC_MOUSE_MOVE.lock().unwrap().take();
         let evt = evt.clone();
-        QUEUE.exec_async(move || handle_mouse_(&evt, conn, username, argb, simulate, show_cursor));
+        QUEUE.exec_async(move || {
+            if let Some(m) = pending {
+                handle_mouse_(
+                    &m.evt,
+                    m.conn,
+                    m.username,
+                    m.argb,
+                    m.simulate,
+                    m.show_cursor,
+                );
+            }
+            handle_mouse_(&evt, conn, username, argb, simulate, show_cursor);
+        });
         return;
     }
     #[cfg(windows)]
@@ -1376,43 +1436,50 @@ pub fn handle_mouse_simulation_(evt: &MouseEvent, conn: i32) {
                 };
             }
         }
-        MOUSE_TYPE_DOWN => match buttons {
-            MOUSE_BUTTON_LEFT => {
-                allow_err!(en.mouse_down(MouseButton::Left));
+        MOUSE_TYPE_DOWN => {
+            update_latest_input_cursor_time(conn);
+            match buttons {
+                MOUSE_BUTTON_LEFT => {
+                    allow_err!(en.mouse_down(MouseButton::Left));
+                }
+                MOUSE_BUTTON_RIGHT => {
+                    allow_err!(en.mouse_down(MouseButton::Right));
+                }
+                MOUSE_BUTTON_WHEEL => {
+                    allow_err!(en.mouse_down(MouseButton::Middle));
+                }
+                MOUSE_BUTTON_BACK => {
+                    allow_err!(en.mouse_down(MouseButton::Back));
+                }
+                MOUSE_BUTTON_FORWARD => {
+                    allow_err!(en.mouse_down(MouseButton::Forward));
+                }
+                _ => {}
             }
-            MOUSE_BUTTON_RIGHT => {
-                allow_err!(en.mouse_down(MouseButton::Right));
+        }
+        MOUSE_TYPE_UP => {
+            update_latest_input_cursor_time(conn);
+            match buttons {
+                MOUSE_BUTTON_LEFT => {
+                    en.mouse_up(MouseButton::Left);
+                }
+                MOUSE_BUTTON_RIGHT => {
+                    en.mouse_up(MouseButton::Right);
+                }
+                MOUSE_BUTTON_WHEEL => {
+                    en.mouse_up(MouseButton::Middle);
+                }
+                MOUSE_BUTTON_BACK => {
+                    en.mouse_up(MouseButton::Back);
+                }
+                MOUSE_BUTTON_FORWARD => {
+                    en.mouse_up(MouseButton::Forward);
+                }
+                _ => {}
             }
-            MOUSE_BUTTON_WHEEL => {
-                allow_err!(en.mouse_down(MouseButton::Middle));
-            }
-            MOUSE_BUTTON_BACK => {
-                allow_err!(en.mouse_down(MouseButton::Back));
-            }
-            MOUSE_BUTTON_FORWARD => {
-                allow_err!(en.mouse_down(MouseButton::Forward));
-            }
-            _ => {}
-        },
-        MOUSE_TYPE_UP => match buttons {
-            MOUSE_BUTTON_LEFT => {
-                en.mouse_up(MouseButton::Left);
-            }
-            MOUSE_BUTTON_RIGHT => {
-                en.mouse_up(MouseButton::Right);
-            }
-            MOUSE_BUTTON_WHEEL => {
-                en.mouse_up(MouseButton::Middle);
-            }
-            MOUSE_BUTTON_BACK => {
-                en.mouse_up(MouseButton::Back);
-            }
-            MOUSE_BUTTON_FORWARD => {
-                en.mouse_up(MouseButton::Forward);
-            }
-            _ => {}
-        },
+        }
         MOUSE_TYPE_WHEEL | MOUSE_TYPE_TRACKPAD => {
+            update_latest_input_cursor_time(conn);
             #[allow(unused_mut)]
             let mut x = -evt.x;
             #[allow(unused_mut)]

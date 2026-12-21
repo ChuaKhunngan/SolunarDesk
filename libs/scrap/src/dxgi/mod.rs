@@ -69,6 +69,8 @@ pub struct Capturer {
     rotate: Rotate,
     frame_state: FrameState,
     hdr: Option<hdr::HdrToSdr>,
+    is_hdr_surface: bool,
+    hdr10_passthrough: bool,
 }
 
 impl Capturer {
@@ -166,6 +168,8 @@ impl Capturer {
                 (*duplication).GetDesc(&mut desc);
             }
         }
+        let initial_hdr = !duplication.is_null()
+            && desc.ModeDesc.Format == DXGI_FORMAT_R16G16B16A16_FLOAT;
         let rotate = Self::create_rotations(device.0, context.0, &display);
 
         Ok(Capturer {
@@ -188,7 +192,19 @@ impl Capturer {
             rotate,
             frame_state: FrameState::Idle,
             hdr: None,
+            is_hdr_surface: initial_hdr,
+            hdr10_passthrough: false,
         })
+    }
+
+    #[inline]
+    pub fn is_hdr_display(&self) -> bool {
+        self.is_hdr_surface
+    }
+
+    #[inline]
+    pub fn set_hdr10_passthrough(&mut self, enable: bool) {
+        self.hdr10_passthrough = enable;
     }
 
     // Asks for the float desktop that HDR mode composes so it can be tone-mapped;
@@ -634,9 +650,9 @@ impl Capturer {
             let mut frame_desc: D3D11_TEXTURE2D_DESC = mem::zeroed();
             (*self.texture.0).GetDesc(&mut frame_desc);
             let is_hdr_surface = frame_desc.Format == DXGI_FORMAT_R16G16B16A16_FLOAT;
-            hdr::HDR_DISPLAY_ACTIVE.store(is_hdr_surface, std::sync::atomic::Ordering::Relaxed);
+            self.is_hdr_surface = is_hdr_surface;
             if is_hdr_surface {
-                let passthrough = hdr::HDR10_PASSTHROUGH.load(std::sync::atomic::Ordering::Relaxed)
+                let passthrough = self.hdr10_passthrough
                     && self.display.rotation() == DXGI_MODE_ROTATION_IDENTITY;
                 if !passthrough {
                     let converted = self.tonemap(self.texture.0, &frame_desc)?;

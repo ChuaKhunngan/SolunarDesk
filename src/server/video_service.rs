@@ -100,9 +100,30 @@ pub fn is_hdr10_active() -> bool {
     {
         scrap::dxgi::hdr::HDR10_PASSTHROUGH.load(std::sync::atomic::Ordering::Relaxed)
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        scrap::quartz::HDR10_ACTIVE.load(std::sync::atomic::Ordering::Relaxed)
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         false
+    }
+}
+
+/// Returns the host display's static HDR10 metadata `(MaxCLL, MaxFALL)` in nits.
+#[inline]
+pub fn host_hdr_metadata() -> (u32, u32) {
+    #[cfg(windows)]
+    {
+        scrap::dxgi::hdr::host_hdr_metadata()
+    }
+    #[cfg(target_os = "macos")]
+    {
+        scrap::quartz::host_hdr_metadata()
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        (0, 0)
     }
 }
 
@@ -698,6 +719,9 @@ fn run(vs: VideoService) -> ResultType<()> {
     );
     let client_record = video_qos.record();
     drop(video_qos);
+    #[cfg(all(target_os = "macos", feature = "hwcodec"))]
+    let cap_was_p010 = scrap::quartz::HDR10_ACTIVE.load(std::sync::atomic::Ordering::Relaxed)
+        || scrap::quartz::SDR10_ACTIVE.load(std::sync::atomic::Ordering::Relaxed);
     let (mut encoder, encoder_cfg, codec_format, use_i444, recorder) = match setup_encoder(
         &c,
         sp.name(),
@@ -732,6 +756,20 @@ fn run(vs: VideoService) -> ResultType<()> {
     };
     #[cfg(feature = "vram")]
     c.set_output_texture(encoder.input_texture());
+    #[cfg(all(windows, feature = "vram"))]
+    c.set_hdr10_passthrough(encoder.is_hdr10());
+    #[cfg(all(target_os = "macos", feature = "hwcodec"))]
+    {
+        let enc_is_p010 = encoder.yuvfmt().pixfmt == scrap::Pixfmt::P010;
+        if cap_was_p010 != enc_is_p010 {
+            log::info!(
+                "switch due to macOS P010 capturer/encoder pixel format sync (cap_p010={}, enc_p010={})",
+                cap_was_p010,
+                enc_is_p010
+            );
+            bail!("SWITCH");
+        }
+    }
     #[cfg(target_os = "android")]
     if vs.source.is_monitor() {
         if let Err(e) = check_change_scale(encoder.is_hardware()) {
@@ -861,20 +899,17 @@ fn run(vs: VideoService) -> ResultType<()> {
         }
         #[cfg(all(windows, feature = "vram"))]
         if encoder.input_texture()
-            && !use_i444
             && matches!(codec_format, CodecFormat::H265 | CodecFormat::AV1)
             && !scrap::dxgi::hdr::HDR10_ENCODE_UNSUPPORTED
                 .load(std::sync::atomic::Ordering::Relaxed)
         {
             let want_hdr10 = scrap::dxgi::hdr::HDR10_REQUESTED
                 .load(std::sync::atomic::Ordering::Relaxed)
-                && scrap::dxgi::hdr::HDR_DISPLAY_ACTIVE
-                    .load(std::sync::atomic::Ordering::Relaxed);
-            let is_hdr10 = scrap::dxgi::hdr::HDR10_PASSTHROUGH
-                .load(std::sync::atomic::Ordering::Relaxed);
+                && c.is_hdr_display();
+            let is_hdr10 = encoder.is_hdr10();
             if want_hdr10 != is_hdr10 {
                 log::info!(
-                    "switch due to HDR10 state changed ({} -> {})",
+                    "switch due to per-display HDR10 state changed ({} -> {})",
                     is_hdr10,
                     want_hdr10
                 );
@@ -883,8 +918,47 @@ fn run(vs: VideoService) -> ResultType<()> {
         }
         #[cfg(all(target_os = "macos", feature = "hwcodec"))]
         {
-            let want_p3 = scrap::quartz::WIDE_GAMUT_P3_REQUESTED
+            let want_hdr = scrap::quartz::HDR10_REQUESTED
                 .load(std::sync::atomic::Ordering::Relaxed)
+                && scrap::quartz::VIEWER_HDR_CAPABLE
+                    .load(std::sync::atomic::Ordering::Relaxed)
+                && scrap::quartz::HOST_DISPLAY_HDR_ACTIVE
+                    .load(std::sync::atomic::Ordering::Relaxed)
+                && !scrap::quartz::HDR10_ENCODE_UNSUPPORTED
+                    .load(std::sync::atomic::Ordering::Relaxed)
+                && matches!(codec_format, CodecFormat::H265);
+            let is_hdr = scrap::quartz::HDR10_ACTIVE
+                .load(std::sync::atomic::Ordering::Relaxed);
+            if want_hdr != is_hdr {
+                scrap::quartz::set_hdr10_active(want_hdr);
+                if want_hdr {
+                    scrap::quartz::set_sdr10_active(false);
+                }
+                log::info!(
+                    "switch due to macOS HDR10 negotiation changed ({} -> {})",
+                    is_hdr,
+                    want_hdr
+                );
+                bail!("SWITCH");
+            }
+            let want_sdr10 = !want_hdr
+                && !scrap::quartz::SDR10_ENCODE_UNSUPPORTED
+                    .load(std::sync::atomic::Ordering::Relaxed)
+                && matches!(codec_format, CodecFormat::H265);
+            let is_sdr10 = scrap::quartz::SDR10_ACTIVE
+                .load(std::sync::atomic::Ordering::Relaxed);
+            if want_sdr10 != is_sdr10 {
+                scrap::quartz::set_sdr10_active(want_sdr10);
+                log::info!(
+                    "switch due to macOS 10-bit SDR negotiation changed ({} -> {})",
+                    is_sdr10,
+                    want_sdr10
+                );
+                bail!("SWITCH");
+            }
+            let want_p3 = !want_hdr
+                && scrap::quartz::WIDE_GAMUT_P3_REQUESTED
+                    .load(std::sync::atomic::Ordering::Relaxed)
                 && scrap::quartz::HOST_DISPLAY_WIDE_GAMUT
                     .load(std::sync::atomic::Ordering::Relaxed)
                 && matches!(codec_format, CodecFormat::H264 | CodecFormat::H265);
@@ -1338,6 +1412,14 @@ fn get_encoder_config(
                             qos.effective_max_bitrate_kbps(),
                         )
                     };
+                    #[cfg(windows)]
+                    let hdr10 = scrap::dxgi::hdr::HDR10_REQUESTED
+                        .load(std::sync::atomic::Ordering::Relaxed)
+                        && c.is_hdr_display()
+                        && !scrap::dxgi::hdr::HDR10_ENCODE_UNSUPPORTED
+                            .load(std::sync::atomic::Ordering::Relaxed);
+                    #[cfg(not(windows))]
+                    let hdr10 = false;
                     return EncoderCfg::VRAM(VRamEncoderConfig {
                         device: c.device(),
                         width: c.width,
@@ -1347,6 +1429,7 @@ fn get_encoder_config(
                         keyframe_interval,
                         framerate: target_fps,
                         max_bitrate_kbps,
+                        hdr10,
                     });
                 }
             }
@@ -1395,6 +1478,14 @@ fn get_encoder_config(
                             qos.effective_max_bitrate_kbps(),
                         )
                     };
+                    #[cfg(windows)]
+                    let hdr10 = scrap::dxgi::hdr::HDR10_REQUESTED
+                        .load(std::sync::atomic::Ordering::Relaxed)
+                        && c.is_hdr_display()
+                        && !scrap::dxgi::hdr::HDR10_ENCODE_UNSUPPORTED
+                            .load(std::sync::atomic::Ordering::Relaxed);
+                    #[cfg(not(windows))]
+                    let hdr10 = false;
                     return EncoderCfg::VRAM(VRamEncoderConfig {
                         device: c.device(),
                         width: c.width,
@@ -1404,6 +1495,7 @@ fn get_encoder_config(
                         keyframe_interval,
                         framerate: target_fps,
                         max_bitrate_kbps,
+                        hdr10,
                     });
                 }
                 #[cfg(feature = "hwcodec")]

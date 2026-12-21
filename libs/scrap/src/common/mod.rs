@@ -138,6 +138,12 @@ pub trait TraitCapturer {
     fn is_gdi(&self) -> bool;
     #[cfg(windows)]
     fn set_gdi(&mut self) -> bool;
+    #[cfg(windows)]
+    fn is_hdr_display(&self) -> bool {
+        false
+    }
+    #[cfg(windows)]
+    fn set_hdr10_passthrough(&mut self, _enable: bool) {}
 
     #[cfg(feature = "vram")]
     fn device(&self) -> AdapterDevice;
@@ -237,6 +243,7 @@ pub enum Pixfmt {
     I420,
     NV12,
     I444,
+    P010,
 }
 
 impl Pixfmt {
@@ -245,7 +252,7 @@ impl Pixfmt {
             Pixfmt::BGRA | Pixfmt::RGBA => 32,
             Pixfmt::RGB565LE => 16,
             Pixfmt::I420 | Pixfmt::NV12 => 12,
-            Pixfmt::I444 => 24,
+            Pixfmt::I444 | Pixfmt::P010 => 24,
         }
     }
 

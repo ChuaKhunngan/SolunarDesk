@@ -79,6 +79,7 @@ fn build_common(builder: &mut Build) {
             .compile("solunar_sck");
         println!("cargo:rustc-link-lib=framework=ScreenCaptureKit");
         println!("cargo:rustc-link-lib=framework=IOSurface");
+        println!("cargo:rustc-link-lib=framework=AppKit");
     }
 
     // tool

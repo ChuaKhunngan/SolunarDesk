@@ -369,7 +369,7 @@ class _SolunarTelemetryPanelState extends State<SolunarTelemetryPanel> {
                 ),
                 _infoRow(
                   label: st('动态范围 (HDR)'),
-                  value: qm.hdrLabel,
+                  value: qm.hdrDetailLabel,
                   valueColor: qm.hdr10Active
                       ? const Color(0xFFFBBF24)
                       : mutedText,

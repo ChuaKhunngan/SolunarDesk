@@ -339,6 +339,20 @@ pub fn core_main() -> Option<CoreMainAction> {
                     crate::virtual_display_manager::amyuni_idd::uninstall_driver()
                 );
                 return None;
+            } else if args[0] == "--install-solunar-vdd" {
+                #[cfg(windows)]
+                if crate::virtual_display_manager::is_virtual_display_supported() {
+                    hbb_common::allow_err!(
+                        crate::virtual_display_manager::solunar_vdd::install_driver()
+                    );
+                }
+                return None;
+            } else if args[0] == "--uninstall-solunar-vdd" {
+                #[cfg(windows)]
+                hbb_common::allow_err!(
+                    crate::virtual_display_manager::solunar_vdd::uninstall_driver()
+                );
+                return None;
             } else if args[0] == "--install-remote-printer" {
                 #[cfg(windows)]
                 if crate::platform::is_win_10_or_greater() {

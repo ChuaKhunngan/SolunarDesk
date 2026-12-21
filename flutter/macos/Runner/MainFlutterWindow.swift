@@ -135,10 +135,10 @@ inline float3 sample_p010_bt2020(texture2d<float, access::sample> texY,
                                  float2 uv,
                                  uint fullRange) {
     float y = texY.sample(s, uv).r;
-    float2 cbcr = texUV.sample(s, uv).rg - float2(0.5, 0.5);
+    float2 cbcr = texUV.sample(s, uv).rg - float2(32768.0 / 65535.0, 32768.0 / 65535.0);
     if (fullRange == 0u) {
-        y = (y - (64.0 / 1023.0)) * (1023.0 / 876.0);
-        cbcr *= (1023.0 / 896.0);
+        y = (y - (4096.0 / 65535.0)) * (65535.0 / 56064.0);
+        cbcr *= (65535.0 / 57344.0);
     }
     // ITU-R BT.2020 non-constant luminance matrix
     float r = y + 1.4746 * cbcr.y;
@@ -177,6 +177,40 @@ fragment float4 solunar_p010_pq_cas_fs(VertexOut in [[stage_in]],
         c = apply_cas(c, n, s, w, e, u.sharpness);
     }
     return float4(pq_to_linear_edr(c), 1.0);
+}
+
+fragment float4 solunar_p010_pq_tonemap_fs(VertexOut in [[stage_in]],
+                                           texture2d<float, access::sample> texY [[texture(0)]],
+                                           texture2d<float, access::sample> texUV [[texture(1)]],
+                                           sampler linSampler [[sampler(0)]],
+                                           constant SolunarDirectUniforms& u [[buffer(0)]]) {
+    float2 uv = in.uv;
+    float3 c = sample_p010_bt2020(texY, texUV, linSampler, uv, u.fullRange);
+    if (u.sharpness > 0.001) {
+        float2 texel = float2(1.0 / float(texY.get_width()), 1.0 / float(texY.get_height()));
+        float3 n = sample_p010_bt2020(texY, texUV, linSampler, uv + float2(0.0, -texel.y), u.fullRange);
+        float3 s = sample_p010_bt2020(texY, texUV, linSampler, uv + float2(0.0,  texel.y), u.fullRange);
+        float3 w = sample_p010_bt2020(texY, texUV, linSampler, uv + float2(-texel.x, 0.0), u.fullRange);
+        float3 e = sample_p010_bt2020(texY, texUV, linSampler, uv + float2( texel.x, 0.0), u.fullRange);
+        c = apply_cas(c, n, s, w, e, u.sharpness);
+    }
+    float3 lin2020 = pq_to_linear_edr(c);
+    // Linear ITU-R BT.2020 -> Linear Display P3 (D65)
+    float3 linP3 = float3(
+         1.34357825 * lin2020.r - 0.28217967 * lin2020.g - 0.06139858 * lin2020.b,
+        -0.06529745 * lin2020.r + 1.07578792 * lin2020.g - 0.01049046 * lin2020.b,
+         0.00282179 * lin2020.r - 0.01959849 * lin2020.g + 1.01677671 * lin2020.b
+    );
+    linP3 = max(linP3, float3(0.0));
+    // Luminance-preserving soft shoulder roll-off into Display P3 SDR [0, 1]
+    float lum = dot(linP3, float3(0.2289746, 0.6917385, 0.0792869));
+    if (lum > 0.85) {
+        float mappedLum = 0.85 + 0.15 * tanh((lum - 0.85) / 0.85);
+        linP3 *= (mappedLum / max(lum, 1e-6));
+    }
+    linP3 = clamp(linP3, 0.0, 1.0);
+    float3 srgb = select(12.92 * linP3, 1.055 * pow(linP3, float3(1.0 / 2.4)) - 0.055, linP3 > float3(0.0031308));
+    return float4(clamp(srgb, 0.0, 1.0), 1.0);
 }
 
 inline float3 sample_yuv444(texture2d<float, access::sample> texY,
@@ -262,6 +296,7 @@ final class SolunarMetalDirectRenderer {
     private let nv12Pipeline: MTLRenderPipelineState?
     private let bgraPipeline: MTLRenderPipelineState?
     private let hdr10PqPipeline: MTLRenderPipelineState?
+    private let hdr10PqTonemapPipeline: MTLRenderPipelineState?
     private let yuv444Pipeline: MTLRenderPipelineState?
     private let sdrSrgbColorSpace: CGColorSpace?
     private let sdrP3ColorSpace: CGColorSpace?
@@ -326,6 +361,16 @@ final class SolunarMetalDirectRenderer {
                     self.hdr10PqPipeline = nil
                 }
 
+                if let fsHdrTm = lib.makeFunction(name: "solunar_p010_pq_tonemap_fs") {
+                    let d3Tm = MTLRenderPipelineDescriptor()
+                    d3Tm.vertexFunction = vs
+                    d3Tm.fragmentFunction = fsHdrTm
+                    d3Tm.colorAttachments[0].pixelFormat = .bgra8Unorm
+                    self.hdr10PqTonemapPipeline = try? dev.makeRenderPipelineState(descriptor: d3Tm)
+                } else {
+                    self.hdr10PqTonemapPipeline = nil
+                }
+
                 if let fs444 = lib.makeFunction(name: "solunar_yuv444_cas_fs") {
                     let d4 = MTLRenderPipelineDescriptor()
                     d4.vertexFunction = vs
@@ -339,6 +384,7 @@ final class SolunarMetalDirectRenderer {
                 self.nv12Pipeline = nil
                 self.bgraPipeline = nil
                 self.hdr10PqPipeline = nil
+                self.hdr10PqTonemapPipeline = nil
                 self.yuv444Pipeline = nil
             }
             self.sdrSrgbColorSpace = CGColorSpace(name: CGColorSpace.sRGB)
@@ -350,6 +396,7 @@ final class SolunarMetalDirectRenderer {
             self.nv12Pipeline = nil
             self.bgraPipeline = nil
             self.hdr10PqPipeline = nil
+            self.hdr10PqTonemapPipeline = nil
             self.yuv444Pipeline = nil
             self.sdrSrgbColorSpace = nil
             self.sdrP3ColorSpace = nil
@@ -485,16 +532,19 @@ final class SolunarMetalDirectRenderer {
         let isYuv444Planar = CVPixelBufferGetPlaneCount(pixelBuffer) == 3
             && self.yuv444Pipeline != nil
         let isBgra = fmt == kCVPixelFormatType_32BGRA
-        if sharp <= 0.001 && !isBiPlanar444 && !isYuv444Planar {
+        // Always convert 10-bit P010 ('x420') and 4:4:4 planar/bi-planar frames into
+        // 32BGRA for FlutterTexture (raw bi-planar P010 renders solid black in Flutter).
+        if sharp <= 0.001 && !isBiPlanar444 && !isYuv444Planar && !isP010 {
             return nil
         }
         if !isNv12_8 && !isBiPlanar444 && !isP010 && !isYuv444Planar && !isBgra {
             return nil
         }
+        var isHdr10Pq = false
         if isP010,
            let trc = CVBufferGetAttachment(pixelBuffer, kCVImageBufferTransferFunctionKey, nil)?.takeUnretainedValue(),
            CFEqual(trc, kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ) {
-            return nil
+            isHdr10Pq = true
         }
 
         let width = CVPixelBufferGetWidth(pixelBuffer)
@@ -559,7 +609,7 @@ final class SolunarMetalDirectRenderer {
         var uniforms = SolunarDirectUniformsSwift(sharpness: sharp, fullRange: fullRange, colorMatrix: colorMatrix)
 
         if isNv12_8 || isBiPlanar444 || isP010 {
-            guard let pipe = self.nv12Pipeline else {
+            guard let pipe = (isHdr10Pq ? (self.hdr10PqTonemapPipeline ?? self.nv12Pipeline) : self.nv12Pipeline) else {
                 enc.endEncoding()
                 return nil
             }
@@ -650,7 +700,25 @@ final class SolunarMetalDirectRenderer {
         enc.endEncoding()
         cmdBuf.commit()
         cmdBuf.waitUntilCompleted()
-        applySdrColorAttachments(to: outPb, matching: pixelBuffer)
+        if isHdr10Pq {
+            CVBufferSetAttachment(
+                outPb,
+                kCVImageBufferColorPrimariesKey,
+                kCVImageBufferColorPrimaries_P3_D65,
+                .shouldPropagate
+            )
+            CVBufferSetAttachment(
+                outPb,
+                kCVImageBufferTransferFunctionKey,
+                kCVImageBufferTransferFunction_sRGB,
+                .shouldPropagate
+            )
+            if let cs = self.sdrP3ColorSpace ?? self.sdrSrgbColorSpace {
+                CVBufferSetAttachment(outPb, kCVImageBufferCGColorSpaceKey, cs, .shouldPropagate)
+            }
+        } else {
+            applySdrColorAttachments(to: outPb, matching: pixelBuffer)
+        }
         return outPb
     }
 
@@ -958,6 +1026,7 @@ final class SolunarFramePacer {
     private var jitterEnvelope: CFTimeInterval = 0.001
     private var lastBaseCadence: CFTimeInterval = 1.0 / 60.0
     private var nextDeliverTime: CFTimeInterval = 0
+    private var oversamplePhase: Double = 1.0
     private var consecutiveTwoCount: Int = 0
 
     // 2-second lightweight telemetry window (active in both ON and OFF modes)
@@ -971,14 +1040,14 @@ final class SolunarFramePacer {
     private var statsArrIntervalsMs: [Double] = []
     private var statsDelIntervalsMs: [Double] = []
 
-    private let maxQueueCapacity = 5
+    private let maxQueueCapacity = 8
     private let cadenceWindowSize = 24
     private let idleSleepTimeoutSec: CFTimeInterval = 1.5
     private let statsReportIntervalSec: CFTimeInterval = 2.0
 
     init(onDeliver: @escaping (CVPixelBuffer) -> Void) {
         self.onDeliver = onDeliver
-        self.queue.reserveCapacity(6)
+        self.queue.reserveCapacity(9)
         self.recentDts.reserveCapacity(24)
         self.statsArrIntervalsMs.reserveCapacity(512)
         self.statsDelIntervalsMs.reserveCapacity(512)
@@ -1004,11 +1073,14 @@ final class SolunarFramePacer {
     }
 
     private func computeTargetCushionLocked(baseCadence: CFTimeInterval) -> Double {
-        if jitterEnvelope >= 0.008 || jitterEnvelope >= baseCadence * 0.75 {
-            return 1.5
+        if jitterEnvelope >= 0.012 || jitterEnvelope >= baseCadence * 1.3 {
+            return 2.5
         }
-        if jitterEnvelope >= 0.002 || jitterEnvelope >= baseCadence * 0.25 {
-            return 1.0
+        if jitterEnvelope >= 0.008 || jitterEnvelope >= baseCadence * 0.85 {
+            return 2.0
+        }
+        if jitterEnvelope >= 0.003 || jitterEnvelope >= baseCadence * 0.30 {
+            return 1.25
         }
         return 0.5
     }
@@ -1172,6 +1244,7 @@ final class SolunarFramePacer {
             // frame for 0ms hold while preserving learned cadence across short pauses.
             queue.removeAll(keepingCapacity: true)
             nextDeliverTime = 0
+            oversamplePhase = 1.0
             if dt > 3.0 {
                 recentDts.removeAll(keepingCapacity: true)
                 recentDtSum = 0
@@ -1202,15 +1275,33 @@ final class SolunarFramePacer {
             }
         }
 
+        // Oversampled input (in_fps > display Hz): smoothly decimate excess
+        // frames using a fractional phase accumulator so queue never builds
+        // into periodic multi-frame hard-overflow jumps.
+        var oversampleDrop = false
+        if recentDts.count >= 6 && period > 0 && emaInterval < period * 0.96 {
+            oversamplePhase += emaInterval / period
+            if oversamplePhase < 1.0 && queue.count >= 2 {
+                statsDrops += 1
+                oversampleDrop = true
+            } else if oversamplePhase >= 1.0 {
+                oversamplePhase -= 1.0
+            }
+        } else {
+            oversamplePhase = 1.0
+        }
+
         lastArrivalTime = now
         statsInCount += 1
-        if queue.count >= maxQueueCapacity {
-            queue.removeFirst()
-            statsDrops += 1
-        }
-        queue.append(QueuedFrame(buffer: buffer, arrivalTime: now))
-        if queue.count > statsMaxQ {
-            statsMaxQ = queue.count
+        if !oversampleDrop {
+            if queue.count >= maxQueueCapacity {
+                queue.removeFirst()
+                statsDrops += 1
+            }
+            queue.append(QueuedFrame(buffer: buffer, arrivalTime: now))
+            if queue.count > statsMaxQ {
+                statsMaxQ = queue.count
+            }
         }
 
         if !isRunning {
@@ -1250,6 +1341,7 @@ final class SolunarFramePacer {
         }
         queue.removeAll(keepingCapacity: true)
         nextDeliverTime = 0
+        oversamplePhase = 1.0
         consecutiveTwoCount = 0
         if isRunning, let link = displayLink {
             isRunning = false
@@ -1385,12 +1477,14 @@ final class SolunarFramePacer {
         }
 
         let headAge = now - queue[0].arrivalTime
-        let maxAge = max(baseCadence * 2.8, 0.045)
-        let hardOverflow = (queue.count >= maxQueueCapacity) || (queue.count >= 4 && headAge > maxAge)
+        let keepFrames = min(5, max(2, Int(ceil(targetCushion)) + 1))
+        let severeAge = max(baseCadence * 6.0, 0.090)
+        let severeOverflow = (queue.count >= maxQueueCapacity)
+            || (queue.count > keepFrames + 1 && headAge > severeAge)
 
-        if hardOverflow {
-            // Hard latency guard: trim backlog down to 1 frame to deliver + 1 cushion.
-            while queue.count > 2 {
+        if severeOverflow {
+            // Hard latency guard: trim backlog down to 1 frame to deliver + cushion.
+            while queue.count > keepFrames {
                 queue.removeFirst()
                 statsDrops += 1
             }
@@ -1406,8 +1500,14 @@ final class SolunarFramePacer {
         } else {
             let isDue = (nextDeliverTime <= 0) || (now + period * 0.45 >= nextDeliverTime)
             if isDue {
-                // 1:1 matched low-jitter clock-drift trim (only when running at native display Hz).
-                if baseCadence <= period * 1.05 && queue.count == 2 {
+                let gentleAge = max(baseCadence * 3.5, 0.055)
+                if queue.count > keepFrames && headAge > gentleAge {
+                    // Gentle 1-frame-per-VSync trim preserves burst cushion without jumps.
+                    queue.removeFirst()
+                    statsDrops += 1
+                    consecutiveTwoCount = 0
+                } else if baseCadence <= period * 1.05 && queue.count == 2 {
+                    // 1:1 matched low-jitter clock-drift trim (only when running at native display Hz).
                     consecutiveTwoCount += 1
                     if consecutiveTwoCount >= 60 && jitterEnvelope < period * 0.15 && headAge > period * 1.6 {
                         queue.removeFirst()

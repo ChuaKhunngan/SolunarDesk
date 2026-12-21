@@ -122,6 +122,80 @@ impl HwCodecCooldown {
     }
 }
 
+/// ITU-T H.265 / H.264 / AV1 Level 6.2 High Tier maximum bitrate (800 Mbps).
+/// Hardware encoders (e.g. NVENC) strictly validate against the codec standard's
+/// Level 6.2 ceiling and reject values > 800,000 kbps with invalid param.
+pub(crate) const SPEC_MAX_HW_BITRATE_KBPS: u32 = 800_000;
+
+/// Adaptive step-down ladder (kbps) used only when hardware encoder init fails
+/// at a high bitrate (> 50 Mbps). If even 50 Mbps fails, the failure is treated
+/// as a genuine hardware/driver fault for HwCodecCooldown and the learned ceiling
+/// is NOT lowered.
+const BITRATE_STEPDOWN_LADDER_KBPS: &[u32] = &[400_000, 240_000, 100_000, 50_000];
+
+lazy_static::lazy_static! {
+    static ref LEARNED_BITRATE_CEILINGS: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, u32>>> = Default::default();
+}
+
+pub(crate) fn learned_bitrate_ceiling(key: &str) -> u32 {
+    LEARNED_BITRATE_CEILINGS
+        .lock()
+        .unwrap()
+        .get(key)
+        .copied()
+        .unwrap_or(SPEC_MAX_HW_BITRATE_KBPS)
+}
+
+pub(crate) fn record_learned_bitrate_ceiling(key: &str, ceiling_kbps: u32) {
+    let clamped = ceiling_kbps.clamp(50_000, SPEC_MAX_HW_BITRATE_KBPS);
+    let mut map = LEARNED_BITRATE_CEILINGS.lock().unwrap();
+    let prev = map.get(key).copied().unwrap_or(SPEC_MAX_HW_BITRATE_KBPS);
+    if clamped < prev {
+        log::info!(
+            "Learned hardware encoder bitrate ceiling for {}: {} -> {} kbps",
+            key,
+            prev,
+            clamped
+        );
+        map.insert(key.to_string(), clamped);
+    }
+}
+
+pub(crate) fn open_with_bitrate_stepdown<T, E, F>(
+    key: &str,
+    initial_kbps: u32,
+    mut try_open: F,
+) -> Result<(T, u32), E>
+where
+    F: FnMut(u32) -> Result<T, E>,
+{
+    match try_open(initial_kbps) {
+        Ok(enc) => Ok((enc, initial_kbps)),
+        Err(first_err) => {
+            if initial_kbps <= *BITRATE_STEPDOWN_LADDER_KBPS.last().unwrap() {
+                return Err(first_err);
+            }
+            let mut last_err = first_err;
+            for &candidate in BITRATE_STEPDOWN_LADDER_KBPS {
+                if candidate >= initial_kbps {
+                    continue;
+                }
+                match try_open(candidate) {
+                    Ok(enc) => {
+                        record_learned_bitrate_ceiling(key, candidate);
+                        return Ok((enc, candidate));
+                    }
+                    Err(e) => {
+                        last_err = e;
+                    }
+                }
+            }
+            // Even 50 Mbps failed: genuine GPU/driver/mode error; preserve learned ceiling.
+            Err(last_err)
+        }
+    }
+}
+
 #[cfg(not(target_os = "android"))]
 lazy_static::lazy_static! {
     static ref CONFIG: std::sync::Arc<std::sync::Mutex<Option<HwCodecConfig>>> = Default::default();
@@ -156,15 +230,39 @@ impl EncoderApi for HwRamEncoder {
         match cfg {
             EncoderCfg::HWRAM(config) => {
                 let rc = Self::rate_control(&config);
+                let ceiling_key = format!("ram:{}", config.name);
+                let hw_ceiling = learned_bitrate_ceiling(&ceiling_key);
                 let mut bitrate =
-                    Self::bitrate(&config.name, config.width, config.height, config.quality);
+                    Self::bitrate(&config.name, config.width, config.height, config.quality)
+                        .clamp(400, hw_ceiling);
                 bitrate = Self::check_bitrate_range(&config, bitrate);
                 let gop = config.keyframe_interval.unwrap_or(DEFAULT_GOP as _) as i32;
-                // Hardware True-Color YUV 4:4:4 on NVENC (H.264 High 4:4:4 / HEVC RExt) with automatic NV12 fallback.
+                // Hardware True-Color YUV 4:4:4 on NVENC (H.264 High 4:4:4 / HEVC RExt)
+                // and 10-bit P010LE (HDR10 or auto 10-bit SDR) on macOS VideoToolbox HEVC Main10,
+                // all with automatic NV12 fallback.
                 let prefer_hw_444 = i444
                     && config.name.contains("nvenc")
                     && (config.name.contains("h264") || config.name.contains("hevc"));
-                let pixfmt = if prefer_hw_444 {
+                #[cfg(target_os = "macos")]
+                let prefer_macos_hdr10 = crate::quartz::HDR10_ACTIVE
+                    .load(std::sync::atomic::Ordering::Relaxed)
+                    && !crate::quartz::HDR10_ENCODE_UNSUPPORTED
+                        .load(std::sync::atomic::Ordering::Relaxed)
+                    && config.name.contains("hevc_videotoolbox");
+                #[cfg(not(target_os = "macos"))]
+                let prefer_macos_hdr10 = false;
+                #[cfg(target_os = "macos")]
+                let prefer_macos_sdr10 = !prefer_macos_hdr10
+                    && crate::quartz::SDR10_ACTIVE
+                        .load(std::sync::atomic::Ordering::Relaxed)
+                    && !crate::quartz::SDR10_ENCODE_UNSUPPORTED
+                        .load(std::sync::atomic::Ordering::Relaxed)
+                    && config.name.contains("hevc_videotoolbox");
+                #[cfg(not(target_os = "macos"))]
+                let prefer_macos_sdr10 = false;
+                let pixfmt = if prefer_macos_hdr10 || prefer_macos_sdr10 {
+                    AVPixelFormat::AV_PIX_FMT_P010LE
+                } else if prefer_hw_444 {
                     AVPixelFormat::AV_PIX_FMT_YUV444P
                 } else {
                     DEFAULT_PIXFMT
@@ -193,26 +291,61 @@ impl EncoderApi for HwRamEncoder {
                         )))
                     }
                 };
-                match Encoder::new(ctx.clone()) {
-                    Ok(encoder) => Ok(HwRamEncoder {
+                let primary = open_with_bitrate_stepdown(&ceiling_key, bitrate, |kbps| {
+                    let mut attempt = ctx.clone();
+                    attempt.kbs = kbps as i32;
+                    Encoder::new(attempt)
+                });
+                match primary {
+                    Ok((encoder, actual_bitrate)) => Ok(HwRamEncoder {
                         encoder,
                         format,
                         pixfmt: ctx.pixfmt,
-                        bitrate,
+                        bitrate: actual_bitrate,
                         config,
                     }),
-                    Err(_) if prefer_hw_444 => {
-                        log::warn!(
-                            "Hardware YUV 4:4:4 failed on {}; falling back to NV12",
-                            config.name
-                        );
+                    Err(_) if prefer_macos_hdr10 || prefer_macos_sdr10 || prefer_hw_444 => {
+                        if prefer_macos_hdr10 {
+                            log::warn!(
+                                "10-bit P010LE HDR10 encode failed on {}; latching unsupported and falling back to NV12",
+                                config.name
+                            );
+                            #[cfg(target_os = "macos")]
+                            {
+                                crate::quartz::HDR10_ENCODE_UNSUPPORTED
+                                    .store(true, std::sync::atomic::Ordering::Relaxed);
+                                crate::quartz::set_hdr10_active(false);
+                            }
+                        } else if prefer_macos_sdr10 {
+                            log::warn!(
+                                "10-bit P010LE SDR encode failed on {}; latching unsupported and falling back to NV12",
+                                config.name
+                            );
+                            #[cfg(target_os = "macos")]
+                            {
+                                crate::quartz::SDR10_ENCODE_UNSUPPORTED
+                                    .store(true, std::sync::atomic::Ordering::Relaxed);
+                                crate::quartz::set_sdr10_active(false);
+                            }
+                        } else {
+                            log::warn!(
+                                "Hardware YUV 4:4:4 failed on {}; falling back to NV12",
+                                config.name
+                            );
+                        }
                         ctx.pixfmt = DEFAULT_PIXFMT;
-                        match Encoder::new(ctx.clone()) {
-                            Ok(encoder) => Ok(HwRamEncoder {
+                        let fallback_ceiling = learned_bitrate_ceiling(&ceiling_key);
+                        let fallback_bitrate = bitrate.min(fallback_ceiling);
+                        match open_with_bitrate_stepdown(&ceiling_key, fallback_bitrate, |kbps| {
+                            let mut attempt = ctx.clone();
+                            attempt.kbs = kbps as i32;
+                            Encoder::new(attempt)
+                        }) {
+                            Ok((encoder, actual_bitrate)) => Ok(HwRamEncoder {
                                 encoder,
                                 format,
                                 pixfmt: ctx.pixfmt,
-                                bitrate,
+                                bitrate: actual_bitrate,
                                 config,
                             }),
                             Err(_) => Err(anyhow!(format!("Failed to create encoder"))),
@@ -259,6 +392,7 @@ impl EncoderApi for HwRamEncoder {
     fn yuvfmt(&self) -> crate::EncodeYuvFormat {
         let pixfmt = match self.pixfmt {
             AVPixelFormat::AV_PIX_FMT_NV12 => Pixfmt::NV12,
+            AVPixelFormat::AV_PIX_FMT_P010LE => Pixfmt::P010,
             AVPixelFormat::AV_PIX_FMT_YUV444P => Pixfmt::I444,
             _ => Pixfmt::I420,
         };
@@ -275,7 +409,7 @@ impl EncoderApi for HwRamEncoder {
             h: self.encoder.ctx.height as _,
             stride,
             u: self.encoder.offset[0] as _,
-            v: if pixfmt == Pixfmt::NV12 {
+            v: if matches!(pixfmt, Pixfmt::NV12 | Pixfmt::P010) {
                 0
             } else {
                 self.encoder.offset[1] as _
@@ -289,18 +423,24 @@ impl EncoderApi for HwRamEncoder {
     }
 
     fn set_quality(&mut self, ratio: f32) -> ResultType<()> {
+        let ceiling_key = format!("ram:{}", self.config.name);
+        let hw_ceiling = learned_bitrate_ceiling(&ceiling_key);
         let mut bitrate = Self::bitrate(
             &self.config.name,
             self.config.width,
             self.config.height,
             ratio,
-        );
+        )
+        .clamp(400, hw_ceiling);
         if bitrate > 0 {
             bitrate = Self::check_bitrate_range(&self.config, bitrate);
             let threshold = (self.bitrate / 20).clamp(150, 1_500);
             if self.bitrate == 0 || self.bitrate.abs_diff(bitrate) >= threshold {
-                self.encoder.set_bitrate(bitrate as _).ok();
-                self.bitrate = bitrate;
+                if self.encoder.set_bitrate(bitrate as _).is_ok() {
+                    self.bitrate = bitrate;
+                } else if bitrate > self.bitrate && self.bitrate >= 50_000 {
+                    record_learned_bitrate_ceiling(&ceiling_key, self.bitrate);
+                }
             }
         }
         self.config.quality = ratio;
@@ -664,9 +804,10 @@ impl HwRamDecoderImage<'_> {
                     height,
                 ));
             }
-            AVPixelFormat::AV_PIX_FMT_VIDEOTOOLBOX_CV
+            AVPixelFormat::AV_PIX_FMT_P010LE
+            | AVPixelFormat::AV_PIX_FMT_VIDEOTOOLBOX_CV
             | AVPixelFormat::AV_PIX_FMT_VIDEOTOOLBOX_CV_444 => {
-                bail!("CVPixelBuffer zero-copy frame should be rendered via GPU texture path")
+                bail!("10-bit P010 / CVPixelBuffer zero-copy frame should be rendered via GPU texture path")
             }
         }
         Ok(())
@@ -729,6 +870,7 @@ impl HwCodecConfig {
         *CONFIG.lock().unwrap() = Some(config);
         *CONFIG_SET_BY_IPC.lock().unwrap() = true;
         COOLDOWN.lock().unwrap().reset_all();
+        LEARNED_BITRATE_CEILINGS.lock().unwrap().clear();
     }
 
     pub fn get() -> HwCodecConfig {
@@ -1039,5 +1181,35 @@ mod cooldown_tests {
         // After 5+ minutes without failures, backoff resets to 15s
         let t4 = t3 + Duration::from_secs(301);
         assert_eq!(slot.record_failure(t4), Duration::from_secs(15));
+    }
+
+    #[test]
+    fn bitrate_stepdown_learns_gpu_ceiling_without_corrupting_on_true_fault() {
+        use super::{learned_bitrate_ceiling, open_with_bitrate_stepdown, SPEC_MAX_HW_BITRATE_KBPS};
+
+        // 1. Mid-range GPU capped at 240 Mbps: steps down, succeeds, and latches 240 Mbps.
+        let key_mid = "test:mid_gpu_240m";
+        assert_eq!(learned_bitrate_ceiling(key_mid), SPEC_MAX_HW_BITRATE_KBPS);
+        let mut attempts = Vec::new();
+        let res = open_with_bitrate_stepdown(key_mid, 800_000, |kbps| {
+            attempts.push(kbps);
+            if kbps <= 240_000 {
+                Ok("ok")
+            } else {
+                Err("invalid param")
+            }
+        });
+        assert_eq!(res, Ok(("ok", 240_000)));
+        assert_eq!(attempts, vec![800_000, 400_000, 240_000]);
+        assert_eq!(learned_bitrate_ceiling(key_mid), 240_000);
+
+        // 2. Genuine GPU/driver fault (fails even at 50 Mbps): returns Err for HwCodecCooldown
+        // and MUST NOT lower the previously learned ceiling.
+        let key_fault = "test:high_gpu_transient_fault";
+        assert_eq!(learned_bitrate_ceiling(key_fault), SPEC_MAX_HW_BITRATE_KBPS);
+        let fault_res: Result<(&str, u32), &str> =
+            open_with_bitrate_stepdown(key_fault, 800_000, |_| Err("gpu reset"));
+        assert!(fault_res.is_err());
+        assert_eq!(learned_bitrate_ceiling(key_fault), SPEC_MAX_HW_BITRATE_KBPS);
     }
 }

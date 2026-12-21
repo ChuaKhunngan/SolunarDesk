@@ -37,6 +37,9 @@ on:
       build-msix:
         type: boolean
         default: false
+      build-installer:
+        type: boolean
+        default: false
       msix-identity-name:
         type: string
         default: "ChuaKhunngan.SolunarDesk"
@@ -57,7 +60,7 @@ env:
   VCPKG_COMMIT_ID: "9e593bb18ea69cc5095e012465dcd675a822ed0d"
   VCPKG_CMAKE_VERSION: "4.3.0"
   VERSION: "1.5.4"
-  APP_VERSION: "0.6.9"
+  APP_VERSION: "0.6.10"
   MACOS_P12_BASE64: "${{ secrets.MACOS_P12_BASE64 }}"
   UPLOAD_ARTIFACT: "${{ inputs.upload-artifact }}"
   EXPERIMENTAL_DIRECT_TRANSPORT: "${{ inputs.experimental-direct-transport }}"
@@ -128,6 +131,13 @@ jobs:
         with:
           path: ~/.pub-cache
           key: pub-${{ runner.os }}-${{ hashFiles('flutter/pubspec.lock') }}
+
+      - name: WDK NuGet cache (SolunarVDD)
+        if: ${{ !inputs.upload-artifact }}
+        uses: actions/cache@v4
+        with:
+          path: wdk-nuget
+          key: wdk-nuget-${{ matrix.job.arch }}-10.0.26100.6584
 
       - name: Restore bridge files
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
@@ -264,6 +274,31 @@ jobs:
           Remove-Item -Path usbmmidd_v2\Win32 -Recurse
           Remove-Item -Path "usbmmidd_v2\deviceinstaller64.exe", "usbmmidd_v2\deviceinstaller.exe", "usbmmidd_v2\usbmmidd.bat"
           mv -Force .\usbmmidd_v2 ./solunardesk
+          # Build and bundle SolunarVDD (uses system WDK if installed, otherwise restores official Microsoft WDK NuGet package)
+          if (Test-Path 'drivers/solunar_vdd/build.ps1') {
+            $vddArch = if ('${{ matrix.job.arch }}' -eq 'aarch64') { 'ARM64' } else { 'x64' }
+            $wdkNugetVersion = '10.0.26100.6584'
+            $wdkNugetDir = Join-Path $PWD 'wdk-nuget'
+            $buildArgs = @('-Arch', $vddArch, '-SelfSign')
+            if (-not (Test-Path 'C:\Program Files (x86)\Windows Kits\10\Include\wdf\umdf')) {
+              if (-not (Get-ChildItem -Path $wdkNugetDir -Directory -Filter "Microsoft.Windows.WDK.$vddArch.*" -ErrorAction SilentlyContinue)) {
+                Write-Host "Installing Microsoft.Windows.WDK.$vddArch ($wdkNugetVersion) via NuGet..."
+                nuget install "Microsoft.Windows.WDK.$vddArch" -Version $wdkNugetVersion -OutputDirectory $wdkNugetDir -NonInteractive
+                if ($LASTEXITCODE -ne 0) { throw "nuget install Microsoft.Windows.WDK.$vddArch failed with exit code $LASTEXITCODE" }
+              }
+              $buildArgs += @('-NuGetPackagesDir', $wdkNugetDir)
+            }
+            & powershell -NoProfile -ExecutionPolicy Bypass -File 'drivers/solunar_vdd/build.ps1' @buildArgs
+            if ($LASTEXITCODE -ne 0) { throw "SolunarVDD build failed with exit code $LASTEXITCODE" }
+            $vddDist = "drivers/solunar_vdd/dist/$vddArch"
+            New-Item -ItemType Directory -Force -Path './solunardesk/solunar_vdd' | Out-Null
+            Copy-Item -Force "$vddDist\*" './solunardesk/solunar_vdd/'
+            foreach ($req in @('SolunarVDD.dll', 'SolunarVDD.inf', 'solunarvdd.cat', 'SolunarVDD.cer')) {
+              if (-not (Test-Path "./solunardesk/solunar_vdd/$req")) {
+                throw "Missing bundled SolunarVDD artifact: $req"
+              }
+            }
+          }
 
           # Download printer driver files and extract them to ./solunardesk
           try {
@@ -436,7 +471,7 @@ jobs:
         shell: powershell
         run: |
           Get-ChildItem ./solunardesk -Recurse -File -ErrorAction Stop |
-            Where-Object { $_.Extension -eq '.exe' -or ($_.Extension -eq '.dll' -and $_.FullName -notmatch 'RustDeskPrinterDriver|usbmmidd_v2') } |
+            Where-Object { $_.Extension -eq '.exe' -or ($_.Extension -eq '.dll' -and $_.FullName -notmatch 'RustDeskPrinterDriver|usbmmidd_v2|solunar_vdd') } |
             ForEach-Object {
               $signature = Get-AuthenticodeSignature -LiteralPath $_.FullName -ErrorAction Stop
               if ($signature.Status -ne 'Valid') { throw "Invalid template payload signature: $($_.FullName) ($($signature.Status))" }
@@ -464,15 +499,39 @@ jobs:
 
       - name: Build self-extracted executable
         shell: bash
-        if: env.UPLOAD_ARTIFACT == 'true'
+        if: ${{ env.UPLOAD_ARTIFACT == 'true' || (inputs.build-installer && inputs.desktop-test-artifacts) }}
         run: |
+          SOLUNAR_VERSION="${{ env.APP_VERSION }}"
+          if [ -f "./flutter/lib/solunar/state/app_state.dart" ]; then
+            EXTRACTED_VERSION=$(sed -n "s/.*appVersion[[:space:]]*=[[:space:]]*'\([^']*\)'.*/\1/p" ./flutter/lib/solunar/state/app_state.dart | head -n 1)
+            if [ -n "$EXTRACTED_VERSION" ]; then
+              SOLUNAR_VERSION="$EXTRACTED_VERSION"
+            fi
+          fi
+          echo "Resolved SolunarDesk installer version: $SOLUNAR_VERSION"
+          INSTALL_ARGS=""
+          OUT_SUFFIX=""
+          if [ "${{ inputs.build-installer }}" = "true" ]; then
+            INSTALL_ARGS="--default-install"
+            OUT_SUFFIX="-install"
+          fi
           sed -i '/dpiAware/d' res/manifest.xml
           pushd ./libs/portable
           pip3 install -r requirements.txt
-          python3 ./generate.py -f ../../solunardesk/ -o . -e ../../solunardesk/solunardesk.exe
+          python3 ./generate.py -f ../../solunardesk/ -o . -e ../../solunardesk/solunardesk.exe $INSTALL_ARGS
           popd
+          git checkout -- res/manifest.xml || true
           mkdir -p ./SignOutput
-          mv ./target/release/rustdesk-portable-packer.exe ./SignOutput/solunardesk-${{ env.APP_VERSION }}-${{ matrix.job.arch }}.exe
+          mv ./target/release/rustdesk-portable-packer.exe "./SignOutput/solunardesk-${SOLUNAR_VERSION}-${{ matrix.job.arch }}${OUT_SUFFIX}.exe"
+
+      - name: Upload Windows one-click installer EXE
+        if: ${{ inputs.build-installer && inputs.desktop-test-artifacts }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: solunardesk-windows-${{ matrix.job.arch }}-installer
+          path: ./SignOutput/solunardesk-*-${{ matrix.job.arch }}-install.exe
+          if-no-files-found: error
+          retention-days: 7
 
       - name: Add MSBuild to PATH
         uses: microsoft/setup-msbuild@30375c66a4eea26614e0d39710365f22f8b0af57 # v3

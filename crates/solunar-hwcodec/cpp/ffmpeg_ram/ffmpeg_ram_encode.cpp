@@ -21,9 +21,17 @@ extern "C" {
 #include "win.h"
 #endif
 
+static inline AVPixelFormat normalize_ram_pixfmt(int pix_fmt) {
+  // Map FFI sentinel 158 to the linked FFmpeg header's AV_PIX_FMT_P010LE.
+  if (pix_fmt == 158) {
+    return AV_PIX_FMT_P010LE;
+  }
+  return (AVPixelFormat)pix_fmt;
+}
+
 static int calculate_offset_length(int pix_fmt, int height, const int *linesize,
                                    int *offset, int *length) {
-  switch (pix_fmt) {
+  switch (normalize_ram_pixfmt(pix_fmt)) {
   case AV_PIX_FMT_YUV420P:
     offset[0] = linesize[0] * height;
     offset[1] = offset[0] + linesize[1] * height / 2;
@@ -35,6 +43,7 @@ static int calculate_offset_length(int pix_fmt, int height, const int *linesize,
     *length = offset[1] + linesize[2] * height;
     break;
   case AV_PIX_FMT_NV12:
+  case AV_PIX_FMT_P010LE:
     offset[0] = linesize[0] * height;
     *length = offset[0] + linesize[1] * height / 2;
     break;
@@ -51,6 +60,7 @@ extern "C" int ffmpeg_ram_get_linesize_offset_length(int pix_fmt, int width,
                                                      int *linesize, int *offset,
                                                      int *length) {
   AVFrame *frame = NULL;
+  AVPixelFormat norm_fmt = normalize_ram_pixfmt(pix_fmt);
   int ioffset[AV_NUM_DATA_POINTERS] = {0};
   int ilength = 0;
   int ret = -1;
@@ -60,7 +70,7 @@ extern "C" int ffmpeg_ram_get_linesize_offset_length(int pix_fmt, int width,
     goto _exit;
   }
 
-  frame->format = pix_fmt;
+  frame->format = norm_fmt;
   frame->width = width;
   frame->height = height;
 
@@ -135,7 +145,7 @@ public:
     mc_name_ = mc_name ? mc_name : "";
     width_ = width;
     height_ = height;
-    pixfmt_ = (AVPixelFormat)pixfmt;
+    pixfmt_ = normalize_ram_pixfmt(pixfmt);
     align_ = align;
     fps_ = fps;
     gop_ = gop;
@@ -389,9 +399,10 @@ private:
                  const int *const offset) {
     switch (frame->format) {
     case AV_PIX_FMT_NV12:
+    case AV_PIX_FMT_P010LE:
       if (data_length <
           frame->height * (frame->linesize[0] + frame->linesize[1] / 2)) {
-        LOG_ERROR(std::string("fill_frame: NV12 data length error. data_length:") +
+        LOG_ERROR(std::string("fill_frame: NV12/P010 data length error. data_length:") +
                   std::to_string(data_length) +
                   ", linesize[0]:" + std::to_string(frame->linesize[0]) +
                   ", linesize[1]:" + std::to_string(frame->linesize[1]));

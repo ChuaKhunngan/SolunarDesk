@@ -4150,6 +4150,43 @@ impl LoginConfigHandler {
         msg.special_fields
             .mut_unknown_fields()
             .add_varint(solunar_transport::OPTION_HDR10_FIELD, hdr10_val);
+        // Automatically advertise viewer display HDR/EDR capability and peak luminance
+        // so the host can auto-negotiate true 10-bit PQ HDR10 passthrough vs SDR tonemap.
+        let (viewer_hdr_cap, viewer_hdr_max_nits): (bool, u32) = {
+            #[cfg(target_os = "macos")]
+            {
+                let (is_hdr, max_cll, _) = scrap::quartz::probe_primary_display_hdr();
+                (is_hdr, max_cll)
+            }
+            #[cfg(windows)]
+            {
+                let (is_hdr, max_cll, _) = scrap::dxgi::hdr::probe_primary_display_hdr();
+                (is_hdr, max_cll)
+            }
+            #[cfg(not(any(target_os = "macos", windows)))]
+            {
+                (false, 0)
+            }
+        };
+        msg.special_fields.mut_unknown_fields().add_varint(
+            solunar_transport::OPTION_VIEWER_HDR_CAP_FIELD,
+            if viewer_hdr_cap { 2 } else { 1 },
+        );
+        if viewer_hdr_max_nits > 0 {
+            msg.special_fields.mut_unknown_fields().add_varint(
+                solunar_transport::OPTION_VIEWER_HDR_MAX_NITS_FIELD,
+                viewer_hdr_max_nits as u64,
+            );
+        }
+        // Sync viewer Adaptive Frame Pacing preference to host so macOS
+        // ScreenCaptureKit can use queueDepth=4 for smooth cadence when ON
+        // and queueDepth=2 for lowest interactive latency when OFF.
+        let frame_pacing_opt = Config::get_option("solunar-frame-pacing");
+        let frame_pacing_val: u64 = if frame_pacing_opt == "N" { 1 } else { 2 };
+        msg.special_fields.mut_unknown_fields().add_varint(
+            solunar_transport::OPTION_FRAME_PACING_FIELD,
+            frame_pacing_val,
+        );
         let view_only = self.get_toggle_option("view-only");
         if view_only {
             msg.disable_keyboard = BoolOption::Yes.into();

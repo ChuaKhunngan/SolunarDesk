@@ -137,6 +137,7 @@ class _RemotePageState extends State<RemotePage>
   Worker? _waylandKeyboardModeWorker;
   bool _waylandKeyboardModeNormalized = false;
   bool _waylandKeyboardModeNormalizing = false;
+  bool _adaptiveResolutionApplied = false;
 
   SessionID get sessionId => _ffi.sessionId;
 
@@ -267,6 +268,76 @@ class _RemotePageState extends State<RemotePage>
               value: 'Y',
             );
           }
+        });
+        // Auto-apply Adaptive Remote Resolution on connect/reconnect when
+        // enabled per-peer or globally, matching the current window size.
+        Future<void>(() async {
+          if (_adaptiveResolutionApplied || _ffi.ffiModel.viewOnly || !mounted) {
+            return;
+          }
+          final peerAdaptiveResRaw = await bind.sessionGetOption(
+            sessionId: _ffi.sessionId,
+            arg: 'solunar-adaptive-resolution',
+          );
+          final adaptiveResRaw =
+              (peerAdaptiveResRaw != null && peerAdaptiveResRaw.isNotEmpty)
+                  ? peerAdaptiveResRaw
+                  : await bind.mainGetOption(key: 'solunar-adaptive-resolution');
+          if (adaptiveResRaw != 'Y' || !mounted) return;
+          await Future.delayed(const Duration(milliseconds: 250));
+          if (!mounted || _adaptiveResolutionApplied) return;
+          final pi = _ffi.ffiModel.pi;
+          if (pi.currentDisplay == kAllDisplayValue) return;
+          final mq = MediaQuery.of(context);
+          final targetW = (mq.size.width * mq.devicePixelRatio).round();
+          final targetH = (mq.size.height * mq.devicePixelRatio).round();
+          if (targetW <= 0 || targetH <= 0) return;
+          final resolutions = pi.resolutions;
+          final currentDisplayObj = pi.tryGetDisplayIfNotAllDisplay();
+          double macScale = 1.0;
+          if (pi.platform == kPeerPlatformMacOS && currentDisplayObj != null) {
+            final scale = currentDisplayObj.scale;
+            if (scale > 1.01 &&
+                currentDisplayObj.width > 0 &&
+                currentDisplayObj.height > 0) {
+              final hasExactPhysical = resolutions.any((r) =>
+                  r.width == currentDisplayObj.width &&
+                  r.height == currentDisplayObj.height);
+              if (!hasExactPhysical) {
+                final hasScaledMatch = resolutions.any((r) =>
+                    (r.width * scale).round() == currentDisplayObj.width &&
+                    (r.height * scale).round() == currentDisplayObj.height);
+                if (hasScaledMatch) macScale = scale;
+              }
+            }
+          }
+          int bestW = targetW;
+          int bestH = targetH;
+          if (resolutions.isNotEmpty) {
+            int bestDist = 1 << 30;
+            for (final r in resolutions) {
+              final dw = ((r.width * macScale).round() - targetW).abs();
+              final dh = ((r.height * macScale).round() - targetH).abs();
+              final dist = dw + dh;
+              if (dist < bestDist) {
+                bestDist = dist;
+                bestW = r.width;
+                bestH = r.height;
+              }
+            }
+          }
+          _adaptiveResolutionApplied = true;
+          final curW = currentDisplayObj?.width ?? 0;
+          final curH = currentDisplayObj?.height ?? 0;
+          final bestDisplayW = (bestW * macScale).round();
+          final bestDisplayH = (bestH * macScale).round();
+          if (curW == bestDisplayW && curH == bestDisplayH) return;
+          await bind.sessionChangeResolution(
+            sessionId: _ffi.sessionId,
+            display: pi.currentDisplay,
+            width: bestW,
+            height: bestH,
+          );
         });
       }
     });
@@ -1018,8 +1089,22 @@ class _RemotePageState extends State<RemotePage>
   void leaveView(PointerExitEvent evt) {
     _ffi.canvasModel.disableEdgeScroll();
 
-    if (_ffi.ffiModel.keyboard) {
-      _ffi.inputModel.tryMoveEdgeOnExit(evt.position);
+    if (_ffi.ffiModel.keyboard && !RemoteToolbar.isAnyMenuOpen) {
+      final canvas = _ffi.canvasModel;
+      final origin =
+          canvas.hasViewportMetrics ? canvas.viewportOrigin : Offset.zero;
+      final size = canvas.size;
+      final pos = evt.position;
+      const edgeMargin = 24.0;
+      final nearOuterEdge = size.width <= 0 ||
+          size.height <= 0 ||
+          pos.dx <= origin.dx + edgeMargin ||
+          pos.dx >= origin.dx + size.width - edgeMargin ||
+          pos.dy <= origin.dy + edgeMargin ||
+          pos.dy >= origin.dy + size.height - edgeMargin;
+      if (nearOuterEdge) {
+        _ffi.inputModel.tryMoveEdgeOnExit(pos);
+      }
     }
 
     _cursorOverImage.value = false;

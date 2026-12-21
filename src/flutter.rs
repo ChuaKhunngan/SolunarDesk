@@ -98,6 +98,15 @@ pub fn set_win_frame_pacing(enabled: bool) {
     }
 }
 
+#[cfg(all(target_os = "windows", feature = "vram"))]
+pub fn set_win_hdr_metadata(active: bool, max_cll: u32, max_fall: u32) {
+    if let Ok(lib) = &*SELF_EXE_LIB {
+        if let Ok(sym) = unsafe { lib.symbol::<SolunarWinSetHdrMetadataFn>("SolunarWinSetHdrMetadata") } {
+            unsafe { sym(if active { 1 } else { 0 }, max_cll, max_fall) };
+        }
+    }
+}
+
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 #[no_mangle]
 pub extern "C" fn solunar_log_pacer_stats(msg: *const c_char) {
@@ -342,6 +351,9 @@ type SolunarWinProcessCasTextureFn =
 
 #[cfg(all(target_os = "windows", feature = "vram"))]
 type SolunarWinSetFramePacingFn = unsafe extern "C" fn(enabled: c_int);
+
+#[cfg(all(target_os = "windows", feature = "vram"))]
+type SolunarWinSetHdrMetadataFn = unsafe extern "C" fn(active: c_int, max_cll: u32, max_fall: u32);
 
 #[cfg(all(target_os = "windows", feature = "vram"))]
 type SolunarWinSubmitTextureFn = unsafe extern "C" fn(
@@ -918,12 +930,28 @@ impl InvokeUiSession for FlutterHandler {
         let encode_ms = fmt_ms(status.encode_us);
         let decode_ms = fmt_ms(status.decode_us);
         let render_ms = fmt_ms(status.render_us);
+        #[cfg(all(target_os = "windows", feature = "vram"))]
+        if let Some(active) = status.hdr10 {
+            set_win_hdr_metadata(
+                active,
+                status.hdr_max_cll.unwrap_or(0),
+                status.hdr_max_fall.unwrap_or(0),
+            );
+        }
         let hdr10 = match status.hdr10 {
             Some(true) => "true",
             Some(false) => "false",
             None => "",
         }
         .to_owned();
+        let hdr_max_cll = status
+            .hdr_max_cll
+            .map(|v| v.to_string())
+            .unwrap_or_default();
+        let hdr_max_fall = status
+            .hdr_max_fall
+            .map(|v| v.to_string())
+            .unwrap_or_default();
         let congestion_level = match status.congestion_level {
             Some(l) if l >= solunar_transport::CONGESTION_LEVEL_CONGESTED => "congested",
             Some(l) if l >= solunar_transport::CONGESTION_LEVEL_ELEVATED => "elevated",
@@ -966,6 +994,8 @@ impl InvokeUiSession for FlutterHandler {
                 ("decode_ms", &decode_ms),
                 ("render_ms", &render_ms),
                 ("hdr10", &hdr10),
+                ("hdr_max_cll", &hdr_max_cll),
+                ("hdr_max_fall", &hdr_max_fall),
                 ("congestion_level", &congestion_level),
                 ("congestion_target_kbps", &congestion_target_kbps),
                 ("loss_permille", &loss_permille),

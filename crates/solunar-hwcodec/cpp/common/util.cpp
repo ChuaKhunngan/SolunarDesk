@@ -10,9 +10,14 @@ extern "C" {
 #include <vector>
 
 static std::atomic<bool> g_wide_gamut_p3{false};
+static std::atomic<bool> g_hdr10_active{false};
 
 extern "C" void solunar_hwcodec_set_wide_gamut_p3(int enabled) {
   g_wide_gamut_p3.store(enabled != 0, std::memory_order_relaxed);
+}
+
+extern "C" void solunar_hwcodec_set_hdr10_active(int enabled) {
+  g_hdr10_active.store(enabled != 0, std::memory_order_relaxed);
 }
 
 #include "common.h"
@@ -68,10 +73,21 @@ void set_av_codec_ctx(AVCodecContext *c, const std::string &name, int kbs,
 
   // https://github.com/obsproject/obs-studio/blob/3cc7dc0e7cf8b01081dc23e432115f7efd0c8877/plugins/obs-ffmpeg/obs-ffmpeg-mux.c#L160
   if (c->pix_fmt == AV_PIX_FMT_P010LE || c->sw_pix_fmt == AV_PIX_FMT_P010LE) {
+    const bool is_vt = name.find("videotoolbox") != std::string::npos;
+    const bool is_hdr10 = !is_vt || g_hdr10_active.load(std::memory_order_relaxed);
     c->color_range = AVCOL_RANGE_MPEG;
-    c->colorspace = AVCOL_SPC_BT2020_NCL;
-    c->color_primaries = AVCOL_PRI_BT2020;
-    c->color_trc = AVCOL_TRC_SMPTE2084;
+    if (is_hdr10) {
+      c->colorspace = AVCOL_SPC_BT2020_NCL;
+      c->color_primaries = AVCOL_PRI_BT2020;
+      c->color_trc = AVCOL_TRC_SMPTE2084;
+    } else {
+      // macOS 10-bit SDR (HEVC Main10 P010): ScreenCaptureKit outputs BT.709
+      // studio-range YCbCr on canonical sRGB or Display P3 primaries.
+      const bool use_p3 = g_wide_gamut_p3.load(std::memory_order_relaxed);
+      c->colorspace = AVCOL_SPC_BT709;
+      c->color_primaries = use_p3 ? AVCOL_PRI_SMPTE432 : AVCOL_PRI_BT709;
+      c->color_trc = AVCOL_TRC_IEC61966_2_1;
+    }
   } else {
     // All SDR BGRA->YUV paths (libyuv, Windows D3D11 VideoProcessor, CUDA 4:4:4)
     // use BT.601 studio-range matrix on canonical sRGB (Rec.709 primaries + sRGB TRC)
@@ -147,9 +163,6 @@ bool set_lantency_free(void *priv_data, const std::string &name) {
   if (name.find("videotoolbox") != std::string::npos) {
     if ((ret = av_opt_set_int(priv_data, "realtime", 1, 0)) < 0) {
       LOG_WARN(std::string("videotoolbox set realtime failed (non-fatal), ret = ") + av_err2str(ret));
-    }
-    if ((ret = av_opt_set_int(priv_data, "prio_speed", 1, 0)) < 0) {
-      LOG_WARN(std::string("videotoolbox set prio_speed failed (non-fatal), ret = ") + av_err2str(ret));
     }
   }
   return true;

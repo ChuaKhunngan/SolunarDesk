@@ -111,9 +111,14 @@ pub struct Enigo {
     event_source: Option<CGEventSource>,
     double_click_interval: u32,
     last_click_time: Option<std::time::Instant>,
+    last_click_pos: Option<(i32, i32)>,
+    last_click_button: Option<MouseButton>,
+    last_pos: Option<(i32, i32, std::time::Instant)>,
     multiple_click: i64,
+    event_number: i64,
     ignore_flags: bool,
     flags: CGEventFlags,
+    pressed_mask: usize,
     char_to_vkey_map: Map<String, Map<char, CGKeyCode>>,
 }
 
@@ -168,6 +173,17 @@ impl Enigo {
         event.set_integer_value_field(EventField::EVENT_SOURCE_USER_DATA, ENIGO_INPUT_EXTRA_VALUE);
         event.post(CGEventTapLocation::HID);
     }
+
+    // Mouse events leave EVENT_SOURCE_USER_DATA at 0 (matching real mice and Chrome
+    // Remote Desktop) so AppKit/WebKit overlays and modern macOS apps do not reject
+    // synthetic clicks (upstream RustDesk #17710). Privacy mode on macOS only blocks
+    // kCGEventSourceStateHIDSystemState, whereas our event_source is CombinedSessionState.
+    fn post_mouse_event(&self, event: CGEvent) {
+        if !self.ignore_flags {
+            event.set_flags(self.flags);
+        }
+        event.post(CGEventTapLocation::HID);
+    }
 }
 
 impl Default for Enigo {
@@ -191,9 +207,14 @@ impl Default for Enigo {
             },
             double_click_interval,
             multiple_click: 1,
+            event_number: 0,
             last_click_time: None,
+            last_click_pos: None,
+            last_click_button: None,
+            last_pos: None,
             ignore_flags: false,
             flags: CGEventFlags::CGEventFlagNull,
+            pressed_mask: 0,
             char_to_vkey_map: Default::default(),
         }
     }
@@ -263,19 +284,39 @@ impl MouseControllable for Enigo {
 
     fn mouse_down(&mut self, button: MouseButton) -> crate::ResultType {
         let now = std::time::Instant::now();
+        let (current_x, current_y) = self.current_mouse_pos();
+        let same_spot = self
+            .last_click_pos
+            .map(|(px, py)| (current_x - px).abs() <= 6 && (current_y - py).abs() <= 6)
+            .unwrap_or(false);
         if let Some(t) = self.last_click_time {
-            if t.elapsed().as_millis() as u32 <= self.double_click_interval {
+            if self.last_click_button == Some(button)
+                && same_spot
+                && t.elapsed().as_millis() as u32 <= self.double_click_interval
+            {
                 self.multiple_click += 1;
             } else {
                 self.multiple_click = 1;
             }
+        } else {
+            self.multiple_click = 1;
         }
         self.last_click_time = Some(now);
-        let (current_x, current_y) = Self::mouse_location();
+        self.last_click_pos = Some((current_x, current_y));
+        self.last_click_button = Some(button);
         let (button, event_type, btn_value) = match button {
-            MouseButton::Left => (CGMouseButton::Left, CGEventType::LeftMouseDown, None),
-            MouseButton::Middle => (CGMouseButton::Center, CGEventType::OtherMouseDown, None),
-            MouseButton::Right => (CGMouseButton::Right, CGEventType::RightMouseDown, None),
+            MouseButton::Left => {
+                self.pressed_mask |= 1;
+                (CGMouseButton::Left, CGEventType::LeftMouseDown, None)
+            }
+            MouseButton::Middle => {
+                self.pressed_mask |= 4;
+                (CGMouseButton::Center, CGEventType::OtherMouseDown, None)
+            }
+            MouseButton::Right => {
+                self.pressed_mask |= 2;
+                (CGMouseButton::Right, CGEventType::RightMouseDown, None)
+            }
             MouseButton::Back => (
                 CGMouseButton::Left,
                 CGEventType::OtherMouseDown,
@@ -291,30 +332,47 @@ impl MouseControllable for Enigo {
                 return Ok(());
             }
         };
+        self.event_number = self.event_number.wrapping_add(1);
+        if self.event_number == 0 {
+            self.event_number = 1;
+        }
         let dest = CGPoint::new(current_x as f64, current_y as f64);
         if let Some(src) = self.event_source.as_ref() {
             if let Ok(event) = CGEvent::new_mouse_event(src.clone(), event_type, dest, button) {
-                if self.multiple_click > 1 {
-                    event.set_integer_value_field(
-                        EventField::MOUSE_EVENT_CLICK_STATE,
-                        self.multiple_click,
-                    );
-                }
+                // Always populate click state (>= 1) and non-zero event number so AppKit/WebKit
+                // overlays (e.g., fullscreen video Live Text) recognize synthetic clicks.
+                event.set_integer_value_field(
+                    EventField::MOUSE_EVENT_CLICK_STATE,
+                    self.multiple_click.max(1),
+                );
+                event.set_integer_value_field(
+                    EventField::MOUSE_EVENT_NUMBER,
+                    self.event_number,
+                );
                 if let Some(v) = btn_value {
                     event.set_integer_value_field(EventField::MOUSE_EVENT_BUTTON_NUMBER, v);
                 }
-                self.post(event, None);
+                self.post_mouse_event(event);
             }
         }
         Ok(())
     }
 
     fn mouse_up(&mut self, button: MouseButton) {
-        let (current_x, current_y) = Self::mouse_location();
+        let (current_x, current_y) = self.current_mouse_pos();
         let (button, event_type, btn_value) = match button {
-            MouseButton::Left => (CGMouseButton::Left, CGEventType::LeftMouseUp, None),
-            MouseButton::Middle => (CGMouseButton::Center, CGEventType::OtherMouseUp, None),
-            MouseButton::Right => (CGMouseButton::Right, CGEventType::RightMouseUp, None),
+            MouseButton::Left => {
+                self.pressed_mask &= !1;
+                (CGMouseButton::Left, CGEventType::LeftMouseUp, None)
+            }
+            MouseButton::Middle => {
+                self.pressed_mask &= !4;
+                (CGMouseButton::Center, CGEventType::OtherMouseUp, None)
+            }
+            MouseButton::Right => {
+                self.pressed_mask &= !2;
+                (CGMouseButton::Right, CGEventType::RightMouseUp, None)
+            }
             MouseButton::Back => (
                 CGMouseButton::Left,
                 CGEventType::OtherMouseUp,
@@ -333,16 +391,18 @@ impl MouseControllable for Enigo {
         let dest = CGPoint::new(current_x as f64, current_y as f64);
         if let Some(src) = self.event_source.as_ref() {
             if let Ok(event) = CGEvent::new_mouse_event(src.clone(), event_type, dest, button) {
-                if self.multiple_click > 1 {
-                    event.set_integer_value_field(
-                        EventField::MOUSE_EVENT_CLICK_STATE,
-                        self.multiple_click,
-                    );
-                }
+                event.set_integer_value_field(
+                    EventField::MOUSE_EVENT_CLICK_STATE,
+                    self.multiple_click.max(1),
+                );
+                event.set_integer_value_field(
+                    EventField::MOUSE_EVENT_NUMBER,
+                    self.event_number,
+                );
                 if let Some(v) = btn_value {
                     event.set_integer_value_field(EventField::MOUSE_EVENT_BUTTON_NUMBER, v);
                 }
-                self.post(event, None);
+                self.post_mouse_event(event);
             }
         }
     }
@@ -548,8 +608,25 @@ impl Enigo {
     /// When a browser enters Pointer Lock mode, it reads mouse delta values
     /// (MOUSE_EVENT_DELTA_X/Y) directly from CGEvent to calculate movementX/Y.
     /// Without setting these fields, the browser sees zero movement.
+    fn current_mouse_pos(&self) -> (i32, i32) {
+        if let Some((x, y, t)) = self.last_pos {
+            if t.elapsed().as_millis() < 250 {
+                return (x, y);
+            }
+        }
+        Self::mouse_location()
+    }
+
     fn mouse_move_to_impl(&mut self, x: i32, y: i32, delta: Option<(i32, i32)>) {
-        let pressed = Self::pressed_buttons();
+        let prev_pos = self.last_pos;
+        self.last_pos = Some((x, y, std::time::Instant::now()));
+        // Prefer our locally tracked synthetic button mask during active drags to avoid
+        // an AppKit [NSEvent pressedMouseButtons] round-trip on every drag tick.
+        let pressed = if self.pressed_mask != 0 {
+            self.pressed_mask
+        } else {
+            Self::pressed_buttons()
+        };
 
         // Determine event type and corresponding mouse button based on pressed buttons.
         // The CGMouseButton must match the event type for drag events.
@@ -563,18 +640,44 @@ impl Enigo {
             (CGEventType::MouseMoved, CGMouseButton::Left) // Button doesn't matter for MouseMoved
         };
 
+        // Only synthesize cursor delta on plain MouseMoved (for fullscreen web player
+        // HUD hover/hit-test) or explicit relative moves; leave LeftMouseDragged deltas
+        // to WindowServer so native window dragging stays crisp.
+        let effective_delta = delta.or_else(|| {
+            if pressed > 0 {
+                return None;
+            }
+            prev_pos.and_then(|(px, py, t)| {
+                if t.elapsed().as_millis() < 500 {
+                    let dx = x.saturating_sub(px);
+                    let dy = y.saturating_sub(py);
+                    if dx != 0 || dy != 0 {
+                        Some((dx, dy))
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                }
+            })
+        });
+
         let dest = CGPoint::new(x as f64, y as f64);
         if let Some(src) = self.event_source.as_ref() {
             if let Ok(event) =
                 CGEvent::new_mouse_event(src.clone(), event_type, dest, button)
             {
-                // Set delta fields for relative mouse movement
-                // This is essential for Pointer Lock API in browsers
-                if let Some((dx, dy)) = delta {
+                if let Some((dx, dy)) = effective_delta {
                     event.set_integer_value_field(EventField::MOUSE_EVENT_DELTA_X, dx as i64);
                     event.set_integer_value_field(EventField::MOUSE_EVENT_DELTA_Y, dy as i64);
                 }
-                self.post(event, None);
+                if pressed > 0 {
+                    event.set_integer_value_field(
+                        EventField::MOUSE_EVENT_NUMBER,
+                        self.event_number,
+                    );
+                }
+                self.post_mouse_event(event);
             }
         }
     }

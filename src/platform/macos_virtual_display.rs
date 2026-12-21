@@ -89,8 +89,16 @@ pub fn create_virtual_display(
         let ns_name: *mut Object =
             msg_send![ns_string_cls, stringWithUTF8String: c_name.as_ptr()];
 
-        let max_w: u32 = if hidpi { width.saturating_mul(2).min(7680) } else { width };
-        let max_h: u32 = if hidpi { height.saturating_mul(2).min(4320) } else { height };
+        let max_w: u32 = if hidpi {
+            width.saturating_mul(2).max(7680).min(7680)
+        } else {
+            width.max(3840).min(7680)
+        };
+        let max_h: u32 = if hidpi {
+            height.saturating_mul(2).max(4320).min(4320)
+        } else {
+            height.max(2400).min(4320)
+        };
         let size_mm = VDispSize {
             width: 600.0,
             height: 340.0,
@@ -103,10 +111,33 @@ pub fn create_virtual_display(
         let () = msg_send![descriptor, setProductID: 0x534Cu32];
         let () = msg_send![descriptor, setVendorID: 0x534Cu32];
         let () = msg_send![descriptor, setSerialNum: 0x0001u32];
+        // Advertise wide-gamut Display P3 primaries (D65 white point) so headless
+        // Mac Mini / Mac Studio hosts expose a native Display P3 ColorSync profile
+        // matching Apple Silicon Retina / ProMotion displays.
         let () = msg_send![descriptor, setWhitePoint: VDispPoint { x: 0.3127, y: 0.3290 }];
-        let () = msg_send![descriptor, setRedPrimary: VDispPoint { x: 0.6400, y: 0.3300 }];
-        let () = msg_send![descriptor, setGreenPrimary: VDispPoint { x: 0.3000, y: 0.6000 }];
+        let () = msg_send![descriptor, setRedPrimary: VDispPoint { x: 0.6800, y: 0.3200 }];
+        let () = msg_send![descriptor, setGreenPrimary: VDispPoint { x: 0.2650, y: 0.6900 }];
         let () = msg_send![descriptor, setBluePrimary: VDispPoint { x: 0.1500, y: 0.0600 }];
+
+        // Runtime-guarded optional 10-bit / EDR descriptor properties across macOS 12-15+.
+        let mut edr_configured = false;
+        let sel_max_lum = sel!(setMaxLuminance:);
+        let has_max_lum: BOOL = msg_send![descriptor, respondsToSelector: sel_max_lum];
+        if has_max_lum == YES {
+            let () = msg_send![descriptor, setMaxLuminance: 1000.0f64];
+            edr_configured = true;
+        }
+        let sel_min_lum = sel!(setMinLuminance:);
+        let has_min_lum: BOOL = msg_send![descriptor, respondsToSelector: sel_min_lum];
+        if has_min_lum == YES {
+            let () = msg_send![descriptor, setMinLuminance: 0.005f64];
+        }
+        let sel_supports_hdr = sel!(setSupportsHDR:);
+        let has_supports_hdr: BOOL = msg_send![descriptor, respondsToSelector: sel_supports_hdr];
+        if has_supports_hdr == YES {
+            let () = msg_send![descriptor, setSupportsHDR: YES];
+            edr_configured = true;
+        }
 
         let display: *mut Object = msg_send![display_cls, alloc];
         let display: *mut Object = msg_send![display, initWithDescriptor: descriptor];
@@ -117,8 +148,23 @@ pub fn create_virtual_display(
 
         let ns_mut_array_cls = Class::get("NSMutableArray").unwrap();
         let modes: *mut Object = msg_send![ns_mut_array_cls, array];
-        let preset_modes: &[(u32, u32)] = &[
-            (width, height),
+        let mut preset_modes: Vec<(u32, u32)> = vec![(width, height)];
+        if hidpi && width >= 1600 && height >= 1000 {
+            preset_modes.push((width / 2, height / 2));
+        }
+        // In HiDPI mode, CGVirtualDisplayMode dimensions are logical points (2x backing pixels).
+        // Register both 16:9 and 16:10 logical-point modes and native pixel modes so
+        // MacSetMode can switch cleanly to any floating-toolbar resolution.
+        preset_modes.extend_from_slice(&[
+            (1920, 1200), // 3840x2400 HiDPI & 1920x1200 1x
+            (1920, 1080), // 3840x2160 HiDPI & 1920x1080 1x
+            (1728, 1117), // 3456x2234 HiDPI (MBP 16")
+            (1512, 982),  // 3024x1964 HiDPI (MBP 14")
+            (1440, 900),  // 2880x1800 HiDPI (16:10)
+            (1280, 800),  // 2560x1600 HiDPI (16:10)
+            (1280, 720),  // 2560x1440 HiDPI (16:9)
+            (960, 600),   // 1920x1200 HiDPI (16:10)
+            (960, 540),   // 1920x1080 HiDPI (16:9)
             (3840, 2400), // 4K 16:10
             (3840, 2160), // 4K 16:9
             (3456, 2234), // MacBook Pro 16" native
@@ -126,12 +172,10 @@ pub fn create_virtual_display(
             (2880, 1800), // Retina 16:10
             (2560, 1600), // 2.5K 16:10
             (2560, 1440), // 2K 16:9
-            (1920, 1200), // FHD+ 16:10
-            (1920, 1080), // 1080p 16:9
-        ];
+        ]);
         let mut seen = Vec::with_capacity(preset_modes.len());
-        for &(w, h) in preset_modes {
-            if seen.contains(&(w, h)) {
+        for &(w, h) in &preset_modes {
+            if w == 0 || h == 0 || w > max_w || h > max_h || seen.contains(&(w, h)) {
                 continue;
             }
             seen.push((w, h));
@@ -171,12 +215,13 @@ pub fn create_virtual_display(
             .unwrap()
             .push((display_id, SendableObj(display)));
         log::info!(
-            "Created macOS CGVirtualDisplay id={} ({}x{} @ {}Hz, hidpi={})",
+            "Created macOS CGVirtualDisplay id={} ({}x{} @ {}Hz, hidpi={}, gamut=Display-P3, edr_props={})",
             display_id,
             width,
             height,
             refresh_rate,
-            hidpi
+            hidpi,
+            edr_configured
         );
         Ok(display_id)
     })

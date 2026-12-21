@@ -126,14 +126,26 @@ impl<'a> crate::TraitPixelBuffer for PixelBuffer<'a> {
 
     fn stride(&self) -> Vec<usize> {
         match &self.source {
-            PixelSource::Screen(frame) => vec![frame.stride()],
+            PixelSource::Screen(frame) => {
+                if frame.is_p010() {
+                    vec![frame.stride(), frame.uv_stride(), frame.uv_offset()]
+                } else {
+                    vec![frame.stride()]
+                }
+            }
             PixelSource::Bytes { stride, .. } => vec![*stride],
         }
     }
 
     fn pixfmt(&self) -> Pixfmt {
         match &self.source {
-            PixelSource::Screen(_) => Pixfmt::BGRA,
+            PixelSource::Screen(frame) => {
+                if frame.is_p010() {
+                    Pixfmt::P010
+                } else {
+                    Pixfmt::BGRA
+                }
+            }
             PixelSource::Bytes { pixfmt, .. } => *pixfmt,
         }
     }

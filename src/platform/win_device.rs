@@ -193,6 +193,38 @@ pub unsafe fn install_driver(
     Ok(())
 }
 
+pub unsafe fn update_driver(
+    inf_path: &str,
+    hardware_id: &str,
+    reboot_required: &mut bool,
+) -> Result<(), DeviceError> {
+    let driver_inf_path = OsStr::new(inf_path)
+        .encode_wide()
+        .chain(Some(0).into_iter())
+        .collect::<Vec<u16>>();
+    let hardware_id = OsStr::new(hardware_id)
+        .encode_wide()
+        .chain(Some(0).into_iter())
+        .collect::<Vec<u16>>();
+
+    let mut reboot_required_ = FALSE;
+    if UpdateDriverForPlugAndPlayDevicesW(
+        null_mut(),
+        hardware_id.as_ptr(),
+        driver_inf_path.as_ptr(),
+        1, // INSTALLFLAG_FORCE
+        &mut reboot_required_,
+    ) == FALSE
+    {
+        return Err(DeviceError::new_api_last_err(
+            "UpdateDriverForPlugAndPlayDevicesW",
+        ));
+    }
+    *reboot_required = reboot_required_ == TRUE;
+
+    Ok(())
+}
+
 unsafe fn is_same_hardware_id(
     dev_info: &DeviceInfo,
     devinfo_data: &mut SP_DEVINFO_DATA,

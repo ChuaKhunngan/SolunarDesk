@@ -65,6 +65,14 @@ impl TraitCapturer for Capturer {
         self.inner.set_gdi()
     }
 
+    fn is_hdr_display(&self) -> bool {
+        self.inner.is_hdr_display()
+    }
+
+    fn set_hdr10_passthrough(&mut self, enable: bool) {
+        self.inner.set_hdr10_passthrough(enable);
+    }
+
     #[cfg(feature = "vram")]
     fn device(&self) -> AdapterDevice {
         self.inner.device()
