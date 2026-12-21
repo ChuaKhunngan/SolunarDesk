@@ -5366,7 +5366,7 @@ impl Connection<'_> {
                     #[allow(unused_mut)]
                     let mut record_changed = true;
                     #[cfg(windows)]
-                    if virtual_display_manager::amyuni_idd::is_my_display(&name) {
+                    if virtual_display_manager::is_my_display(&name) {
                         record_changed = false;
                     }
                     let original = (display.width() as _, display.height() as _);

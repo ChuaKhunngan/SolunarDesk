@@ -4929,8 +4929,11 @@ class PeerInfo with ChangeNotifier {
 
   bool get isRustDeskIdd =>
       platformAdditions[kPlatformAdditionsIddImpl] == 'rustdesk_idd';
+  bool get isSolunarVdd =>
+      platformAdditions[kPlatformAdditionsIddImpl] == 'solunar_vdd';
   bool get isAmyuniIdd =>
-      platformAdditions[kPlatformAdditionsIddImpl] == 'amyuni_idd';
+      platformAdditions[kPlatformAdditionsIddImpl] == 'amyuni_idd' ||
+      isSolunarVdd;
 
   Display? tryGetDisplay({int? display}) {
     if (displays.isEmpty) {

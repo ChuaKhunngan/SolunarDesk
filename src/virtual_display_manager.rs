@@ -5,18 +5,42 @@ use hbb_common::{bail, ResultType};
 //  https://github.com/rustdesk-org/RustDeskIddDriver/blob/b370aad3f50028b039aad211df60c8051c4a64d6/RustDeskIddDriver/RustDeskIddDriver.inf#LL73C1-L73C40
 pub const RUSTDESK_IDD_DEVICE_STRING: &'static str = "RustDeskIddDriver Device\0";
 pub const AMYUNI_IDD_DEVICE_STRING: &'static str = "USB Mobile Monitor Virtual Display\0";
+pub const SOLUNAR_VDD_DEVICE_STRING: &'static str = "SolunarDesk Virtual Display Adapter\0";
 
-const IDD_IMPL: &str = IDD_IMPL_AMYUNI;
 const IDD_IMPL_RUSTDESK: &str = "rustdesk_idd";
 const IDD_IMPL_AMYUNI: &str = "amyuni_idd";
+const IDD_IMPL_SOLUNAR_VDD: &str = "solunar_vdd";
 const IDD_PLUG_OUT_ALL_INDEX: i32 = -1;
 
+#[inline]
+fn active_idd_impl() -> &'static str {
+    if solunar_vdd::is_available() {
+        IDD_IMPL_SOLUNAR_VDD
+    } else {
+        IDD_IMPL_AMYUNI
+    }
+}
+
 pub fn is_amyuni_idd() -> bool {
-    IDD_IMPL == IDD_IMPL_AMYUNI
+    active_idd_impl() == IDD_IMPL_AMYUNI
+}
+
+pub fn is_solunar_vdd() -> bool {
+    active_idd_impl() == IDD_IMPL_SOLUNAR_VDD
+}
+
+pub fn is_my_display(name: &str) -> bool {
+    match active_idd_impl() {
+        IDD_IMPL_SOLUNAR_VDD => solunar_vdd::is_my_display(name),
+        IDD_IMPL_AMYUNI => amyuni_idd::is_my_display(name),
+        IDD_IMPL_RUSTDESK => rustdesk_idd::is_virtual_display(name),
+        _ => false,
+    }
 }
 
 pub fn get_cur_device_string() -> &'static str {
-    match IDD_IMPL {
+    match active_idd_impl() {
+        IDD_IMPL_SOLUNAR_VDD => SOLUNAR_VDD_DEVICE_STRING,
         IDD_IMPL_RUSTDESK => RUSTDESK_IDD_DEVICE_STRING,
         IDD_IMPL_AMYUNI => AMYUNI_IDD_DEVICE_STRING,
         _ => "",
@@ -35,7 +59,8 @@ pub fn is_virtual_display_supported() -> bool {
 }
 
 pub fn plug_in_headless() -> ResultType<()> {
-    match IDD_IMPL {
+    match active_idd_impl() {
+        IDD_IMPL_SOLUNAR_VDD => solunar_vdd::plug_in_headless(),
         IDD_IMPL_RUSTDESK => rustdesk_idd::plug_in_headless(),
         IDD_IMPL_AMYUNI => amyuni_idd::plug_in_headless(),
         _ => bail!("Unsupported virtual display implementation."),
@@ -47,8 +72,16 @@ pub fn get_platform_additions() -> serde_json::Map<String, serde_json::Value> {
     if !crate::platform::windows::is_self_service_running() {
         return map;
     }
-    map.insert("idd_impl".into(), serde_json::json!(IDD_IMPL));
-    match IDD_IMPL {
+    let idd_impl = active_idd_impl();
+    map.insert("idd_impl".into(), serde_json::json!(idd_impl));
+    match idd_impl {
+        IDD_IMPL_SOLUNAR_VDD => {
+            let c = solunar_vdd::get_monitor_count();
+            if c > 0 {
+                map.insert("solunar_virtual_displays".into(), serde_json::json!(c));
+                map.insert("amyuni_virtual_displays".into(), serde_json::json!(c));
+            }
+        }
         IDD_IMPL_RUSTDESK => {
             let virtual_displays = rustdesk_idd::get_virtual_displays();
             if !virtual_displays.is_empty() {
@@ -71,7 +104,8 @@ pub fn get_platform_additions() -> serde_json::Map<String, serde_json::Value> {
 
 #[inline]
 pub fn plug_in_monitor(idx: u32, modes: Vec<virtual_display::MonitorMode>) -> ResultType<()> {
-    match IDD_IMPL {
+    match active_idd_impl() {
+        IDD_IMPL_SOLUNAR_VDD => solunar_vdd::plug_in_monitor(modes),
         IDD_IMPL_RUSTDESK => rustdesk_idd::plug_in_index_modes(idx, modes),
         IDD_IMPL_AMYUNI => amyuni_idd::plug_in_monitor(),
         _ => bail!("Unsupported virtual display implementation."),
@@ -79,7 +113,8 @@ pub fn plug_in_monitor(idx: u32, modes: Vec<virtual_display::MonitorMode>) -> Re
 }
 
 pub fn plug_out_monitor(index: i32, force_all: bool, force_one: bool) -> ResultType<()> {
-    match IDD_IMPL {
+    match active_idd_impl() {
+        IDD_IMPL_SOLUNAR_VDD => solunar_vdd::plug_out_monitor(index, force_all, force_one),
         IDD_IMPL_RUSTDESK => {
             let indices = if index == IDD_PLUG_OUT_ALL_INDEX {
                 rustdesk_idd::get_virtual_displays()
@@ -94,7 +129,8 @@ pub fn plug_out_monitor(index: i32, force_all: bool, force_one: bool) -> ResultT
 }
 
 pub fn plug_in_peer_request(modes: Vec<Vec<virtual_display::MonitorMode>>) -> ResultType<Vec<u32>> {
-    match IDD_IMPL {
+    match active_idd_impl() {
+        IDD_IMPL_SOLUNAR_VDD => solunar_vdd::plug_in_peer_request(modes),
         IDD_IMPL_RUSTDESK => rustdesk_idd::plug_in_peer_request(modes),
         IDD_IMPL_AMYUNI => {
             amyuni_idd::plug_in_monitor()?;
@@ -109,7 +145,8 @@ pub fn plug_out_monitor_indices(
     force_all: bool,
     force_one: bool,
 ) -> ResultType<()> {
-    match IDD_IMPL {
+    match active_idd_impl() {
+        IDD_IMPL_SOLUNAR_VDD => solunar_vdd::plug_out_indices(indices, force_all, force_one),
         IDD_IMPL_RUSTDESK => rustdesk_idd::plug_out_peer_request(indices),
         IDD_IMPL_AMYUNI => {
             for _idx in indices.iter() {
@@ -122,7 +159,8 @@ pub fn plug_out_monitor_indices(
 }
 
 pub fn reset_all() -> ResultType<()> {
-    match IDD_IMPL {
+    match active_idd_impl() {
+        IDD_IMPL_SOLUNAR_VDD => solunar_vdd::reset_all(),
         IDD_IMPL_RUSTDESK => rustdesk_idd::reset_all(),
         IDD_IMPL_AMYUNI => amyuni_idd::reset_all(),
         _ => bail!("Unsupported virtual display implementation."),
@@ -130,8 +168,10 @@ pub fn reset_all() -> ResultType<()> {
 }
 
 pub fn cleanup_stale_on_connect() {
-    if IDD_IMPL == IDD_IMPL_AMYUNI {
-        amyuni_idd::cleanup_stale_on_connect();
+    match active_idd_impl() {
+        IDD_IMPL_SOLUNAR_VDD => solunar_vdd::cleanup_stale_on_connect(),
+        IDD_IMPL_AMYUNI => amyuni_idd::cleanup_stale_on_connect(),
+        _ => {}
     }
 }
 
@@ -1159,6 +1199,650 @@ pub mod amyuni_idd {
                     }
                 });
             }
+        }
+    }
+}
+
+pub mod solunar_vdd {
+    use super::windows;
+    use crate::platform::win_device;
+    use hbb_common::{bail, lazy_static, log, ResultType};
+    use std::{
+        os::windows::process::CommandExt,
+        path::PathBuf,
+        process::Command,
+        sync::{
+            atomic::{AtomicBool, Ordering},
+            Arc, Mutex,
+        },
+        time::{Duration, Instant},
+    };
+    use winapi::shared::{guiddef::GUID, winerror::ERROR_NO_MORE_ITEMS};
+
+    const INF_REL_PATH: &str = r#"solunar_vdd\SolunarVDD.inf"#;
+    const CER_REL_PATH: &str = r#"solunar_vdd\SolunarVDD.cer"#;
+    const HARDWARE_ID: &str = r#"Root\SolunarDesk\SolunarVDD"#;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+    // Matches GUID_DEVINTERFACE_SOLUNAR_VDD in drivers/solunar_vdd/Common/Include/solunarvdd-ioctl.h
+    // {7c9b3a41-6e2d-4f88-9b5a-2c4e8d1a90f3}
+    const INTERFACE_GUID: GUID = GUID {
+        Data1: 0x7c9b3a41,
+        Data2: 0x6e2d,
+        Data3: 0x4f88,
+        Data4: [0x9b, 0x5a, 0x2c, 0x4e, 0x8d, 0x1a, 0x90, 0xf3],
+    };
+
+    // CTL_CODE(FILE_DEVICE_UNKNOWN (0x22), func, METHOD_BUFFERED (0), FILE_ANY_ACCESS (0))
+    const IOCTL_ADD_VIRTUAL_DISPLAY: u32 = 0x0022_2000;
+    const IOCTL_REMOVE_VIRTUAL_DISPLAY: u32 = 0x0022_2004;
+    #[allow(dead_code)]
+    const IOCTL_SET_RENDER_ADAPTER: u32 = 0x0022_2008;
+    #[allow(dead_code)]
+    const IOCTL_GET_WATCHDOG: u32 = 0x0022_200C;
+    const IOCTL_DRIVER_PING: u32 = 0x0022_2220;
+    const IOCTL_GET_PROTOCOL_VERSION: u32 = 0x0022_23FC;
+
+    const VIRTUAL_DISPLAY_MAX_COUNT: usize = 4;
+    const DEFAULT_WIDTH: u32 = 1920;
+    const DEFAULT_HEIGHT: u32 = 1080;
+    const DEFAULT_REFRESH_RATE: u32 = 60;
+
+    #[repr(C)]
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub struct Luid {
+        pub low_part: u32,
+        pub high_part: i32,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct VirtualDisplayAddParams {
+        width: u32,
+        height: u32,
+        refresh_rate: u32,
+        monitor_guid: GUID,
+        device_name: [u8; 14],
+        serial_number: [u8; 14],
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct VirtualDisplayRemoveParams {
+        monitor_guid: GUID,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy, Debug, Default)]
+    struct VirtualDisplayAddOut {
+        adapter_luid: Luid,
+        target_id: u32,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy, Debug, Default)]
+    #[allow(dead_code)]
+    struct VirtualDisplaySetRenderAdapterParams {
+        adapter_luid: Luid,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy, Debug, Default)]
+    #[allow(dead_code)]
+    struct VirtualDisplayGetWatchdogOut {
+        timeout: u32,
+        countdown: u32,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub struct ProtocolVersion {
+        pub major: u8,
+        pub minor: u8,
+        pub incremental: u8,
+        pub test_build: u8,
+    }
+
+    #[derive(Clone, Copy)]
+    struct TrackedMonitor {
+        index: u32,
+        guid: GUID,
+        #[allow(dead_code)]
+        adapter_luid: Luid,
+        #[allow(dead_code)]
+        target_id: u32,
+    }
+
+    #[derive(Default)]
+    struct SolunarVddState {
+        monitors: Vec<TrackedMonitor>,
+        next_index: u32,
+        last_headless_plug_in: Option<Instant>,
+    }
+
+    static WATCHDOG_STARTED: AtomicBool = AtomicBool::new(false);
+    static WATCHDOG_ACTIVE: AtomicBool = AtomicBool::new(false);
+
+    lazy_static::lazy_static! {
+        static ref INSTALL_LOCK: Arc<Mutex<()>> = Default::default();
+        static ref IOCTL_LOCK: Arc<Mutex<()>> = Default::default();
+        static ref STATE: Arc<Mutex<SolunarVddState>> = Arc::new(Mutex::new(SolunarVddState::default()));
+    }
+
+    #[inline]
+    unsafe fn struct_as_bytes<T: Copy>(val: &T) -> &[u8] {
+        std::slice::from_raw_parts((val as *const T) as *const u8, std::mem::size_of::<T>())
+    }
+
+    fn uuid_to_guid(u: uuid::Uuid) -> GUID {
+        let (d1, d2, d3, d4) = u.as_fields();
+        GUID {
+            Data1: d1,
+            Data2: d2,
+            Data3: d3,
+            Data4: *d4,
+        }
+    }
+
+    fn fill_ascii_fixed<const N: usize>(src: &str) -> [u8; N] {
+        let mut buf = [0u8; N];
+        let bytes = src.as_bytes();
+        let len = bytes.len().min(N.saturating_sub(1));
+        buf[..len].copy_from_slice(&bytes[..len]);
+        buf
+    }
+
+    fn find_driver_file(rel: &str) -> Option<PathBuf> {
+        let exe = std::env::current_exe().ok()?;
+        let dir = exe.parent()?;
+        let path = dir.join(rel);
+        if path.exists() {
+            Some(path)
+        } else {
+            None
+        }
+    }
+
+    pub fn is_driver_installed() -> bool {
+        windows::get_display_drivers()
+            .iter()
+            .any(|(s, c)| s == super::SOLUNAR_VDD_DEVICE_STRING && *c == 0)
+    }
+
+    pub fn is_available() -> bool {
+        is_driver_installed() || find_driver_file(INF_REL_PATH).is_some()
+    }
+
+    fn import_cert_if_present() {
+        let Some(cer_path) = find_driver_file(CER_REL_PATH) else {
+            return;
+        };
+        for store in ["Root", "TrustedPublisher"] {
+            match Command::new("certutil")
+                .args(["-addstore", "-f", store])
+                .arg(&cer_path)
+                .creation_flags(CREATE_NO_WINDOW)
+                .output()
+            {
+                Ok(out) if out.status.success() => {
+                    log::info!("Imported SolunarVDD certificate into LocalMachine\\{}", store);
+                }
+                Ok(out) => {
+                    log::warn!(
+                        "certutil -addstore {} returned {}: {}",
+                        store,
+                        out.status,
+                        String::from_utf8_lossy(&out.stderr).trim()
+                    );
+                }
+                Err(e) => {
+                    log::warn!("Failed to run certutil for {}: {}", store, e);
+                }
+            }
+        }
+    }
+
+    pub fn install_driver() -> ResultType<()> {
+        let _l = INSTALL_LOCK.lock().unwrap();
+        import_cert_if_present();
+        let Some(inf_path) = find_driver_file(INF_REL_PATH) else {
+            bail!("SolunarVDD driver INF not found ({INF_REL_PATH}).");
+        };
+        let inf_str = inf_path.to_string_lossy().to_string();
+        log::info!("Installing SolunarVDD driver via SetupAPI: {}", inf_str);
+        let mut reboot_required = false;
+        unsafe {
+            win_device::install_driver(&inf_str, HARDWARE_ID, &mut reboot_required)?;
+        }
+        Ok(())
+    }
+
+    pub fn check_install_driver() -> ResultType<bool> {
+        let _l = INSTALL_LOCK.lock().unwrap();
+        if is_driver_installed() {
+            return Ok(false);
+        }
+        import_cert_if_present();
+        let Some(inf_path) = find_driver_file(INF_REL_PATH) else {
+            bail!("SolunarVDD driver INF not found ({INF_REL_PATH}).");
+        };
+        let inf_str = inf_path.to_string_lossy().to_string();
+        log::info!("Installing SolunarVDD driver via SetupAPI: {}", inf_str);
+        let mut reboot_required = false;
+        unsafe {
+            win_device::install_driver(&inf_str, HARDWARE_ID, &mut reboot_required)?;
+        }
+        Ok(true)
+    }
+
+    pub fn uninstall_driver() -> ResultType<()> {
+        let _ = reset_all();
+        let _l = INSTALL_LOCK.lock().unwrap();
+        log::info!("Uninstalling SolunarVDD driver via SetupAPI");
+        let mut reboot_required = false;
+        unsafe {
+            win_device::uninstall_driver(HARDWARE_ID, &mut reboot_required)?;
+        }
+        Ok(())
+    }
+
+    fn send_ioctl(
+        control_code: u32,
+        inbuf: &[u8],
+        outbuf_max_len: usize,
+    ) -> Result<Vec<u8>, win_device::DeviceError> {
+        let _l = IOCTL_LOCK.lock().unwrap();
+        unsafe {
+            win_device::device_io_control(&INTERFACE_GUID, control_code, inbuf, outbuf_max_len)
+        }
+    }
+
+    pub fn ping_driver() -> ResultType<()> {
+        send_ioctl(IOCTL_DRIVER_PING, &[], 0)?;
+        Ok(())
+    }
+
+    pub fn get_protocol_version() -> ResultType<ProtocolVersion> {
+        let out = send_ioctl(
+            IOCTL_GET_PROTOCOL_VERSION,
+            &[],
+            std::mem::size_of::<ProtocolVersion>(),
+        )?;
+        if out.len() < std::mem::size_of::<ProtocolVersion>() {
+            bail!(
+                "SolunarVDD protocol version response too short: {} bytes",
+                out.len()
+            );
+        }
+        Ok(ProtocolVersion {
+            major: out[0],
+            minor: out[1],
+            incremental: out[2],
+            test_build: out[3],
+        })
+    }
+
+    fn ensure_watchdog_thread() {
+        WATCHDOG_ACTIVE.store(true, Ordering::Relaxed);
+        if WATCHDOG_STARTED
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_ok()
+        {
+            std::thread::Builder::new()
+                .name("solunar-vdd-watchdog".into())
+                .spawn(|| loop {
+                    std::thread::sleep(Duration::from_secs(1));
+                    if !WATCHDOG_ACTIVE.load(Ordering::Relaxed) {
+                        continue;
+                    }
+                    if let Err(e) = ping_driver() {
+                        log::debug!("SolunarVDD watchdog ping failed: {}", e);
+                    }
+                })
+                .ok();
+        }
+    }
+
+    fn ensure_extended_topology(before_displays: usize) {
+        if before_displays == 0 {
+            return;
+        }
+        let mut after_displays = scrap::Display::all().map(|d| d.len()).unwrap_or(0);
+        if after_displays > before_displays {
+            return;
+        }
+        for _ in 0..6 {
+            std::thread::sleep(Duration::from_millis(100));
+            after_displays = scrap::Display::all().map(|d| d.len()).unwrap_or(0);
+            if after_displays > before_displays {
+                return;
+            }
+        }
+        log::info!(
+            "SolunarVDD monitor attached without increasing desktop displays (before={}, after={}); applying SDC_TOPOLOGY_EXTEND",
+            before_displays,
+            after_displays
+        );
+        let rc = windows::set_display_topology_extend();
+        if rc != 0 {
+            log::warn!(
+                "SetDisplayConfig(SDC_TOPOLOGY_EXTEND) returned error code {}",
+                rc
+            );
+            return;
+        }
+        for _ in 0..15 {
+            std::thread::sleep(Duration::from_millis(100));
+            after_displays = scrap::Display::all().map(|d| d.len()).unwrap_or(0);
+            if after_displays > before_displays {
+                return;
+            }
+        }
+    }
+
+    /// Best-effort enable Windows HDR (Advanced Color) on a newly attached SolunarVDD target.
+    fn try_enable_hdr_for_target(adapter_luid: Luid, target_id: u32) {
+        #[repr(C)]
+        struct DisplayConfigDeviceInfoHeader {
+            info_type: i32,
+            size: u32,
+            adapter_id: Luid,
+            id: u32,
+        }
+        #[repr(C)]
+        struct DisplayConfigSetAdvancedColorState {
+            header: DisplayConfigDeviceInfoHeader,
+            value: u32,
+        }
+        const DISPLAYCONFIG_DEVICE_INFO_SET_ADVANCED_COLOR_STATE: i32 = 10;
+        #[link(name = "user32")]
+        extern "system" {
+            fn DisplayConfigSetDeviceInfo(request_packet: *const std::ffi::c_void) -> i32;
+        }
+        let req = DisplayConfigSetAdvancedColorState {
+            header: DisplayConfigDeviceInfoHeader {
+                info_type: DISPLAYCONFIG_DEVICE_INFO_SET_ADVANCED_COLOR_STATE,
+                size: std::mem::size_of::<DisplayConfigSetAdvancedColorState>() as u32,
+                adapter_id: adapter_luid,
+                id: target_id,
+            },
+            value: 1,
+        };
+        let rc = unsafe { DisplayConfigSetDeviceInfo(&req as *const _ as *const std::ffi::c_void) };
+        if rc == 0 {
+            log::info!(
+                "Enabled Windows HDR (Advanced Color) on SolunarVDD target {}",
+                target_id
+            );
+        } else {
+            log::debug!(
+                "DisplayConfigSetDeviceInfo(enable HDR) for target {} returned {}",
+                target_id,
+                rc
+            );
+        }
+    }
+
+    fn add_virtual_display(width: u32, height: u32, refresh_rate: u32) -> ResultType<u32> {
+        check_install_driver()?;
+        if get_monitor_count() >= VIRTUAL_DISPLAY_MAX_COUNT {
+            bail!("There are already {VIRTUAL_DISPLAY_MAX_COUNT} monitors plugged in.");
+        }
+        let w = if width > 0 { width } else { DEFAULT_WIDTH };
+        let h = if height > 0 { height } else { DEFAULT_HEIGHT };
+        let hz = if refresh_rate > 0 {
+            refresh_rate
+        } else {
+            DEFAULT_REFRESH_RATE
+        };
+
+        let before_displays = scrap::Display::all().map(|d| d.len()).unwrap_or(0);
+        let before_vdd = get_monitor_count();
+        let monitor_guid = uuid_to_guid(uuid::Uuid::new_v4());
+        let idx = {
+            let mut st = STATE.lock().unwrap();
+            let idx = st.next_index;
+            st.next_index = st.next_index.wrapping_add(1);
+            idx
+        };
+        let params = VirtualDisplayAddParams {
+            width: w,
+            height: h,
+            refresh_rate: hz,
+            monitor_guid,
+            device_name: fill_ascii_fixed("SolunarVDD"),
+            serial_number: fill_ascii_fixed(&format!("SLN{:04}", idx % 10000)),
+        };
+
+        let start = Instant::now();
+        let timeout = Duration::from_secs(5);
+        let out_bytes = loop {
+            match send_ioctl(
+                IOCTL_ADD_VIRTUAL_DISPLAY,
+                unsafe { struct_as_bytes(&params) },
+                std::mem::size_of::<VirtualDisplayAddOut>(),
+            ) {
+                Ok(bytes) => break bytes,
+                Err(win_device::DeviceError::WinApiLastErr(_, e2))
+                    if e2.raw_os_error() == Some(ERROR_NO_MORE_ITEMS as _)
+                        && start.elapsed() < timeout =>
+                {
+                    std::thread::sleep(Duration::from_millis(100));
+                    continue;
+                }
+                Err(e) => return Err(e.into()),
+            }
+        };
+
+        let add_out = if out_bytes.len() >= std::mem::size_of::<VirtualDisplayAddOut>() {
+            unsafe { std::ptr::read_unaligned(out_bytes.as_ptr() as *const VirtualDisplayAddOut) }
+        } else {
+            VirtualDisplayAddOut::default()
+        };
+
+        // Wait up to 3s for Windows to enumerate the newly attached virtual display.
+        let wait_start = Instant::now();
+        while wait_start.elapsed() < Duration::from_secs(3) {
+            if get_monitor_count() > before_vdd {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(40));
+        }
+        ensure_extended_topology(before_displays);
+
+        {
+            let mut st = STATE.lock().unwrap();
+            st.monitors.push(TrackedMonitor {
+                index: idx,
+                guid: monitor_guid,
+                adapter_luid: add_out.adapter_luid,
+                target_id: add_out.target_id,
+            });
+        }
+        ensure_watchdog_thread();
+
+        if scrap::dxgi::hdr::HDR10_REQUESTED.load(Ordering::Relaxed) && add_out.target_id != 0 {
+            let luid = add_out.adapter_luid;
+            let target_id = add_out.target_id;
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(300));
+                try_enable_hdr_for_target(luid, target_id);
+            });
+        }
+
+        log::info!(
+            "SolunarVDD plugged in monitor idx={} ({}x{}@{}Hz, target_id={})",
+            idx,
+            w,
+            h,
+            hz,
+            add_out.target_id
+        );
+        Ok(idx)
+    }
+
+    fn remove_virtual_display_guid(guid: GUID) -> ResultType<()> {
+        let params = VirtualDisplayRemoveParams { monitor_guid: guid };
+        send_ioctl(
+            IOCTL_REMOVE_VIRTUAL_DISPLAY,
+            unsafe { struct_as_bytes(&params) },
+            0,
+        )?;
+        Ok(())
+    }
+
+    pub fn plug_in_headless() -> ResultType<()> {
+        {
+            let mut st = STATE.lock().unwrap();
+            if let Some(tm) = st.last_headless_plug_in {
+                if tm.elapsed() < Duration::from_secs(3) {
+                    bail!("Plugging in too frequently.");
+                }
+            }
+            st.last_headless_plug_in = Some(Instant::now());
+        }
+        add_virtual_display(DEFAULT_WIDTH, DEFAULT_HEIGHT, DEFAULT_REFRESH_RATE)?;
+        Ok(())
+    }
+
+    pub fn plug_in_monitor(modes: Vec<virtual_display::MonitorMode>) -> ResultType<()> {
+        let (w, h, hz) = modes
+            .first()
+            .map(|m| (m.width, m.height, m.sync))
+            .unwrap_or((DEFAULT_WIDTH, DEFAULT_HEIGHT, DEFAULT_REFRESH_RATE));
+        add_virtual_display(w, h, hz)?;
+        Ok(())
+    }
+
+    pub fn plug_in_peer_request(
+        modes: Vec<Vec<virtual_display::MonitorMode>>,
+    ) -> ResultType<Vec<u32>> {
+        let mut indices = Vec::new();
+        if modes.is_empty() {
+            indices.push(add_virtual_display(
+                DEFAULT_WIDTH,
+                DEFAULT_HEIGHT,
+                DEFAULT_REFRESH_RATE,
+            )?);
+            return Ok(indices);
+        }
+        for m in modes.iter() {
+            let (w, h, hz) = m
+                .first()
+                .map(|mode| (mode.width, mode.height, mode.sync))
+                .unwrap_or((DEFAULT_WIDTH, DEFAULT_HEIGHT, DEFAULT_REFRESH_RATE));
+            indices.push(add_virtual_display(w, h, hz)?);
+        }
+        Ok(indices)
+    }
+
+    pub fn plug_out_monitor(index: i32, force_all: bool, _force_one: bool) -> ResultType<()> {
+        let all_count = windows::get_device_names(None).len();
+        if all_count == 0 {
+            return Ok(());
+        }
+        let plug_out_all = index == super::IDD_PLUG_OUT_ALL_INDEX;
+        let to_remove: Vec<TrackedMonitor> = {
+            let mut st = STATE.lock().unwrap();
+            if st.monitors.is_empty() {
+                return Ok(());
+            }
+            if all_count == 1 && !force_all {
+                bail!("This only virtual display cannot be plugged out.");
+            }
+            if plug_out_all {
+                let max_remove = if all_count <= st.monitors.len() && !force_all {
+                    st.monitors.len().saturating_sub(1)
+                } else {
+                    st.monitors.len()
+                };
+                let split_at = st.monitors.len().saturating_sub(max_remove);
+                st.monitors.split_off(split_at)
+            } else if let Some(pos) = st.monitors.iter().position(|m| m.index == index as u32) {
+                vec![st.monitors.remove(pos)]
+            } else {
+                st.monitors.pop().into_iter().collect()
+            }
+        };
+
+        for m in to_remove {
+            if let Err(e) = remove_virtual_display_guid(m.guid) {
+                log::warn!("SolunarVDD remove monitor idx={} failed: {}", m.index, e);
+            }
+        }
+        if STATE.lock().unwrap().monitors.is_empty() {
+            WATCHDOG_ACTIVE.store(false, Ordering::Relaxed);
+        }
+        Ok(())
+    }
+
+    pub fn plug_out_indices(indices: &[u32], force_all: bool, force_one: bool) -> ResultType<()> {
+        for &idx in indices {
+            plug_out_monitor(idx as i32, force_all, force_one)?;
+        }
+        Ok(())
+    }
+
+    pub fn reset_all() -> ResultType<()> {
+        let _ = crate::privacy_mode::turn_off_privacy(0, None);
+        let _ = plug_out_monitor(super::IDD_PLUG_OUT_ALL_INDEX, true, false);
+        STATE.lock().unwrap().last_headless_plug_in = None;
+        Ok(())
+    }
+
+    pub fn cleanup_stale_on_connect() {
+        if crate::privacy_mode::is_in_privacy_mode() {
+            return;
+        }
+        let tracked = STATE.lock().unwrap().monitors.len();
+        let active = get_monitor_count();
+        if tracked == 0 && active > 0 {
+            log::info!(
+                "Detected {} untracked SolunarVDD display(s) on connect; driver watchdog will reclaim if orphaned",
+                active
+            );
+        }
+    }
+
+    #[inline]
+    pub fn get_monitor_count() -> usize {
+        windows::get_device_names(Some(super::SOLUNAR_VDD_DEVICE_STRING)).len()
+    }
+
+    #[inline]
+    pub fn is_my_display(name: &str) -> bool {
+        windows::get_device_names(Some(super::SOLUNAR_VDD_DEVICE_STRING))
+            .iter()
+            .any(|s| windows::is_device_name(s, name))
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        const fn ctl_code(device_type: u32, function: u32, method: u32, access: u32) -> u32 {
+            (device_type << 16) | (access << 14) | (function << 2) | method
+        }
+
+        #[test]
+        fn solunar_vdd_ioctl_struct_sizes_match_c_abi() {
+            assert_eq!(std::mem::size_of::<Luid>(), 8);
+            assert_eq!(std::mem::size_of::<VirtualDisplayAddParams>(), 56);
+            assert_eq!(std::mem::size_of::<VirtualDisplayRemoveParams>(), 16);
+            assert_eq!(std::mem::size_of::<VirtualDisplayAddOut>(), 12);
+            assert_eq!(std::mem::size_of::<VirtualDisplaySetRenderAdapterParams>(), 8);
+            assert_eq!(std::mem::size_of::<VirtualDisplayGetWatchdogOut>(), 8);
+            assert_eq!(std::mem::size_of::<ProtocolVersion>(), 4);
+        }
+
+        #[test]
+        fn solunar_vdd_ioctl_codes_match_c_header() {
+            assert_eq!(IOCTL_ADD_VIRTUAL_DISPLAY, ctl_code(0x22, 0x800, 0, 0));
+            assert_eq!(IOCTL_REMOVE_VIRTUAL_DISPLAY, ctl_code(0x22, 0x801, 0, 0));
+            assert_eq!(IOCTL_SET_RENDER_ADAPTER, ctl_code(0x22, 0x802, 0, 0));
+            assert_eq!(IOCTL_GET_WATCHDOG, ctl_code(0x22, 0x803, 0, 0));
+            assert_eq!(IOCTL_DRIVER_PING, ctl_code(0x22, 0x888, 0, 0));
+            assert_eq!(IOCTL_GET_PROTOCOL_VERSION, ctl_code(0x22, 0x8FF, 0, 0));
         }
     }
 }
