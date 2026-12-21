@@ -3615,9 +3615,13 @@ mod tests {
                     .handle_msg_from_ui(Data::Message(msg), &mut peer)
                     .await;
             } else {
-                remote
-                    .fps_control(true, HashMap::from([(0, 20)]), &mut peer)
-                    .await;
+                // Sustained backlog requires 3 consecutive samples before throttling
+                // host FPS to prevent transient jitter bursts from oscillating custom_fps.
+                for _ in 0..3 {
+                    remote
+                        .fps_control(true, HashMap::from([(0, 20)]), &mut peer)
+                        .await;
+                }
             }
             let bytes = timeout(1000, far.next())
                 .await
