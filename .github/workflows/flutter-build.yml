@@ -266,7 +266,7 @@ jobs:
           mv -Force .\usbmmidd_v2 ./solunardesk
           # Optional: bundle SolunarVDD when WDK UMDF headers are present on the runner
           if ((Test-Path 'drivers/solunar_vdd/build.ps1') -and (Test-Path 'C:\Program Files (x86)\Windows Kits\10\Include\wdf\umdf')) {
-            $vddArch = if ('${{ matrix.arch }}' -eq 'aarch64') { 'ARM64' } else { 'x64' }
+            $vddArch = if ('${{ matrix.job.arch }}' -eq 'aarch64') { 'ARM64' } else { 'x64' }
             & powershell -NoProfile -ExecutionPolicy Bypass -File 'drivers/solunar_vdd/build.ps1' -Arch $vddArch
             $vddDist = "drivers/solunar_vdd/dist/$vddArch"
             if (Test-Path $vddDist) {
