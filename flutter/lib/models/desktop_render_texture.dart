@@ -199,7 +199,7 @@ class SolunarDirectMetalBridge {
   }
 
   static Future<void> disable() async {
-    unawaited(setRawInputConfig(active: false));
+    setRawInputConfig(active: false);
     if (isWeb || !Platform.isMacOS) return;
     if (!active.value && _lastTextureId < 0) return;
     active.value = false;

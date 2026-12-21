@@ -1571,8 +1571,8 @@ class _ImagePaintState extends State<ImagePaint> {
             SolunarDirectMetalBridge.setRawInputConfig(
               active: true,
               videoRect: videoRect,
-              originX: disp.x,
-              originY: disp.y,
+              originX: disp.x.round(),
+              originY: disp.y.round(),
               remoteW: disp.width,
               remoteH: disp.height,
               relative: rel,

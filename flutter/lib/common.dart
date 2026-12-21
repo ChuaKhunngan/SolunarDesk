@@ -3383,7 +3383,7 @@ Future<List<Rect>> getScreenListNotWayland() async {
 }
 
 Future<List<Rect>> getScreenRectList() async {
-  if (Platform.isMacOS || bind.mainCurrentIsWayland()) {
+  if (isMacOS || bind.mainCurrentIsWayland()) {
     final list = await getScreenListWayland();
     if (list.isNotEmpty) return list;
   }
