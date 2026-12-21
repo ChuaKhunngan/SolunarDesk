@@ -68,6 +68,9 @@ private:
   void nv12_to_bgra_bind_pipeline(int width, int height);
   bool nv12_to_bgra_draw();
 
+  // scRGB FP16 -> R10G10B10A2_UNORM (ST.2084 PQ BT.2020) pre-pass for HDR10 encode
+  bool ConvertScRgbFp16ToPq10(ID3D11Texture2D *fp16In, int width, int height);
+
 public:
   // Direct3D 11
   ComPtr<IDXGIFactory1> factory1_ = nullptr;
@@ -97,6 +100,15 @@ public:
 
   int last_nv12_to_bgra_width_ = 0;
   int last_nv12_to_bgra_height_ = 0;
+
+  ComPtr<ID3D11Texture2D> hdrFp16SrvTexture_ = nullptr;
+  ComPtr<ID3D11ShaderResourceView> hdrFp16Srv_ = nullptr;
+  ComPtr<ID3D11Texture2D> hdrPq10Texture_ = nullptr;
+  ComPtr<ID3D11RenderTargetView> hdrPq10Rtv_ = nullptr;
+  ComPtr<ID3D11VertexShader> hdrPq10Vs_ = nullptr;
+  ComPtr<ID3D11PixelShader> hdrPq10Ps_ = nullptr;
+  int hdrPq10Width_ = 0;
+  int hdrPq10Height_ = 0;
 
 private:
   std::vector<ComPtr<ID3D11Texture2D>> texture_;

@@ -26,8 +26,8 @@ namespace {
 
 using Microsoft::WRL::ComPtr;
 
-constexpr size_t kMaxQueueCapacity = 4;
-constexpr size_t kCopyRingSize = 6;
+constexpr size_t kMaxQueueCapacity = 6;
+constexpr size_t kCopyRingSize = 8;
 constexpr double kIdleSleepTimeoutSec = 1.5;
 
 double NowSeconds() {
@@ -252,6 +252,9 @@ double ComputeBaseCadence(const OutputStreamState& st, double period) {
 }
 
 double ComputeTargetCushion(double jitter_envelope, double base_cadence) {
+  if (jitter_envelope >= 0.010 || jitter_envelope >= base_cadence * 1.1) {
+    return 2.0;
+  }
   if (jitter_envelope >= 0.008 || jitter_envelope >= base_cadence * 0.75) {
     return 1.5;
   }
@@ -772,14 +775,15 @@ class SolunarWinFramePacer {
 
               ComPtr<ID3D11Texture2D> chosen;
               const double head_age = now - st.queue.front().arrival_time;
-              const double max_age = (std::max)(base_cadence * 2.8, 0.045);
+              const double max_age = (std::max)(base_cadence * 3.5, 0.055);
+              const size_t keep_frames = (st.jitter_envelope >= 0.008) ? 3 : 2;
               const bool hard_overflow =
                   (st.queue.size() >= kMaxQueueCapacity) ||
-                  (st.queue.size() >= 3 && head_age > max_age);
+                  (st.queue.size() > keep_frames && head_age > max_age);
 
               if (hard_overflow) {
-                // Hard latency guard: trim backlog down to 1 frame to deliver + 1 cushion.
-                while (st.queue.size() > 2) {
+                // Hard latency guard: trim backlog down to 1 frame to deliver + cushion.
+                while (st.queue.size() > keep_frames) {
                   st.queue.pop_front();
                   st.stats_drops += 1;
                 }

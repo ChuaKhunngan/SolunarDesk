@@ -1018,8 +1018,22 @@ class _RemotePageState extends State<RemotePage>
   void leaveView(PointerExitEvent evt) {
     _ffi.canvasModel.disableEdgeScroll();
 
-    if (_ffi.ffiModel.keyboard) {
-      _ffi.inputModel.tryMoveEdgeOnExit(evt.position);
+    if (_ffi.ffiModel.keyboard && !RemoteToolbar.isAnyMenuOpen) {
+      final canvas = _ffi.canvasModel;
+      final origin =
+          canvas.hasViewportMetrics ? canvas.viewportOrigin : Offset.zero;
+      final size = canvas.size;
+      final pos = evt.position;
+      const edgeMargin = 24.0;
+      final nearOuterEdge = size.width <= 0 ||
+          size.height <= 0 ||
+          pos.dx <= origin.dx + edgeMargin ||
+          pos.dx >= origin.dx + size.width - edgeMargin ||
+          pos.dy <= origin.dy + edgeMargin ||
+          pos.dy >= origin.dy + size.height - edgeMargin;
+      if (nearOuterEdge) {
+        _ffi.inputModel.tryMoveEdgeOnExit(pos);
+      }
     }
 
     _cursorOverImage.value = false;

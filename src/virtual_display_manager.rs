@@ -1409,10 +1409,17 @@ pub mod solunar_vdd {
             bail!("SolunarVDD driver INF not found ({INF_REL_PATH}).");
         };
         let inf_str = inf_path.to_string_lossy().to_string();
-        log::info!("Installing SolunarVDD driver via SetupAPI: {}", inf_str);
         let mut reboot_required = false;
-        unsafe {
-            win_device::install_driver(&inf_str, HARDWARE_ID, &mut reboot_required)?;
+        if is_driver_installed() {
+            log::info!("Updating existing SolunarVDD driver via SetupAPI (INSTALLFLAG_FORCE): {}", inf_str);
+            unsafe {
+                win_device::update_driver(&inf_str, HARDWARE_ID, &mut reboot_required)?;
+            }
+        } else {
+            log::info!("Installing SolunarVDD driver via SetupAPI: {}", inf_str);
+            unsafe {
+                win_device::install_driver(&inf_str, HARDWARE_ID, &mut reboot_required)?;
+            }
         }
         Ok(())
     }

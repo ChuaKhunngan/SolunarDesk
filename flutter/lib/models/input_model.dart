@@ -2104,7 +2104,8 @@ class InputModel {
         sessionId: sessionId, msg: json.encode(modify(evt)));
   }
 
-  bool _checkPeerControlProtected(double x, double y) {
+  bool _checkPeerControlProtected(double x, double y,
+      {bool isButtonDown = false}) {
     if (isViewOnly && showMyCursor) {
       lastMousePos = ui.Offset(x, y);
       return false;
@@ -2117,9 +2118,9 @@ class InputModel {
     }
 
     if (!cursorModel.gotMouseControl) {
-      bool selfGetControl =
+      bool selfGetControl = isButtonDown ||
           (x - lastMousePos.dx).abs() > kMouseControlDistance ||
-              (y - lastMousePos.dy).abs() > kMouseControlDistance;
+          (y - lastMousePos.dy).abs() > kMouseControlDistance;
       if (selfGetControl) {
         cursorModel.gotMouseControl = true;
       } else {
@@ -2148,7 +2149,12 @@ class InputModel {
     double x = offset.dx;
     double y = max(0.0, offset.dy);
     // Cursor ownership may change between a forwarded down and its up.
-    if (_checkPeerControlProtected(x, y) && !isMatchingMouseUp) {
+    if (_checkPeerControlProtected(
+          x,
+          y,
+          isButtonDown: evt['type'] == _kMouseEventDown,
+        ) &&
+        !isMatchingMouseUp) {
       return null;
     }
 

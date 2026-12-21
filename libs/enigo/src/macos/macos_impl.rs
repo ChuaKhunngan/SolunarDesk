@@ -111,6 +111,9 @@ pub struct Enigo {
     event_source: Option<CGEventSource>,
     double_click_interval: u32,
     last_click_time: Option<std::time::Instant>,
+    last_click_pos: Option<(i32, i32)>,
+    last_click_button: Option<MouseButton>,
+    last_pos: Option<(i32, i32, std::time::Instant)>,
     multiple_click: i64,
     ignore_flags: bool,
     flags: CGEventFlags,
@@ -193,6 +196,9 @@ impl Default for Enigo {
             double_click_interval,
             multiple_click: 1,
             last_click_time: None,
+            last_click_pos: None,
+            last_click_button: None,
+            last_pos: None,
             ignore_flags: false,
             flags: CGEventFlags::CGEventFlagNull,
             pressed_mask: 0,
@@ -265,15 +271,26 @@ impl MouseControllable for Enigo {
 
     fn mouse_down(&mut self, button: MouseButton) -> crate::ResultType {
         let now = std::time::Instant::now();
+        let (current_x, current_y) = self.current_mouse_pos();
+        let same_spot = self
+            .last_click_pos
+            .map(|(px, py)| (current_x - px).abs() <= 6 && (current_y - py).abs() <= 6)
+            .unwrap_or(false);
         if let Some(t) = self.last_click_time {
-            if t.elapsed().as_millis() as u32 <= self.double_click_interval {
+            if self.last_click_button == Some(button)
+                && same_spot
+                && t.elapsed().as_millis() as u32 <= self.double_click_interval
+            {
                 self.multiple_click += 1;
             } else {
                 self.multiple_click = 1;
             }
+        } else {
+            self.multiple_click = 1;
         }
         self.last_click_time = Some(now);
-        let (current_x, current_y) = Self::mouse_location();
+        self.last_click_pos = Some((current_x, current_y));
+        self.last_click_button = Some(button);
         let (button, event_type, btn_value) = match button {
             MouseButton::Left => {
                 self.pressed_mask |= 1;
@@ -321,7 +338,7 @@ impl MouseControllable for Enigo {
     }
 
     fn mouse_up(&mut self, button: MouseButton) {
-        let (current_x, current_y) = Self::mouse_location();
+        let (current_x, current_y) = self.current_mouse_pos();
         let (button, event_type, btn_value) = match button {
             MouseButton::Left => {
                 self.pressed_mask &= !1;
@@ -568,7 +585,17 @@ impl Enigo {
     /// When a browser enters Pointer Lock mode, it reads mouse delta values
     /// (MOUSE_EVENT_DELTA_X/Y) directly from CGEvent to calculate movementX/Y.
     /// Without setting these fields, the browser sees zero movement.
+    fn current_mouse_pos(&self) -> (i32, i32) {
+        if let Some((x, y, t)) = self.last_pos {
+            if t.elapsed().as_millis() < 250 {
+                return (x, y);
+            }
+        }
+        Self::mouse_location()
+    }
+
     fn mouse_move_to_impl(&mut self, x: i32, y: i32, delta: Option<(i32, i32)>) {
+        self.last_pos = Some((x, y, std::time::Instant::now()));
         // Combine AppKit's global button state with our locally tracked synthetic
         // button mask so immediate post-down moves always emit *MouseDragged even
         // when [NSEvent pressedMouseButtons] lags behind CGEventPost(HID).

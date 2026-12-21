@@ -64,7 +64,6 @@ pub struct VRamEncoder {
     ctx: EncodeContext,
     bitrate: u32,
     framerate: u32,
-    #[allow(dead_code)]
     max_bitrate_kbps: Option<u32>,
     hdr10: bool,
     i444: bool,
@@ -261,13 +260,20 @@ impl EncoderApi for VRamEncoder {
     }
 
     fn set_quality(&mut self, ratio: f32) -> ResultType<()> {
-        let bitrate = Self::bitrate(
+        let hw_bitrate_ceiling = match self.ctx.f.data_format {
+            DataFormat::H264 | DataFormat::H265 => 200_000,
+            _ => 250_000,
+        };
+        let mut bitrate = Self::bitrate(
             self.ctx.f.data_format,
             self.ctx.d.width as _,
             self.ctx.d.height as _,
             ratio,
         )
-        .clamp(400, 1_000_000);
+        .clamp(400, hw_bitrate_ceiling);
+        if let Some(cap) = self.max_bitrate_kbps {
+            bitrate = bitrate.min(cap.clamp(400, hw_bitrate_ceiling));
+        }
         if bitrate > 0 {
             // Avoid hammering NVENC/AMF/QSV dynamic reconfigure on tiny 4Hz QoS tweaks,
             // which stalls the GPU encode pipeline and causes frame-pacing jitter.

@@ -89,8 +89,16 @@ pub fn create_virtual_display(
         let ns_name: *mut Object =
             msg_send![ns_string_cls, stringWithUTF8String: c_name.as_ptr()];
 
-        let max_w: u32 = if hidpi { width.saturating_mul(2).min(7680) } else { width };
-        let max_h: u32 = if hidpi { height.saturating_mul(2).min(4320) } else { height };
+        let max_w: u32 = if hidpi {
+            width.saturating_mul(2).max(7680).min(7680)
+        } else {
+            width.max(3840).min(7680)
+        };
+        let max_h: u32 = if hidpi {
+            height.saturating_mul(2).max(4320).min(4320)
+        } else {
+            height.max(2400).min(4320)
+        };
         let size_mm = VDispSize {
             width: 600.0,
             height: 340.0,
@@ -140,8 +148,23 @@ pub fn create_virtual_display(
 
         let ns_mut_array_cls = Class::get("NSMutableArray").unwrap();
         let modes: *mut Object = msg_send![ns_mut_array_cls, array];
-        let preset_modes: &[(u32, u32)] = &[
-            (width, height),
+        let mut preset_modes: Vec<(u32, u32)> = vec![(width, height)];
+        if hidpi && width >= 1600 && height >= 1000 {
+            preset_modes.push((width / 2, height / 2));
+        }
+        // In HiDPI mode, CGVirtualDisplayMode dimensions are logical points (2x backing pixels).
+        // Register both 16:9 and 16:10 logical-point modes and native pixel modes so
+        // MacSetMode can switch cleanly to any floating-toolbar resolution.
+        preset_modes.extend_from_slice(&[
+            (1920, 1200), // 3840x2400 HiDPI & 1920x1200 1x
+            (1920, 1080), // 3840x2160 HiDPI & 1920x1080 1x
+            (1728, 1117), // 3456x2234 HiDPI (MBP 16")
+            (1512, 982),  // 3024x1964 HiDPI (MBP 14")
+            (1440, 900),  // 2880x1800 HiDPI (16:10)
+            (1280, 800),  // 2560x1600 HiDPI (16:10)
+            (1280, 720),  // 2560x1440 HiDPI (16:9)
+            (960, 600),   // 1920x1200 HiDPI (16:10)
+            (960, 540),   // 1920x1080 HiDPI (16:9)
             (3840, 2400), // 4K 16:10
             (3840, 2160), // 4K 16:9
             (3456, 2234), // MacBook Pro 16" native
@@ -149,12 +172,10 @@ pub fn create_virtual_display(
             (2880, 1800), // Retina 16:10
             (2560, 1600), // 2.5K 16:10
             (2560, 1440), // 2K 16:9
-            (1920, 1200), // FHD+ 16:10
-            (1920, 1080), // 1080p 16:9
-        ];
+        ]);
         let mut seen = Vec::with_capacity(preset_modes.len());
-        for &(w, h) in preset_modes {
-            if seen.contains(&(w, h)) {
+        for &(w, h) in &preset_modes {
+            if w == 0 || h == 0 || w > max_w || h > max_h || seen.contains(&(w, h)) {
                 continue;
             }
             seen.push((w, h));
