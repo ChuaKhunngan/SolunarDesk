@@ -795,6 +795,7 @@ mod tests {
                 keyframe_interval: None,
                 framerate: 60,
                 max_bitrate_kbps: None,
+                hdr10: false,
                 feature: serde_json::from_value(serde_json::json!({
                     "driver": "FFMPEG",
                     "vendor": vendor,

@@ -219,7 +219,7 @@ extern "C" void *solunar_sck_start(uint32_t display_id, int width, int height,
             wide_gamut_p3 ? kCGColorSpaceDisplayP3 : kCGColorSpaceSRGB;
       }
       cfg.showsCursor = NO;
-      cfg.queueDepth = 4;
+      cfg.queueDepth = 2;
       int clampedFps = (max_fps > 0 && max_fps <= 240) ? max_fps : 120;
       cfg.minimumFrameInterval = CMTimeMake(1, clampedFps);
 

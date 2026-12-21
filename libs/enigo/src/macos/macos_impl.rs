@@ -640,7 +640,13 @@ impl Enigo {
             (CGEventType::MouseMoved, CGMouseButton::Left) // Button doesn't matter for MouseMoved
         };
 
+        // Only synthesize cursor delta on plain MouseMoved (for fullscreen web player
+        // HUD hover/hit-test) or explicit relative moves; leave LeftMouseDragged deltas
+        // to WindowServer so native window dragging stays crisp.
         let effective_delta = delta.or_else(|| {
+            if pressed > 0 {
+                return None;
+            }
             prev_pos.and_then(|(px, py, t)| {
                 if t.elapsed().as_millis() < 500 {
                     let dx = x.saturating_sub(px);
@@ -661,8 +667,6 @@ impl Enigo {
             if let Ok(event) =
                 CGEvent::new_mouse_event(src.clone(), event_type, dest, button)
             {
-                // Set delta fields for both relative and absolute movement so
-                // Pointer Lock and fullscreen web player HUD hover/hit-test work.
                 if let Some((dx, dy)) = effective_delta {
                     event.set_integer_value_field(EventField::MOUSE_EVENT_DELTA_X, dx as i64);
                     event.set_integer_value_field(EventField::MOUSE_EVENT_DELTA_Y, dy as i64);

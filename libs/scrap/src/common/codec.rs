@@ -83,6 +83,10 @@ pub trait EncoderApi {
 
     fn is_hardware(&self) -> bool;
 
+    fn is_hdr10(&self) -> bool {
+        false
+    }
+
     fn disable(&self);
 }
 

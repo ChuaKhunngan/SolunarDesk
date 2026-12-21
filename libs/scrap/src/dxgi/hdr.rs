@@ -87,10 +87,29 @@ pub static HDR10_REQUESTED: AtomicBool = AtomicBool::new(false);
 /// `DXGI_FORMAT_R16G16B16A16_FLOAT` (Windows HDR enabled).
 pub static HDR_DISPLAY_ACTIVE: AtomicBool = AtomicBool::new(false);
 
-/// Active while a 10-bit P010 PQ VRAM encoder is running; instructs DXGI
-/// capture to pass `DXGI_FORMAT_R16G16B16A16_FLOAT` straight into the
-/// hardware VideoProcessor without SDR tonemapping.
+/// Active while at least one 10-bit P010 PQ VRAM encoder is running (used for
+/// telemetry reporting across single- or multi-display sessions). Per-display capture
+/// passthrough is controlled individually on each `dxgi::Capturer` instance.
 pub static HDR10_PASSTHROUGH: AtomicBool = AtomicBool::new(false);
+
+static HDR10_ACTIVE_COUNT: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
+pub fn register_hdr10_encoder() {
+    let prev = HDR10_ACTIVE_COUNT.fetch_add(1, Ordering::AcqRel);
+    if prev == 0 {
+        HDR10_PASSTHROUGH.store(true, Ordering::Release);
+    }
+}
+
+pub fn unregister_hdr10_encoder() {
+    let prev = HDR10_ACTIVE_COUNT
+        .fetch_update(Ordering::AcqRel, Ordering::Acquire, |c| Some(c.saturating_sub(1)))
+        .unwrap_or(0);
+    if prev <= 1 {
+        HDR10_PASSTHROUGH.store(false, Ordering::Release);
+    }
+}
 
 /// Latched true if this GPU/driver failed 10-bit P010 hardware encode init,
 /// preventing repeated encoder switch attempts.

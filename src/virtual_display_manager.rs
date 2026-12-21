@@ -1402,6 +1402,66 @@ pub mod solunar_vdd {
         }
     }
 
+    /// Deletes any previously staged `solunarvdd.inf` packages (`oemXX.inf`) from the
+    /// Windows Driver Store so an older version (e.g. `0.6.10.0`) cannot linger or
+    /// outrank a newly installed driver package (`0.6.10.1+`).
+    fn purge_driver_store_packages() {
+        let out = match Command::new("pnputil")
+            .args(["/enum-drivers"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+        {
+            Ok(o) => o,
+            Err(e) => {
+                log::warn!("pnputil /enum-drivers failed: {}", e);
+                return;
+            }
+        };
+        let text = String::from_utf8_lossy(&out.stdout);
+        let mut current_oem: Option<String> = None;
+        let mut oem_list: Vec<String> = Vec::new();
+        for raw_line in text.lines() {
+            let line = raw_line.trim();
+            if line.is_empty() {
+                current_oem = None;
+                continue;
+            }
+            if let Some((_, val)) = line.split_once(':') {
+                let v = val.trim();
+                let lower = v.to_ascii_lowercase();
+                if lower.starts_with("oem") && lower.ends_with(".inf") {
+                    current_oem = Some(v.to_string());
+                } else if lower == "solunarvdd.inf" {
+                    if let Some(oem) = current_oem.take() {
+                        oem_list.push(oem);
+                    }
+                }
+            }
+        }
+        for oem in oem_list {
+            match Command::new("pnputil")
+                .args(["/delete-driver", &oem, "/uninstall", "/force"])
+                .creation_flags(CREATE_NO_WINDOW)
+                .output()
+            {
+                Ok(del) if del.status.success() => {
+                    log::info!("Purged old SolunarVDD Driver Store package: {}", oem);
+                }
+                Ok(del) => {
+                    log::warn!(
+                        "pnputil /delete-driver {} returned {}: {}",
+                        oem,
+                        del.status,
+                        String::from_utf8_lossy(&del.stdout).trim()
+                    );
+                }
+                Err(e) => {
+                    log::warn!("Failed to run pnputil /delete-driver {}: {}", oem, e);
+                }
+            }
+        }
+    }
+
     pub fn install_driver() -> ResultType<()> {
         let _l = INSTALL_LOCK.lock().unwrap();
         import_cert_if_present();
@@ -1409,9 +1469,39 @@ pub mod solunar_vdd {
             bail!("SolunarVDD driver INF not found ({INF_REL_PATH}).");
         };
         let inf_str = inf_path.to_string_lossy().to_string();
+
+        // Remove any older SolunarVDD packages from the Windows Driver Store first
+        // so Windows cannot keep binding ROOT\DISPLAY\0001 to a stale 0.6.10.0 oemXX.inf.
+        purge_driver_store_packages();
+
+        // Stage the new INF into the Driver Store and immediately apply it to any
+        // matching present device.
+        match Command::new("pnputil")
+            .args(["/add-driver", &inf_str, "/install"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+        {
+            Ok(out) if out.status.success() => {
+                log::info!("pnputil /add-driver /install succeeded for {}", inf_str);
+            }
+            Ok(out) => {
+                log::warn!(
+                    "pnputil /add-driver /install returned {}: {}",
+                    out.status,
+                    String::from_utf8_lossy(&out.stdout).trim()
+                );
+            }
+            Err(e) => {
+                log::warn!("Failed to run pnputil /add-driver: {}", e);
+            }
+        }
+
         let mut reboot_required = false;
         if is_driver_installed() {
-            log::info!("Updating existing SolunarVDD driver via SetupAPI (INSTALLFLAG_FORCE): {}", inf_str);
+            log::info!(
+                "Updating existing SolunarVDD driver via SetupAPI (INSTALLFLAG_FORCE): {}",
+                inf_str
+            );
             unsafe {
                 win_device::update_driver(&inf_str, HARDWARE_ID, &mut reboot_required)?;
             }
@@ -1450,6 +1540,7 @@ pub mod solunar_vdd {
         unsafe {
             win_device::uninstall_driver(HARDWARE_ID, &mut reboot_required)?;
         }
+        purge_driver_store_packages();
         Ok(())
     }
 
@@ -1510,7 +1601,7 @@ pub mod solunar_vdd {
         }
     }
 
-    fn ensure_extended_topology(before_displays: usize) {
+    fn ensure_extended_topology(before_displays: usize, adapter_luid: Luid, target_id: u32) {
         if before_displays == 0 {
             return;
         }
@@ -1526,14 +1617,14 @@ pub mod solunar_vdd {
             }
         }
         log::info!(
-            "SolunarVDD monitor attached without increasing desktop displays (before={}, after={}); applying SDC_TOPOLOGY_EXTEND",
+            "SolunarVDD monitor attached without increasing desktop displays (before={}, after={}, target_id={}); activating CCD path",
             before_displays,
-            after_displays
+            after_displays,
+            target_id
         );
-        // Windows PnP / DWM monitor arrival for the first IddCx target can return
-        // ERROR_GEN_FAILURE (31) or ERROR_ACCESS_DENIED (5) for ~1-2s while CCD
-        // finishes enumerating the new display. Retry with backoff so the first
-        // click exposes the virtual display reliably.
+        // Explicitly activate the newly arrived IddCx target via QDC_ALL_PATHS +
+        // SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES | SDC_APPLY | SDC_SAVE_TO_DATABASE.
+        // Falls back to SDC_TOPOLOGY_EXTEND | SDC_APPLY if target_id is unavailable.
         let mut applied = false;
         let mut last_rc = 0;
         for attempt in 1..=8 {
@@ -1541,12 +1632,31 @@ pub mod solunar_vdd {
             if after_displays > before_displays {
                 return;
             }
-            last_rc = windows::set_display_topology_extend();
+            last_rc = if target_id != 0 {
+                let rc = windows::activate_display_target(
+                    adapter_luid.low_part,
+                    adapter_luid.high_part,
+                    target_id,
+                );
+                if rc == 0 {
+                    0
+                } else {
+                    log::debug!(
+                        "activate_display_target(target_id={}) attempt {} returned {}; trying SDC_TOPOLOGY_EXTEND",
+                        target_id,
+                        attempt,
+                        rc
+                    );
+                    windows::set_display_topology_extend()
+                }
+            } else {
+                windows::set_display_topology_extend()
+            };
             if last_rc == 0 {
                 applied = true;
                 if attempt > 1 {
                     log::info!(
-                        "SetDisplayConfig(SDC_TOPOLOGY_EXTEND) succeeded on attempt {}",
+                        "CCD virtual display activation succeeded on attempt {}",
                         attempt
                     );
                 }
@@ -1557,20 +1667,18 @@ pub mod solunar_vdd {
                         return;
                     }
                 }
-                // CCD accepted the call before the new target finished settling;
-                // loop to re-apply once more if attempts remain.
                 continue;
             }
             log::debug!(
-                "SetDisplayConfig(SDC_TOPOLOGY_EXTEND) attempt {} returned error code {}; retrying...",
+                "CCD virtual display activation attempt {} returned error code {}; retrying...",
                 attempt,
                 last_rc
             );
-            std::thread::sleep(Duration::from_millis(400));
+            std::thread::sleep(Duration::from_millis(350));
         }
         if !applied {
             log::warn!(
-                "SetDisplayConfig(SDC_TOPOLOGY_EXTEND) failed after retries (last error code {})",
+                "CCD virtual display activation failed after retries (last error code {})",
                 last_rc
             );
         }
@@ -1707,7 +1815,7 @@ pub mod solunar_vdd {
             }
             std::thread::sleep(Duration::from_millis(40));
         }
-        ensure_extended_topology(before_displays);
+        ensure_extended_topology(before_displays, add_out.adapter_luid, add_out.target_id);
 
         {
             let mut st = STATE.lock().unwrap();
@@ -1953,7 +2061,6 @@ mod windows {
     pub(super) fn set_display_topology_extend() -> i32 {
         const SDC_TOPOLOGY_EXTEND: u32 = 0x0000_0004;
         const SDC_APPLY: u32 = 0x0000_0080;
-        const SDC_ALLOW_CHANGES: u32 = 0x0000_0400;
         #[link(name = "user32")]
         extern "system" {
             fn SetDisplayConfig(
@@ -1964,13 +2071,191 @@ mod windows {
                 flags: u32,
             ) -> i32;
         }
+        // Note: SDC_TOPOLOGY_EXTEND (numPathArrayElements == 0) MUST NOT be combined with
+        // SDC_ALLOW_CHANGES, or SetDisplayConfig fails with ERROR_INVALID_PARAMETER (87).
+        unsafe { SetDisplayConfig(0, null_mut(), 0, null_mut(), SDC_TOPOLOGY_EXTEND | SDC_APPLY) }
+    }
+
+    /// Explicitly activates a newly arrived display target `(adapter_low, adapter_high, target_id)`
+    /// in Windows CCD using `QDC_ALL_PATHS` + `SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES
+    /// | SDC_APPLY | SDC_SAVE_TO_DATABASE` so first-time virtual displays extend in a single click.
+    pub(super) fn activate_display_target(
+        adapter_low: u32,
+        adapter_high: i32,
+        target_id: u32,
+    ) -> i32 {
+        const QDC_ALL_PATHS: u32 = 0x0000_0001;
+        const DISPLAYCONFIG_PATH_ACTIVE: u32 = 0x0000_0001;
+        const DISPLAYCONFIG_PATH_MODE_IDX_INVALID: u32 = 0xFFFF_FFFF;
+        const SDC_APPLY: u32 = 0x0000_0080;
+        const SDC_USE_SUPPLIED_DISPLAY_CONFIG: u32 = 0x0000_0020;
+        const SDC_SAVE_TO_DATABASE: u32 = 0x0000_0200;
+        const SDC_ALLOW_CHANGES: u32 = 0x0000_0400;
+        const ERROR_INSUFFICIENT_BUFFER: i32 = 122;
+        const ERROR_NOT_FOUND: i32 = 1168;
+
+        #[repr(C)]
+        #[derive(Clone, Copy, Default, PartialEq, Eq, Hash)]
+        struct CcdLuid {
+            low_part: u32,
+            high_part: i32,
+        }
+        #[repr(C)]
+        #[derive(Clone, Copy, Default)]
+        struct CcdRational {
+            numerator: u32,
+            denominator: u32,
+        }
+        #[repr(C)]
+        #[derive(Clone, Copy, Default)]
+        struct CcdPathSourceInfo {
+            adapter_id: CcdLuid,
+            id: u32,
+            mode_info_idx: u32,
+            status_flags: u32,
+        }
+        #[repr(C)]
+        #[derive(Clone, Copy, Default)]
+        struct CcdPathTargetInfo {
+            adapter_id: CcdLuid,
+            id: u32,
+            mode_info_idx: u32,
+            output_technology: u32,
+            rotation: u32,
+            scaling: u32,
+            refresh_rate: CcdRational,
+            scan_line_ordering: u32,
+            target_available: i32,
+            status_flags: u32,
+        }
+        #[repr(C)]
+        #[derive(Clone, Copy, Default)]
+        struct CcdPathInfo {
+            source_info: CcdPathSourceInfo,
+            target_info: CcdPathTargetInfo,
+            flags: u32,
+        }
+        #[repr(C)]
+        #[derive(Clone, Copy)]
+        struct CcdModeInfo {
+            _raw: [u8; 64],
+        }
+        const _: () = assert!(std::mem::size_of::<CcdPathInfo>() == 72);
+        const _: () = assert!(std::mem::size_of::<CcdModeInfo>() == 64);
+
+        #[link(name = "user32")]
+        extern "system" {
+            fn GetDisplayConfigBufferSizes(
+                flags: u32,
+                num_path_array_elements: *mut u32,
+                num_mode_info_array_elements: *mut u32,
+            ) -> i32;
+            fn QueryDisplayConfig(
+                flags: u32,
+                num_path_array_elements: *mut u32,
+                path_array: *mut CcdPathInfo,
+                num_mode_info_array_elements: *mut u32,
+                mode_info_array: *mut CcdModeInfo,
+                current_topology_id: *mut u32,
+            ) -> i32;
+            fn SetDisplayConfig(
+                num_path_array_elements: u32,
+                path_array: *mut CcdPathInfo,
+                num_mode_info_array_elements: u32,
+                mode_info_array: *mut CcdModeInfo,
+                flags: u32,
+            ) -> i32;
+        }
+
+        let target_luid = CcdLuid {
+            low_part: adapter_low,
+            high_part: adapter_high,
+        };
+        let mut paths: Vec<CcdPathInfo> = Vec::new();
+        let mut modes: Vec<CcdModeInfo> = Vec::new();
+        for _ in 0..3 {
+            let mut num_paths = 0u32;
+            let mut num_modes = 0u32;
+            let rc = unsafe { GetDisplayConfigBufferSizes(QDC_ALL_PATHS, &mut num_paths, &mut num_modes) };
+            if rc != 0 {
+                return rc;
+            }
+            paths.resize(num_paths as usize, CcdPathInfo::default());
+            modes.resize(num_modes as usize, CcdModeInfo { _raw: [0u8; 64] });
+            let rc = unsafe {
+                QueryDisplayConfig(
+                    QDC_ALL_PATHS,
+                    &mut num_paths,
+                    paths.as_mut_ptr(),
+                    &mut num_modes,
+                    modes.as_mut_ptr(),
+                    null_mut(),
+                )
+            };
+            if rc == ERROR_INSUFFICIENT_BUFFER {
+                continue;
+            }
+            if rc != 0 {
+                return rc;
+            }
+            paths.truncate(num_paths as usize);
+            break;
+        }
+
+        // Already active in CCD.
+        if paths.iter().any(|p| {
+            (p.flags & DISPLAYCONFIG_PATH_ACTIVE) != 0
+                && p.target_info.adapter_id == target_luid
+                && p.target_info.id == target_id
+        }) {
+            return 0;
+        }
+
+        let mut used_sources = std::collections::HashSet::new();
+        let mut active_paths: Vec<CcdPathInfo> = Vec::new();
+        for p in paths.iter() {
+            if (p.flags & DISPLAYCONFIG_PATH_ACTIVE) != 0 {
+                used_sources.insert((p.source_info.adapter_id, p.source_info.id));
+                let mut keep = *p;
+                keep.source_info.mode_info_idx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
+                keep.target_info.mode_info_idx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
+                active_paths.push(keep);
+            }
+        }
+
+        let candidate = paths
+            .iter()
+            .find(|p| {
+                p.target_info.adapter_id == target_luid
+                    && p.target_info.id == target_id
+                    && p.target_info.target_available != 0
+                    && !used_sources.contains(&(p.source_info.adapter_id, p.source_info.id))
+            })
+            .or_else(|| {
+                paths.iter().find(|p| {
+                    p.target_info.adapter_id == target_luid
+                        && p.target_info.id == target_id
+                        && !used_sources.contains(&(p.source_info.adapter_id, p.source_info.id))
+                })
+            });
+
+        let Some(cand) = candidate else {
+            return ERROR_NOT_FOUND;
+        };
+
+        let mut new_path = *cand;
+        new_path.flags |= DISPLAYCONFIG_PATH_ACTIVE;
+        new_path.source_info.mode_info_idx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
+        new_path.target_info.mode_info_idx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
+        active_paths.push(new_path);
+
         unsafe {
             SetDisplayConfig(
+                active_paths.len() as u32,
+                active_paths.as_mut_ptr(),
                 0,
                 null_mut(),
-                0,
-                null_mut(),
-                SDC_TOPOLOGY_EXTEND | SDC_APPLY | SDC_ALLOW_CHANGES,
+                SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES | SDC_SAVE_TO_DATABASE,
             )
         }
     }

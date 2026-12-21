@@ -753,6 +753,8 @@ fn run(vs: VideoService) -> ResultType<()> {
     };
     #[cfg(feature = "vram")]
     c.set_output_texture(encoder.input_texture());
+    #[cfg(all(windows, feature = "vram"))]
+    c.set_hdr10_passthrough(encoder.is_hdr10());
     #[cfg(target_os = "android")]
     if vs.source.is_monitor() {
         if let Err(e) = check_change_scale(encoder.is_hardware()) {
@@ -888,13 +890,11 @@ fn run(vs: VideoService) -> ResultType<()> {
         {
             let want_hdr10 = scrap::dxgi::hdr::HDR10_REQUESTED
                 .load(std::sync::atomic::Ordering::Relaxed)
-                && scrap::dxgi::hdr::HDR_DISPLAY_ACTIVE
-                    .load(std::sync::atomic::Ordering::Relaxed);
-            let is_hdr10 = scrap::dxgi::hdr::HDR10_PASSTHROUGH
-                .load(std::sync::atomic::Ordering::Relaxed);
+                && c.is_hdr_display();
+            let is_hdr10 = encoder.is_hdr10();
             if want_hdr10 != is_hdr10 {
                 log::info!(
-                    "switch due to HDR10 state changed ({} -> {})",
+                    "switch due to per-display HDR10 state changed ({} -> {})",
                     is_hdr10,
                     want_hdr10
                 );
@@ -1379,6 +1379,14 @@ fn get_encoder_config(
                             qos.effective_max_bitrate_kbps(),
                         )
                     };
+                    #[cfg(windows)]
+                    let hdr10 = scrap::dxgi::hdr::HDR10_REQUESTED
+                        .load(std::sync::atomic::Ordering::Relaxed)
+                        && c.is_hdr_display()
+                        && !scrap::dxgi::hdr::HDR10_ENCODE_UNSUPPORTED
+                            .load(std::sync::atomic::Ordering::Relaxed);
+                    #[cfg(not(windows))]
+                    let hdr10 = false;
                     return EncoderCfg::VRAM(VRamEncoderConfig {
                         device: c.device(),
                         width: c.width,
@@ -1388,6 +1396,7 @@ fn get_encoder_config(
                         keyframe_interval,
                         framerate: target_fps,
                         max_bitrate_kbps,
+                        hdr10,
                     });
                 }
             }
@@ -1436,6 +1445,14 @@ fn get_encoder_config(
                             qos.effective_max_bitrate_kbps(),
                         )
                     };
+                    #[cfg(windows)]
+                    let hdr10 = scrap::dxgi::hdr::HDR10_REQUESTED
+                        .load(std::sync::atomic::Ordering::Relaxed)
+                        && c.is_hdr_display()
+                        && !scrap::dxgi::hdr::HDR10_ENCODE_UNSUPPORTED
+                            .load(std::sync::atomic::Ordering::Relaxed);
+                    #[cfg(not(windows))]
+                    let hdr10 = false;
                     return EncoderCfg::VRAM(VRamEncoderConfig {
                         device: c.device(),
                         width: c.width,
@@ -1445,6 +1462,7 @@ fn get_encoder_config(
                         keyframe_interval,
                         framerate: target_fps,
                         max_bitrate_kbps,
+                        hdr10,
                     });
                 }
                 #[cfg(feature = "hwcodec")]

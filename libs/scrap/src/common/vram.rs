@@ -56,6 +56,8 @@ pub struct VRamEncoderConfig {
     pub framerate: u32,
     /// Optional explicit bitrate ceiling in kbps (e.g. 25_000 = 25 Mbps).
     pub max_bitrate_kbps: Option<u32>,
+    /// Whether this specific display should encode 10-bit P010 PQ HDR10.
+    pub hdr10: bool,
 }
 
 pub struct VRamEncoder {
@@ -73,8 +75,7 @@ impl Drop for VRamEncoder {
     fn drop(&mut self) {
         #[cfg(windows)]
         if self.hdr10 {
-            crate::dxgi::hdr::HDR10_PASSTHROUGH
-                .store(false, std::sync::atomic::Ordering::Relaxed);
+            crate::dxgi::hdr::unregister_hdr10_encoder();
         }
     }
 }
@@ -118,15 +119,12 @@ impl EncoderApi for VRamEncoder {
                 // display is actively outputting HDR (10-bit P010 PQ), automatically
                 // falling back to 4:4:4 when the desktop is SDR.
                 #[cfg(windows)]
-                let want_hdr10 = matches!(
+                let want_hdr10 = config.hdr10
+                    && matches!(
                         config.feature.data_format,
                         DataFormat::H265 | DataFormat::AV1
                     )
                     && !crate::dxgi::hdr::HDR10_ENCODE_UNSUPPORTED
-                        .load(std::sync::atomic::Ordering::Relaxed)
-                    && crate::dxgi::hdr::HDR10_REQUESTED
-                        .load(std::sync::atomic::Ordering::Relaxed)
-                    && crate::dxgi::hdr::HDR_DISPLAY_ACTIVE
                         .load(std::sync::atomic::Ordering::Relaxed);
                 #[cfg(not(windows))]
                 let want_hdr10 = false;
@@ -170,8 +168,9 @@ impl EncoderApi for VRamEncoder {
                     Ok((encoder, actual_bitrate)) => {
                         ctx.d.kbitrate = actual_bitrate as _;
                         #[cfg(windows)]
-                        crate::dxgi::hdr::HDR10_PASSTHROUGH
-                            .store(active_hdr10, std::sync::atomic::Ordering::Relaxed);
+                        if active_hdr10 {
+                            crate::dxgi::hdr::register_hdr10_encoder();
+                        }
                         log::info!(
                             "VRAM zero-copy encoder active: vendor={:?}, luid={}, format={:?}, i444={}, hdr10={}, {}x{} @ {}fps, bitrate={}kbps (cap={:?}, ceiling={}kbps)",
                             config.feature.vendor,
@@ -351,6 +350,10 @@ impl EncoderApi for VRamEncoder {
 
     fn is_hardware(&self) -> bool {
         true
+    }
+
+    fn is_hdr10(&self) -> bool {
+        self.hdr10
     }
 
     fn disable(&self) {

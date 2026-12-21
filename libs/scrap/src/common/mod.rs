@@ -138,6 +138,12 @@ pub trait TraitCapturer {
     fn is_gdi(&self) -> bool;
     #[cfg(windows)]
     fn set_gdi(&mut self) -> bool;
+    #[cfg(windows)]
+    fn is_hdr_display(&self) -> bool {
+        false
+    }
+    #[cfg(windows)]
+    fn set_hdr10_passthrough(&mut self, _enable: bool) {}
 
     #[cfg(feature = "vram")]
     fn device(&self) -> AdapterDevice;
