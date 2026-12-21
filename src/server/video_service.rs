@@ -882,7 +882,6 @@ fn run(vs: VideoService) -> ResultType<()> {
         }
         #[cfg(all(windows, feature = "vram"))]
         if encoder.input_texture()
-            && !use_i444
             && matches!(codec_format, CodecFormat::H265 | CodecFormat::AV1)
             && !scrap::dxgi::hdr::HDR10_ENCODE_UNSUPPORTED
                 .load(std::sync::atomic::Ordering::Relaxed)

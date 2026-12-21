@@ -114,6 +114,7 @@ pub struct Enigo {
     multiple_click: i64,
     ignore_flags: bool,
     flags: CGEventFlags,
+    pressed_mask: usize,
     char_to_vkey_map: Map<String, Map<char, CGKeyCode>>,
 }
 
@@ -194,6 +195,7 @@ impl Default for Enigo {
             last_click_time: None,
             ignore_flags: false,
             flags: CGEventFlags::CGEventFlagNull,
+            pressed_mask: 0,
             char_to_vkey_map: Default::default(),
         }
     }
@@ -273,9 +275,18 @@ impl MouseControllable for Enigo {
         self.last_click_time = Some(now);
         let (current_x, current_y) = Self::mouse_location();
         let (button, event_type, btn_value) = match button {
-            MouseButton::Left => (CGMouseButton::Left, CGEventType::LeftMouseDown, None),
-            MouseButton::Middle => (CGMouseButton::Center, CGEventType::OtherMouseDown, None),
-            MouseButton::Right => (CGMouseButton::Right, CGEventType::RightMouseDown, None),
+            MouseButton::Left => {
+                self.pressed_mask |= 1;
+                (CGMouseButton::Left, CGEventType::LeftMouseDown, None)
+            }
+            MouseButton::Middle => {
+                self.pressed_mask |= 4;
+                (CGMouseButton::Center, CGEventType::OtherMouseDown, None)
+            }
+            MouseButton::Right => {
+                self.pressed_mask |= 2;
+                (CGMouseButton::Right, CGEventType::RightMouseDown, None)
+            }
             MouseButton::Back => (
                 CGMouseButton::Left,
                 CGEventType::OtherMouseDown,
@@ -312,9 +323,18 @@ impl MouseControllable for Enigo {
     fn mouse_up(&mut self, button: MouseButton) {
         let (current_x, current_y) = Self::mouse_location();
         let (button, event_type, btn_value) = match button {
-            MouseButton::Left => (CGMouseButton::Left, CGEventType::LeftMouseUp, None),
-            MouseButton::Middle => (CGMouseButton::Center, CGEventType::OtherMouseUp, None),
-            MouseButton::Right => (CGMouseButton::Right, CGEventType::RightMouseUp, None),
+            MouseButton::Left => {
+                self.pressed_mask &= !1;
+                (CGMouseButton::Left, CGEventType::LeftMouseUp, None)
+            }
+            MouseButton::Middle => {
+                self.pressed_mask &= !4;
+                (CGMouseButton::Center, CGEventType::OtherMouseUp, None)
+            }
+            MouseButton::Right => {
+                self.pressed_mask &= !2;
+                (CGMouseButton::Right, CGEventType::RightMouseUp, None)
+            }
             MouseButton::Back => (
                 CGMouseButton::Left,
                 CGEventType::OtherMouseUp,
@@ -549,7 +569,10 @@ impl Enigo {
     /// (MOUSE_EVENT_DELTA_X/Y) directly from CGEvent to calculate movementX/Y.
     /// Without setting these fields, the browser sees zero movement.
     fn mouse_move_to_impl(&mut self, x: i32, y: i32, delta: Option<(i32, i32)>) {
-        let pressed = Self::pressed_buttons();
+        // Combine AppKit's global button state with our locally tracked synthetic
+        // button mask so immediate post-down moves always emit *MouseDragged even
+        // when [NSEvent pressedMouseButtons] lags behind CGEventPost(HID).
+        let pressed = Self::pressed_buttons() | self.pressed_mask;
 
         // Determine event type and corresponding mouse button based on pressed buttons.
         // The CGMouseButton must match the event type for drag events.

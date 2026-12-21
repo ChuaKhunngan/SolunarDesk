@@ -1523,7 +1523,13 @@ pub mod solunar_vdd {
             before_displays,
             after_displays
         );
-        let rc = windows::set_display_topology_extend();
+        let mut rc = windows::set_display_topology_extend();
+        if rc != 0 {
+            // Windows PnP monitor enumeration can briefly return ERROR_GEN_FAILURE (31)
+            // immediately after IddCx monitor arrival; retry once after a short settle.
+            std::thread::sleep(Duration::from_millis(400));
+            rc = windows::set_display_topology_extend();
+        }
         if rc != 0 {
             log::warn!(
                 "SetDisplayConfig(SDC_TOPOLOGY_EXTEND) returned error code {}",
@@ -1581,6 +1587,27 @@ pub mod solunar_vdd {
                 rc
             );
         }
+    }
+
+    /// Retroactively enables Windows HDR (Advanced Color) on all currently tracked
+    /// SolunarVDD targets (e.g. when the viewer toggles HDR ON after connecting).
+    pub fn enable_hdr_on_all_monitors() {
+        let targets: Vec<(Luid, u32)> = {
+            let st = STATE.lock().unwrap();
+            st.monitors
+                .iter()
+                .filter(|m| m.target_id != 0)
+                .map(|m| (m.adapter_luid, m.target_id))
+                .collect()
+        };
+        if targets.is_empty() {
+            return;
+        }
+        std::thread::spawn(move || {
+            for (luid, target_id) in targets {
+                try_enable_hdr_for_target(luid, target_id);
+            }
+        });
     }
 
     fn add_virtual_display(width: u32, height: u32, refresh_rate: u32) -> ResultType<u32> {
@@ -1767,7 +1794,13 @@ pub mod solunar_vdd {
 
         for m in to_remove {
             if let Err(e) = remove_virtual_display_guid(m.guid) {
-                log::warn!("SolunarVDD remove monitor idx={} failed: {}", m.index, e);
+                // ERROR_NOT_FOUND (1168) means the monitor was already unplugged/cleaned up.
+                let is_not_found = e.to_string().contains("1168");
+                if is_not_found {
+                    log::debug!("SolunarVDD monitor idx={} already removed ({})", m.index, e);
+                } else {
+                    log::warn!("SolunarVDD remove monitor idx={} failed: {}", m.index, e);
+                }
             }
         }
         if STATE.lock().unwrap().monitors.is_empty() {

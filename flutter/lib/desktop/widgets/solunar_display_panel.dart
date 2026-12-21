@@ -362,6 +362,8 @@ class _SolunarDisplayPanelState extends State<SolunarDisplayPanel> {
     await _changeResolution(bestW, bestH);
   }
 
+  bool _macVirtualDisplayRequested = false;
+
   Future<void> _addVirtualDisplay() async {
     if (_pi.isAmyuniIdd) {
       if (_pi.amyuniVirtualDisplayCount >= 4) return;
@@ -382,6 +384,13 @@ class _SolunarDisplayPanelState extends State<SolunarDisplayPanel> {
           break;
         }
       }
+    } else if (_pi.platform == kPeerPlatformMacOS) {
+      await bind.sessionToggleVirtualDisplay(
+        sessionId: _sessionId,
+        index: 0,
+        on: true,
+      );
+      _macVirtualDisplayRequested = true;
     }
     if (mounted) setState(() {});
   }
@@ -400,6 +409,13 @@ class _SolunarDisplayPanelState extends State<SolunarDisplayPanel> {
         index: kAllVirtualDisplay,
         on: false,
       );
+    } else if (_pi.platform == kPeerPlatformMacOS) {
+      await bind.sessionToggleVirtualDisplay(
+        sessionId: _sessionId,
+        index: 0,
+        on: false,
+      );
+      _macVirtualDisplayRequested = false;
     }
     if (mounted) setState(() {});
   }
@@ -462,7 +478,12 @@ class _SolunarDisplayPanelState extends State<SolunarDisplayPanel> {
         !privacyBlocksVirtualDisplay;
     final virtualCount = _pi.isAmyuniIdd
         ? _pi.amyuniVirtualDisplayCount
-        : (_pi.isRustDeskIdd ? _pi.RustDeskVirtualDisplays.length : 0);
+        : (_pi.isRustDeskIdd
+            ? _pi.RustDeskVirtualDisplays.length
+            : (_pi.platform == kPeerPlatformMacOS &&
+                    (_macVirtualDisplayRequested || displays.length > 1)
+                ? 1
+                : 0));
 
     final addVirtualTile = _displayTile(
       label: st('+ 虚拟显示器'),

@@ -87,15 +87,19 @@ impl EncoderApi for VRamEncoder {
     {
         match cfg {
             EncoderCfg::VRAM(config) => {
+                let hw_bitrate_ceiling = match config.feature.data_format {
+                    DataFormat::H264 | DataFormat::H265 => 200_000,
+                    _ => 250_000,
+                };
                 let mut bitrate = Self::bitrate(
                     config.feature.data_format,
                     config.width,
                     config.height,
                     config.quality,
                 )
-                .clamp(400, 1_000_000);
+                .clamp(400, hw_bitrate_ceiling);
                 if let Some(cap) = config.max_bitrate_kbps {
-                    bitrate = bitrate.min(cap.clamp(400, 1_000_000));
+                    bitrate = bitrate.min(cap.clamp(400, hw_bitrate_ceiling));
                 }
                 let framerate = config.framerate.clamp(15, 480);
                 let gop = config.keyframe_interval.unwrap_or(MAX_GOP as _) as i32;
@@ -110,9 +114,11 @@ impl EncoderApi for VRamEncoder {
                         gop,
                     },
                 };
+                // HDR10 takes priority over 4:4:4 when both are enabled and the captured
+                // display is actively outputting HDR (10-bit P010 PQ), automatically
+                // falling back to 4:4:4 when the desktop is SDR.
                 #[cfg(windows)]
-                let want_hdr10 = !i444
-                    && matches!(
+                let want_hdr10 = matches!(
                         config.feature.data_format,
                         DataFormat::H265 | DataFormat::AV1
                     )
@@ -129,17 +135,18 @@ impl EncoderApi for VRamEncoder {
                     match Encoder::new_with_flags(ctx.clone(), false, true) {
                         Ok(enc) => (Ok(enc), true),
                         Err(_) => {
-                            log::warn!("VRAM 10-bit HDR10 P010 encoder unavailable; falling back to 8-bit NV12");
+                            log::warn!("VRAM 10-bit HDR10 P010 encoder unavailable; falling back to 8-bit");
                             #[cfg(windows)]
                             crate::dxgi::hdr::HDR10_ENCODE_UNSUPPORTED
                                 .store(true, std::sync::atomic::Ordering::Relaxed);
-                            (Encoder::new_with_flags(ctx.clone(), false, false), false)
+                            (Encoder::new_with_flags(ctx.clone(), i444, false), false)
                         }
                     }
                 } else {
                     (Encoder::new_with_flags(ctx.clone(), i444, false), false)
                 };
 
+                let effective_i444 = if active_hdr10 { false } else { i444 };
                 match encoder_res {
                     Ok(encoder) => {
                         #[cfg(windows)]
@@ -150,7 +157,7 @@ impl EncoderApi for VRamEncoder {
                             config.feature.vendor,
                             config.feature.luid,
                             config.feature.data_format,
-                            i444,
+                            effective_i444,
                             active_hdr10,
                             config.width,
                             config.height,
@@ -166,7 +173,7 @@ impl EncoderApi for VRamEncoder {
                             framerate,
                             max_bitrate_kbps: config.max_bitrate_kbps,
                             hdr10: active_hdr10,
-                            i444,
+                            i444: effective_i444,
                         })
                     }
                     Err(_) => {

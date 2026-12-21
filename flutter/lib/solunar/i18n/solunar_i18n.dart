@@ -2431,6 +2431,13 @@ class SolunarI18n {
       '커서 및 멀티 디스플레이 세부 설정',
       'Detalles de cursor y multipantalla',
     ],
+    'HDR10 激活时使用 10-bit 4:2:0 (P010)，SDR 桌面自动启用 4:4:4': [
+      'HDR10 啟用時使用 10-bit 4:2:0 (P010)，SDR 桌面自動啟用 4:4:4',
+      'Uses 10-bit 4:2:0 (P010) when HDR10 is active; auto-enables 4:4:4 on SDR desktops',
+      'HDR10 有効時は 10-bit 4:2:0 (P010)、SDR デスクトップ時は自動で 4:4:4 を使用します',
+      'HDR10 활성 시 10-bit 4:2:0 (P010)을 사용하며, SDR 데스크톱에서는 자동으로 4:4:4가 활성화됩니다',
+      'Usa 10-bit 4:2:0 (P010) con HDR10 activo; activa 4:4:4 automáticamente en escritorios SDR',
+    ],
   };
 }
 

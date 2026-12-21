@@ -5387,6 +5387,24 @@ impl Connection<'_> {
                             r.height,
                             e
                         );
+                    } else {
+                        #[cfg(target_os = "macos")]
+                        if let Ok(updated) = display_service::try_get_displays() {
+                            let infos = updated
+                                .iter()
+                                .map(|disp| DisplayInfo {
+                                    x: disp.origin().0 as _,
+                                    y: disp.origin().1 as _,
+                                    width: disp.width() as _,
+                                    height: disp.height() as _,
+                                    name: disp.name(),
+                                    online: disp.is_online(),
+                                    scale: disp.scale(),
+                                    ..Default::default()
+                                })
+                                .collect();
+                            self.retina.set_displays(&infos);
+                        }
                     }
                 }
             }
@@ -5515,6 +5533,9 @@ impl Connection<'_> {
                     .store(hdr_rolloff, std::sync::atomic::Ordering::Relaxed);
                 scrap::dxgi::hdr::HDR10_REQUESTED
                     .store(hdr_rolloff, std::sync::atomic::Ordering::Relaxed);
+                if hdr_rolloff {
+                    virtual_display_manager::solunar_vdd::enable_hdr_on_all_monitors();
+                }
                 log::info!(
                     "Solunar HDR10 / filmic tone-mapping set to {} (conn {})",
                     hdr_rolloff,
@@ -7576,8 +7597,8 @@ fn update_viewer_hdr_capability(conn_id: i32, update: Option<(bool, Option<u32>)
         #[cfg(windows)]
         {
             let prev = scrap::dxgi::hdr::VIEWER_HDR_CAPABLE.swap(all_hdr, Ordering::Relaxed);
-            scrap::dxgi::hdr::VIEWER_HDR_MAX_NITS.store(min_nits, Ordering::Relaxed);
-            if prev != all_hdr {
+            let prev_nits = scrap::dxgi::hdr::VIEWER_HDR_MAX_NITS.swap(min_nits, Ordering::Relaxed);
+            if prev != all_hdr || prev_nits != min_nits {
                 log::info!(
                     "Solunar Windows viewer HDR capability updated: {} (min_nits={}, viewers={}, conn={})",
                     all_hdr,
@@ -7590,8 +7611,8 @@ fn update_viewer_hdr_capability(conn_id: i32, update: Option<(bool, Option<u32>)
         #[cfg(target_os = "macos")]
         {
             let prev = scrap::quartz::VIEWER_HDR_CAPABLE.swap(all_hdr, Ordering::Relaxed);
-            scrap::quartz::VIEWER_HDR_MAX_NITS.store(min_nits, Ordering::Relaxed);
-            if prev != all_hdr {
+            let prev_nits = scrap::quartz::VIEWER_HDR_MAX_NITS.swap(min_nits, Ordering::Relaxed);
+            if prev != all_hdr || prev_nits != min_nits {
                 log::info!(
                     "Solunar macOS viewer HDR capability updated: {} (min_nits={}, viewers={}, conn={})",
                     all_hdr,
@@ -7719,9 +7740,20 @@ impl Retina {
             return;
         };
         let s = d.scale;
-        if s > 1.0 && e.x >= d.x && e.y >= d.y && e.x < d.x + d.width && e.y < d.y + d.height {
-            e.x = d.x + ((e.x - d.x) as f64 / s) as i32;
-            e.y = d.y + ((e.y - d.y) as f64 / s) as i32;
+        if s > 1.0 {
+            let in_bounds = e.x >= d.x && e.y >= d.y && e.x < d.x + d.width && e.y < d.y + d.height;
+            // For single-display sessions or transient resolution-change frames where the
+            // incoming pixel coordinate slightly overshoots the cached display bounds,
+            // clamp and scale rather than dropping the / s division (which would otherwise
+            // inject raw 2x physical Y and trigger the macOS Dock at the bottom edge).
+            if in_bounds || self.displays.len() == 1 {
+                let max_x = d.x + (d.width - 1).max(0);
+                let max_y = d.y + (d.height - 1).max(0);
+                let cx = e.x.clamp(d.x, max_x);
+                let cy = e.y.clamp(d.y, max_y);
+                e.x = d.x + ((cx - d.x) as f64 / s) as i32;
+                e.y = d.y + ((cy - d.y) as f64 / s) as i32;
+            }
         }
     }
 
