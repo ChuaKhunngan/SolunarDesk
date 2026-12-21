@@ -119,7 +119,6 @@ pub struct Enigo {
     ignore_flags: bool,
     flags: CGEventFlags,
     pressed_mask: usize,
-    dragged_since_down: bool,
     char_to_vkey_map: Map<String, Map<char, CGKeyCode>>,
 }
 
@@ -216,7 +215,6 @@ impl Default for Enigo {
             ignore_flags: false,
             flags: CGEventFlags::CGEventFlagNull,
             pressed_mask: 0,
-            dragged_since_down: false,
             char_to_vkey_map: Default::default(),
         }
     }
@@ -309,7 +307,6 @@ impl MouseControllable for Enigo {
         let (button, event_type, btn_value) = match button {
             MouseButton::Left => {
                 self.pressed_mask |= 1;
-                self.dragged_since_down = false;
                 (CGMouseButton::Left, CGEventType::LeftMouseDown, None)
             }
             MouseButton::Middle => {
@@ -363,7 +360,6 @@ impl MouseControllable for Enigo {
 
     fn mouse_up(&mut self, button: MouseButton) {
         let (current_x, current_y) = self.current_mouse_pos();
-        let is_left = matches!(button, MouseButton::Left);
         let (button, event_type, btn_value) = match button {
             MouseButton::Left => {
                 self.pressed_mask &= !1;
@@ -394,30 +390,6 @@ impl MouseControllable for Enigo {
         };
         let dest = CGPoint::new(current_x as f64, current_y as f64);
         if let Some(src) = self.event_source.as_ref() {
-            // macOS Live Text overlay on paused fullscreen web videos (e.g., Safari on macOS 27.2)
-            // swallows stationary LeftMouseDown -> LeftMouseUp sequences, whereas trackpads always
-            // emit a zero-pixel LeftMouseDragged in between. Synthesizing that zero-pixel drag
-            // bypasses the Live Text click swallow without moving the pointer.
-            if is_left && !self.dragged_since_down {
-                if let Ok(drag_event) = CGEvent::new_mouse_event(
-                    src.clone(),
-                    CGEventType::LeftMouseDragged,
-                    dest,
-                    CGMouseButton::Left,
-                ) {
-                    drag_event.set_integer_value_field(
-                        EventField::MOUSE_EVENT_CLICK_STATE,
-                        self.multiple_click.max(1),
-                    );
-                    drag_event.set_integer_value_field(
-                        EventField::MOUSE_EVENT_NUMBER,
-                        self.event_number,
-                    );
-                    drag_event.set_integer_value_field(EventField::MOUSE_EVENT_DELTA_X, 0);
-                    drag_event.set_integer_value_field(EventField::MOUSE_EVENT_DELTA_Y, 0);
-                    self.post_mouse_event(drag_event);
-                }
-            }
             if let Ok(event) = CGEvent::new_mouse_event(src.clone(), event_type, dest, button) {
                 event.set_integer_value_field(
                     EventField::MOUSE_EVENT_CLICK_STATE,
@@ -432,9 +404,6 @@ impl MouseControllable for Enigo {
                 }
                 self.post_mouse_event(event);
             }
-        }
-        if is_left {
-            self.dragged_since_down = false;
         }
     }
 
@@ -651,15 +620,17 @@ impl Enigo {
     fn mouse_move_to_impl(&mut self, x: i32, y: i32, delta: Option<(i32, i32)>) {
         let prev_pos = self.last_pos;
         self.last_pos = Some((x, y, std::time::Instant::now()));
-        // Combine AppKit's global button state with our locally tracked synthetic
-        // button mask so immediate post-down moves always emit *MouseDragged even
-        // when [NSEvent pressedMouseButtons] lags behind CGEventPost(HID).
-        let pressed = Self::pressed_buttons() | self.pressed_mask;
+        // Prefer our locally tracked synthetic button mask during active drags to avoid
+        // an AppKit [NSEvent pressedMouseButtons] round-trip on every drag tick.
+        let pressed = if self.pressed_mask != 0 {
+            self.pressed_mask
+        } else {
+            Self::pressed_buttons()
+        };
 
         // Determine event type and corresponding mouse button based on pressed buttons.
         // The CGMouseButton must match the event type for drag events.
         let (event_type, button) = if pressed & 1 > 0 {
-            self.dragged_since_down = true;
             (CGEventType::LeftMouseDragged, CGMouseButton::Left)
         } else if pressed & 2 > 0 {
             (CGEventType::RightMouseDragged, CGMouseButton::Right)
@@ -697,10 +668,6 @@ impl Enigo {
                     event.set_integer_value_field(EventField::MOUSE_EVENT_DELTA_Y, dy as i64);
                 }
                 if pressed > 0 {
-                    event.set_integer_value_field(
-                        EventField::MOUSE_EVENT_CLICK_STATE,
-                        self.multiple_click.max(1),
-                    );
                     event.set_integer_value_field(
                         EventField::MOUSE_EVENT_NUMBER,
                         self.event_number,

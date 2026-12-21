@@ -1697,9 +1697,11 @@ pub mod solunar_vdd {
             VirtualDisplayAddOut::default()
         };
 
-        // Wait up to 3s for Windows to enumerate the newly attached virtual display.
+        // Wait briefly for Windows to auto-activate the newly attached virtual display.
+        // If Windows leaves the first virtual monitor inactive/unextended, do not block
+        // for 3s on DISPLAY_DEVICE_ACTIVE; invoke ensure_extended_topology promptly.
         let wait_start = Instant::now();
-        while wait_start.elapsed() < Duration::from_secs(3) {
+        while wait_start.elapsed() < Duration::from_millis(500) {
             if get_monitor_count() > before_vdd {
                 break;
             }
@@ -1951,6 +1953,7 @@ mod windows {
     pub(super) fn set_display_topology_extend() -> i32 {
         const SDC_TOPOLOGY_EXTEND: u32 = 0x0000_0004;
         const SDC_APPLY: u32 = 0x0000_0080;
+        const SDC_ALLOW_CHANGES: u32 = 0x0000_0400;
         #[link(name = "user32")]
         extern "system" {
             fn SetDisplayConfig(
@@ -1967,7 +1970,7 @@ mod windows {
                 null_mut(),
                 0,
                 null_mut(),
-                SDC_TOPOLOGY_EXTEND | SDC_APPLY,
+                SDC_TOPOLOGY_EXTEND | SDC_APPLY | SDC_ALLOW_CHANGES,
             )
         }
     }

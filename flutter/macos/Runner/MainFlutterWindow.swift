@@ -135,10 +135,10 @@ inline float3 sample_p010_bt2020(texture2d<float, access::sample> texY,
                                  float2 uv,
                                  uint fullRange) {
     float y = texY.sample(s, uv).r;
-    float2 cbcr = texUV.sample(s, uv).rg - float2(0.5, 0.5);
+    float2 cbcr = texUV.sample(s, uv).rg - float2(32768.0 / 65535.0, 32768.0 / 65535.0);
     if (fullRange == 0u) {
-        y = (y - (64.0 / 1023.0)) * (1023.0 / 876.0);
-        cbcr *= (1023.0 / 896.0);
+        y = (y - (4096.0 / 65535.0)) * (65535.0 / 56064.0);
+        cbcr *= (65535.0 / 57344.0);
     }
     // ITU-R BT.2020 non-constant luminance matrix
     float r = y + 1.4746 * cbcr.y;

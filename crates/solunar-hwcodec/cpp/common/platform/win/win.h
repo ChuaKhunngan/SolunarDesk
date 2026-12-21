@@ -68,7 +68,10 @@ private:
   void nv12_to_bgra_bind_pipeline(int width, int height);
   bool nv12_to_bgra_draw();
 
-  // scRGB FP16 -> R10G10B10A2_UNORM (ST.2084 PQ BT.2020) pre-pass for HDR10 encode
+  // scRGB FP16 -> P010 direct 2-pass HLSL converter (bypasses buggy D3D11 VideoProcessorBlt P010 path)
+  bool ConvertScRgbFp16ToP010(ID3D11Texture2D *fp16In, ID3D11Texture2D *p010Out,
+                              int width, int height);
+  // scRGB FP16 -> R10G10B10A2_UNORM (ST.2084 PQ BT.2020) fallback pre-pass for HDR10 encode
   bool ConvertScRgbFp16ToPq10(ID3D11Texture2D *fp16In, int width, int height);
 
 public:
@@ -107,6 +110,8 @@ public:
   ComPtr<ID3D11RenderTargetView> hdrPq10Rtv_ = nullptr;
   ComPtr<ID3D11VertexShader> hdrPq10Vs_ = nullptr;
   ComPtr<ID3D11PixelShader> hdrPq10Ps_ = nullptr;
+  ComPtr<ID3D11PixelShader> hdrP010YPs_ = nullptr;
+  ComPtr<ID3D11PixelShader> hdrP010UvPs_ = nullptr;
   int hdrPq10Width_ = 0;
   int hdrPq10Height_ = 0;
 
