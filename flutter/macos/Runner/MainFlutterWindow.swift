@@ -179,6 +179,40 @@ fragment float4 solunar_p010_pq_cas_fs(VertexOut in [[stage_in]],
     return float4(pq_to_linear_edr(c), 1.0);
 }
 
+fragment float4 solunar_p010_pq_tonemap_fs(VertexOut in [[stage_in]],
+                                           texture2d<float, access::sample> texY [[texture(0)]],
+                                           texture2d<float, access::sample> texUV [[texture(1)]],
+                                           sampler linSampler [[sampler(0)]],
+                                           constant SolunarDirectUniforms& u [[buffer(0)]]) {
+    float2 uv = in.uv;
+    float3 c = sample_p010_bt2020(texY, texUV, linSampler, uv, u.fullRange);
+    if (u.sharpness > 0.001) {
+        float2 texel = float2(1.0 / float(texY.get_width()), 1.0 / float(texY.get_height()));
+        float3 n = sample_p010_bt2020(texY, texUV, linSampler, uv + float2(0.0, -texel.y), u.fullRange);
+        float3 s = sample_p010_bt2020(texY, texUV, linSampler, uv + float2(0.0,  texel.y), u.fullRange);
+        float3 w = sample_p010_bt2020(texY, texUV, linSampler, uv + float2(-texel.x, 0.0), u.fullRange);
+        float3 e = sample_p010_bt2020(texY, texUV, linSampler, uv + float2( texel.x, 0.0), u.fullRange);
+        c = apply_cas(c, n, s, w, e, u.sharpness);
+    }
+    float3 lin2020 = pq_to_linear_edr(c);
+    // Linear ITU-R BT.2020 -> Linear Display P3 (D65)
+    float3 linP3 = float3(
+         1.34357825 * lin2020.r - 0.28217967 * lin2020.g - 0.06139858 * lin2020.b,
+        -0.06529745 * lin2020.r + 1.07578792 * lin2020.g - 0.01049046 * lin2020.b,
+         0.00282179 * lin2020.r - 0.01959849 * lin2020.g + 1.01677671 * lin2020.b
+    );
+    linP3 = max(linP3, float3(0.0));
+    // Luminance-preserving soft shoulder roll-off into Display P3 SDR [0, 1]
+    float lum = dot(linP3, float3(0.2289746, 0.6917385, 0.0792869));
+    if (lum > 0.85) {
+        float mappedLum = 0.85 + 0.15 * tanh((lum - 0.85) / 0.85);
+        linP3 *= (mappedLum / max(lum, 1e-6));
+    }
+    linP3 = clamp(linP3, 0.0, 1.0);
+    float3 srgb = select(12.92 * linP3, 1.055 * pow(linP3, float3(1.0 / 2.4)) - 0.055, linP3 > float3(0.0031308));
+    return float4(clamp(srgb, 0.0, 1.0), 1.0);
+}
+
 inline float3 sample_yuv444(texture2d<float, access::sample> texY,
                             texture2d<float, access::sample> texU,
                             texture2d<float, access::sample> texV,
@@ -262,6 +296,7 @@ final class SolunarMetalDirectRenderer {
     private let nv12Pipeline: MTLRenderPipelineState?
     private let bgraPipeline: MTLRenderPipelineState?
     private let hdr10PqPipeline: MTLRenderPipelineState?
+    private let hdr10PqTonemapPipeline: MTLRenderPipelineState?
     private let yuv444Pipeline: MTLRenderPipelineState?
     private let sdrSrgbColorSpace: CGColorSpace?
     private let sdrP3ColorSpace: CGColorSpace?
@@ -326,6 +361,16 @@ final class SolunarMetalDirectRenderer {
                     self.hdr10PqPipeline = nil
                 }
 
+                if let fsHdrTm = lib.makeFunction(name: "solunar_p010_pq_tonemap_fs") {
+                    let d3Tm = MTLRenderPipelineDescriptor()
+                    d3Tm.vertexFunction = vs
+                    d3Tm.fragmentFunction = fsHdrTm
+                    d3Tm.colorAttachments[0].pixelFormat = .bgra8Unorm
+                    self.hdr10PqTonemapPipeline = try? dev.makeRenderPipelineState(descriptor: d3Tm)
+                } else {
+                    self.hdr10PqTonemapPipeline = nil
+                }
+
                 if let fs444 = lib.makeFunction(name: "solunar_yuv444_cas_fs") {
                     let d4 = MTLRenderPipelineDescriptor()
                     d4.vertexFunction = vs
@@ -339,6 +384,7 @@ final class SolunarMetalDirectRenderer {
                 self.nv12Pipeline = nil
                 self.bgraPipeline = nil
                 self.hdr10PqPipeline = nil
+                self.hdr10PqTonemapPipeline = nil
                 self.yuv444Pipeline = nil
             }
             self.sdrSrgbColorSpace = CGColorSpace(name: CGColorSpace.sRGB)
@@ -350,6 +396,7 @@ final class SolunarMetalDirectRenderer {
             self.nv12Pipeline = nil
             self.bgraPipeline = nil
             self.hdr10PqPipeline = nil
+            self.hdr10PqTonemapPipeline = nil
             self.yuv444Pipeline = nil
             self.sdrSrgbColorSpace = nil
             self.sdrP3ColorSpace = nil
@@ -485,16 +532,19 @@ final class SolunarMetalDirectRenderer {
         let isYuv444Planar = CVPixelBufferGetPlaneCount(pixelBuffer) == 3
             && self.yuv444Pipeline != nil
         let isBgra = fmt == kCVPixelFormatType_32BGRA
-        if sharp <= 0.001 && !isBiPlanar444 && !isYuv444Planar {
+        // Always convert 10-bit P010 ('x420') and 4:4:4 planar/bi-planar frames into
+        // 32BGRA for FlutterTexture (raw bi-planar P010 renders solid black in Flutter).
+        if sharp <= 0.001 && !isBiPlanar444 && !isYuv444Planar && !isP010 {
             return nil
         }
         if !isNv12_8 && !isBiPlanar444 && !isP010 && !isYuv444Planar && !isBgra {
             return nil
         }
+        var isHdr10Pq = false
         if isP010,
            let trc = CVBufferGetAttachment(pixelBuffer, kCVImageBufferTransferFunctionKey, nil)?.takeUnretainedValue(),
            CFEqual(trc, kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ) {
-            return nil
+            isHdr10Pq = true
         }
 
         let width = CVPixelBufferGetWidth(pixelBuffer)
@@ -559,7 +609,7 @@ final class SolunarMetalDirectRenderer {
         var uniforms = SolunarDirectUniformsSwift(sharpness: sharp, fullRange: fullRange, colorMatrix: colorMatrix)
 
         if isNv12_8 || isBiPlanar444 || isP010 {
-            guard let pipe = self.nv12Pipeline else {
+            guard let pipe = (isHdr10Pq ? (self.hdr10PqTonemapPipeline ?? self.nv12Pipeline) : self.nv12Pipeline) else {
                 enc.endEncoding()
                 return nil
             }
@@ -650,7 +700,25 @@ final class SolunarMetalDirectRenderer {
         enc.endEncoding()
         cmdBuf.commit()
         cmdBuf.waitUntilCompleted()
-        applySdrColorAttachments(to: outPb, matching: pixelBuffer)
+        if isHdr10Pq {
+            CVBufferSetAttachment(
+                outPb,
+                kCVImageBufferColorPrimariesKey,
+                kCVImageBufferColorPrimaries_P3_D65,
+                .shouldPropagate
+            )
+            CVBufferSetAttachment(
+                outPb,
+                kCVImageBufferTransferFunctionKey,
+                kCVImageBufferTransferFunction_sRGB,
+                .shouldPropagate
+            )
+            if let cs = self.sdrP3ColorSpace ?? self.sdrSrgbColorSpace {
+                CVBufferSetAttachment(outPb, kCVImageBufferCGColorSpaceKey, cs, .shouldPropagate)
+            }
+        } else {
+            applySdrColorAttachments(to: outPb, matching: pixelBuffer)
+        }
         return outPb
     }
 

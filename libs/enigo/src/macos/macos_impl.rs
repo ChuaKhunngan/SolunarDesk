@@ -119,6 +119,7 @@ pub struct Enigo {
     ignore_flags: bool,
     flags: CGEventFlags,
     pressed_mask: usize,
+    dragged_since_down: bool,
     char_to_vkey_map: Map<String, Map<char, CGKeyCode>>,
 }
 
@@ -173,6 +174,17 @@ impl Enigo {
         event.set_integer_value_field(EventField::EVENT_SOURCE_USER_DATA, ENIGO_INPUT_EXTRA_VALUE);
         event.post(CGEventTapLocation::HID);
     }
+
+    // Mouse events leave EVENT_SOURCE_USER_DATA at 0 (matching real mice and Chrome
+    // Remote Desktop) so AppKit/WebKit overlays and modern macOS apps do not reject
+    // synthetic clicks (upstream RustDesk #17710). Privacy mode on macOS only blocks
+    // kCGEventSourceStateHIDSystemState, whereas our event_source is CombinedSessionState.
+    fn post_mouse_event(&self, event: CGEvent) {
+        if !self.ignore_flags {
+            event.set_flags(self.flags);
+        }
+        event.post(CGEventTapLocation::HID);
+    }
 }
 
 impl Default for Enigo {
@@ -204,6 +216,7 @@ impl Default for Enigo {
             ignore_flags: false,
             flags: CGEventFlags::CGEventFlagNull,
             pressed_mask: 0,
+            dragged_since_down: false,
             char_to_vkey_map: Default::default(),
         }
     }
@@ -296,6 +309,7 @@ impl MouseControllable for Enigo {
         let (button, event_type, btn_value) = match button {
             MouseButton::Left => {
                 self.pressed_mask |= 1;
+                self.dragged_since_down = false;
                 (CGMouseButton::Left, CGEventType::LeftMouseDown, None)
             }
             MouseButton::Middle => {
@@ -322,10 +336,13 @@ impl MouseControllable for Enigo {
             }
         };
         self.event_number = self.event_number.wrapping_add(1);
+        if self.event_number == 0 {
+            self.event_number = 1;
+        }
         let dest = CGPoint::new(current_x as f64, current_y as f64);
         if let Some(src) = self.event_source.as_ref() {
             if let Ok(event) = CGEvent::new_mouse_event(src.clone(), event_type, dest, button) {
-                // Always populate click state (>= 1) and event number so AppKit/WebKit
+                // Always populate click state (>= 1) and non-zero event number so AppKit/WebKit
                 // overlays (e.g., fullscreen video Live Text) recognize synthetic clicks.
                 event.set_integer_value_field(
                     EventField::MOUSE_EVENT_CLICK_STATE,
@@ -338,7 +355,7 @@ impl MouseControllable for Enigo {
                 if let Some(v) = btn_value {
                     event.set_integer_value_field(EventField::MOUSE_EVENT_BUTTON_NUMBER, v);
                 }
-                self.post(event, None);
+                self.post_mouse_event(event);
             }
         }
         Ok(())
@@ -346,6 +363,7 @@ impl MouseControllable for Enigo {
 
     fn mouse_up(&mut self, button: MouseButton) {
         let (current_x, current_y) = self.current_mouse_pos();
+        let is_left = matches!(button, MouseButton::Left);
         let (button, event_type, btn_value) = match button {
             MouseButton::Left => {
                 self.pressed_mask &= !1;
@@ -376,6 +394,30 @@ impl MouseControllable for Enigo {
         };
         let dest = CGPoint::new(current_x as f64, current_y as f64);
         if let Some(src) = self.event_source.as_ref() {
+            // macOS Live Text overlay on paused fullscreen web videos (e.g., Safari on macOS 27.2)
+            // swallows stationary LeftMouseDown -> LeftMouseUp sequences, whereas trackpads always
+            // emit a zero-pixel LeftMouseDragged in between. Synthesizing that zero-pixel drag
+            // bypasses the Live Text click swallow without moving the pointer.
+            if is_left && !self.dragged_since_down {
+                if let Ok(drag_event) = CGEvent::new_mouse_event(
+                    src.clone(),
+                    CGEventType::LeftMouseDragged,
+                    dest,
+                    CGMouseButton::Left,
+                ) {
+                    drag_event.set_integer_value_field(
+                        EventField::MOUSE_EVENT_CLICK_STATE,
+                        self.multiple_click.max(1),
+                    );
+                    drag_event.set_integer_value_field(
+                        EventField::MOUSE_EVENT_NUMBER,
+                        self.event_number,
+                    );
+                    drag_event.set_integer_value_field(EventField::MOUSE_EVENT_DELTA_X, 0);
+                    drag_event.set_integer_value_field(EventField::MOUSE_EVENT_DELTA_Y, 0);
+                    self.post_mouse_event(drag_event);
+                }
+            }
             if let Ok(event) = CGEvent::new_mouse_event(src.clone(), event_type, dest, button) {
                 event.set_integer_value_field(
                     EventField::MOUSE_EVENT_CLICK_STATE,
@@ -388,8 +430,11 @@ impl MouseControllable for Enigo {
                 if let Some(v) = btn_value {
                     event.set_integer_value_field(EventField::MOUSE_EVENT_BUTTON_NUMBER, v);
                 }
-                self.post(event, None);
+                self.post_mouse_event(event);
             }
+        }
+        if is_left {
+            self.dragged_since_down = false;
         }
     }
 
@@ -614,6 +659,7 @@ impl Enigo {
         // Determine event type and corresponding mouse button based on pressed buttons.
         // The CGMouseButton must match the event type for drag events.
         let (event_type, button) = if pressed & 1 > 0 {
+            self.dragged_since_down = true;
             (CGEventType::LeftMouseDragged, CGMouseButton::Left)
         } else if pressed & 2 > 0 {
             (CGEventType::RightMouseDragged, CGMouseButton::Right)
@@ -652,11 +698,15 @@ impl Enigo {
                 }
                 if pressed > 0 {
                     event.set_integer_value_field(
+                        EventField::MOUSE_EVENT_CLICK_STATE,
+                        self.multiple_click.max(1),
+                    );
+                    event.set_integer_value_field(
                         EventField::MOUSE_EVENT_NUMBER,
                         self.event_number,
                     );
                 }
-                self.post(event, None);
+                self.post_mouse_event(event);
             }
         }
     }

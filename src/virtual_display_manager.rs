@@ -1530,26 +1530,49 @@ pub mod solunar_vdd {
             before_displays,
             after_displays
         );
-        let mut rc = windows::set_display_topology_extend();
-        if rc != 0 {
-            // Windows PnP monitor enumeration can briefly return ERROR_GEN_FAILURE (31)
-            // immediately after IddCx monitor arrival; retry once after a short settle.
-            std::thread::sleep(Duration::from_millis(400));
-            rc = windows::set_display_topology_extend();
-        }
-        if rc != 0 {
-            log::warn!(
-                "SetDisplayConfig(SDC_TOPOLOGY_EXTEND) returned error code {}",
-                rc
-            );
-            return;
-        }
-        for _ in 0..15 {
-            std::thread::sleep(Duration::from_millis(100));
+        // Windows PnP / DWM monitor arrival for the first IddCx target can return
+        // ERROR_GEN_FAILURE (31) or ERROR_ACCESS_DENIED (5) for ~1-2s while CCD
+        // finishes enumerating the new display. Retry with backoff so the first
+        // click exposes the virtual display reliably.
+        let mut applied = false;
+        let mut last_rc = 0;
+        for attempt in 1..=8 {
             after_displays = scrap::Display::all().map(|d| d.len()).unwrap_or(0);
             if after_displays > before_displays {
                 return;
             }
+            last_rc = windows::set_display_topology_extend();
+            if last_rc == 0 {
+                applied = true;
+                if attempt > 1 {
+                    log::info!(
+                        "SetDisplayConfig(SDC_TOPOLOGY_EXTEND) succeeded on attempt {}",
+                        attempt
+                    );
+                }
+                for _ in 0..15 {
+                    std::thread::sleep(Duration::from_millis(100));
+                    after_displays = scrap::Display::all().map(|d| d.len()).unwrap_or(0);
+                    if after_displays > before_displays {
+                        return;
+                    }
+                }
+                // CCD accepted the call before the new target finished settling;
+                // loop to re-apply once more if attempts remain.
+                continue;
+            }
+            log::debug!(
+                "SetDisplayConfig(SDC_TOPOLOGY_EXTEND) attempt {} returned error code {}; retrying...",
+                attempt,
+                last_rc
+            );
+            std::thread::sleep(Duration::from_millis(400));
+        }
+        if !applied {
+            log::warn!(
+                "SetDisplayConfig(SDC_TOPOLOGY_EXTEND) failed after retries (last error code {})",
+                last_rc
+            );
         }
     }
 
