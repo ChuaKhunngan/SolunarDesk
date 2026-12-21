@@ -630,7 +630,7 @@ bool NativeDevice::Process(ID3D11Texture2D *in, ID3D11Texture2D *out, int width,
   if (inDesc.Format == DXGI_FORMAT_R16G16B16A16_FLOAT &&
       (outDesc.Format == DXGI_FORMAT_P010 ||
        colorSpace_out == DXGI_COLOR_SPACE_YCBCR_STUDIO_G2084_TOPLEFT_P2020 ||
-       colorSpace_out == DXGI_COLOR_SPACE_YCBCR_FULL_G2084_TOPLEFT_P2020)) {
+       colorSpace_out == DXGI_COLOR_SPACE_YCBCR_STUDIO_G2084_LEFT_P2020)) {
     if (!ConvertScRgbFp16ToPq10(in, width, height)) {
       return false;
     }
