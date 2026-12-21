@@ -1301,13 +1301,22 @@ pub fn main_set_local_option(key: String, value: String) {
     if key == "solunar-gpu-sharpening" {
         crate::flutter::set_win_cas_sharpness(if value == "N" { 0.0 } else { 0.35 });
     }
+    let is_frame_pacing_key = key == "solunar-frame-pacing";
     #[cfg(all(target_os = "windows", feature = "vram"))]
-    if key == "solunar-frame-pacing" {
+    if is_frame_pacing_key {
         crate::flutter::set_win_frame_pacing(value != "N");
     }
     set_local_option(key, value.clone());
     let is_render_target =
         |session: &crate::flutter::FlutterSession| session.is_default() || session.is_view_camera();
+    if is_frame_pacing_key {
+        for session in sessions::get_sessions() {
+            if !is_render_target(&session) {
+                continue;
+            }
+            session.set_option("solunar-frame-pacing".to_owned(), value.clone());
+        }
+    }
     if is_texture_render_key {
         let session_event = [("v", &value)];
         for session in sessions::get_sessions() {

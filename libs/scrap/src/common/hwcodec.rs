@@ -238,8 +238,8 @@ impl EncoderApi for HwRamEncoder {
                 bitrate = Self::check_bitrate_range(&config, bitrate);
                 let gop = config.keyframe_interval.unwrap_or(DEFAULT_GOP as _) as i32;
                 // Hardware True-Color YUV 4:4:4 on NVENC (H.264 High 4:4:4 / HEVC RExt)
-                // and 10-bit PQ HDR10 (P010LE) on macOS VideoToolbox HEVC Main10,
-                // both with automatic NV12 fallback.
+                // and 10-bit P010LE (HDR10 or auto 10-bit SDR) on macOS VideoToolbox HEVC Main10,
+                // all with automatic NV12 fallback.
                 let prefer_hw_444 = i444
                     && config.name.contains("nvenc")
                     && (config.name.contains("h264") || config.name.contains("hevc"));
@@ -251,7 +251,16 @@ impl EncoderApi for HwRamEncoder {
                     && config.name.contains("hevc_videotoolbox");
                 #[cfg(not(target_os = "macos"))]
                 let prefer_macos_hdr10 = false;
-                let pixfmt = if prefer_macos_hdr10 {
+                #[cfg(target_os = "macos")]
+                let prefer_macos_sdr10 = !prefer_macos_hdr10
+                    && crate::quartz::SDR10_ACTIVE
+                        .load(std::sync::atomic::Ordering::Relaxed)
+                    && !crate::quartz::SDR10_ENCODE_UNSUPPORTED
+                        .load(std::sync::atomic::Ordering::Relaxed)
+                    && config.name.contains("hevc_videotoolbox");
+                #[cfg(not(target_os = "macos"))]
+                let prefer_macos_sdr10 = false;
+                let pixfmt = if prefer_macos_hdr10 || prefer_macos_sdr10 {
                     AVPixelFormat::AV_PIX_FMT_P010LE
                 } else if prefer_hw_444 {
                     AVPixelFormat::AV_PIX_FMT_YUV444P
@@ -295,7 +304,7 @@ impl EncoderApi for HwRamEncoder {
                         bitrate: actual_bitrate,
                         config,
                     }),
-                    Err(_) if prefer_macos_hdr10 || prefer_hw_444 => {
+                    Err(_) if prefer_macos_hdr10 || prefer_macos_sdr10 || prefer_hw_444 => {
                         if prefer_macos_hdr10 {
                             log::warn!(
                                 "10-bit P010LE HDR10 encode failed on {}; latching unsupported and falling back to NV12",
@@ -306,6 +315,17 @@ impl EncoderApi for HwRamEncoder {
                                 crate::quartz::HDR10_ENCODE_UNSUPPORTED
                                     .store(true, std::sync::atomic::Ordering::Relaxed);
                                 crate::quartz::set_hdr10_active(false);
+                            }
+                        } else if prefer_macos_sdr10 {
+                            log::warn!(
+                                "10-bit P010LE SDR encode failed on {}; latching unsupported and falling back to NV12",
+                                config.name
+                            );
+                            #[cfg(target_os = "macos")]
+                            {
+                                crate::quartz::SDR10_ENCODE_UNSUPPORTED
+                                    .store(true, std::sync::atomic::Ordering::Relaxed);
+                                crate::quartz::set_sdr10_active(false);
                             }
                         } else {
                             log::warn!(

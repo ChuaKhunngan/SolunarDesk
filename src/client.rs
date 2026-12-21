@@ -4178,6 +4178,15 @@ impl LoginConfigHandler {
                 viewer_hdr_max_nits as u64,
             );
         }
+        // Sync viewer Adaptive Frame Pacing preference to host so macOS
+        // ScreenCaptureKit can use queueDepth=4 for smooth cadence when ON
+        // and queueDepth=2 for lowest interactive latency when OFF.
+        let frame_pacing_opt = Config::get_option("solunar-frame-pacing");
+        let frame_pacing_val: u64 = if frame_pacing_opt == "N" { 1 } else { 2 };
+        msg.special_fields.mut_unknown_fields().add_varint(
+            solunar_transport::OPTION_FRAME_PACING_FIELD,
+            frame_pacing_val,
+        );
         let view_only = self.get_toggle_option("view-only");
         if view_only {
             msg.disable_keyboard = BoolOption::Yes.into();

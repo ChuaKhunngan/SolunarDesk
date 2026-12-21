@@ -719,6 +719,9 @@ fn run(vs: VideoService) -> ResultType<()> {
     );
     let client_record = video_qos.record();
     drop(video_qos);
+    #[cfg(all(target_os = "macos", feature = "hwcodec"))]
+    let cap_was_p010 = scrap::quartz::HDR10_ACTIVE.load(std::sync::atomic::Ordering::Relaxed)
+        || scrap::quartz::SDR10_ACTIVE.load(std::sync::atomic::Ordering::Relaxed);
     let (mut encoder, encoder_cfg, codec_format, use_i444, recorder) = match setup_encoder(
         &c,
         sp.name(),
@@ -755,6 +758,18 @@ fn run(vs: VideoService) -> ResultType<()> {
     c.set_output_texture(encoder.input_texture());
     #[cfg(all(windows, feature = "vram"))]
     c.set_hdr10_passthrough(encoder.is_hdr10());
+    #[cfg(all(target_os = "macos", feature = "hwcodec"))]
+    {
+        let enc_is_p010 = encoder.yuvfmt().pixfmt == scrap::Pixfmt::P010;
+        if cap_was_p010 != enc_is_p010 {
+            log::info!(
+                "switch due to macOS P010 capturer/encoder pixel format sync (cap_p010={}, enc_p010={})",
+                cap_was_p010,
+                enc_is_p010
+            );
+            bail!("SWITCH");
+        }
+    }
     #[cfg(target_os = "android")]
     if vs.source.is_monitor() {
         if let Err(e) = check_change_scale(encoder.is_hardware()) {
@@ -916,10 +931,28 @@ fn run(vs: VideoService) -> ResultType<()> {
                 .load(std::sync::atomic::Ordering::Relaxed);
             if want_hdr != is_hdr {
                 scrap::quartz::set_hdr10_active(want_hdr);
+                if want_hdr {
+                    scrap::quartz::set_sdr10_active(false);
+                }
                 log::info!(
                     "switch due to macOS HDR10 negotiation changed ({} -> {})",
                     is_hdr,
                     want_hdr
+                );
+                bail!("SWITCH");
+            }
+            let want_sdr10 = !want_hdr
+                && !scrap::quartz::SDR10_ENCODE_UNSUPPORTED
+                    .load(std::sync::atomic::Ordering::Relaxed)
+                && matches!(codec_format, CodecFormat::H265);
+            let is_sdr10 = scrap::quartz::SDR10_ACTIVE
+                .load(std::sync::atomic::Ordering::Relaxed);
+            if want_sdr10 != is_sdr10 {
+                scrap::quartz::set_sdr10_active(want_sdr10);
+                log::info!(
+                    "switch due to macOS 10-bit SDR negotiation changed ({} -> {})",
+                    is_sdr10,
+                    want_sdr10
                 );
                 bail!("SWITCH");
             }

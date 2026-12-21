@@ -71,6 +71,8 @@ pub mod fields {
     pub const TEST_DELAY_HDR_MAX_CLL_FIELD: u32 = 57;
     /// Custom varint unknown field on `TestDelay`: host HDR10 static metadata MaxFALL in nits (`0` = unknown).
     pub const TEST_DELAY_HDR_MAX_FALL_FIELD: u32 = 58;
+    /// Custom varint unknown field on `OptionMessage`: viewer Adaptive Frame Pacing (`2` = ON / smooth cadence, `1` = OFF / lowest latency).
+    pub const OPTION_FRAME_PACING_FIELD: u32 = 59;
 }
 
 /// Default rendezvous and relay port groups probed when no explicit port is configured.
@@ -362,6 +364,7 @@ mod tests {
             super::fields::TEST_DELAY_VIDEO_DROP_COUNT_FIELD,
             super::fields::TEST_DELAY_HDR_MAX_CLL_FIELD,
             super::fields::TEST_DELAY_HDR_MAX_FALL_FIELD,
+            super::fields::OPTION_FRAME_PACING_FIELD,
         ];
         let unique: std::collections::HashSet<u32> = fields.iter().copied().collect();
         assert_eq!(unique.len(), fields.len(), "duplicate protocol field number");

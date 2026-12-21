@@ -27,6 +27,15 @@ impl Encoder {
     }
 
     pub fn new_with_flags(ctx: EncodeContext, i444: bool, hdr10: bool) -> Result<Self, ()> {
+        Self::new_with_mode(ctx, i444, hdr10, false)
+    }
+
+    pub fn new_with_mode(
+        ctx: EncodeContext,
+        i444: bool,
+        hdr10: bool,
+        sdr10: bool,
+    ) -> Result<Self, ()> {
         init_av_log();
         if ctx.d.width % 2 == 1 || ctx.d.height % 2 == 1 {
             return Err(());
@@ -34,7 +43,9 @@ impl Encoder {
         if ctx.f.driver != FFMPEG {
             return Err(());
         }
-        let flags = (if i444 { 1 } else { 0 }) | (if hdr10 { 2 } else { 0 });
+        let flags = (if i444 { 1 } else { 0 })
+            | (if hdr10 { 2 } else { 0 })
+            | (if sdr10 { 4 } else { 0 });
         unsafe {
             let codec = ffmpeg::ffmpeg_vram_new_encoder(
                 ctx.d.device.unwrap_or(std::ptr::null_mut()),

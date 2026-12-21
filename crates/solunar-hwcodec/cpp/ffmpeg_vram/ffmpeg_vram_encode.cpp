@@ -85,6 +85,7 @@ public:
   int32_t gop_;
   bool i444_ = false;
   bool hdr10_ = false;
+  bool sdr10_ = false;
 #ifdef _WIN32
   CudaD3D11Interop cuda_interop_;
 #endif
@@ -95,7 +96,7 @@ public:
   FFmpegVRamEncoder(void *handle, int64_t luid, DataFormat dataFormat,
                     int32_t width, int32_t height, int32_t kbs,
                     int32_t framerate, int32_t gop, bool i444 = false,
-                    bool hdr10 = false) {
+                    bool hdr10 = false, bool sdr10 = false) {
     handle_ = handle;
     luid_ = luid;
     dataFormat_ = dataFormat;
@@ -106,6 +107,7 @@ public:
     gop_ = gop;
     i444_ = i444;
     hdr10_ = hdr10 && !i444 && (dataFormat == H265 || dataFormat == AV1);
+    sdr10_ = !hdr10_ && sdr10 && !i444 && (dataFormat == H265 || dataFormat == AV1);
   }
 
   ~FFmpegVRamEncoder() {}
@@ -145,6 +147,14 @@ public:
     c_->pix_fmt = encoder_->hw_pixfmt_;
     c_->sw_pix_fmt = encoder_->sw_pixfmt_;
     util_encode::set_av_codec_ctx(c_, encoder_->name_, kbs_, gop_, framerate_);
+    if (sdr10_) {
+      // Per-instance 10-bit SDR (P010 BT.709/sRGB) VUI so side-by-side HDR10
+      // and 10-bit SDR displays can run concurrently without shared state.
+      c_->color_range = AVCOL_RANGE_MPEG;
+      c_->colorspace = AVCOL_SPC_BT709;
+      c_->color_primaries = AVCOL_PRI_BT709;
+      c_->color_trc = AVCOL_TRC_IEC61966_2_1;
+    }
     if (!util_encode::set_lantency_free(c_->priv_data, encoder_->name_)) {
       return false;
     }
@@ -375,7 +385,7 @@ private:
       encoder_ = std::make_unique<Encoder>(
           EncoderDriver::NVENC, name, AV_HWDEVICE_TYPE_D3D11VA,
           AV_HWDEVICE_TYPE_NONE, AV_PIX_FMT_D3D11,
-          hdr10_ ? AV_PIX_FMT_P010LE : AV_PIX_FMT_NV12);
+          (hdr10_ || sdr10_) ? AV_PIX_FMT_P010LE : AV_PIX_FMT_NV12);
       return true;
     } else if (i444_) {
       LOG_INFO(std::string("VRAM 4:4:4 zero-copy requires NVIDIA CUDA interop"));
@@ -395,7 +405,7 @@ private:
       encoder_ = std::make_unique<Encoder>(
           EncoderDriver::AMF, name, AV_HWDEVICE_TYPE_D3D11VA,
           AV_HWDEVICE_TYPE_NONE, AV_PIX_FMT_D3D11,
-          hdr10_ ? AV_PIX_FMT_P010LE : AV_PIX_FMT_NV12);
+          (hdr10_ || sdr10_) ? AV_PIX_FMT_P010LE : AV_PIX_FMT_NV12);
       return true;
     } else if (ADAPTER_VENDOR_INTEL == vendor) {
       const char *name = nullptr;
@@ -412,7 +422,7 @@ private:
       encoder_ = std::make_unique<Encoder>(
           EncoderDriver::QSV, name, AV_HWDEVICE_TYPE_D3D11VA,
           AV_HWDEVICE_TYPE_QSV, AV_PIX_FMT_QSV,
-          hdr10_ ? AV_PIX_FMT_P010LE : AV_PIX_FMT_NV12);
+          (hdr10_ || sdr10_) ? AV_PIX_FMT_P010LE : AV_PIX_FMT_NV12);
       return true;
     } else {
       LOG_ERROR(std::string("Unsupported vendor: ") + std::to_string(vendor));
@@ -470,7 +480,9 @@ private:
               : DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709;
       DXGI_COLOR_SPACE_TYPE colorSpace_out;
       if (desc.Format == DXGI_FORMAT_P010) {
-        colorSpace_out = DXGI_COLOR_SPACE_YCBCR_STUDIO_G2084_LEFT_P2020;
+        colorSpace_out = hdr10_
+                             ? DXGI_COLOR_SPACE_YCBCR_STUDIO_G2084_LEFT_P2020
+                             : DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P709;
       } else if (bt709_) {
         if (full_range_) {
           colorSpace_out = DXGI_COLOR_SPACE_YCBCR_FULL_G22_LEFT_P709;
@@ -569,9 +581,10 @@ FFmpegVRamEncoder *ffmpeg_vram_new_encoder(void *handle, int64_t luid,
   try {
     const bool use_i444 = (i444 & 1) != 0;
     const bool use_hdr10 = (i444 & 2) != 0;
+    const bool use_sdr10 = (i444 & 4) != 0;
     std::unique_ptr<FFmpegVRamEncoder, decltype(&ffmpeg_vram_destroy_encoder)> encoder(
         new FFmpegVRamEncoder(handle, luid, dataFormat, width,
-                              height, kbs, framerate, gop, use_i444, use_hdr10),
+                              height, kbs, framerate, gop, use_i444, use_hdr10, use_sdr10),
         ffmpeg_vram_destroy_encoder);
     if (encoder) {
       if (encoder->init()) {

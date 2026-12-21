@@ -12,6 +12,7 @@ pub mod android;
 
 extern "C" {
     fn solunar_hwcodec_set_wide_gamut_p3(enabled: i32);
+    fn solunar_hwcodec_set_hdr10_active(enabled: i32);
 }
 
 /// Configures whether macOS VideoToolbox SDR encoders tag Display P3 (`SMPTE432`)
@@ -19,6 +20,14 @@ extern "C" {
 pub fn set_wide_gamut_p3(enabled: bool) {
     unsafe {
         solunar_hwcodec_set_wide_gamut_p3(if enabled { 1 } else { 0 });
+    }
+}
+
+/// Configures whether macOS VideoToolbox 10-bit `P010LE` encodes tag HDR10
+/// (`BT.2020` + `SMPTE2084` PQ) vs 10-bit SDR (`BT.709` + `sRGB`/`Display P3`).
+pub fn set_hdr10_active(enabled: bool) {
+    unsafe {
+        solunar_hwcodec_set_hdr10_active(if enabled { 1 } else { 0 });
     }
 }
 

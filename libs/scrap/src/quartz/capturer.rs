@@ -18,6 +18,8 @@ extern "C" {
         max_fps: i32,
         wide_gamut_p3: i32,
         hdr10: i32,
+        sdr_10bit: i32,
+        queue_depth: i32,
         cb: extern "C" fn(*mut c_void, *mut c_void),
         user_data: *mut c_void,
     ) -> *mut c_void;
@@ -77,10 +79,16 @@ impl Capturer {
             && is_hdr_display
             && !super::HDR10_ENCODE_UNSUPPORTED
                 .load(std::sync::atomic::Ordering::Relaxed);
+        let use_sdr10 = !use_hdr10
+            && super::SDR10_ACTIVE
+                .load(std::sync::atomic::Ordering::Relaxed)
+            && !super::SDR10_ENCODE_UNSUPPORTED
+                .load(std::sync::atomic::Ordering::Relaxed);
         let use_p3 = !use_hdr10
             && super::WIDE_GAMUT_P3_ACTIVE
                 .load(std::sync::atomic::Ordering::Relaxed)
             && is_wide_gamut;
+        let queue_depth = super::sck_queue_depth();
 
         // Prefer modern ScreenCaptureKit (120Hz ProMotion zero-copy IOSurface)
         // on macOS 12.3+; gracefully fall back to CGDisplayStream if unavailable.
@@ -96,12 +104,14 @@ impl Capturer {
                     120,
                     if use_p3 { 1 } else { 0 },
                     if use_hdr10 { 1 } else { 0 },
+                    if use_sdr10 { 1 } else { 0 },
+                    queue_depth,
                     sck_trampoline,
                     cb_ptr as *mut c_void,
                 )
             };
             // If macOS 15+ SCK HDR capture is unavailable or failed, latch unsupported
-            // and immediately retry in canonical P3 / sRGB 8-bit mode.
+            // and immediately retry in canonical P3 / sRGB mode.
             if sck_handle.is_null() && use_hdr10 {
                 super::HDR10_ENCODE_UNSUPPORTED
                     .store(true, std::sync::atomic::Ordering::Relaxed);
@@ -117,6 +127,27 @@ impl Capturer {
                         120,
                         if fallback_p3 { 1 } else { 0 },
                         0,
+                        0,
+                        queue_depth,
+                        sck_trampoline,
+                        cb_ptr as *mut c_void,
+                    )
+                };
+            } else if sck_handle.is_null() && use_sdr10 {
+                // If 10-bit SDR P010 capture failed, latch unsupported and fall back to 8-bit BGRA.
+                super::SDR10_ENCODE_UNSUPPORTED
+                    .store(true, std::sync::atomic::Ordering::Relaxed);
+                super::set_sdr10_active(false);
+                sck_handle = unsafe {
+                    solunar_sck_start(
+                        display.id(),
+                        width as i32,
+                        height as i32,
+                        120,
+                        if use_p3 { 1 } else { 0 },
+                        0,
+                        0,
+                        queue_depth,
                         sck_trampoline,
                         cb_ptr as *mut c_void,
                     )

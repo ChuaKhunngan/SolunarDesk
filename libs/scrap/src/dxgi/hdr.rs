@@ -114,6 +114,7 @@ pub fn unregister_hdr10_encoder() {
 /// Latched true if this GPU/driver failed 10-bit P010 hardware encode init,
 /// preventing repeated encoder switch attempts.
 pub static HDR10_ENCODE_UNSUPPORTED: AtomicBool = AtomicBool::new(false);
+pub static SDR10_ENCODE_UNSUPPORTED: AtomicBool = AtomicBool::new(false);
 
 /// Set by the host when all connected viewers advertise HDR10/EDR display capability
 /// (`OPTION_VIEWER_HDR_CAP_FIELD == 2`).

@@ -753,6 +753,22 @@ impl<T: InvokeUiSession> Session<T> {
             let mut msg_out = Message::new();
             msg_out.set_misc(misc);
             self.send(Data::Message(msg_out));
+        } else if k == "solunar-frame-pacing" {
+            let pacing_val: u64 = if v == "N" || v.eq_ignore_ascii_case("false") {
+                1
+            } else {
+                2
+            };
+            let mut option = OptionMessage::new();
+            option
+                .special_fields
+                .mut_unknown_fields()
+                .add_varint(solunar_transport::OPTION_FRAME_PACING_FIELD, pacing_val);
+            let mut misc = Misc::new();
+            misc.set_option(option);
+            let mut msg_out = Message::new();
+            msg_out.set_misc(misc);
+            self.send(Data::Message(msg_out));
         }
     }
 

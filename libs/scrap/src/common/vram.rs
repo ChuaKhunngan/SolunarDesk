@@ -116,8 +116,9 @@ impl EncoderApi for VRamEncoder {
                     },
                 };
                 // HDR10 takes priority over 4:4:4 when both are enabled and the captured
-                // display is actively outputting HDR (10-bit P010 PQ), automatically
-                // falling back to 4:4:4 when the desktop is SDR.
+                // display is actively outputting HDR (10-bit P010 PQ). For SDR 4:2:0 on
+                // H.265/AV1, automatically prefer 10-bit SDR (P010 BT.709) with seamless
+                // fallback to 8-bit NV12 if the GPU/driver does not support 10-bit encode.
                 #[cfg(windows)]
                 let want_hdr10 = config.hdr10
                     && matches!(
@@ -129,13 +130,25 @@ impl EncoderApi for VRamEncoder {
                 #[cfg(not(windows))]
                 let want_hdr10 = false;
 
-                let (encoder_res, active_hdr10) = if want_hdr10 {
+                #[cfg(windows)]
+                let want_sdr10 = !want_hdr10
+                    && !i444
+                    && matches!(
+                        config.feature.data_format,
+                        DataFormat::H265 | DataFormat::AV1
+                    )
+                    && !crate::dxgi::hdr::SDR10_ENCODE_UNSUPPORTED
+                        .load(std::sync::atomic::Ordering::Relaxed);
+                #[cfg(not(windows))]
+                let want_sdr10 = false;
+
+                let (encoder_res, active_hdr10, active_sdr10) = if want_hdr10 {
                     match crate::hwcodec::open_with_bitrate_stepdown(&ceiling_key, bitrate, |kbps| {
                         let mut attempt = ctx.clone();
                         attempt.d.kbitrate = kbps as _;
-                        Encoder::new_with_flags(attempt, false, true)
+                        Encoder::new_with_mode(attempt, false, true, false)
                     }) {
-                        Ok(res) => (Ok(res), true),
+                        Ok(res) => (Ok(res), true, false),
                         Err(_) => {
                             log::warn!("VRAM 10-bit HDR10 P010 encoder unavailable; falling back to 8-bit");
                             #[cfg(windows)]
@@ -146,8 +159,33 @@ impl EncoderApi for VRamEncoder {
                                 crate::hwcodec::open_with_bitrate_stepdown(&ceiling_key, fb_bitrate, |kbps| {
                                     let mut attempt = ctx.clone();
                                     attempt.d.kbitrate = kbps as _;
-                                    Encoder::new_with_flags(attempt, i444, false)
+                                    Encoder::new_with_mode(attempt, i444, false, false)
                                 }),
+                                false,
+                                false,
+                            )
+                        }
+                    }
+                } else if want_sdr10 {
+                    match crate::hwcodec::open_with_bitrate_stepdown(&ceiling_key, bitrate, |kbps| {
+                        let mut attempt = ctx.clone();
+                        attempt.d.kbitrate = kbps as _;
+                        Encoder::new_with_mode(attempt, false, false, true)
+                    }) {
+                        Ok(res) => (Ok(res), false, true),
+                        Err(_) => {
+                            log::warn!("VRAM 10-bit SDR P010 encoder unavailable; latching unsupported and falling back to 8-bit NV12");
+                            #[cfg(windows)]
+                            crate::dxgi::hdr::SDR10_ENCODE_UNSUPPORTED
+                                .store(true, std::sync::atomic::Ordering::Relaxed);
+                            let fb_bitrate = bitrate.min(crate::hwcodec::learned_bitrate_ceiling(&ceiling_key));
+                            (
+                                crate::hwcodec::open_with_bitrate_stepdown(&ceiling_key, fb_bitrate, |kbps| {
+                                    let mut attempt = ctx.clone();
+                                    attempt.d.kbitrate = kbps as _;
+                                    Encoder::new_with_mode(attempt, false, false, false)
+                                }),
+                                false,
                                 false,
                             )
                         }
@@ -157,13 +195,14 @@ impl EncoderApi for VRamEncoder {
                         crate::hwcodec::open_with_bitrate_stepdown(&ceiling_key, bitrate, |kbps| {
                             let mut attempt = ctx.clone();
                             attempt.d.kbitrate = kbps as _;
-                            Encoder::new_with_flags(attempt, i444, false)
+                            Encoder::new_with_mode(attempt, i444, false, false)
                         }),
+                        false,
                         false,
                     )
                 };
 
-                let effective_i444 = if active_hdr10 { false } else { i444 };
+                let effective_i444 = if active_hdr10 || active_sdr10 { false } else { i444 };
                 match encoder_res {
                     Ok((encoder, actual_bitrate)) => {
                         ctx.d.kbitrate = actual_bitrate as _;
@@ -172,12 +211,13 @@ impl EncoderApi for VRamEncoder {
                             crate::dxgi::hdr::register_hdr10_encoder();
                         }
                         log::info!(
-                            "VRAM zero-copy encoder active: vendor={:?}, luid={}, format={:?}, i444={}, hdr10={}, {}x{} @ {}fps, bitrate={}kbps (cap={:?}, ceiling={}kbps)",
+                            "VRAM zero-copy encoder active: vendor={:?}, luid={}, format={:?}, i444={}, hdr10={}, sdr10={}, {}x{} @ {}fps, bitrate={}kbps (cap={:?}, ceiling={}kbps)",
                             config.feature.vendor,
                             config.feature.luid,
                             config.feature.data_format,
                             effective_i444,
                             active_hdr10,
+                            active_sdr10,
                             config.width,
                             config.height,
                             framerate,

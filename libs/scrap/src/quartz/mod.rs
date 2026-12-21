@@ -50,6 +50,18 @@ pub static HDR10_ACTIVE: AtomicBool = AtomicBool::new(false);
 /// encode or macOS 15+ SCK HDR capture, preventing repeated switch loops.
 pub static HDR10_ENCODE_UNSUPPORTED: AtomicBool = AtomicBool::new(false);
 
+/// Active automatic 10-bit SDR (`P010` BT.709/sRGB or Display P3) capture/encode
+/// state on macOS HEVC to eliminate 8-bit translucent gradient banding.
+pub static SDR10_ACTIVE: AtomicBool = AtomicBool::new(false);
+
+/// Latched true if 10-bit SDR `P010` capture or HEVC Main10 encode fails on this Mac,
+/// automatically falling back to 8-bit `NV12`.
+pub static SDR10_ENCODE_UNSUPPORTED: AtomicBool = AtomicBool::new(false);
+
+/// Viewer's Adaptive Frame Pacing preference (`true` -> SCK `queueDepth = 4` for
+/// smooth cadence; `false` -> `queueDepth = 2` for lowest interactive latency).
+pub static ADAPTIVE_PACING_ACTIVE: AtomicBool = AtomicBool::new(false);
+
 /// Host display static HDR10 MaxCLL in nits (`0` = unknown).
 pub static HOST_HDR_MAX_CLL: AtomicU32 = AtomicU32::new(0);
 
@@ -78,9 +90,37 @@ pub fn set_wide_gamut_p3_active(enabled: bool) {
     hwcodec::set_wide_gamut_p3(enabled);
 }
 
-/// Updates the active macOS 10-bit PQ HDR10 pipeline state.
+/// Updates the active macOS 10-bit PQ HDR10 pipeline state and encoder VUI flag.
 pub fn set_hdr10_active(enabled: bool) {
     HDR10_ACTIVE.store(enabled, Ordering::Relaxed);
+    #[cfg(feature = "hwcodec")]
+    hwcodec::set_hdr10_active(enabled);
+}
+
+/// Updates the active macOS 10-bit SDR (`P010` HEVC Main10) pipeline state.
+pub fn set_sdr10_active(enabled: bool) {
+    SDR10_ACTIVE.store(enabled, Ordering::Relaxed);
+}
+
+/// Returns the target ScreenCaptureKit `queueDepth` (`4` when Adaptive Frame
+/// Pacing is ON for smooth cadence; `2` when OFF for minimal drag latency).
+#[inline]
+pub fn sck_queue_depth() -> i32 {
+    if ADAPTIVE_PACING_ACTIVE.load(Ordering::Relaxed) {
+        4
+    } else {
+        2
+    }
+}
+
+/// Updates Adaptive Frame Pacing state and live-updates any active ScreenCaptureKit
+/// stream's `queueDepth` without restarting capture.
+pub fn set_adaptive_pacing_active(enabled: bool) {
+    ADAPTIVE_PACING_ACTIVE.store(enabled, Ordering::Relaxed);
+    #[cfg(feature = "hwcodec")]
+    unsafe {
+        solunar_sck_set_queue_depth(if enabled { 4 } else { 2 });
+    }
 }
 
 /// Returns the host display's static HDR10 metadata `(MaxCLL, MaxFALL)` in nits.
@@ -95,6 +135,7 @@ pub fn host_hdr_metadata() -> (u32, u32) {
 #[cfg(feature = "hwcodec")]
 extern "C" {
     fn solunar_sck_display_hdr_info(display_id: u32, is_hdr: *mut i32, max_nits: *mut i32) -> i32;
+    fn solunar_sck_set_queue_depth(queue_depth: i32);
 }
 
 /// Probes a specific macOS display's EDR/HDR capability and estimated peak luminance.

@@ -5524,6 +5524,20 @@ impl Connection<'_> {
                                 profile: profile.to_wire(),
                             });
                         }
+                    } else if field_num == solunar_transport::OPTION_FRAME_PACING_FIELD {
+                        #[cfg(target_os = "macos")]
+                        {
+                            let enabled = v == 2;
+                            scrap::quartz::set_adaptive_pacing_active(enabled);
+                            log::info!(
+                                "Solunar macOS adaptive frame pacing synced to {} -> SCK queueDepth={} (conn {})",
+                                enabled,
+                                scrap::quartz::sck_queue_depth(),
+                                self.inner.id()
+                            );
+                        }
+                        #[cfg(not(target_os = "macos"))]
+                        let _ = v;
                     }
                 }
             }
