@@ -37,6 +37,9 @@ on:
       build-msix:
         type: boolean
         default: false
+      build-installer:
+        type: boolean
+        default: false
       msix-identity-name:
         type: string
         default: "ChuaKhunngan.SolunarDesk"
@@ -476,15 +479,33 @@ jobs:
 
       - name: Build self-extracted executable
         shell: bash
-        if: env.UPLOAD_ARTIFACT == 'true'
+        if: ${{ env.UPLOAD_ARTIFACT == 'true' || (inputs.build-installer && inputs.desktop-test-artifacts) }}
         run: |
+          SOLUNAR_VERSION="${{ env.APP_VERSION }}"
+          if [ -f "./flutter/lib/solunar/state/app_state.dart" ]; then
+            EXTRACTED_VERSION=$(sed -n "s/.*appVersion[[:space:]]*=[[:space:]]*'\([^']*\)'.*/\1/p" ./flutter/lib/solunar/state/app_state.dart | head -n 1)
+            if [ -n "$EXTRACTED_VERSION" ]; then
+              SOLUNAR_VERSION="$EXTRACTED_VERSION"
+            fi
+          fi
+          echo "Resolved SolunarDesk installer version: $SOLUNAR_VERSION"
           sed -i '/dpiAware/d' res/manifest.xml
           pushd ./libs/portable
           pip3 install -r requirements.txt
           python3 ./generate.py -f ../../solunardesk/ -o . -e ../../solunardesk/solunardesk.exe
           popd
+          git checkout -- res/manifest.xml || true
           mkdir -p ./SignOutput
-          mv ./target/release/rustdesk-portable-packer.exe ./SignOutput/solunardesk-${{ env.APP_VERSION }}-${{ matrix.job.arch }}.exe
+          mv ./target/release/rustdesk-portable-packer.exe "./SignOutput/solunardesk-${SOLUNAR_VERSION}-${{ matrix.job.arch }}.exe"
+
+      - name: Upload Windows one-click installer EXE
+        if: ${{ inputs.build-installer && inputs.desktop-test-artifacts }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: solunardesk-windows-${{ matrix.job.arch }}-installer
+          path: ./SignOutput/solunardesk-*-${{ matrix.job.arch }}.exe
+          if-no-files-found: error
+          retention-days: 7
 
       - name: Add MSBuild to PATH
         uses: microsoft/setup-msbuild@30375c66a4eea26614e0d39710365f22f8b0af57 # v3
