@@ -115,6 +115,7 @@ pub struct Enigo {
     last_click_button: Option<MouseButton>,
     last_pos: Option<(i32, i32, std::time::Instant)>,
     multiple_click: i64,
+    event_number: i64,
     ignore_flags: bool,
     flags: CGEventFlags,
     pressed_mask: usize,
@@ -195,6 +196,7 @@ impl Default for Enigo {
             },
             double_click_interval,
             multiple_click: 1,
+            event_number: 0,
             last_click_time: None,
             last_click_pos: None,
             last_click_button: None,
@@ -319,15 +321,20 @@ impl MouseControllable for Enigo {
                 return Ok(());
             }
         };
+        self.event_number = self.event_number.wrapping_add(1);
         let dest = CGPoint::new(current_x as f64, current_y as f64);
         if let Some(src) = self.event_source.as_ref() {
             if let Ok(event) = CGEvent::new_mouse_event(src.clone(), event_type, dest, button) {
-                if self.multiple_click > 1 {
-                    event.set_integer_value_field(
-                        EventField::MOUSE_EVENT_CLICK_STATE,
-                        self.multiple_click,
-                    );
-                }
+                // Always populate click state (>= 1) and event number so AppKit/WebKit
+                // overlays (e.g., fullscreen video Live Text) recognize synthetic clicks.
+                event.set_integer_value_field(
+                    EventField::MOUSE_EVENT_CLICK_STATE,
+                    self.multiple_click.max(1),
+                );
+                event.set_integer_value_field(
+                    EventField::MOUSE_EVENT_NUMBER,
+                    self.event_number,
+                );
                 if let Some(v) = btn_value {
                     event.set_integer_value_field(EventField::MOUSE_EVENT_BUTTON_NUMBER, v);
                 }
@@ -370,12 +377,14 @@ impl MouseControllable for Enigo {
         let dest = CGPoint::new(current_x as f64, current_y as f64);
         if let Some(src) = self.event_source.as_ref() {
             if let Ok(event) = CGEvent::new_mouse_event(src.clone(), event_type, dest, button) {
-                if self.multiple_click > 1 {
-                    event.set_integer_value_field(
-                        EventField::MOUSE_EVENT_CLICK_STATE,
-                        self.multiple_click,
-                    );
-                }
+                event.set_integer_value_field(
+                    EventField::MOUSE_EVENT_CLICK_STATE,
+                    self.multiple_click.max(1),
+                );
+                event.set_integer_value_field(
+                    EventField::MOUSE_EVENT_NUMBER,
+                    self.event_number,
+                );
                 if let Some(v) = btn_value {
                     event.set_integer_value_field(EventField::MOUSE_EVENT_BUTTON_NUMBER, v);
                 }
@@ -595,6 +604,7 @@ impl Enigo {
     }
 
     fn mouse_move_to_impl(&mut self, x: i32, y: i32, delta: Option<(i32, i32)>) {
+        let prev_pos = self.last_pos;
         self.last_pos = Some((x, y, std::time::Instant::now()));
         // Combine AppKit's global button state with our locally tracked synthetic
         // button mask so immediate post-down moves always emit *MouseDragged even
@@ -613,16 +623,38 @@ impl Enigo {
             (CGEventType::MouseMoved, CGMouseButton::Left) // Button doesn't matter for MouseMoved
         };
 
+        let effective_delta = delta.or_else(|| {
+            prev_pos.and_then(|(px, py, t)| {
+                if t.elapsed().as_millis() < 500 {
+                    let dx = x.saturating_sub(px);
+                    let dy = y.saturating_sub(py);
+                    if dx != 0 || dy != 0 {
+                        Some((dx, dy))
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                }
+            })
+        });
+
         let dest = CGPoint::new(x as f64, y as f64);
         if let Some(src) = self.event_source.as_ref() {
             if let Ok(event) =
                 CGEvent::new_mouse_event(src.clone(), event_type, dest, button)
             {
-                // Set delta fields for relative mouse movement
-                // This is essential for Pointer Lock API in browsers
-                if let Some((dx, dy)) = delta {
+                // Set delta fields for both relative and absolute movement so
+                // Pointer Lock and fullscreen web player HUD hover/hit-test work.
+                if let Some((dx, dy)) = effective_delta {
                     event.set_integer_value_field(EventField::MOUSE_EVENT_DELTA_X, dx as i64);
                     event.set_integer_value_field(EventField::MOUSE_EVENT_DELTA_Y, dy as i64);
+                }
+                if pressed > 0 {
+                    event.set_integer_value_field(
+                        EventField::MOUSE_EVENT_NUMBER,
+                        self.event_number,
+                    );
                 }
                 self.post(event, None);
             }

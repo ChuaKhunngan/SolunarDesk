@@ -958,6 +958,7 @@ final class SolunarFramePacer {
     private var jitterEnvelope: CFTimeInterval = 0.001
     private var lastBaseCadence: CFTimeInterval = 1.0 / 60.0
     private var nextDeliverTime: CFTimeInterval = 0
+    private var oversamplePhase: Double = 1.0
     private var consecutiveTwoCount: Int = 0
 
     // 2-second lightweight telemetry window (active in both ON and OFF modes)
@@ -971,14 +972,14 @@ final class SolunarFramePacer {
     private var statsArrIntervalsMs: [Double] = []
     private var statsDelIntervalsMs: [Double] = []
 
-    private let maxQueueCapacity = 5
+    private let maxQueueCapacity = 8
     private let cadenceWindowSize = 24
     private let idleSleepTimeoutSec: CFTimeInterval = 1.5
     private let statsReportIntervalSec: CFTimeInterval = 2.0
 
     init(onDeliver: @escaping (CVPixelBuffer) -> Void) {
         self.onDeliver = onDeliver
-        self.queue.reserveCapacity(6)
+        self.queue.reserveCapacity(9)
         self.recentDts.reserveCapacity(24)
         self.statsArrIntervalsMs.reserveCapacity(512)
         self.statsDelIntervalsMs.reserveCapacity(512)
@@ -1004,11 +1005,14 @@ final class SolunarFramePacer {
     }
 
     private func computeTargetCushionLocked(baseCadence: CFTimeInterval) -> Double {
-        if jitterEnvelope >= 0.008 || jitterEnvelope >= baseCadence * 0.75 {
-            return 1.5
+        if jitterEnvelope >= 0.012 || jitterEnvelope >= baseCadence * 1.3 {
+            return 2.5
         }
-        if jitterEnvelope >= 0.002 || jitterEnvelope >= baseCadence * 0.25 {
-            return 1.0
+        if jitterEnvelope >= 0.008 || jitterEnvelope >= baseCadence * 0.85 {
+            return 2.0
+        }
+        if jitterEnvelope >= 0.003 || jitterEnvelope >= baseCadence * 0.30 {
+            return 1.25
         }
         return 0.5
     }
@@ -1172,6 +1176,7 @@ final class SolunarFramePacer {
             // frame for 0ms hold while preserving learned cadence across short pauses.
             queue.removeAll(keepingCapacity: true)
             nextDeliverTime = 0
+            oversamplePhase = 1.0
             if dt > 3.0 {
                 recentDts.removeAll(keepingCapacity: true)
                 recentDtSum = 0
@@ -1202,15 +1207,33 @@ final class SolunarFramePacer {
             }
         }
 
+        // Oversampled input (in_fps > display Hz): smoothly decimate excess
+        // frames using a fractional phase accumulator so queue never builds
+        // into periodic multi-frame hard-overflow jumps.
+        var oversampleDrop = false
+        if recentDts.count >= 6 && period > 0 && emaInterval < period * 0.96 {
+            oversamplePhase += emaInterval / period
+            if oversamplePhase < 1.0 && queue.count >= 2 {
+                statsDrops += 1
+                oversampleDrop = true
+            } else if oversamplePhase >= 1.0 {
+                oversamplePhase -= 1.0
+            }
+        } else {
+            oversamplePhase = 1.0
+        }
+
         lastArrivalTime = now
         statsInCount += 1
-        if queue.count >= maxQueueCapacity {
-            queue.removeFirst()
-            statsDrops += 1
-        }
-        queue.append(QueuedFrame(buffer: buffer, arrivalTime: now))
-        if queue.count > statsMaxQ {
-            statsMaxQ = queue.count
+        if !oversampleDrop {
+            if queue.count >= maxQueueCapacity {
+                queue.removeFirst()
+                statsDrops += 1
+            }
+            queue.append(QueuedFrame(buffer: buffer, arrivalTime: now))
+            if queue.count > statsMaxQ {
+                statsMaxQ = queue.count
+            }
         }
 
         if !isRunning {
@@ -1250,6 +1273,7 @@ final class SolunarFramePacer {
         }
         queue.removeAll(keepingCapacity: true)
         nextDeliverTime = 0
+        oversamplePhase = 1.0
         consecutiveTwoCount = 0
         if isRunning, let link = displayLink {
             isRunning = false
@@ -1385,12 +1409,14 @@ final class SolunarFramePacer {
         }
 
         let headAge = now - queue[0].arrivalTime
-        let maxAge = max(baseCadence * 2.8, 0.045)
-        let hardOverflow = (queue.count >= maxQueueCapacity) || (queue.count >= 4 && headAge > maxAge)
+        let keepFrames = min(5, max(2, Int(ceil(targetCushion)) + 1))
+        let severeAge = max(baseCadence * 6.0, 0.090)
+        let severeOverflow = (queue.count >= maxQueueCapacity)
+            || (queue.count > keepFrames + 1 && headAge > severeAge)
 
-        if hardOverflow {
-            // Hard latency guard: trim backlog down to 1 frame to deliver + 1 cushion.
-            while queue.count > 2 {
+        if severeOverflow {
+            // Hard latency guard: trim backlog down to 1 frame to deliver + cushion.
+            while queue.count > keepFrames {
                 queue.removeFirst()
                 statsDrops += 1
             }
@@ -1406,8 +1432,14 @@ final class SolunarFramePacer {
         } else {
             let isDue = (nextDeliverTime <= 0) || (now + period * 0.45 >= nextDeliverTime)
             if isDue {
-                // 1:1 matched low-jitter clock-drift trim (only when running at native display Hz).
-                if baseCadence <= period * 1.05 && queue.count == 2 {
+                let gentleAge = max(baseCadence * 3.5, 0.055)
+                if queue.count > keepFrames && headAge > gentleAge {
+                    // Gentle 1-frame-per-VSync trim preserves burst cushion without jumps.
+                    queue.removeFirst()
+                    statsDrops += 1
+                    consecutiveTwoCount = 0
+                } else if baseCadence <= period * 1.05 && queue.count == 2 {
+                    // 1:1 matched low-jitter clock-drift trim (only when running at native display Hz).
                     consecutiveTwoCount += 1
                     if consecutiveTwoCount >= 60 && jitterEnvelope < period * 0.15 && headAge > period * 1.6 {
                         queue.removeFirst()

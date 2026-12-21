@@ -26,8 +26,8 @@ namespace {
 
 using Microsoft::WRL::ComPtr;
 
-constexpr size_t kMaxQueueCapacity = 6;
-constexpr size_t kCopyRingSize = 8;
+constexpr size_t kMaxQueueCapacity = 8;
+constexpr size_t kCopyRingSize = 10;
 constexpr double kIdleSleepTimeoutSec = 1.5;
 
 double NowSeconds() {
@@ -220,6 +220,7 @@ struct OutputStreamState {
   double jitter_envelope = 0.001;
   double last_base_cadence = 1.0 / 60.0;
   double next_deliver_time = 0.0;
+  double oversample_phase = 1.0;
   int consecutive_two_count = 0;
 
   // 2-second lightweight telemetry window
@@ -252,14 +253,14 @@ double ComputeBaseCadence(const OutputStreamState& st, double period) {
 }
 
 double ComputeTargetCushion(double jitter_envelope, double base_cadence) {
-  if (jitter_envelope >= 0.010 || jitter_envelope >= base_cadence * 1.1) {
+  if (jitter_envelope >= 0.012 || jitter_envelope >= base_cadence * 1.3) {
+    return 2.5;
+  }
+  if (jitter_envelope >= 0.008 || jitter_envelope >= base_cadence * 0.85) {
     return 2.0;
   }
-  if (jitter_envelope >= 0.008 || jitter_envelope >= base_cadence * 0.75) {
-    return 1.5;
-  }
-  if (jitter_envelope >= 0.002 || jitter_envelope >= base_cadence * 0.25) {
-    return 1.0;
+  if (jitter_envelope >= 0.003 || jitter_envelope >= base_cadence * 0.30) {
+    return 1.25;
   }
   return 0.5;
 }
@@ -360,6 +361,7 @@ class SolunarWinFramePacer {
           }
           st.queue.clear();
           st.next_deliver_time = 0.0;
+          st.oversample_phase = 1.0;
           st.consecutive_two_count = 0;
         }
       }
@@ -498,6 +500,7 @@ class SolunarWinFramePacer {
             // frame for 0ms hold while preserving learned cadence across short pauses.
             st.queue.clear();
             st.next_deliver_time = 0.0;
+            st.oversample_phase = 1.0;
             if (dt > 3.0) {
               st.recent_dts.clear();
               st.recent_dt_sum = 0.0;
@@ -530,18 +533,37 @@ class SolunarWinFramePacer {
             }
           }
 
+          // Oversampled input (in_fps > display Hz): smoothly decimate excess
+          // frames using a fractional phase accumulator so queue never builds
+          // into periodic multi-frame hard-overflow jumps.
+          bool oversample_drop = false;
+          if (st.recent_dts.size() >= 6 && period > 0.0 &&
+              st.ema_interval < period * 0.96) {
+            st.oversample_phase += st.ema_interval / period;
+            if (st.oversample_phase < 1.0 && st.queue.size() >= 2) {
+              st.stats_drops += 1;
+              oversample_drop = true;
+            } else if (st.oversample_phase >= 1.0) {
+              st.oversample_phase -= 1.0;
+            }
+          } else {
+            st.oversample_phase = 1.0;
+          }
+
           st.last_arrival_time = now;
           st.stats_in_count += 1;
-          if (st.queue.size() >= kMaxQueueCapacity) {
-            st.queue.pop_front();
-            st.stats_drops += 1;
-          }
-          QueuedFrame qf{};
-          qf.texture = owned_tex;
-          qf.arrival_time = now;
-          st.queue.push_back(std::move(qf));
-          if (st.queue.size() > st.stats_max_q) {
-            st.stats_max_q = st.queue.size();
+          if (!oversample_drop) {
+            if (st.queue.size() >= kMaxQueueCapacity) {
+              st.queue.pop_front();
+              st.stats_drops += 1;
+            }
+            QueuedFrame qf{};
+            qf.texture = owned_tex;
+            qf.arrival_time = now;
+            st.queue.push_back(std::move(qf));
+            if (st.queue.size() > st.stats_max_q) {
+              st.stats_max_q = st.queue.size();
+            }
           }
           last_global_activity_ = now;
         }
@@ -775,13 +797,16 @@ class SolunarWinFramePacer {
 
               ComPtr<ID3D11Texture2D> chosen;
               const double head_age = now - st.queue.front().arrival_time;
-              const double max_age = (std::max)(base_cadence * 3.5, 0.055);
-              const size_t keep_frames = (st.jitter_envelope >= 0.008) ? 3 : 2;
-              const bool hard_overflow =
+              const size_t keep_frames = (std::min)(
+                  static_cast<size_t>(5),
+                  (std::max)(static_cast<size_t>(2),
+                             static_cast<size_t>(std::ceil(target_cushion)) + 1));
+              const double severe_age = (std::max)(base_cadence * 6.0, 0.090);
+              const bool severe_overflow =
                   (st.queue.size() >= kMaxQueueCapacity) ||
-                  (st.queue.size() > keep_frames && head_age > max_age);
+                  (st.queue.size() > keep_frames + 1 && head_age > severe_age);
 
-              if (hard_overflow) {
+              if (severe_overflow) {
                 // Hard latency guard: trim backlog down to 1 frame to deliver + cushion.
                 while (st.queue.size() > keep_frames) {
                   st.queue.pop_front();
@@ -797,8 +822,14 @@ class SolunarWinFramePacer {
                 const bool is_due = (st.next_deliver_time <= 0.0) ||
                                     (now + period * 0.45 >= st.next_deliver_time);
                 if (is_due) {
-                  // 1:1 matched low-jitter clock-drift trim (native display Hz).
-                  if (base_cadence <= period * 1.05 && st.queue.size() == 2) {
+                  const double gentle_age = (std::max)(base_cadence * 3.5, 0.055);
+                  if (st.queue.size() > keep_frames && head_age > gentle_age) {
+                    // Gentle 1-frame-per-VSync trim preserves burst cushion without jumps.
+                    st.queue.pop_front();
+                    st.stats_drops += 1;
+                    st.consecutive_two_count = 0;
+                  } else if (base_cadence <= period * 1.05 && st.queue.size() == 2) {
+                    // 1:1 matched low-jitter clock-drift trim (native display Hz).
                     st.consecutive_two_count += 1;
                     if (st.consecutive_two_count >= 60 &&
                         st.jitter_envelope < period * 0.15 &&
