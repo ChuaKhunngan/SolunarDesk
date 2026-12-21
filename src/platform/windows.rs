@@ -1983,11 +1983,7 @@ copy /Y \"{tmp_path}\\{app_name} Tray.lnk\" \"%PROGRAMDATA%\\Microsoft\\Windows\
         "".to_owned()
     };
 
-    let install_solunar_vdd = if is_win_10_or_greater() {
-        format!("\"{}\" --install-solunar-vdd", &exe)
-    } else {
-        "".to_owned()
-    };
+    let install_solunar_vdd = get_install_solunar_vdd_cmd(&exe);
 
     let after_install = get_after_install(
         &exe,
@@ -2057,8 +2053,14 @@ copy /Y \"{tmp_path}\\Uninstall {app_name}.lnk\" \"{path}\\\"
 
 pub fn run_after_install() -> ResultType<()> {
     let (_, _, _, exe) = get_install_info();
+    let after_install = get_after_install(&exe, None, None, None);
+    let install_solunar_vdd = get_install_solunar_vdd_cmd(&exe);
     run_cmds(
-        native_after_install_commands(get_after_install(&exe, None, None, None), &exe, false)?,
+        native_after_install_commands(
+            format!("{after_install}\r\n{install_solunar_vdd}"),
+            &exe,
+            false,
+        )?,
         true,
         "after_install",
     )
@@ -3687,9 +3689,11 @@ chcp 65001
 taskkill /F /IM {app_name}.exe{filter}
 {tray_shortcut_section}
 {import_config}
+{install_solunar_vdd}
 {create_service}
     ",
         import_config = get_import_config(exe),
+        install_solunar_vdd = get_install_solunar_vdd_cmd(exe),
         create_service = service_control_command("create-service-with-rollback", exe, false)?,
     );
     Ok(InstallCommands { script, files })
@@ -3919,6 +3923,7 @@ taskkill /F /IM {app_name}.exe{filter}
 {copy_exe}
 {rename_exe}
 {remove_meta_toml}
+{install_solunar_vdd}
 {restore_service_cmd}
 {uninstall_printer_cmd}
 {install_printer_cmd}
@@ -3928,6 +3933,7 @@ taskkill /F /IM {app_name}.exe{filter}
         copy_exe = copy_exe_cmd(&src_exe, &exe, &path)?,
         rename_exe = rename_exe_cmd(&src_exe, &path)?,
         remove_meta_toml = remove_meta_toml_cmd(is_msi.unwrap_or(true), &path),
+        install_solunar_vdd = get_install_solunar_vdd_cmd(&exe),
         sleep = if debug { "timeout 300" } else { "" },
     );
 
@@ -4580,6 +4586,14 @@ fn get_uninstall_amyuni_idd() -> String {
             log::warn!("Failed to get current exe path, cannot get command of uninstalling idd, Zzerror: {:?}", e);
             "".to_string()
         }
+    }
+}
+
+fn get_install_solunar_vdd_cmd(exe: &str) -> String {
+    if is_win_10_or_greater() && !exe.is_empty() {
+        format!("\"{}\" --install-solunar-vdd", exe)
+    } else {
+        "".to_owned()
     }
 }
 
