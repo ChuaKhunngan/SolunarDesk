@@ -78,10 +78,12 @@ def write_blob(md5_table: dict, output_path: str, exe: str):
         f.write(exe.encode(encoding='utf-8'))
     print(f"Metadata has been written to {output_path}")
 
-def write_app_metadata(output_folder: str):
+def write_app_metadata(output_folder: str, default_install: bool = False):
     output_path = os.path.join(output_folder, "app_metadata.toml")
     with open(output_path, "w") as f:
         f.write(f"timestamp = {int(datetime.datetime.now().timestamp() * 1000)}\n")
+        if default_install:
+            f.write("default_install = true\n")
     print(f"App metadata has been written to {output_path}")
 
 def build_portable(output_folder: str, target: str):
@@ -119,6 +121,10 @@ if __name__ == '__main__':
                       default=False,
                       help="omit the executable from the blob, for a template whose "
                            "executable ships in the package instead")
+    parser.add_option("--default-install", dest="default_install", action="store_true",
+                      default=False,
+                      help="launch the extracted executable with --install by default "
+                           "regardless of the wrapper filename")
     (options, args) = parser.parse_args()
     folder = options.folder or './rustdesk'
     output_folder = os.path.abspath(options.output_folder or './')
@@ -151,5 +157,5 @@ if __name__ == '__main__':
         write_blob(md5_table, os.path.abspath(options.package), exe)
     else:
         write_package_metadata(md5_table, output_folder, exe)
-        write_app_metadata(output_folder)
+        write_app_metadata(output_folder, default_install=options.default_install)
         build_portable(output_folder, options.target)

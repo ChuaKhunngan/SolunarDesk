@@ -489,21 +489,27 @@ jobs:
             fi
           fi
           echo "Resolved SolunarDesk installer version: $SOLUNAR_VERSION"
+          INSTALL_ARGS=""
+          OUT_SUFFIX=""
+          if [ "${{ inputs.build-installer }}" = "true" ]; then
+            INSTALL_ARGS="--default-install"
+            OUT_SUFFIX="-install"
+          fi
           sed -i '/dpiAware/d' res/manifest.xml
           pushd ./libs/portable
           pip3 install -r requirements.txt
-          python3 ./generate.py -f ../../solunardesk/ -o . -e ../../solunardesk/solunardesk.exe
+          python3 ./generate.py -f ../../solunardesk/ -o . -e ../../solunardesk/solunardesk.exe $INSTALL_ARGS
           popd
           git checkout -- res/manifest.xml || true
           mkdir -p ./SignOutput
-          mv ./target/release/rustdesk-portable-packer.exe "./SignOutput/solunardesk-${SOLUNAR_VERSION}-${{ matrix.job.arch }}.exe"
+          mv ./target/release/rustdesk-portable-packer.exe "./SignOutput/solunardesk-${SOLUNAR_VERSION}-${{ matrix.job.arch }}${OUT_SUFFIX}.exe"
 
       - name: Upload Windows one-click installer EXE
         if: ${{ inputs.build-installer && inputs.desktop-test-artifacts }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: solunardesk-windows-${{ matrix.job.arch }}-installer
-          path: ./SignOutput/solunardesk-*-${{ matrix.job.arch }}.exe
+          path: ./SignOutput/solunardesk-*-${{ matrix.job.arch }}-install.exe
           if-no-files-found: error
           retention-days: 7
 

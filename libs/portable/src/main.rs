@@ -18,6 +18,7 @@ const APP_METADATA: &[u8] = &[];
 const APP_METADATA_CONFIG: &str = "meta.toml";
 const META_LINE_PREFIX_TIMESTAMP: &str = "timestamp = ";
 const META_LINE_PREFIX_FILE: &str = "file = ";
+const META_LINE_DEFAULT_INSTALL: &str = "default_install = true";
 const APP_PREFIX: &str = "rustdesk";
 #[cfg(windows)]
 const VERIFIED_UPDATE_FILE_PREFIX: &str = "rustdesk-verified-";
@@ -63,6 +64,15 @@ fn is_timestamp_matches(dir: &Path, ts: &mut u64) -> bool {
         }
     }
     false
+}
+
+fn is_default_install() -> bool {
+    let Ok(app_metadata) = std::str::from_utf8(APP_METADATA) else {
+        return false;
+    };
+    app_metadata
+        .lines()
+        .any(|line| line.trim() == META_LINE_DEFAULT_INSTALL)
 }
 
 fn write_meta(dir: &Path, ts: u64, package_paths: &[String]) {
@@ -283,7 +293,8 @@ fn main() -> Result<(), String> {
         }
         i += 1;
     }
-    let click_setup = args.is_empty() && arg_exe.to_lowercase().ends_with("install.exe");
+    let click_setup = args.is_empty()
+        && (is_default_install() || arg_exe.to_lowercase().ends_with("install.exe"));
     #[cfg(windows)]
     let quick_support = args.is_empty() && win::is_quick_support_exe(&arg_exe);
     #[cfg(not(windows))]
