@@ -4024,6 +4024,8 @@ class QualityMonitorData {
   double? decodeMs;
   double? renderMs;
   bool? hdr10;
+  int? hdrMaxCll;
+  int? hdrMaxFall;
   String? congestionLevel;
   int? congestionTargetKbps;
   int? lossPermille;
@@ -4074,7 +4076,17 @@ class QualityMonitorModel with ChangeNotifier {
   QualityMonitorData get data => _data;
   bool get hdr10Enabled => _hdr10Enabled;
   bool get hdr10Active => _data.hdr10 == true;
+  int? get hdrMaxCll => _data.hdrMaxCll;
+  int? get hdrMaxFall => _data.hdrMaxFall;
   String get hdrLabel => hdr10Active ? 'HDR10' : 'SDR';
+  String get hdrDetailLabel {
+    if (!hdr10Active) return 'SDR';
+    final cll = _data.hdrMaxCll;
+    if (cll != null && cll > 0) {
+      return 'HDR10 · $cll nits';
+    }
+    return 'HDR10';
+  }
   bool get framePacingEnabled => _framePacingEnabled;
   bool get framePacingActive =>
       !isWeb &&
@@ -4275,6 +4287,14 @@ class QualityMonitorModel with ChangeNotifier {
       }
       if (evt.containsKey('hdr10') && (evt['hdr10'] as String).isNotEmpty) {
         _data.hdr10 = evt['hdr10'] == 'true';
+      }
+      if (evt.containsKey('hdr_max_cll') &&
+          (evt['hdr_max_cll'] as String).isNotEmpty) {
+        _data.hdrMaxCll = int.tryParse(evt['hdr_max_cll']);
+      }
+      if (evt.containsKey('hdr_max_fall') &&
+          (evt['hdr_max_fall'] as String).isNotEmpty) {
+        _data.hdrMaxFall = int.tryParse(evt['hdr_max_fall']);
       }
       if (evt.containsKey('congestion_level') &&
           (evt['congestion_level'] as String).isNotEmpty) {

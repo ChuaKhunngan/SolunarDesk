@@ -522,6 +522,18 @@ class _SolunarStreamQualityPanelState extends State<SolunarStreamQualityPanel> {
                   onChanged: _toggleI444,
                   accent: accent,
                 ),
+                if (_hdr10 && _i444)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 4),
+                    child: Text(
+                      st('HDR10 激活时使用 10-bit 4:2:0 (P010)，SDR 桌面自动启用 4:4:4'),
+                      style: TextStyle(
+                        fontSize: 10.5,
+                        color: mutedText.withOpacity(0.85),
+                        height: 1.35,
+                      ),
+                    ),
+                  ),
                 _toggleRow(
                   label: st('自适应帧步调稳帧 (Frame Pacer)'),
                   value: _framePacing,

@@ -10,7 +10,9 @@
 #include <algorithm>
 #include <atomic>
 #include <cstring>
+#include <cwchar>
 #include <mutex>
+#include <vector>
 
 namespace {
 
@@ -49,7 +51,7 @@ cbuffer HdrParams : register(b0) {
   uint input_mode;
   uint output_is_hdr;
   uint source_is_pq;
-  uint pad0;
+  float sdr_white_nits;
 };
 
 float3 ycbcr_bt2020_to_rgb(float y, float2 cbcr) {
@@ -113,10 +115,11 @@ float3 linear_to_srgb(float3 lin) {
 
 float3 tonemap_pq_to_sdr(float3 pq) {
   float3 nits = pq_to_linear_nits(pq);
-  // Normalize 203 nits reference diffuse white to 1.0, then apply smooth
-  // luminance-preserving shoulder compression for HDR highlights.
-  float3 lin709 = bt2020_to_bt709(nits / 203.0);
-  float peak_white = max(max_cll_nits / 203.0, 2.0);
+  // Normalize against the monitor's calibrated Windows SDR white level (default 203 nits),
+  // then apply smooth luminance-preserving shoulder compression for HDR highlights.
+  float ref_white = max(sdr_white_nits, 80.0);
+  float3 lin709 = bt2020_to_bt709(nits / ref_white);
+  float peak_white = max(max_cll_nits / ref_white, 2.0);
   float lum = dot(lin709, float3(0.2126, 0.7152, 0.0722));
   float mapped_lum = (lum * (1.0 + lum / (peak_white * peak_white))) / (1.0 + lum);
   float scale = (lum > 1e-5) ? (mapped_lum / lum) : 1.0;
@@ -157,7 +160,7 @@ struct HdrShaderParams {
   uint32_t input_mode;
   uint32_t output_is_hdr;
   uint32_t source_is_pq;
-  uint32_t pad0;
+  float sdr_white_nits;
 };
 
 class SolunarWinHdrDirectPresenter {
@@ -297,6 +300,7 @@ class SolunarWinHdrDirectPresenter {
     params.input_mode = input_mode;
     params.output_is_hdr = output_is_hdr_ ? 1u : 0u;
     params.source_is_pq = hdr_active_ ? 1u : 0u;
+    params.sdr_white_nits = sdr_white_nits_;
     context_->UpdateSubresource(cbuffer_.Get(), 0, nullptr, &params, 0, 0);
 
     D3D11_VIEWPORT vp{};
@@ -379,6 +383,61 @@ class SolunarWinHdrDirectPresenter {
     return false;
   }
 
+  float QueryMonitorSdrWhiteNitsLocked() {
+    constexpr float kDefaultSdrWhiteNits = 203.0f;
+    if (!hwnd_) return kDefaultSdrWhiteNits;
+    HMONITOR mon = MonitorFromWindow(hwnd_, MONITOR_DEFAULTTONEAREST);
+    if (!mon) return kDefaultSdrWhiteNits;
+
+    MONITORINFOEXW mon_info{};
+    mon_info.cbSize = sizeof(mon_info);
+    if (!GetMonitorInfoW(mon, &mon_info)) return kDefaultSdrWhiteNits;
+
+    UINT32 path_count = 0;
+    UINT32 mode_count = 0;
+    if (GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &path_count,
+                                    &mode_count) != ERROR_SUCCESS ||
+        path_count == 0) {
+      return kDefaultSdrWhiteNits;
+    }
+
+    std::vector<DISPLAYCONFIG_PATH_INFO> paths(path_count);
+    std::vector<DISPLAYCONFIG_MODE_INFO> modes(mode_count);
+    if (QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &path_count, paths.data(),
+                           &mode_count, modes.data(),
+                           nullptr) != ERROR_SUCCESS) {
+      return kDefaultSdrWhiteNits;
+    }
+
+    for (UINT32 i = 0; i < path_count; ++i) {
+      DISPLAYCONFIG_SOURCE_DEVICE_NAME src_name{};
+      src_name.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME;
+      src_name.header.size = sizeof(src_name);
+      src_name.header.adapterId = paths[i].sourceInfo.adapterId;
+      src_name.header.id = paths[i].sourceInfo.id;
+      if (DisplayConfigGetDeviceInfo(&src_name.header) != ERROR_SUCCESS) {
+        continue;
+      }
+      if (std::wcscmp(src_name.viewGdiDeviceName, mon_info.szDevice) != 0) {
+        continue;
+      }
+
+      DISPLAYCONFIG_SDR_WHITE_LEVEL white_level{};
+      white_level.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_SDR_WHITE_LEVEL;
+      white_level.header.size = sizeof(white_level);
+      white_level.header.adapterId = paths[i].targetInfo.adapterId;
+      white_level.header.id = paths[i].targetInfo.id;
+      if (DisplayConfigGetDeviceInfo(&white_level.header) == ERROR_SUCCESS &&
+          white_level.SDRWhiteLevel > 0) {
+        // Windows reports SDRWhiteLevel in 1/1000ths of 80 nits (1000 == 80 nits).
+        const float nits = static_cast<float>(white_level.SDRWhiteLevel) * 0.08f;
+        return (std::clamp)(nits, 80.0f, 480.0f);
+      }
+      break;
+    }
+    return kDefaultSdrWhiteNits;
+  }
+
   bool EnsureShadersLocked(ID3D11Device* dev) {
     if (vs_ && ps_ && cbuffer_ && sampler_) return true;
 
@@ -455,6 +514,7 @@ class SolunarWinHdrDirectPresenter {
     }
 
     const bool hdr_out = QueryMonitorHdrLocked(dxgi_dev.Get());
+    sdr_white_nits_ = QueryMonitorSdrWhiteNitsLocked();
     if (device_.Get() == dev && swap_chain_ && sc_width_ == width &&
         sc_height_ == height && output_is_hdr_ == hdr_out) {
       return true;
@@ -591,6 +651,7 @@ class SolunarWinHdrDirectPresenter {
   bool hdr_active_ = false;
   uint32_t max_cll_ = 1000;
   uint32_t max_fall_ = 400;
+  float sdr_white_nits_ = 203.0f;
 
   ComPtr<ID3D11Device> device_;
   ComPtr<ID3D11DeviceContext> context_;
