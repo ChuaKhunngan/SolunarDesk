@@ -3254,7 +3254,7 @@ impl AudioHandler {
 }
 
 fn is_supported_audio_channel_count(channels: u32) -> bool {
-    (1..=2).contains(&channels)
+    matches!(channels, 1 | 2 | 6 | 8)
 }
 
 #[cfg(test)]
@@ -3262,9 +3262,11 @@ mod audio_format_tests {
     use super::is_supported_audio_channel_count;
 
     #[test]
-    fn only_mono_and_stereo_are_supported() {
+    fn supported_mono_stereo_and_surround_channel_counts() {
         assert!(is_supported_audio_channel_count(1));
         assert!(is_supported_audio_channel_count(2));
+        assert!(is_supported_audio_channel_count(6));
+        assert!(is_supported_audio_channel_count(8));
         assert!(!is_supported_audio_channel_count(0));
         assert!(!is_supported_audio_channel_count(u32::MAX));
     }
@@ -4187,6 +4189,12 @@ impl LoginConfigHandler {
         msg.special_fields.mut_unknown_fields().add_varint(
             solunar_transport::OPTION_FRAME_PACING_FIELD,
             frame_pacing_val,
+        );
+        let audio_mode_opt = Config::get_option("solunar-audio-mode");
+        let audio_mode = solunar_transport::audio_mode::AudioChannelMode::from_str_key(&audio_mode_opt);
+        msg.special_fields.mut_unknown_fields().add_varint(
+            solunar_transport::OPTION_AUDIO_CHANNEL_MODE_FIELD,
+            audio_mode.to_wire(),
         );
         let view_only = self.get_toggle_option("view-only");
         if view_only {

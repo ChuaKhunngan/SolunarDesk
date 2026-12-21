@@ -2031,6 +2031,7 @@ class _StreamPaneState extends State<_StreamPane> {
     '显示画质监控',
     '以独立窗口显示各显示器',
     '使用所有显示器进行远程会话',
+    '连接时自动进入全屏',
   ];
 
   static const _inputToggleKeys = [
@@ -2380,10 +2381,32 @@ class _StreamPaneState extends State<_StreamPane> {
           ],
         ),
 
-        // 3. Audio Channel (with reserved extensibility slot)
+        // 3. Audio Channel (HD & 5.1 / 7.1 Surround via LANE_AUDIO)
         const _SectionTitle('音频通道', icon: Icons.graphic_eq_rounded),
         _SettingCard(
           children: [
+            _SettingRow(
+              title: '音频质量与声道 (Audio mode)',
+              hint: '通过独立 LANE_AUDIO 通道传输；双声道终端自动无损下混 5.1/7.1 环绕声',
+              trailing: SolunarSegment(
+                options: const ['标准立体声', '高清 192k', '5.1 环绕', '7.1 环绕'],
+                selected: switch (state.audioQualityMode) {
+                  'stereo-hd' => '高清 192k',
+                  'surround-5.1' => '5.1 环绕',
+                  'surround-7.1' => '7.1 环绕',
+                  _ => '标准立体声',
+                },
+                onSelected: (v) {
+                  final key = switch (v) {
+                    '高清 192k' => 'stereo-hd',
+                    '5.1 环绕' => 'surround-5.1',
+                    '7.1 环绕' => 'surround-7.1',
+                    _ => 'stereo',
+                  };
+                  state.setAudioQualityMode(key);
+                },
+              ),
+            ),
             _SettingRow(
               title: '静音',
               hint: '新会话连接时默认静音远程音频，可在会话工具栏随时开启',
@@ -2392,11 +2415,6 @@ class _StreamPaneState extends State<_StreamPane> {
                 value: state.displayOtherOptions['静音'] ?? false,
                 onChanged: (v) => state.toggleDisplayOption('静音', v),
               ),
-            ),
-            const _ReservedChannelNotice(
-              icon: Icons.graphic_eq_rounded,
-              title: '独立音频通道高级选项（预留扩展位）',
-              hint: '后续将在此接入独立音频通道开关、输出设备选择、采样码率与低延迟缓冲配置',
             ),
           ],
         ),
@@ -2514,15 +2532,19 @@ class _StreamPaneState extends State<_StreamPane> {
                 ),
               ),
             ),
+            _SettingRow(
+              title: '全屏原生键鼠直通 (Raw Input)',
+              hint: '全屏模式下绕过 UI 引擎由 macOS NSEvent / Windows WM_INPUT 直推 Rust 底层输入通道（自动避让顶部悬浮工具栏）',
+              trailing: SolunarSwitch(
+                value: state.displayOtherOptions['全屏原生键鼠直通 (Raw Input)'] ?? true,
+                onChanged: (v) =>
+                    state.toggleDisplayOption('全屏原生键鼠直通 (Raw Input)', v),
+              ),
+            ),
             _ToggleGrid(
               items: inputGridItems,
               onToggle: state.toggleDisplayOption,
               autoManagedLabels: autoOn ? const {'反转鼠标滚轮'} : const {},
-            ),
-            const _ReservedChannelNotice(
-              icon: Icons.keyboard_alt_outlined,
-              title: '独立键鼠通道高级选项（预留扩展位）',
-              hint: '后续将在此接入独立键鼠传输通道、相对鼠标锁定、手柄透传与跨平台快捷键映射',
             ),
           ],
         ),

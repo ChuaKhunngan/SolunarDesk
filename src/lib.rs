@@ -1,4 +1,5 @@
 #[cfg(any(test, not(target_os = "linux")))]
+pub mod audio_multistream;
 mod audio_resampler;
 mod keyboard;
 /// cbindgen:ignore

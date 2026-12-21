@@ -5538,6 +5538,9 @@ impl Connection<'_> {
                         }
                         #[cfg(not(target_os = "macos"))]
                         let _ = v;
+                    } else if field_num == solunar_transport::OPTION_AUDIO_CHANNEL_MODE_FIELD {
+                        let mode = solunar_transport::audio_mode::AudioChannelMode::from_wire(v);
+                        super::audio_service::set_audio_channel_mode(mode);
                     }
                 }
             }

@@ -354,6 +354,10 @@ class SolunarAppState extends ChangeNotifier {
     if (adaptiveResRaw != null) {
       defaultAdaptiveResolution = _decodeBoolOption(adaptiveResRaw, defaultTrue: true);
     }
+    final audioModeRaw = await backend.readSetting('solunar-audio-mode');
+    if (audioModeRaw != null && audioModeRaw.trim().isNotEmpty) {
+      audioQualityMode = audioModeRaw.trim();
+    }
     final recRaw = await backend.readSetting('allow-auto-record-outgoing');
     if (recRaw != null) {
       autoRecordSession = _decodeBoolOption(recRaw, defaultTrue: false);
@@ -748,6 +752,8 @@ class SolunarAppState extends ChangeNotifier {
   bool defaultHdr10 = false;
   bool defaultAdaptiveResolution = true;
   String audioOutputDevice = '系统默认输出';
+  /// 'stereo' | 'stereo-hd' | 'surround-5.1' | 'surround-7.1'
+  String audioQualityMode = 'stereo-hd';
   bool autoRecordSession = false;
   String videoSaveDirectory = '';
   final Map<String, bool> generalOtherOptions = {
@@ -1811,6 +1817,19 @@ class SolunarAppState extends ChangeNotifier {
     backend.syncSetting('solunar-adaptive-resolution', val ? 'Y' : 'N');
     notifyListeners();
     showToast(st(val ? '已开启自适应分辨率' : '已关闭自适应分辨率'));
+  }
+
+  void setAudioQualityMode(String mode) {
+    audioQualityMode = mode;
+    backend.syncSetting('solunar-audio-mode', mode);
+    notifyListeners();
+    final label = switch (mode) {
+      'stereo-hd' => '高清立体声 (192kbps)',
+      'surround-5.1' => '5.1 环绕声 (384kbps)',
+      'surround-7.1' => '7.1 环绕声 (512kbps)',
+      _ => '标准立体声 (96kbps)',
+    };
+    showToast(st('音频模式已切换：{mode}', {'mode': st(label)}));
   }
 
   void setDebugMode(bool val) {

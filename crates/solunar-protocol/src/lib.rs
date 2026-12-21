@@ -73,6 +73,8 @@ pub mod fields {
     pub const TEST_DELAY_HDR_MAX_FALL_FIELD: u32 = 58;
     /// Custom varint unknown field on `OptionMessage`: viewer Adaptive Frame Pacing (`2` = ON / smooth cadence, `1` = OFF / lowest latency).
     pub const OPTION_FRAME_PACING_FIELD: u32 = 59;
+    /// Custom varint unknown field on `OptionMessage`: audio quality / channel mode (`1` = Stereo Standard 96kbps, `2` = Stereo HD 192kbps, `3` = 5.1 Surround 384kbps, `4` = 7.1 Surround 512kbps).
+    pub const OPTION_AUDIO_CHANNEL_MODE_FIELD: u32 = 60;
 }
 
 /// Default rendezvous and relay port groups probed when no explicit port is configured.
@@ -269,6 +271,69 @@ pub mod gamepad {
     }
 }
 
+/// Audio quality & multi-channel surround mode negotiated via `OPTION_AUDIO_CHANNEL_MODE_FIELD`.
+pub mod audio_mode {
+    #[repr(u8)]
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub enum AudioChannelMode {
+        #[default]
+        StereoStandard = 1,
+        StereoHd = 2,
+        Surround51 = 3,
+        Surround71 = 4,
+    }
+
+    impl AudioChannelMode {
+        pub const fn to_wire(self) -> u64 {
+            self as u64
+        }
+
+        pub const fn from_wire(v: u64) -> Self {
+            match v {
+                2 => Self::StereoHd,
+                3 => Self::Surround51,
+                4 => Self::Surround71,
+                _ => Self::StereoStandard,
+            }
+        }
+
+        pub fn from_str_key(s: &str) -> Self {
+            match s.trim().to_ascii_lowercase().as_str() {
+                "stereo-hd" | "hd" | "2" => Self::StereoHd,
+                "surround-5.1" | "5.1" | "3" => Self::Surround51,
+                "surround-7.1" | "7.1" | "4" => Self::Surround71,
+                _ => Self::StereoStandard,
+            }
+        }
+
+        pub const fn to_str_key(self) -> &'static str {
+            match self {
+                Self::StereoStandard => "stereo",
+                Self::StereoHd => "stereo-hd",
+                Self::Surround51 => "surround-5.1",
+                Self::Surround71 => "surround-7.1",
+            }
+        }
+
+        pub const fn channels(self) -> u16 {
+            match self {
+                Self::StereoStandard | Self::StereoHd => 2,
+                Self::Surround51 => 6,
+                Self::Surround71 => 8,
+            }
+        }
+
+        pub const fn target_bitrate_bps(self) -> i32 {
+            match self {
+                Self::StereoStandard => 96_000,
+                Self::StereoHd => 192_000,
+                Self::Surround51 => 384_000,
+                Self::Surround71 => 512_000,
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::port_hint::*;
@@ -365,6 +430,7 @@ mod tests {
             super::fields::TEST_DELAY_HDR_MAX_CLL_FIELD,
             super::fields::TEST_DELAY_HDR_MAX_FALL_FIELD,
             super::fields::OPTION_FRAME_PACING_FIELD,
+            super::fields::OPTION_AUDIO_CHANNEL_MODE_FIELD,
         ];
         let unique: std::collections::HashSet<u32> = fields.iter().copied().collect();
         assert_eq!(unique.len(), fields.len(), "duplicate protocol field number");

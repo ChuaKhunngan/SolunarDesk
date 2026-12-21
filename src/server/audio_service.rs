@@ -669,16 +669,55 @@ fn create_format_msg(sample_rate: u32, channels: u16) -> Message {
 // MAX_AUDIO_ZERO_COUNT=800 is similar as Gate Attack Time 3~5s(Linux) || 6~8s(Windows)
 const MAX_AUDIO_ZERO_COUNT: u16 = 800;
 
+static AUDIO_CHANNEL_MODE: std::sync::atomic::AtomicU8 =
+    std::sync::atomic::AtomicU8::new(solunar_transport::audio_mode::AudioChannelMode::StereoStandard as u8);
+
+pub fn set_audio_channel_mode(mode: solunar_transport::audio_mode::AudioChannelMode) {
+    let prev = AUDIO_CHANNEL_MODE.swap(mode as u8, std::sync::atomic::Ordering::Relaxed);
+    if prev != mode as u8 {
+        log::info!(
+            "Audio channel mode updated: {:?} ({}ch, {} kbps)",
+            mode,
+            mode.channels(),
+            mode.target_bitrate_bps() / 1000
+        );
+    }
+}
+
+pub fn get_audio_channel_mode() -> solunar_transport::audio_mode::AudioChannelMode {
+    solunar_transport::audio_mode::AudioChannelMode::from_wire(
+        AUDIO_CHANNEL_MODE.load(std::sync::atomic::Ordering::Relaxed) as u64,
+    )
+}
+
 struct AudioEncoder {
     encoder: Encoder,
     zero_count: u16,
+    applied_bitrate: i32,
 }
 
 impl AudioEncoder {
-    fn new(encoder: Encoder) -> Self {
+    fn new(mut encoder: Encoder) -> Self {
+        let mode = get_audio_channel_mode();
+        let target_bps = mode.target_bitrate_bps().min(192_000);
+        let _ = encoder.set_bitrate(magnum_opus::Bitrate::Bits(target_bps));
         Self {
             encoder,
             zero_count: 0,
+            applied_bitrate: target_bps,
+        }
+    }
+
+    fn sync_bitrate(&mut self) {
+        let target_bps = get_audio_channel_mode().target_bitrate_bps().min(192_000);
+        if target_bps != self.applied_bitrate {
+            if self
+                .encoder
+                .set_bitrate(magnum_opus::Bitrate::Bits(target_bps))
+                .is_ok()
+            {
+                self.applied_bitrate = target_bps;
+            }
         }
     }
 
@@ -702,6 +741,7 @@ fn send_f32(data: &[f32], encoder: &mut AudioEncoder, sp: &GenericService) {
     if !encoder.should_encode(data) {
         return;
     }
+    encoder.sync_bitrate();
     #[cfg(target_os = "android")]
     {
         // the permitted opus data size are 120, 240, 480, 960, 1920, and 2880

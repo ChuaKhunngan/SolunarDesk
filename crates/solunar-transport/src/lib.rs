@@ -20,8 +20,10 @@ pub use congestion::{SolunarCongestionController, TokenBucketPacer};
 pub use kcp_stream::{KcpOptions, KcpProfile, KcpSibling, KcpStream};
 pub use plugin_loader::{LoadedNetPlugin, PluginCongestionController};
 pub use solunar_protocol::{
+    audio_mode,
     fields::{
-        GAMEPAD_STATE_FIELD, OPTION_FILE_TRANSFER_SPEED_MODE_FIELD, OPTION_FPS_MODE_FIELD,
+        GAMEPAD_STATE_FIELD, OPTION_AUDIO_CHANNEL_MODE_FIELD,
+        OPTION_FILE_TRANSFER_SPEED_MODE_FIELD, OPTION_FPS_MODE_FIELD,
         OPTION_FRAME_PACING_FIELD, OPTION_HDR10_FIELD, OPTION_MAX_BITRATE_KBPS_FIELD,
         OPTION_MUTE_REMOTE_SPEAKERS_FIELD, OPTION_SCENE_POLICY_FIELD, OPTION_VIEWER_HDR_CAP_FIELD,
         OPTION_VIEWER_HDR_MAX_NITS_FIELD, OPTION_WIDE_GAMUT_P3_FIELD, TEST_DELAY_CAPTURE_US_FIELD,
