@@ -264,6 +264,18 @@ jobs:
           Remove-Item -Path usbmmidd_v2\Win32 -Recurse
           Remove-Item -Path "usbmmidd_v2\deviceinstaller64.exe", "usbmmidd_v2\deviceinstaller.exe", "usbmmidd_v2\usbmmidd.bat"
           mv -Force .\usbmmidd_v2 ./solunardesk
+          # Optional: bundle SolunarVDD when WDK UMDF headers are present on the runner
+          if ((Test-Path 'drivers/solunar_vdd/build.ps1') -and (Test-Path 'C:\Program Files (x86)\Windows Kits\10\Include\wdf\umdf')) {
+            $vddArch = if ('${{ matrix.arch }}' -eq 'aarch64') { 'ARM64' } else { 'x64' }
+            & powershell -NoProfile -ExecutionPolicy Bypass -File 'drivers/solunar_vdd/build.ps1' -Arch $vddArch
+            $vddDist = "drivers/solunar_vdd/dist/$vddArch"
+            if (Test-Path $vddDist) {
+              New-Item -ItemType Directory -Force -Path './solunardesk/solunar_vdd' | Out-Null
+              Copy-Item -Force "$vddDist\*" './solunardesk/solunar_vdd/'
+            }
+          } else {
+            Write-Host 'SolunarVDD WDK not present on runner; continuing with usbmmidd_v2 fallback.'
+          }
 
           # Download printer driver files and extract them to ./solunardesk
           try {
@@ -436,7 +448,7 @@ jobs:
         shell: powershell
         run: |
           Get-ChildItem ./solunardesk -Recurse -File -ErrorAction Stop |
-            Where-Object { $_.Extension -eq '.exe' -or ($_.Extension -eq '.dll' -and $_.FullName -notmatch 'RustDeskPrinterDriver|usbmmidd_v2') } |
+            Where-Object { $_.Extension -eq '.exe' -or ($_.Extension -eq '.dll' -and $_.FullName -notmatch 'RustDeskPrinterDriver|usbmmidd_v2|solunar_vdd') } |
             ForEach-Object {
               $signature = Get-AuthenticodeSignature -LiteralPath $_.FullName -ErrorAction Stop
               if ($signature.Status -ne 'Valid') { throw "Invalid template payload signature: $($_.FullName) ($($signature.Status))" }

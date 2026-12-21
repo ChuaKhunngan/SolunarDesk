@@ -1983,6 +1983,12 @@ copy /Y \"{tmp_path}\\{app_name} Tray.lnk\" \"%PROGRAMDATA%\\Microsoft\\Windows\
         "".to_owned()
     };
 
+    let install_solunar_vdd = if is_win_10_or_greater() {
+        format!("\"{}\" --install-solunar-vdd", &exe)
+    } else {
+        "".to_owned()
+    };
+
     let after_install = get_after_install(
         &exe,
         Some(reg_value_start_menu_shortcuts),
@@ -1990,7 +1996,7 @@ copy /Y \"{tmp_path}\\{app_name} Tray.lnk\" \"%PROGRAMDATA%\\Microsoft\\Windows\
         Some(reg_value_printer),
     );
     let after_install = native_after_install_commands(
-        format!("{after_install}\r\n{install_remote_printer}"),
+        format!("{after_install}\r\n{install_remote_printer}\r\n{install_solunar_vdd}"),
         &exe,
         true,
     )?;
@@ -2137,6 +2143,7 @@ fn get_uninstall(kill_self: bool, uninstall_printer: bool) -> ResultType<String>
     {uninstall_cert_cmd}
     reg delete {subkey} /f
     {uninstall_amyuni_idd}
+    {uninstall_solunar_vdd}
     {remove_install_dir_cmd}
     if exist \"{start_menu}\" rd /s /q \"{start_menu}\"
     if exist \"%PUBLIC%\\Desktop\\{app_name}.lnk\" del /f /q \"%PUBLIC%\\Desktop\\{app_name}.lnk\"
@@ -2144,6 +2151,7 @@ fn get_uninstall(kill_self: bool, uninstall_printer: bool) -> ResultType<String>
     ",
         before_uninstall=get_before_uninstall(kill_self)?,
         uninstall_amyuni_idd=get_uninstall_amyuni_idd(),
+        uninstall_solunar_vdd=get_uninstall_solunar_vdd(),
         app_name = crate::get_app_name(),
     ))
 }
@@ -4570,6 +4578,16 @@ fn get_uninstall_amyuni_idd() -> String {
         Ok(path) => format!("\"{}\" --uninstall-amyuni-idd", path.to_str().unwrap_or("")),
         Err(e) => {
             log::warn!("Failed to get current exe path, cannot get command of uninstalling idd, Zzerror: {:?}", e);
+            "".to_string()
+        }
+    }
+}
+
+fn get_uninstall_solunar_vdd() -> String {
+    match std::env::current_exe() {
+        Ok(path) => format!("\"{}\" --uninstall-solunar-vdd", path.to_str().unwrap_or("")),
+        Err(e) => {
+            log::warn!("Failed to get current exe path, cannot get command of uninstalling solunar vdd, error: {:?}", e);
             "".to_string()
         }
     }
