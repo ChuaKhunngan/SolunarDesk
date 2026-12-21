@@ -86,10 +86,11 @@ impl EncoderApi for VRamEncoder {
     {
         match cfg {
             EncoderCfg::VRAM(config) => {
-                let hw_bitrate_ceiling = match config.feature.data_format {
-                    DataFormat::H264 | DataFormat::H265 => 200_000,
-                    _ => 250_000,
-                };
+                let ceiling_key = format!(
+                    "vram:{:?}:{:?}",
+                    config.feature.vendor, config.feature.data_format
+                );
+                let hw_bitrate_ceiling = crate::hwcodec::learned_bitrate_ceiling(&ceiling_key);
                 let mut bitrate = Self::bitrate(
                     config.feature.data_format,
                     config.width,
@@ -102,7 +103,7 @@ impl EncoderApi for VRamEncoder {
                 }
                 let framerate = config.framerate.clamp(15, 480);
                 let gop = config.keyframe_interval.unwrap_or(MAX_GOP as _) as i32;
-                let ctx = EncodeContext {
+                let mut ctx = EncodeContext {
                     f: config.feature.clone(),
                     d: DynamicContext {
                         device: Some(config.device.device),
@@ -131,28 +132,48 @@ impl EncoderApi for VRamEncoder {
                 let want_hdr10 = false;
 
                 let (encoder_res, active_hdr10) = if want_hdr10 {
-                    match Encoder::new_with_flags(ctx.clone(), false, true) {
-                        Ok(enc) => (Ok(enc), true),
+                    match crate::hwcodec::open_with_bitrate_stepdown(&ceiling_key, bitrate, |kbps| {
+                        let mut attempt = ctx.clone();
+                        attempt.d.kbitrate = kbps as _;
+                        Encoder::new_with_flags(attempt, false, true)
+                    }) {
+                        Ok(res) => (Ok(res), true),
                         Err(_) => {
                             log::warn!("VRAM 10-bit HDR10 P010 encoder unavailable; falling back to 8-bit");
                             #[cfg(windows)]
                             crate::dxgi::hdr::HDR10_ENCODE_UNSUPPORTED
                                 .store(true, std::sync::atomic::Ordering::Relaxed);
-                            (Encoder::new_with_flags(ctx.clone(), i444, false), false)
+                            let fb_bitrate = bitrate.min(crate::hwcodec::learned_bitrate_ceiling(&ceiling_key));
+                            (
+                                crate::hwcodec::open_with_bitrate_stepdown(&ceiling_key, fb_bitrate, |kbps| {
+                                    let mut attempt = ctx.clone();
+                                    attempt.d.kbitrate = kbps as _;
+                                    Encoder::new_with_flags(attempt, i444, false)
+                                }),
+                                false,
+                            )
                         }
                     }
                 } else {
-                    (Encoder::new_with_flags(ctx.clone(), i444, false), false)
+                    (
+                        crate::hwcodec::open_with_bitrate_stepdown(&ceiling_key, bitrate, |kbps| {
+                            let mut attempt = ctx.clone();
+                            attempt.d.kbitrate = kbps as _;
+                            Encoder::new_with_flags(attempt, i444, false)
+                        }),
+                        false,
+                    )
                 };
 
                 let effective_i444 = if active_hdr10 { false } else { i444 };
                 match encoder_res {
-                    Ok(encoder) => {
+                    Ok((encoder, actual_bitrate)) => {
+                        ctx.d.kbitrate = actual_bitrate as _;
                         #[cfg(windows)]
                         crate::dxgi::hdr::HDR10_PASSTHROUGH
                             .store(active_hdr10, std::sync::atomic::Ordering::Relaxed);
                         log::info!(
-                            "VRAM zero-copy encoder active: vendor={:?}, luid={}, format={:?}, i444={}, hdr10={}, {}x{} @ {}fps, bitrate={}kbps (cap={:?})",
+                            "VRAM zero-copy encoder active: vendor={:?}, luid={}, format={:?}, i444={}, hdr10={}, {}x{} @ {}fps, bitrate={}kbps (cap={:?}, ceiling={}kbps)",
                             config.feature.vendor,
                             config.feature.luid,
                             config.feature.data_format,
@@ -161,14 +182,15 @@ impl EncoderApi for VRamEncoder {
                             config.width,
                             config.height,
                             framerate,
-                            bitrate,
-                            config.max_bitrate_kbps
+                            actual_bitrate,
+                            config.max_bitrate_kbps,
+                            crate::hwcodec::learned_bitrate_ceiling(&ceiling_key)
                         );
                         Ok(VRamEncoder {
                             encoder,
                             ctx,
                             format: config.feature.data_format,
-                            bitrate,
+                            bitrate: actual_bitrate,
                             framerate,
                             max_bitrate_kbps: config.max_bitrate_kbps,
                             hdr10: active_hdr10,
@@ -260,10 +282,11 @@ impl EncoderApi for VRamEncoder {
     }
 
     fn set_quality(&mut self, ratio: f32) -> ResultType<()> {
-        let hw_bitrate_ceiling = match self.ctx.f.data_format {
-            DataFormat::H264 | DataFormat::H265 => 200_000,
-            _ => 250_000,
-        };
+        let ceiling_key = format!(
+            "vram:{:?}:{:?}",
+            self.ctx.f.vendor, self.ctx.f.data_format
+        );
+        let hw_bitrate_ceiling = crate::hwcodec::learned_bitrate_ceiling(&ceiling_key);
         let mut bitrate = Self::bitrate(
             self.ctx.f.data_format,
             self.ctx.d.width as _,
@@ -291,6 +314,8 @@ impl EncoderApi for VRamEncoder {
                     );
                 }
                 self.bitrate = bitrate;
+            } else if bitrate > self.bitrate && self.bitrate >= 50_000 {
+                crate::hwcodec::record_learned_bitrate_ceiling(&ceiling_key, self.bitrate);
             }
         }
         Ok(())
