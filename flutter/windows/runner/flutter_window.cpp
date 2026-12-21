@@ -270,6 +270,40 @@ bool FlutterWindow::OnCreate() {
         } else {
           result->Success();
         }
+      } else if (call.method_name() == "setRawInputConfig") {
+        bool active = false;
+        int ox = 0, oy = 0, rw = 0, rh = 0;
+        if (call.arguments() && std::holds_alternative<flutter::EncodableMap>(*call.arguments())) {
+          auto argsMap = std::get<flutter::EncodableMap>(*call.arguments());
+          auto getBool = [&](const char* k) {
+            auto it = argsMap.find(flutter::EncodableValue(k));
+            return it != argsMap.end() && std::holds_alternative<bool>(it->second) && std::get<bool>(it->second);
+          };
+          auto getInt = [&](const char* k) {
+            auto it = argsMap.find(flutter::EncodableValue(k));
+            return (it != argsMap.end() && std::holds_alternative<int>(it->second)) ? std::get<int>(it->second) : 0;
+          };
+          active = getBool("active");
+          ox = getInt("originX");
+          oy = getInt("originY");
+          rw = getInt("remoteW");
+          rh = getInt("remoteH");
+        }
+        HMODULE rust_mod = GetModuleHandleA("librustdesk.dll");
+        if (rust_mod) {
+          using ConfigureFn = void (*)(int, int, int, int, int);
+          auto fn = reinterpret_cast<ConfigureFn>(GetProcAddress(rust_mod, "solunar_raw_input_configure"));
+          if (fn) {
+            fn(active ? 1 : 0, ox, oy, rw, rh);
+          }
+        }
+        RAWINPUTDEVICE rid{};
+        rid.usUsagePage = 0x01;
+        rid.usUsage = 0x02; // HID_USAGE_GENERIC_MOUSE
+        rid.dwFlags = active ? 0 : RIDEV_REMOVE;
+        rid.hwndTarget = active ? hwnd : nullptr;
+        RegisterRawInputDevices(&rid, 1, sizeof(rid));
+        result->Success(active);
       } else if (call.method_name() == "setCmAuraMode") {
         bool docked = false;
         if (call.arguments() && std::holds_alternative<flutter::EncodableMap>(*call.arguments())) {
@@ -606,6 +640,44 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
   }
 
   switch (message) {
+    case WM_INPUT: {
+      UINT size = 0;
+      if (GetRawInputData(reinterpret_cast<HRAWINPUT>(lparam), RID_INPUT,
+                          nullptr, &size, sizeof(RAWINPUTHEADER)) == 0 && size > 0 && size <= 256) {
+        BYTE buf[256];
+        if (GetRawInputData(reinterpret_cast<HRAWINPUT>(lparam), RID_INPUT,
+                            buf, &size, sizeof(RAWINPUTHEADER)) == size) {
+          auto* raw = reinterpret_cast<const RAWINPUT*>(buf);
+          if (raw->header.dwType == RIM_TYPEMOUSE) {
+            HMODULE rust_mod = GetModuleHandleA("librustdesk.dll");
+            if (rust_mod) {
+              uint32_t mods = 0;
+              if (GetKeyState(VK_MENU) & 0x8000) mods |= (1u << 0);
+              if (GetKeyState(VK_CONTROL) & 0x8000) mods |= (1u << 1);
+              if (GetKeyState(VK_SHIFT) & 0x8000) mods |= (1u << 2);
+              if ((GetKeyState(VK_LWIN) & 0x8000) || (GetKeyState(VK_RWIN) & 0x8000)) mods |= (1u << 3);
+              const auto& m = raw->data.mouse;
+              if ((m.usFlags & MOUSE_MOVE_ABSOLUTE) == 0 && (m.lLastX != 0 || m.lLastY != 0)) {
+                using RelFn = int (*)(int, int, uint32_t);
+                auto rel_fn = reinterpret_cast<RelFn>(GetProcAddress(rust_mod, "solunar_raw_mouse_move_relative"));
+                if (rel_fn) {
+                  rel_fn(static_cast<int>(m.lLastX), static_cast<int>(m.lLastY), mods);
+                }
+              }
+              if (m.usButtonFlags & RI_MOUSE_WHEEL) {
+                using WheelFn = int (*)(int, int, uint32_t);
+                auto w_fn = reinterpret_cast<WheelFn>(GetProcAddress(rust_mod, "solunar_raw_mouse_wheel"));
+                if (w_fn) {
+                  int delta = static_cast<short>(m.usButtonData);
+                  w_fn(0, delta, mods);
+                }
+              }
+            }
+          }
+        }
+      }
+      break;
+    }
     case WM_FONTCHANGE:
       flutter_controller_->engine()->ReloadSystemFonts();
       break;

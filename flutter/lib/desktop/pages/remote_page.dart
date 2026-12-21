@@ -1552,11 +1552,43 @@ class _ImagePaintState extends State<ImagePaint> {
       if (true) {
         // both "textureId.value != -1" and "true" seems ok
         final sizeScale = isPeerLinux ? s / displays[i].scale : s;
+        final videoRect = Rect.fromLTWH(
+          snapPx((displays[i].x - rect.left) * s + offset.dx),
+          snapPx((displays[i].y - rect.top) * s + offset.dy),
+          snapPx(displays[i].width * sizeScale),
+          snapPx(displays[i].height * sizeScale),
+        );
+        final allowRawFullscreen = isDesktop &&
+            stateGlobal.fullscreen.isTrue &&
+            !widget.ffi.ffiModel.viewOnly &&
+            widget.ffi.ffiModel.pi.currentDisplay != kAllDisplayValue &&
+            SolunarDirectMetalBridge.rawFullscreenInputEnabled;
+        if (allowRawFullscreen) {
+          final disp = displays[i];
+          final rel = widget.ffi.inputModel.relativeMouseMode.value;
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (!mounted) return;
+            SolunarDirectMetalBridge.setRawInputConfig(
+              active: true,
+              videoRect: videoRect,
+              originX: disp.x,
+              originY: disp.y,
+              remoteW: disp.width,
+              remoteH: disp.height,
+              relative: rel,
+            );
+          });
+        } else {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (!mounted) return;
+            SolunarDirectMetalBridge.setRawInputConfig(active: false);
+          });
+        }
         children.add(Positioned(
-          left: snapPx((displays[i].x - rect.left) * s + offset.dx),
-          top: snapPx((displays[i].y - rect.top) * s + offset.dy),
-          width: snapPx(displays[i].width * sizeScale),
-          height: snapPx(displays[i].height * sizeScale),
+          left: videoRect.left,
+          top: videoRect.top,
+          width: videoRect.width,
+          height: videoRect.height,
           child: _trackCursorDisplay(
             Obx(() {
               final texId = textureId.value;

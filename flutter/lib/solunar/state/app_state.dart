@@ -283,6 +283,10 @@ class SolunarAppState extends ChangeNotifier {
       key: 'solunar-auto-fullscreen-on-connect',
       defaultTrue: false
     ),
+    '全屏原生键鼠直通 (Raw Input)': (
+      key: 'solunar-raw-fullscreen-input',
+      defaultTrue: true
+    ),
     '断开连接时保留终端会话': (key: 'terminal-persistent', defaultTrue: false),
     '允许终端应用复制到剪贴板': (
       key: 'allow-terminal-clipboard-write',
@@ -375,6 +379,8 @@ class SolunarAppState extends ChangeNotifier {
       }
     }
     await readMap(displayOtherOptions, _displayOptionKeys);
+    SolunarDirectMetalBridge.rawFullscreenInputEnabled =
+        displayOtherOptions['全屏原生键鼠直通 (Raw Input)'] ?? true;
 
     final accessMode = await backend.readSetting('access-mode');
     if (accessMode == 'full' || accessMode == 'view' || accessMode == 'custom') {
@@ -834,6 +840,7 @@ class SolunarAppState extends ChangeNotifier {
     '以独立窗口显示各显示器': false,
     '使用所有显示器进行远程会话': false,
     '连接时自动进入全屏': false,
+    '全屏原生键鼠直通 (Raw Input)': true,
     '断开连接时保留终端会话': false,
     '允许终端应用复制到剪贴板': false,
   };
@@ -2057,6 +2064,12 @@ class SolunarAppState extends ChangeNotifier {
 
   void toggleDisplayOption(String label, bool val) {
     displayOtherOptions[label] = val;
+    if (label == '全屏原生键鼠直通 (Raw Input)') {
+      SolunarDirectMetalBridge.rawFullscreenInputEnabled = val;
+      if (!val) {
+        unawaited(SolunarDirectMetalBridge.setRawInputConfig(active: false));
+      }
+    }
     if (label == '真彩色 (4:4:4)' && val != activeSceneSpec.i444) {
       _disableAutoModeOnManualChange();
     } else if (label == '反转鼠标滚轮') {

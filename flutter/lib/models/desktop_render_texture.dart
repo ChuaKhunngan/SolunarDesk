@@ -81,6 +81,67 @@ class SolunarDirectMetalBridge {
 
   static bool framePacingEnabled = true;
   static bool framePacingInitialized = false;
+  static bool rawFullscreenInputEnabled = true;
+  static bool _lastRawActive = false;
+  static Rect _lastRawRect = Rect.zero;
+  static int _lastRawOriginX = 0;
+  static int _lastRawOriginY = 0;
+  static int _lastRawW = 0;
+  static int _lastRawH = 0;
+  static bool _lastRawRelative = false;
+
+  static Future<void> setRawInputConfig({
+    required bool active,
+    Rect videoRect = Rect.zero,
+    int originX = 0,
+    int originY = 0,
+    int remoteW = 0,
+    int remoteH = 0,
+    bool relative = false,
+  }) async {
+    if (isWeb) return;
+    final effective = active && rawFullscreenInputEnabled;
+    if (!effective && !_lastRawActive) return;
+    if (effective &&
+        _lastRawActive &&
+        (videoRect.left - _lastRawRect.left).abs() < 0.5 &&
+        (videoRect.top - _lastRawRect.top).abs() < 0.5 &&
+        (videoRect.width - _lastRawRect.width).abs() < 0.5 &&
+        (videoRect.height - _lastRawRect.height).abs() < 0.5 &&
+        originX == _lastRawOriginX &&
+        originY == _lastRawOriginY &&
+        remoteW == _lastRawW &&
+        remoteH == _lastRawH &&
+        relative == _lastRawRelative) {
+      return;
+    }
+    _lastRawActive = effective;
+    _lastRawRect = videoRect;
+    _lastRawOriginX = originX;
+    _lastRawOriginY = originY;
+    _lastRawW = remoteW;
+    _lastRawH = remoteH;
+    _lastRawRelative = relative;
+    final args = <String, dynamic>{
+      'active': effective,
+      'x': videoRect.left,
+      'y': videoRect.top,
+      'width': videoRect.width,
+      'height': videoRect.height,
+      'originX': originX,
+      'originY': originY,
+      'remoteW': remoteW,
+      'remoteH': remoteH,
+      'relative': relative,
+    };
+    try {
+      if (Platform.isMacOS) {
+        await _channel.invokeMethod<bool>('setRawInputConfig', args);
+      } else if (Platform.isWindows) {
+        await _winHostChannel.invokeMethod<bool>('setRawInputConfig', args);
+      }
+    } catch (_) {}
+  }
 
   static Future<void> setFramePacing(bool enabled) async {
     framePacingEnabled = enabled;
@@ -138,6 +199,7 @@ class SolunarDirectMetalBridge {
   }
 
   static Future<void> disable() async {
+    unawaited(setRawInputConfig(active: false));
     if (isWeb || !Platform.isMacOS) return;
     if (!active.value && _lastTextureId < 0) return;
     active.value = false;

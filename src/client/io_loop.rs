@@ -367,6 +367,11 @@ impl<T: InvokeUiSession> Remote<T> {
                 } else {
                     None
                 };
+                let _raw_input_guard = if conn_type == ConnType::DEFAULT_CONN {
+                    Some(crate::client::raw_input::start_session(self.sender.clone()))
+                } else {
+                    None
+                };
 
                 // One-shot Relay -> Direct P2P upgrade:
                 // Only runs when a DEFAULT_CONN session lands on Relay (not force-relay, not direct IP),

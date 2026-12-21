@@ -1778,6 +1778,33 @@ final class SolunarCvTextureRegistryStore {
                 let enabled = (call.arguments as? Bool) ?? true
                 SolunarMetalDirectRenderer.shared.setFramePacing(enabled)
                 result(true)
+            case "setRawInputConfig":
+                if let args = call.arguments as? [String: Any] {
+                    let active = (args["active"] as? Bool) ?? false
+                    let x = (args["x"] as? NSNumber)?.doubleValue ?? 0
+                    let y = (args["y"] as? NSNumber)?.doubleValue ?? 0
+                    let w = (args["width"] as? NSNumber)?.doubleValue ?? 0
+                    let h = (args["height"] as? NSNumber)?.doubleValue ?? 0
+                    let ox = (args["originX"] as? NSNumber)?.int32Value ?? 0
+                    let oy = (args["originY"] as? NSNumber)?.int32Value ?? 0
+                    let rw = (args["remoteW"] as? NSNumber)?.int32Value ?? 0
+                    let rh = (args["remoteH"] as? NSNumber)?.int32Value ?? 0
+                    let rel = (args["relative"] as? Bool) ?? false
+                    SolunarRawInputBridge.shared.configure(
+                        active: active,
+                        window: weakView?.window,
+                        videoRect: CGRect(x: x, y: y, width: w, height: h),
+                        originX: ox,
+                        originY: oy,
+                        remoteW: rw,
+                        remoteH: rh,
+                        relative: rel
+                    )
+                    result(true)
+                } else {
+                    SolunarRawInputBridge.shared.disable()
+                    result(false)
+                }
             default:
                 result(FlutterMethodNotImplemented)
             }
@@ -1900,6 +1927,173 @@ final class SolunarMacGamepadBridge {
     }
 }
 
+/// Native macOS fullscreen raw mouse input bridge.
+/// Bypasses Flutter pointer/gesture dispatch in fullscreen and pushes mouse
+/// events straight into Rust C-ABI on Priority-0 LANE_INPUT.
+/// Automatically yields the top-center floating toolbar hotzone back to Flutter.
+final class SolunarRawInputBridge {
+    static let shared = SolunarRawInputBridge()
+
+    private typealias ConfigureFn = @convention(c) (Int32, Int32, Int32, Int32, Int32) -> Void
+    private typealias MoveFn = @convention(c) (Int32, Int32, UInt32) -> Int32
+    private typealias ButtonFn = @convention(c) (UInt32, Int32, Int32, Int32, UInt32) -> Int32
+    private typealias WheelFn = @convention(c) (Int32, Int32, UInt32) -> Int32
+
+    private let configureFn: ConfigureFn?
+    private let moveFn: MoveFn?
+    private let moveRelFn: MoveFn?
+    private let buttonFn: ButtonFn?
+    private let wheelFn: WheelFn?
+
+    private var active: Bool = false
+    private weak var targetWindow: NSWindow?
+    private var videoRect: CGRect = .zero
+    private var originX: Int32 = 0
+    private var originY: Int32 = 0
+    private var remoteW: Int32 = 0
+    private var remoteH: Int32 = 0
+    private var relativeMode: Bool = false
+    private var eventMonitor: Any?
+
+    private init() {
+        let rtldDefault = UnsafeMutableRawPointer(bitPattern: -2)
+        configureFn = dlsym(rtldDefault, "solunar_raw_input_configure").map { unsafeBitCast($0, to: ConfigureFn.self) }
+        moveFn = dlsym(rtldDefault, "solunar_raw_mouse_move").map { unsafeBitCast($0, to: MoveFn.self) }
+        moveRelFn = dlsym(rtldDefault, "solunar_raw_mouse_move_relative").map { unsafeBitCast($0, to: MoveFn.self) }
+        buttonFn = dlsym(rtldDefault, "solunar_raw_mouse_button").map { unsafeBitCast($0, to: ButtonFn.self) }
+        wheelFn = dlsym(rtldDefault, "solunar_raw_mouse_wheel").map { unsafeBitCast($0, to: WheelFn.self) }
+    }
+
+    func configure(
+        active: Bool,
+        window: NSWindow?,
+        videoRect: CGRect,
+        originX: Int32,
+        originY: Int32,
+        remoteW: Int32,
+        remoteH: Int32,
+        relative: Bool
+    ) {
+        let canEnable = active && videoRect.width > 1 && videoRect.height > 1 && remoteW > 0 && remoteH > 0
+        self.active = canEnable
+        self.targetWindow = window
+        self.videoRect = videoRect
+        self.originX = originX
+        self.originY = originY
+        self.remoteW = remoteW
+        self.remoteH = remoteH
+        self.relativeMode = relative
+        configureFn?(canEnable ? 1 : 0, originX, originY, remoteW, remoteH)
+        if canEnable {
+            installMonitorIfNeeded()
+        } else {
+            removeMonitor()
+        }
+    }
+
+    func disable() {
+        active = false
+        targetWindow = nil
+        configureFn?(0, 0, 0, 0, 0)
+        removeMonitor()
+    }
+
+    private func installMonitorIfNeeded() {
+        guard eventMonitor == nil else { return }
+        let mask: NSEvent.EventTypeMask = [
+            .mouseMoved, .leftMouseDown, .leftMouseUp,
+            .rightMouseDown, .rightMouseUp, .otherMouseDown, .otherMouseUp,
+            .leftMouseDragged, .rightMouseDragged, .otherMouseDragged, .scrollWheel
+        ]
+        eventMonitor = NSEvent.addLocalMonitorForEvents(matching: mask) { [weak self] event in
+            guard let self = self else { return event }
+            return self.handleEvent(event)
+        }
+    }
+
+    private func removeMonitor() {
+        if let m = eventMonitor {
+            NSEvent.removeMonitor(m)
+            eventMonitor = nil
+        }
+    }
+
+    private func modifierMask(_ flags: NSEvent.ModifierFlags) -> UInt32 {
+        var m: UInt32 = 0
+        if flags.contains(.option) { m |= (1 << 0) }
+        if flags.contains(.control) { m |= (1 << 1) }
+        if flags.contains(.shift) { m |= (1 << 2) }
+        if flags.contains(.command) { m |= (1 << 3) }
+        return m
+    }
+
+    private func handleEvent(_ event: NSEvent) -> NSEvent? {
+        guard active,
+              let win = targetWindow ?? event.window,
+              win.isKeyWindow,
+              win.styleMask.contains(.fullScreen),
+              let contentView = win.contentView else {
+            return event
+        }
+        let loc = event.locationInWindow
+        let topY = contentView.bounds.height - loc.y
+        // Yield top-center floating toolbar hotzone to Flutter so hover/click works seamlessly.
+        let centerX = contentView.bounds.width * 0.5
+        if topY < 56.0 && abs(loc.x - centerX) < 260.0 {
+            return event
+        }
+        let mods = modifierMask(event.modifierFlags)
+        if relativeMode {
+            switch event.type {
+            case .mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged:
+                let dx = Int32(event.deltaX.rounded())
+                let dy = Int32(event.deltaY.rounded())
+                if (dx != 0 || dy != 0), moveRelFn?(dx, dy, mods) == 1 {
+                    return nil
+                }
+                return event
+            default:
+                break
+            }
+        }
+        guard videoRect.contains(CGPoint(x: loc.x, y: topY)) else {
+            return event
+        }
+        let nx = (loc.x - videoRect.origin.x) / videoRect.width
+        let ny = (topY - videoRect.origin.y) / videoRect.height
+        let rx = originX + Int32((nx * Double(remoteW)).rounded())
+        let ry = originY + Int32((ny * Double(remoteH)).rounded())
+
+        switch event.type {
+        case .mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged:
+            return (moveFn?(rx, ry, mods) == 1) ? nil : event
+        case .leftMouseDown:
+            return (buttonFn?(1, 1, rx, ry, mods) == 1) ? nil : event
+        case .leftMouseUp:
+            return (buttonFn?(1, 0, rx, ry, mods) == 1) ? nil : event
+        case .rightMouseDown:
+            return (buttonFn?(2, 1, rx, ry, mods) == 1) ? nil : event
+        case .rightMouseUp:
+            return (buttonFn?(2, 0, rx, ry, mods) == 1) ? nil : event
+        case .otherMouseDown:
+            let btn: UInt32 = event.buttonNumber == 2 ? 3 : (event.buttonNumber == 3 ? 4 : 5)
+            return (buttonFn?(btn, 1, rx, ry, mods) == 1) ? nil : event
+        case .otherMouseUp:
+            let btn: UInt32 = event.buttonNumber == 2 ? 3 : (event.buttonNumber == 3 ? 4 : 5)
+            return (buttonFn?(btn, 0, rx, ry, mods) == 1) ? nil : event
+        case .scrollWheel:
+            let dx = Int32((event.scrollingDeltaX * (event.hasPreciseScrollingDeltas ? 1.0 : 12.0)).rounded())
+            let dy = Int32((event.scrollingDeltaY * (event.hasPreciseScrollingDeltas ? 1.0 : 12.0)).rounded())
+            if (dx != 0 || dy != 0), wheelFn?(dx, dy, mods) == 1 {
+                return nil
+            }
+            return event
+        default:
+            return event
+        }
+    }
+}
+
 // Global state for relative mouse mode
 // All properties and methods must be accessed on the main thread since they
 // interact with NSEvent monitors, CoreGraphics APIs, and Flutter channels.
@@ -2006,6 +2200,7 @@ class MainFlutterWindow: NSWindow {
             queue: .main
         ) { [weak self] _ in
             SolunarMetalDirectRenderer.shared.disableFromSystemEvent()
+            SolunarRawInputBridge.shared.disable()
             SolunarCvTextureRegistryStore.shared.updateDisplay(screen: self?.screen, forOwner: self)
             solunarWindowChannel.invokeMethod("onFullScreenChanged", arguments: false)
         }

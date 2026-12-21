@@ -108,6 +108,7 @@ mod audio_state_tests;
 pub mod file_trait;
 pub mod helper;
 pub mod gamepad;
+pub mod raw_input;
 pub mod io_loop;
 pub mod screenshot;
 
