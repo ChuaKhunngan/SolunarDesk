@@ -179,11 +179,14 @@ class SolunarDirectMetalBridge {
     } catch (_) {}
   }
 
+  static Rect _lastUvRect = const Rect.fromLTWH(0.0, 0.0, 1.0, 1.0);
+
   static Future<void> update({
     required bool enable,
     required int textureId,
     required Rect rect,
     double? sharpness,
+    Rect uvRect = const Rect.fromLTWH(0.0, 0.0, 1.0, 1.0),
   }) async {
     final effectiveSharpness = sharpness ?? currentSharpness;
     if (isWeb || !Platform.isMacOS) return;
@@ -195,14 +198,20 @@ class SolunarDirectMetalBridge {
         (rect.top - _lastRect.top).abs() < 0.5 &&
         (rect.width - _lastRect.width).abs() < 0.5 &&
         (rect.height - _lastRect.height).abs() < 0.5;
+    final sameUv = (uvRect.left - _lastUvRect.left).abs() < 1e-4 &&
+        (uvRect.top - _lastUvRect.top).abs() < 1e-4 &&
+        (uvRect.width - _lastUvRect.width).abs() < 1e-4 &&
+        (uvRect.height - _lastUvRect.height).abs() < 1e-4;
     if (active.value &&
         _lastTextureId == textureId &&
         sameRect &&
+        sameUv &&
         (effectiveSharpness - _lastSharpness).abs() < 0.01) {
       return;
     }
     _lastTextureId = textureId;
     _lastRect = rect;
+    _lastUvRect = uvRect;
     _lastSharpness = effectiveSharpness;
     try {
       final ok = await _channel.invokeMethod<bool>('setDirectMetalOverlay', {
@@ -213,6 +222,10 @@ class SolunarDirectMetalBridge {
         'width': rect.width,
         'height': rect.height,
         'sharpness': effectiveSharpness,
+        'uvX': uvRect.left,
+        'uvY': uvRect.top,
+        'uvW': uvRect.width,
+        'uvH': uvRect.height,
       });
       active.value = ok == true;
     } catch (_) {
@@ -227,6 +240,7 @@ class SolunarDirectMetalBridge {
     active.value = false;
     _lastTextureId = -1;
     _lastRect = Rect.zero;
+    _lastUvRect = const Rect.fromLTWH(0.0, 0.0, 1.0, 1.0);
     _lastSharpness = -1.0;
     try {
       await _channel.invokeMethod('setDirectMetalOverlay', {
@@ -237,6 +251,10 @@ class SolunarDirectMetalBridge {
         'width': 0.0,
         'height': 0.0,
         'sharpness': 0.0,
+        'uvX': 0.0,
+        'uvY': 0.0,
+        'uvW': 1.0,
+        'uvH': 1.0,
       });
     } catch (_) {}
   }
