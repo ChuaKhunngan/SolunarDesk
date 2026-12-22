@@ -344,9 +344,9 @@ final class SolunarMetalDirectRenderer {
     private var latestBuffers: [Int64: (buffer: CVPixelBuffer, seq: UInt64)] = [:]
     private var globalFrameSeq: UInt64 = 0
     private var sharpness: Float = 0.35
-    private var windowedPool: CVPixelBufferPool?
-    private var windowedPoolWidth: Int = 0
-    private var windowedPoolHeight: Int = 0
+    private var windowedPools: [String: CVPixelBufferPool] = [:]
+    private var windowedPoolOrder: [String] = []
+    private let maxWindowedPools = 6
     private var windowedLock = os_unfair_lock_s()
     private let opaqueBgColor = NSColor(srgbRed: 0.039, green: 0.047, blue: 0.082, alpha: 1.0)
 
@@ -608,8 +608,9 @@ final class SolunarMetalDirectRenderer {
         os_unfair_lock_lock(&windowedLock)
         defer { os_unfair_lock_unlock(&windowedLock) }
 
-        if windowedPool == nil || windowedPoolWidth != width || windowedPoolHeight != height {
-            windowedPool = nil
+        let poolKey = "\(width)x\(height)"
+        var resolvedPool = windowedPools[poolKey]
+        if resolvedPool == nil {
             let poolAttrs: [CFString: Any] = [
                 kCVPixelBufferPoolMinimumBufferCountKey: 6,
             ]
@@ -620,20 +621,24 @@ final class SolunarMetalDirectRenderer {
                 kCVPixelBufferMetalCompatibilityKey: true,
                 kCVPixelBufferIOSurfacePropertiesKey: [:] as CFDictionary,
             ]
-            var pool: CVPixelBufferPool?
+            var newPool: CVPixelBufferPool?
             let st = CVPixelBufferPoolCreate(
                 kCFAllocatorDefault,
                 poolAttrs as CFDictionary,
                 pbAttrs as CFDictionary,
-                &pool
+                &newPool
             )
-            if st == kCVReturnSuccess, let pool = pool {
-                windowedPool = pool
-                windowedPoolWidth = width
-                windowedPoolHeight = height
+            if st == kCVReturnSuccess, let newPool = newPool {
+                if windowedPools.count >= maxWindowedPools, let oldest = windowedPoolOrder.first {
+                    windowedPoolOrder.removeFirst()
+                    windowedPools.removeValue(forKey: oldest)
+                }
+                windowedPools[poolKey] = newPool
+                windowedPoolOrder.append(poolKey)
+                resolvedPool = newPool
             }
         }
-        guard let pool = windowedPool else { return nil }
+        guard let pool = resolvedPool else { return nil }
         var allocatedPb: CVPixelBuffer?
         let allocSt = CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, pool, &allocatedPb)
         guard allocSt == kCVReturnSuccess, let outPb = allocatedPb else { return nil }

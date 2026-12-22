@@ -471,7 +471,13 @@ class RemoteMenuEntry {
 class RemoteToolbar extends StatefulWidget {
   static int _openMenuCount = 0;
   static bool _isToolbarHovered = false;
+  static final Set<VoidCallback> _menuClosedListeners = <VoidCallback>{};
   static bool get isAnyMenuOpen => _openMenuCount > 0;
+  static bool get isToolbarHovered => _isToolbarHovered;
+  static void addMenuClosedListener(VoidCallback cb) =>
+      _menuClosedListeners.add(cb);
+  static void removeMenuClosedListener(VoidCallback cb) =>
+      _menuClosedListeners.remove(cb);
   static void _syncRawInputSuspension() {
     SolunarDirectMetalBridge.setRawInputSuspended(
         _openMenuCount > 0 || _isToolbarHovered);
@@ -483,6 +489,11 @@ class RemoteToolbar extends StatefulWidget {
   static void onToolbarMenuClosed() {
     if (_openMenuCount > 0) _openMenuCount--;
     _syncRawInputSuspension();
+    if (_openMenuCount == 0) {
+      for (final cb in List<VoidCallback>.from(_menuClosedListeners)) {
+        cb();
+      }
+    }
   }
   static void setToolbarHovered(bool hovered) {
     if (_isToolbarHovered == hovered) return;
@@ -722,6 +733,8 @@ class _RemoteToolbarState extends State<RemoteToolbar> {
       initialValue: 0,
     );
 
+    RemoteToolbar.addMenuClosedListener(_onMenuClosed);
+
     widget.onEnterOrLeaveImageSetter(identityHashCode(this), (enter) {
       if (enter) {
         triggerAutoHide();
@@ -730,6 +743,16 @@ class _RemoteToolbarState extends State<RemoteToolbar> {
         _isCursorOverImage = false;
       }
     });
+  }
+
+  void _onMenuClosed() {
+    if (!mounted) return;
+    if (!pin &&
+        collapse.isFalse &&
+        !RemoteToolbar.isToolbarHovered &&
+        _dragging.isFalse) {
+      triggerAutoHide();
+    }
   }
 
   @override
@@ -741,7 +764,11 @@ class _RemoteToolbarState extends State<RemoteToolbar> {
   }
 
   _debouncerHideProc(int v) {
-    if (!pin && collapse.isFalse && _isCursorOverImage && _dragging.isFalse) {
+    if (!pin &&
+        collapse.isFalse &&
+        _dragging.isFalse &&
+        !RemoteToolbar.isAnyMenuOpen &&
+        !RemoteToolbar.isToolbarHovered) {
       collapse.value = true;
     }
   }
@@ -751,6 +778,7 @@ class _RemoteToolbarState extends State<RemoteToolbar> {
     ++_dockingOptionSyncSerial;
     _edgeHideTimer?.cancel();
     _collapseResetWorker?.dispose();
+    RemoteToolbar.removeMenuClosedListener(_onMenuClosed);
     widget.onEnterOrLeaveImageCleaner(identityHashCode(this));
     super.dispose();
   }
@@ -1377,7 +1405,15 @@ class _RemoteToolbarState extends State<RemoteToolbar> {
     );
     final interactiveToolbar = MouseRegion(
       onEnter: (_) => RemoteToolbar.setToolbarHovered(true),
-      onExit: (_) => RemoteToolbar.setToolbarHovered(false),
+      onExit: (_) {
+        RemoteToolbar.setToolbarHovered(false);
+        if (!pin &&
+            collapse.isFalse &&
+            !RemoteToolbar.isAnyMenuOpen &&
+            _dragging.isFalse) {
+          triggerAutoHide();
+        }
+      },
       child: toolbarMaterial,
     );
     final handle = _buildDraggableCollapse(context, edge, isHorizontal);

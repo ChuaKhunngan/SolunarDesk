@@ -470,8 +470,9 @@ class _SolunarDisplayPanelState extends State<SolunarDisplayPanel> {
   bool _macVirtualDisplayRequested = false;
 
   Future<void> _addVirtualDisplay() async {
+    if (_pi.isAmyuniIdd && _pi.amyuniVirtualDisplayCount >= 4) return;
+    MenuController.maybeOf(context)?.close();
     if (_pi.isAmyuniIdd) {
-      if (_pi.amyuniVirtualDisplayCount >= 4) return;
       await bind.sessionToggleVirtualDisplay(
         sessionId: _sessionId,
         index: 0,
@@ -501,8 +502,9 @@ class _SolunarDisplayPanelState extends State<SolunarDisplayPanel> {
   }
 
   Future<void> _removeVirtualDisplay() async {
+    if (_pi.isAmyuniIdd && _pi.amyuniVirtualDisplayCount <= 0) return;
+    MenuController.maybeOf(context)?.close();
     if (_pi.isAmyuniIdd) {
-      if (_pi.amyuniVirtualDisplayCount <= 0) return;
       await bind.sessionToggleVirtualDisplay(
         sessionId: _sessionId,
         index: 0,

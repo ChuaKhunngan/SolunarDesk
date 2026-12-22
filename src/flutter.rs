@@ -2523,6 +2523,7 @@ pub mod sessions {
             if k == session_id {
                 continue;
             }
+            remains_displays.extend(h.displays.iter().copied());
             remains_displays.extend(
                 h.renderer
                     .map_display_sessions
