@@ -71,17 +71,25 @@ class _SolunarEmbeddedTabController extends DesktopTabController {
         return;
       }
     }
-    // 2. Active tab matches bare peerId (e.g. RemoteToolbar passes widget.id).
+    // 2. Active tab matches bare peerId (e.g. RemoteToolbar Disconnect passes widget.id).
     final active = appState.activeSession;
     if (active != null && active.peerId == key) {
-      appState.closeEmbeddedSession(active.key);
+      if (active.mode == 'control') {
+        appState.closeAllControlTabsForPeer(key);
+      } else {
+        appState.closeEmbeddedSession(active.key);
+      }
       return;
     }
     // 3. Fallback: prefer closing control/camera tab for that peerId, else any.
     SolunarSessionTab? fallback;
     for (final s in appState.openSessions) {
       if (s.peerId == key) {
-        if (s.mode == 'control' || s.mode == 'camera') {
+        if (s.mode == 'control') {
+          appState.closeAllControlTabsForPeer(key);
+          return;
+        }
+        if (s.mode == 'camera') {
           appState.closeEmbeddedSession(s.key);
           return;
         }
@@ -170,6 +178,12 @@ class _SolunarEmbeddedSessionHostState
   final Map<String, SolunarSessionTab> _cachedTabMeta = {};
   StreamSubscription<bool>? _fullscreenSub;
 
+  /// All display-split control tabs for the same peer share ONE mounted
+  /// `RemotePage` / `FFI` instance so switching display tabs in windowed mode
+  /// is instant (0ms) with zero reconnect and zero `Get.put<FFI>` collision.
+  String _widgetKeyFor(SolunarSessionTab tab) =>
+      tab.mode == 'control' ? 'control_${tab.peerId}' : tab.key;
+
   @override
   void initState() {
     super.initState();
@@ -180,7 +194,7 @@ class _SolunarEmbeddedSessionHostState
     Get.put<DesktopTabController>(_tabController);
     widget.state.addListener(_onAppStateChanged);
     for (final s in widget.state.openSessions) {
-      _cachedTabMeta[s.key] = s;
+      _cachedTabMeta[_widgetKeyFor(s)] = s;
     }
     _tabController.syncFromAppState();
     _fullscreenSub = stateGlobal.fullscreen.listen((isFs) {
@@ -200,7 +214,7 @@ class _SolunarEmbeddedSessionHostState
   }
 
   void _onAppStateChanged() {
-    final openKeys = widget.state.openSessions.map((s) => s.key).toSet();
+    final openKeys = widget.state.openSessions.map(_widgetKeyFor).toSet();
     final prevLen = _cachedTabWidgets.length;
     final removedKeys =
         _cachedTabWidgets.keys.where((k) => !openKeys.contains(k)).toList();
@@ -217,7 +231,7 @@ class _SolunarEmbeddedSessionHostState
       }
     }
     for (final s in widget.state.openSessions) {
-      _cachedTabMeta[s.key] = s;
+      _cachedTabMeta[_widgetKeyFor(s)] = s;
     }
     if (_cachedTabWidgets.length < prevLen) {
       RemoteToolbar.resetOpenMenuCount();
@@ -239,20 +253,30 @@ class _SolunarEmbeddedSessionHostState
     if (sessions.isEmpty) {
       return const SizedBox.shrink();
     }
-    final activeKey = widget.state.activeSessionKey;
-    final rawIdx = activeKey == null
+    final uniqueTabs = <SolunarSessionTab>[];
+    final seenWidgetKeys = <String>{};
+    for (final tab in sessions) {
+      final wk = _widgetKeyFor(tab);
+      if (seenWidgetKeys.add(wk)) {
+        uniqueTabs.add(tab);
+      }
+    }
+    final activeSession = widget.state.activeSession;
+    final activeWidgetKey =
+        activeSession == null ? null : _widgetKeyFor(activeSession);
+    final rawIdx = activeWidgetKey == null
         ? 0
-        : sessions.indexWhere((s) => s.key == activeKey);
+        : uniqueTabs.indexWhere((s) => _widgetKeyFor(s) == activeWidgetKey);
     final activeIndex = rawIdx < 0 ? 0 : rawIdx;
 
     return IndexedStack(
       index: activeIndex,
       children: [
-        for (final tab in sessions)
+        for (final tab in uniqueTabs)
           KeyedSubtree(
-            key: ValueKey('solunar_embedded_${tab.key}'),
+            key: ValueKey('solunar_embedded_${_widgetKeyFor(tab)}'),
             child: _cachedTabWidgets.putIfAbsent(
-              tab.key,
+              _widgetKeyFor(tab),
               () => _buildSessionTab(context, tab),
             ),
           ),
@@ -302,11 +326,12 @@ class _SolunarEmbeddedSessionHostState
           isSharedPassword: false,
         );
       default:
+        final wk = _widgetKeyFor(tab);
         return RemotePage(
-          key: ValueKey(tab.key),
+          key: ValueKey(wk),
           id: tab.peerId,
           password: tab.password,
-          toolbarState: _toolbarStateFor(tab.key),
+          toolbarState: _toolbarStateFor(wk),
           tabController: _tabController,
           isSharedPassword: false,
         );

@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:async';
+import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:desktop_multi_window/desktop_multi_window.dart';
@@ -16,6 +17,7 @@ import 'package:flutter_hbb/desktop/widgets/material_mod_popup_menu.dart'
     as mod_menu;
 import 'package:flutter_hbb/desktop/widgets/popup_menu.dart';
 import 'package:flutter_hbb/utils/multi_window_manager.dart';
+import 'package:flutter_hbb/solunar/services/solunar_display_layout_manager.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:get/get.dart';
 import 'package:bot_toast/bot_toast.dart';
@@ -553,6 +555,38 @@ class _ConnectionTabPageState extends State<ConnectionTabPage> {
           returnValue = jsonEncode(coords.toJson());
         }
       }
+    } else if (call.method == kWindowEventSolunarSwitchDisplay) {
+      final args = jsonDecode(call.arguments as String) as Map<String, dynamic>;
+      final id = args['id'] as String?;
+      final display = (args['display'] as num?)?.toInt();
+      final displaysRaw = args['displays'] as List<dynamic>?;
+      if (id != null && display != null) {
+        RemotePage? targetPage;
+        for (final tab in tabController.state.value.tabs) {
+          if (tab.key == id && tab.page is RemotePage) {
+            targetPage = tab.page as RemotePage;
+            break;
+          }
+        }
+        if (targetPage != null) {
+          final ffi = targetPage.ffi;
+          final pi = ffi.ffiModel.pi;
+          if (displaysRaw != null && displaysRaw.length > 1) {
+            final list = displaysRaw.map((e) => (e as num).toInt()).toList();
+            await bind.sessionSwitchDisplay(
+              isDesktop: isDesktop,
+              sessionId: ffi.sessionId,
+              value: Int32List.fromList(list),
+            );
+            ffi.ffiModel
+                .switchToNewDisplay(kAllDisplayValue, ffi.sessionId, id);
+          } else {
+            openMonitorInTheSameTab(display, ffi, pi);
+          }
+          return true;
+        }
+      }
+      return false;
     } else if (call.method == kWindowEventSetFullscreen) {
       stateGlobal.setFullscreen(call.arguments == 'true');
     }

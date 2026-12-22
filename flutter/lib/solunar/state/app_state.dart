@@ -2,12 +2,17 @@ import 'dart:async';
 import 'dart:math';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/models/desktop_render_texture.dart';
+import 'package:flutter_hbb/models/model.dart';
+import 'package:flutter_hbb/models/platform_model.dart';
+import 'package:get/get.dart';
 import 'package:window_manager/window_manager.dart';
 import '../backend/backend_models.dart';
 import '../backend/mock_solunar_backend.dart';
 import '../backend/solunar_backend.dart';
 import '../i18n/solunar_i18n.dart';
+import '../services/solunar_display_layout_manager.dart';
 import 'settings_registry.dart';
 
 enum AppView { home, remote, terminal, files, settings }
@@ -92,6 +97,7 @@ class SolunarSessionTab {
     required this.mode,
     this.password,
     this.terminalId = 1,
+    this.displayIndex,
   });
 
   final String key;
@@ -102,6 +108,13 @@ class SolunarSessionTab {
   final String mode;
   final String? password;
   final int terminalId;
+
+  /// Non-null when windowed multi-display tab splitting is active for this peer.
+  final int? displayIndex;
+
+  String get tabDisplayLabel => displayIndex != null
+      ? '$peerName · ${st('屏')} ${displayIndex! + 1}'
+      : peerName;
 }
 
 /// Decoupled application state — currently backed by mock data,
@@ -1119,9 +1132,119 @@ class SolunarAppState extends ChangeNotifier {
     if (target == null) return;
     if (target.mode != 'control') {
       SolunarDirectMetalBridge.disable();
+    } else if (target.displayIndex != null &&
+        Get.isRegistered<FFI>(tag: target.peerId)) {
+      final ffi = Get.find<FFI>(tag: target.peerId);
+      openMonitorInTheSameTab(target.displayIndex!, ffi, ffi.ffiModel.pi);
     }
     activeSessionKey = key;
     notifyListeners();
+  }
+
+  /// Splits a peer's single windowed control tab into one top tab per remote
+  /// display (`主机名 · 屏 1`, `主机名 · 屏 2`, ...), sharing the same FFI.
+  void setWindowedDisplayTabs({
+    required String peerId,
+    required int displayCount,
+    required int activeDisplay,
+  }) {
+    if (displayCount <= 1) {
+      collapseWindowedDisplayTabs(peerId);
+      return;
+    }
+    final firstIdx = openSessions
+        .indexWhere((s) => s.peerId == peerId && s.mode == 'control');
+    if (firstIdx < 0) return;
+    final template = openSessions[firstIdx];
+    final wasActivePeer = activeSession?.peerId == peerId &&
+        activeSession?.mode == 'control';
+    openSessions.removeWhere((s) => s.peerId == peerId && s.mode == 'control');
+    final clampedActive = activeDisplay.clamp(0, displayCount - 1);
+    final newTabs = [
+      for (int i = 0; i < displayCount; i++)
+        SolunarSessionTab(
+          key: 'control_${peerId}_d$i',
+          peerId: peerId,
+          peerName: template.peerName,
+          mode: 'control',
+          password: template.password,
+          displayIndex: i,
+        ),
+    ];
+    openSessions.insertAll(firstIdx, newTabs);
+    if (wasActivePeer) {
+      activeSessionKey = 'control_${peerId}_d$clampedActive';
+    }
+    notifyListeners();
+  }
+
+  /// Collapses display-split tabs for [peerId] back into a single control tab.
+  void collapseWindowedDisplayTabs(String peerId) {
+    final firstIdx = openSessions
+        .indexWhere((s) => s.peerId == peerId && s.mode == 'control');
+    if (firstIdx < 0) return;
+    final hasSplit = openSessions.any(
+        (s) => s.peerId == peerId && s.mode == 'control' && s.displayIndex != null);
+    if (!hasSplit) return;
+    final template = openSessions[firstIdx];
+    final wasActivePeer = activeSession?.peerId == peerId &&
+        activeSession?.mode == 'control';
+    openSessions.removeWhere((s) => s.peerId == peerId && s.mode == 'control');
+    final collapsed = SolunarSessionTab(
+      key: 'control_$peerId',
+      peerId: peerId,
+      peerName: template.peerName,
+      mode: 'control',
+      password: template.password,
+    );
+    openSessions.insert(firstIdx, collapsed);
+    if (wasActivePeer) {
+      activeSessionKey = collapsed.key;
+    }
+    notifyListeners();
+  }
+
+  /// Highlights the matching display tab when the user switches display from
+  /// the floating toolbar while windowed display tabs are active.
+  void syncActiveWindowedDisplayTab(String peerId, int displayIdx) {
+    for (final s in openSessions) {
+      if (s.peerId == peerId &&
+          s.mode == 'control' &&
+          s.displayIndex == displayIdx) {
+        if (activeSessionKey != s.key) {
+          activeSessionKey = s.key;
+          notifyListeners();
+        }
+        return;
+      }
+    }
+  }
+
+  /// Closes all control tabs (including any display-split tabs) for [peerId].
+  void closeAllControlTabsForPeer(String peerId) {
+    final hadAny =
+        openSessions.any((s) => s.peerId == peerId && s.mode == 'control');
+    if (!hadAny) return;
+    final firstIdx = openSessions
+        .indexWhere((s) => s.peerId == peerId && s.mode == 'control');
+    final activeWasPeer = activeSession?.peerId == peerId &&
+        activeSession?.mode == 'control';
+    openSessions.removeWhere((s) => s.peerId == peerId && s.mode == 'control');
+    SolunarDisplayLayoutManager.instance.clearForPeer(peerId);
+    if (activeWasPeer) {
+      SolunarDirectMetalBridge.disable();
+      if (isRemoteFullscreen) {
+        setRemoteFullscreen(false, notifyToast: false);
+      }
+      if (openSessions.isNotEmpty) {
+        activeSessionKey =
+            openSessions[max(0, min(firstIdx - 1, openSessions.length - 1))].key;
+      } else {
+        activeSessionKey = null;
+        currentView = AppView.home;
+      }
+    }
+    showToast(st('已关闭会话标签'));
   }
 
   void selectConsoleHome() {
@@ -1137,7 +1260,14 @@ class SolunarAppState extends ChangeNotifier {
   void closeEmbeddedSession(String key) {
     final idx = openSessions.indexWhere((s) => s.key == key);
     if (idx < 0) return;
-    openSessions.removeAt(idx);
+    final removed = openSessions.removeAt(idx);
+    if (removed.mode == 'control') {
+      final stillHasControl = openSessions
+          .any((s) => s.peerId == removed.peerId && s.mode == 'control');
+      if (!stillHasControl) {
+        SolunarDisplayLayoutManager.instance.clearForPeer(removed.peerId);
+      }
+    }
     if (activeSessionKey == key) {
       SolunarDirectMetalBridge.disable();
       if (isRemoteFullscreen) {
@@ -1153,6 +1283,64 @@ class SolunarAppState extends ChangeNotifier {
     showToast(st('已关闭会话标签'));
   }
 
+  void _onFullscreenTransition(bool fullscreen) {
+    final session = activeSession;
+    if (!fullscreen) {
+      unawaited(SolunarDisplayLayoutManager.instance.closeAllAuxWindows());
+      if (session != null &&
+          session.mode == 'control' &&
+          Get.isRegistered<FFI>(tag: session.peerId)) {
+        final ffi = Get.find<FFI>(tag: session.peerId);
+        final pi = ffi.ffiModel.pi;
+        if (pi.displays.length > 1 &&
+            bind.sessionGetDisplaysAsIndividualWindows(
+                    sessionId: ffi.sessionId) ==
+                'Y') {
+          final activeIdx = pi.currentDisplay < 0 ? 0 : pi.currentDisplay;
+          setWindowedDisplayTabs(
+            peerId: session.peerId,
+            displayCount: pi.displays.length,
+            activeDisplay: activeIdx,
+          );
+        }
+      }
+      return;
+    }
+    if (session != null &&
+        session.mode == 'control' &&
+        Get.isRegistered<FFI>(tag: session.peerId)) {
+      final peerId = session.peerId;
+      final ffi = Get.find<FFI>(tag: peerId);
+      final pi = ffi.ffiModel.pi;
+      if (pi.displays.length > 1 &&
+          bind.sessionGetUseAllMyDisplaysForTheRemoteSession(
+                  sessionId: ffi.sessionId) ==
+              'Y') {
+        Future.delayed(const Duration(milliseconds: 350), () {
+          if (!isRemoteFullscreen || !Get.isRegistered<FFI>(tag: peerId)) {
+            return;
+          }
+          final mgr = SolunarDisplayLayoutManager.instance;
+          if (mgr.customArrangement != null) {
+            unawaited(mgr.applyCustomArrangement(
+              peerId: peerId,
+              ffi: ffi,
+              arrangement: mgr.customArrangement!,
+            ));
+          } else {
+            final selected = pi.currentDisplay < 0 ? 0 : pi.currentDisplay;
+            unawaited(mgr.applyFullscreenDistribution(
+              peerId: peerId,
+              ffi: ffi,
+              selectedRemoteDisplay: selected,
+              allowMultiDisplay: true,
+            ));
+          }
+        });
+      }
+    }
+  }
+
   void syncNativeFullscreenState(bool fullscreen) {
     if (!fullscreen) {
       SolunarDirectMetalBridge.disable();
@@ -1160,6 +1348,7 @@ class SolunarAppState extends ChangeNotifier {
     if (isRemoteFullscreen == fullscreen) return;
     isRemoteFullscreen = fullscreen;
     notifyListeners();
+    _onFullscreenTransition(fullscreen);
   }
 
   Future<void> setRemoteFullscreen(
@@ -1188,6 +1377,7 @@ class SolunarAppState extends ChangeNotifier {
         await _windowChannel.invokeMethod('setFullScreen', fullscreen);
       } catch (_) {}
     }
+    _onFullscreenTransition(fullscreen);
   }
 
   Future<void> toggleRemoteFullscreen() =>

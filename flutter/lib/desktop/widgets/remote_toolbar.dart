@@ -33,6 +33,8 @@ import './solunar_display_panel.dart';
 import 'package:flutter_hbb/utils/scale.dart';
 import 'package:flutter_hbb/common/widgets/custom_scale_base.dart';
 import 'package:flutter_hbb/solunar/i18n/solunar_i18n.dart';
+import 'package:flutter_hbb/solunar/services/solunar_display_layout_manager.dart';
+import 'package:flutter_hbb/solunar/state/app_state.dart';
 import 'package:flutter_hbb/solunar/theme/solunar_theme.dart';
 
 enum _ToolbarEdge { top, right, bottom, left }
@@ -1560,13 +1562,39 @@ class _MonitorCycle {
     if (t < 2) return;
     final from = _inRange ? _current : -1;
     final target = (from + 1) % t;
-    final isChooseDisplayToOpenInNewWindow = _pi.isSupportMultiDisplay &&
-        bind.sessionGetDisplaysAsIndividualWindows(sessionId: ffi.sessionId) ==
-            'Y';
-    if (isChooseDisplayToOpenInNewWindow) {
-      openMonitorInNewTabOrWindow(target, ffi.id, _pi);
+    final isFullscreen = !isMainDesktopWindow ||
+        (Get.isRegistered<SolunarAppState>()
+            ? Get.find<SolunarAppState>().isRemoteFullscreen
+            : stateGlobal.fullscreen.value);
+    if (isFullscreen) {
+      final allowMulti = bind.sessionGetUseAllMyDisplaysForTheRemoteSession(
+              sessionId: ffi.sessionId) ==
+          'Y';
+      if (!isMainDesktopWindow) {
+        DesktopMultiWindow.invokeMethod(
+          kMainWindowId,
+          kWindowEventSolunarAuxDisplayPicked,
+          jsonEncode({
+            'fromWindowId': stateGlobal.windowId,
+            'id': ffi.id,
+            'display': target,
+            'allowMultiDisplay': allowMulti,
+          }),
+        );
+      } else {
+        SolunarDisplayLayoutManager.instance.applyFullscreenDistribution(
+          peerId: ffi.id,
+          ffi: ffi,
+          selectedRemoteDisplay: target,
+          allowMultiDisplay: allowMulti,
+        );
+      }
     } else {
       openMonitorInTheSameTab(target, ffi, _pi, updateCursorPos: false);
+      if (Get.isRegistered<SolunarAppState>()) {
+        Get.find<SolunarAppState>()
+            .syncActiveWindowedDisplayTab(ffi.id, target);
+      }
     }
   }
 }
@@ -1643,6 +1671,12 @@ class _MonitorMenu extends StatelessWidget {
   bool get supportIndividualWindows =>
       !isWeb && ffi.ffiModel.pi.isSupportMultiDisplay;
 
+  bool get _isFullscreenMode =>
+      !isMainDesktopWindow ||
+      (Get.isRegistered<SolunarAppState>()
+          ? Get.find<SolunarAppState>().isRemoteFullscreen
+          : stateGlobal.fullscreen.value);
+
   @override
   Widget build(BuildContext context) {
     final child = showMonitorsToolbar
@@ -1693,18 +1727,75 @@ class _MonitorMenu extends StatelessWidget {
   }
 
   Widget chooseDisplayBehavior() {
+    if (_isFullscreenMode) {
+      final value = bind.sessionGetUseAllMyDisplaysForTheRemoteSession(
+              sessionId: ffi.sessionId) ==
+          'Y';
+      return CkbMenuButton(
+        value: value,
+        onChanged: (checked) async {
+          if (checked == null) return;
+          await bind.sessionSetUseAllMyDisplaysForTheRemoteSession(
+              sessionId: ffi.sessionId, value: checked ? 'Y' : 'N');
+          final pi = ffi.ffiModel.pi;
+          if (pi.displays.length <= 1) return;
+          final selected =
+              pi.currentDisplay == kAllDisplayValue ? 0 : pi.currentDisplay;
+          if (!isMainDesktopWindow) {
+            await DesktopMultiWindow.invokeMethod(
+              kMainWindowId,
+              kWindowEventSolunarAuxDisplayPicked,
+              jsonEncode({
+                'fromWindowId': stateGlobal.windowId,
+                'id': ffi.id,
+                'display': selected,
+                'allowMultiDisplay': checked,
+              }),
+            );
+          } else {
+            await SolunarDisplayLayoutManager.instance
+                .applyFullscreenDistribution(
+              peerId: ffi.id,
+              ffi: ffi,
+              selectedRemoteDisplay: selected,
+              allowMultiDisplay: checked,
+            );
+          }
+        },
+        ffi: ffi,
+        child: Text(st('全屏使用多台显示器')),
+      );
+    }
     final value =
         bind.sessionGetDisplaysAsIndividualWindows(sessionId: ffi.sessionId) ==
             'Y';
     return CkbMenuButton(
-        value: value,
-        onChanged: (value) async {
-          if (value == null) return;
-          await bind.sessionSetDisplaysAsIndividualWindows(
-              sessionId: ffi.sessionId, value: value ? 'Y' : 'N');
-        },
-        ffi: ffi,
-        child: Text(translate('Show displays as individual windows')));
+      value: value,
+      onChanged: (checked) async {
+        if (checked == null) return;
+        await bind.sessionSetDisplaysAsIndividualWindows(
+            sessionId: ffi.sessionId, value: checked ? 'Y' : 'N');
+        if (!Get.isRegistered<SolunarAppState>()) return;
+        final appState = Get.find<SolunarAppState>();
+        final pi = ffi.ffiModel.pi;
+        if (checked && pi.displays.length > 1) {
+          final active =
+              pi.currentDisplay == kAllDisplayValue ? 0 : pi.currentDisplay;
+          if (pi.currentDisplay == kAllDisplayValue) {
+            openMonitorInTheSameTab(0, ffi, pi, updateCursorPos: false);
+          }
+          appState.setWindowedDisplayTabs(
+            ffi.id,
+            pi.displays.length,
+            activeDisplay: active,
+          );
+        } else {
+          appState.collapseWindowedDisplayTabs(ffi.id);
+        }
+      },
+      ffi: ffi,
+      child: Text(st('多屏分标签显示')),
+    );
   }
 
   buildOneMonitorButton(i, curDisplay) => Text(
@@ -1861,15 +1952,35 @@ class _MonitorMenu extends StatelessWidget {
       _menuDismissCallback(ffi);
     }
     RxInt display = CurrentDisplayState.find(id);
-    if (display.value != i) {
-      final isChooseDisplayToOpenInNewWindow = pi.isSupportMultiDisplay &&
-          bind.sessionGetDisplaysAsIndividualWindows(
-                  sessionId: ffi.sessionId) ==
-              'Y';
-      if (isChooseDisplayToOpenInNewWindow) {
-        openMonitorInNewTabOrWindow(i, ffi.id, pi);
+    if (_isFullscreenMode) {
+      final allowMulti = bind.sessionGetUseAllMyDisplaysForTheRemoteSession(
+              sessionId: ffi.sessionId) ==
+          'Y';
+      if (!isMainDesktopWindow) {
+        DesktopMultiWindow.invokeMethod(
+          kMainWindowId,
+          kWindowEventSolunarAuxDisplayPicked,
+          jsonEncode({
+            'fromWindowId': stateGlobal.windowId,
+            'id': ffi.id,
+            'display': i,
+            'allowMultiDisplay': allowMulti,
+          }),
+        );
       } else {
-        openMonitorInTheSameTab(i, ffi, pi, updateCursorPos: !isMulti);
+        SolunarDisplayLayoutManager.instance.applyFullscreenDistribution(
+          peerId: ffi.id,
+          ffi: ffi,
+          selectedRemoteDisplay: i,
+          allowMultiDisplay: allowMulti,
+        );
+      }
+      return;
+    }
+    if (display.value != i) {
+      openMonitorInTheSameTab(i, ffi, pi, updateCursorPos: !isMulti);
+      if (Get.isRegistered<SolunarAppState>()) {
+        Get.find<SolunarAppState>().syncActiveWindowedDisplayTab(ffi.id, i);
       }
     }
   }

@@ -1588,7 +1588,7 @@ class FfiModel with ChangeNotifier {
 
     notifyListeners();
 
-    if (!isCache) {
+    if (!isCache && !isDesktop) {
       tryUseAllMyDisplaysForTheRemoteSession(peerId);
     }
   }

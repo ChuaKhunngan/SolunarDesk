@@ -98,7 +98,7 @@ class SolunarTitlebar extends StatelessWidget {
                           'file' => '${st('文件')} · ${tab.peerName}',
                           'terminal' => '${st('终端')} · ${tab.peerName}',
                           'camera' => '${st('摄像头')} · ${tab.peerName}',
-                          _ => tab.peerName,
+                          _ => tab.tabDisplayLabel,
                         },
                         active: state.activeSessionKey == tab.key,
                         onlineDot:

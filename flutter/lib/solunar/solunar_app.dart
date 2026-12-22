@@ -13,6 +13,7 @@ import 'package:window_manager/window_manager.dart';
 import 'package:window_size/window_size.dart' as window_size;
 import 'backend/mock_solunar_backend.dart';
 import 'backend/solunar_backend.dart';
+import 'services/solunar_display_layout_manager.dart';
 import 'state/app_state.dart';
 import 'theme/solunar_theme.dart';
 import 'views/files_view.dart';
@@ -101,6 +102,10 @@ class _SolunarDeskShellHostState extends State<SolunarDeskShellHost>
   @override
   void initState() {
     super.initState();
+    if (Get.isRegistered<SolunarAppState>()) {
+      Get.delete<SolunarAppState>(force: true);
+    }
+    Get.put<SolunarAppState>(_state);
     windowManager.addListener(this);
     if (isDesktop && isMainDesktopWindow) {
       rustDeskWinManager.registerActiveWindow(kMainWindowId);
@@ -114,6 +119,10 @@ class _SolunarDeskShellHostState extends State<SolunarDeskShellHost>
       rustDeskWinManager.setMethodHandler(null);
     }
     windowManager.removeListener(this);
+    if (Get.isRegistered<SolunarAppState>() &&
+        identical(Get.find<SolunarAppState>(), _state)) {
+      Get.delete<SolunarAppState>(force: true);
+    }
     _state.dispose();
     super.dispose();
   }
@@ -234,6 +243,24 @@ class _SolunarDeskShellHostState extends State<SolunarDeskShellHost>
           }
         }
         return true;
+      case kWindowEventSolunarAuxDisplayPicked:
+        final params =
+            jsonDecode(call.arguments as String) as Map<String, dynamic>;
+        final String peerId = params['peer_id'] as String;
+        final int pickedDisplay = (params['display'] as num).toInt();
+        final bool allowMulti = params['allow_multi'] == true;
+        if (Get.isRegistered<FFI>(tag: peerId)) {
+          await SolunarDisplayLayoutManager.instance
+              .handleAuxWindowDisplayPicked(
+            fromWindowId: fromWindowId,
+            peerId: peerId,
+            pickedDisplay: pickedDisplay,
+            ffi: Get.find<FFI>(tag: peerId),
+            allowMultiDisplay: allowMulti,
+          );
+          return true;
+        }
+        return false;
       default:
         return null;
     }

@@ -1,13 +1,18 @@
-import 'dart:typed_data';
+import 'dart:convert';
 
+import 'package:desktop_multi_window/desktop_multi_window.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/common/shared_state.dart';
 import 'package:flutter_hbb/common/widgets/toolbar.dart';
 import 'package:flutter_hbb/consts.dart';
+import 'package:flutter_hbb/desktop/widgets/solunar_display_arrangement_dialog.dart';
 import 'package:flutter_hbb/models/model.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
+import 'package:flutter_hbb/models/state_model.dart';
 import 'package:flutter_hbb/solunar/i18n/solunar_i18n.dart';
+import 'package:flutter_hbb/solunar/services/solunar_display_layout_manager.dart';
+import 'package:flutter_hbb/solunar/state/app_state.dart';
 import 'package:get/get.dart';
 
 class SolunarDisplayPanel extends StatefulWidget {
@@ -39,6 +44,11 @@ class _SolunarDisplayPanelState extends State<SolunarDisplayPanel> {
 
   SessionID get _sessionId => widget.ffi.sessionId;
   PeerInfo get _pi => widget.ffi.ffiModel.pi;
+  bool get _isFullscreenMode =>
+      !isMainDesktopWindow ||
+      (Get.isRegistered<SolunarAppState>()
+          ? Get.find<SolunarAppState>().isRemoteFullscreen
+          : stateGlobal.fullscreen.value);
 
   @override
   void initState() {
@@ -127,17 +137,36 @@ class _SolunarDisplayPanelState extends State<SolunarDisplayPanel> {
   }
 
   Future<void> _switchDisplay(int displayIdx) async {
-    if (_currentDisplay == displayIdx) return;
+    if (_currentDisplay == displayIdx && !_isFullscreenMode) return;
     setState(() => _currentDisplay = displayIdx);
-    await bind.sessionSwitchDisplay(
-      isDesktop: isDesktop,
-      sessionId: _sessionId,
-      value: Int32List.fromList([displayIdx]),
-    );
-    _pi.currentDisplay = displayIdx;
-    try {
-      CurrentDisplayState.find(widget.id).value = displayIdx;
-    } catch (_) {}
+    if (_isFullscreenMode) {
+      if (!isMainDesktopWindow) {
+        await DesktopMultiWindow.invokeMethod(
+          kMainWindowId,
+          kWindowEventSolunarAuxDisplayPicked,
+          jsonEncode({
+            'fromWindowId': stateGlobal.windowId,
+            'id': widget.id,
+            'display': displayIdx,
+            'allowMultiDisplay': _useAllMyDisplays,
+          }),
+        );
+      } else {
+        await SolunarDisplayLayoutManager.instance.applyFullscreenDistribution(
+          peerId: widget.id,
+          ffi: widget.ffi,
+          selectedRemoteDisplay: displayIdx,
+          allowMultiDisplay: _useAllMyDisplays,
+        );
+      }
+      return;
+    }
+    openMonitorInTheSameTab(displayIdx, widget.ffi, _pi,
+        updateCursorPos: false);
+    if (Get.isRegistered<SolunarAppState>()) {
+      Get.find<SolunarAppState>()
+          .syncActiveWindowedDisplayTab(widget.id, displayIdx);
+    }
   }
 
   Future<void> _setViewMode(String mode) async {
@@ -293,41 +322,80 @@ class _SolunarDisplayPanelState extends State<SolunarDisplayPanel> {
     );
   }
 
-  Future<void> _toggleIndividualWindows(bool value) async {
+  Future<void> _toggleWindowedDisplayTabs(bool value) async {
     setState(() => _individualWindows = value);
     await bind.sessionSetDisplaysAsIndividualWindows(
         sessionId: _sessionId, value: value ? 'Y' : 'N');
+    if (!Get.isRegistered<SolunarAppState>()) return;
+    final appState = Get.find<SolunarAppState>();
     if (value && _pi.displays.length > 1) {
-      final keepDisplay = _pi.currentDisplay == kAllDisplayValue
+      final active = _pi.currentDisplay == kAllDisplayValue
           ? 0
           : _pi.currentDisplay;
       if (_pi.currentDisplay == kAllDisplayValue) {
-        _switchDisplay(0);
+        openMonitorInTheSameTab(0, widget.ffi, _pi, updateCursorPos: false);
       }
-      for (var i = 0; i < _pi.displays.length; i++) {
-        if (i == keepDisplay) continue;
-        openMonitorInNewTabOrWindow(i, widget.id, _pi);
-      }
+      appState.setWindowedDisplayTabs(
+        widget.id,
+        _pi.displays.length,
+        activeDisplay: active,
+      );
+    } else {
+      appState.collapseWindowedDisplayTabs(widget.id);
     }
   }
 
-  Future<void> _toggleUseAllMyDisplays(bool value) async {
+  Future<void> _toggleFullscreenMultiDisplay(bool value) async {
     setState(() => _useAllMyDisplays = value);
     await bind.sessionSetUseAllMyDisplaysForTheRemoteSession(
         sessionId: _sessionId, value: value ? 'Y' : 'N');
-    if (value && _pi.displays.length > 1) {
-      await widget.ffi.ffiModel
-          .tryUseAllMyDisplaysForTheRemoteSession(widget.id, force: true);
+    if (!_isFullscreenMode || _pi.displays.length <= 1) return;
+    final selected =
+        _pi.currentDisplay == kAllDisplayValue ? 0 : _pi.currentDisplay;
+    if (!isMainDesktopWindow) {
+      await DesktopMultiWindow.invokeMethod(
+        kMainWindowId,
+        kWindowEventSolunarAuxDisplayPicked,
+        jsonEncode({
+          'fromWindowId': stateGlobal.windowId,
+          'id': widget.id,
+          'display': selected,
+          'allowMultiDisplay': value,
+        }),
+      );
+    } else {
+      await SolunarDisplayLayoutManager.instance.applyFullscreenDistribution(
+        peerId: widget.id,
+        ffi: widget.ffi,
+        selectedRemoteDisplay: selected,
+        allowMultiDisplay: value,
+      );
     }
   }
 
-  void _openDisplayInNewWindow(int displayIdx) {
-    openMonitorInNewTabOrWindow(displayIdx, widget.id, _pi);
-  }
-
-  Future<void> _mapAllDisplays1to1() async {
-    await widget.ffi.ffiModel
-        .tryUseAllMyDisplaysForTheRemoteSession(widget.id, force: true);
+  Future<void> _openDisplayArrangementDialog() async {
+    MenuController.maybeOf(context)?.close();
+    final manager = SolunarDisplayLayoutManager.instance;
+    final localScreens = await manager.fetchLocalScreens();
+    if (!mounted) return;
+    final initial = manager.customArrangement ?? manager.activeAssignments;
+    final result = await showSolunarDisplayArrangementDialog(
+      context: context,
+      localScreens: localScreens,
+      remoteDisplays: _pi.displays,
+      initialAssignments: initial,
+    );
+    if (result == null || !mounted) return;
+    if (!_useAllMyDisplays) {
+      setState(() => _useAllMyDisplays = true);
+      await bind.sessionSetUseAllMyDisplaysForTheRemoteSession(
+          sessionId: _sessionId, value: 'Y');
+    }
+    await manager.applyCustomArrangement(
+      peerId: widget.id,
+      ffi: widget.ffi,
+      arrangement: result,
+    );
   }
 
   Future<void> _toggleFollowCursor(bool value) async {
@@ -497,7 +565,6 @@ class _SolunarDisplayPanelState extends State<SolunarDisplayPanel> {
         enabled: true,
         accent: accent,
         onTap: () => _switchDisplay(i),
-        onDetach: hasMultiDisplay ? () => _openDisplayInNewWindow(i) : null,
       ));
     }
     gridTiles.add(_displayTile(
@@ -507,14 +574,14 @@ class _SolunarDisplayPanelState extends State<SolunarDisplayPanel> {
       accent: accent,
       onTap: hasMultiDisplay ? () => _switchDisplay(kAllDisplayValue) : null,
     ));
-    if (hasMultiDisplay) {
+    if (_isFullscreenMode && hasMultiDisplay && isMainDesktopWindow) {
       gridTiles.add(_displayTile(
-        label: st('1:1 多屏映射'),
+        label: st('屏幕编排...'),
         selected: false,
         enabled: true,
-        badge: 'Multi',
+        badge: st('拖拽'),
         accent: accent,
-        onTap: _mapAllDisplays1to1,
+        onTap: _openDisplayArrangementDialog,
       ));
     }
     final privacyModeState = PrivacyModeState.find(widget.id);
@@ -714,22 +781,24 @@ class _SolunarDisplayPanelState extends State<SolunarDisplayPanel> {
                 const SizedBox(height: 6),
 
                 // Display & Session toggles
-                _toggleRow(
-                  label: st('以独立窗口打开每个显示器'),
-                  value: _individualWindows,
-                  enabled: hasMultiDisplay,
-                  onChanged:
-                      hasMultiDisplay ? _toggleIndividualWindows : null,
-                  accent: accent,
-                ),
-                _toggleRow(
-                  label: st('自动 1:1 映射到本机多屏'),
-                  value: _useAllMyDisplays,
-                  enabled: hasMultiDisplay,
-                  onChanged:
-                      hasMultiDisplay ? _toggleUseAllMyDisplays : null,
-                  accent: accent,
-                ),
+                if (_isFullscreenMode)
+                  _toggleRow(
+                    label: st('全屏使用多台显示器'),
+                    value: _useAllMyDisplays,
+                    enabled: hasMultiDisplay,
+                    onChanged:
+                        hasMultiDisplay ? _toggleFullscreenMultiDisplay : null,
+                    accent: accent,
+                  )
+                else
+                  _toggleRow(
+                    label: st('多屏分标签显示'),
+                    value: _individualWindows,
+                    enabled: hasMultiDisplay,
+                    onChanged:
+                        hasMultiDisplay ? _toggleWindowedDisplayTabs : null,
+                    accent: accent,
+                  ),
                 _toggleRow(
                   label: st('跟随远程鼠标自动切屏'),
                   value: _followRemoteCursor,
