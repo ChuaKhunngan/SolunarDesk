@@ -530,6 +530,7 @@ class RemoteToolbar extends StatefulWidget {
 class _RemoteToolbarState extends State<RemoteToolbar> {
   late Debouncer<int> _debouncerHide;
   bool _isCursorOverImage = false;
+  bool _isLocalToolbarHovered = false;
   final _fraction = 0.5.obs;
   final _edge = _ToolbarEdge.top.obs;
   final _dragging = false.obs;
@@ -710,6 +711,9 @@ class _RemoteToolbarState extends State<RemoteToolbar> {
       _edgeHideTimer?.cancel();
       if (!isCollapsed) {
         _collapsedEdgeHovered.value = false;
+        if (!pin && _dragging.isFalse) {
+          triggerAutoHide();
+        }
       }
     });
     final shouldResetToTop =
@@ -724,7 +728,10 @@ class _RemoteToolbarState extends State<RemoteToolbar> {
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       await _syncDockingOptions(force: cached == null || shouldResetToTop);
       // Initialize toolbar states (collapse, hide) from session options
-      widget.state.init(widget.ffi.sessionId);
+      await widget.state.init(widget.ffi.sessionId);
+      if (mounted && !pin && collapse.isFalse && _dragging.isFalse) {
+        triggerAutoHide();
+      }
     });
 
     _debouncerHide = Debouncer<int>(
@@ -737,6 +744,8 @@ class _RemoteToolbarState extends State<RemoteToolbar> {
 
     widget.onEnterOrLeaveImageSetter(identityHashCode(this), (enter) {
       if (enter) {
+        _isLocalToolbarHovered = false;
+        RemoteToolbar.setToolbarHovered(false);
         triggerAutoHide();
         _isCursorOverImage = true;
       } else {
@@ -749,7 +758,7 @@ class _RemoteToolbarState extends State<RemoteToolbar> {
     if (!mounted) return;
     if (!pin &&
         collapse.isFalse &&
-        !RemoteToolbar.isToolbarHovered &&
+        !_isLocalToolbarHovered &&
         _dragging.isFalse) {
       triggerAutoHide();
     }
@@ -768,7 +777,7 @@ class _RemoteToolbarState extends State<RemoteToolbar> {
         collapse.isFalse &&
         _dragging.isFalse &&
         !RemoteToolbar.isAnyMenuOpen &&
-        !RemoteToolbar.isToolbarHovered) {
+        !_isLocalToolbarHovered) {
       collapse.value = true;
     }
   }
@@ -1404,8 +1413,12 @@ class _RemoteToolbarState extends State<RemoteToolbar> {
       ),
     );
     final interactiveToolbar = MouseRegion(
-      onEnter: (_) => RemoteToolbar.setToolbarHovered(true),
+      onEnter: (_) {
+        _isLocalToolbarHovered = true;
+        RemoteToolbar.setToolbarHovered(true);
+      },
       onExit: (_) {
+        _isLocalToolbarHovered = false;
         RemoteToolbar.setToolbarHovered(false);
         if (!pin &&
             collapse.isFalse &&

@@ -269,10 +269,15 @@ class _RemotePageState extends State<RemotePage>
             );
           }
         });
-        // Auto-apply Adaptive Remote Resolution on connect/reconnect when
-        // enabled per-peer or globally, matching the current window size.
+        // Auto-apply Adaptive Remote Resolution on connect/reconnect ONLY on the
+        // main window when already in fullscreen (never on auxiliary windows or
+        // small windowed sessions, which would shrink the remote host to 800x600
+        // or a cropped windowed size).
         Future<void>(() async {
-          if (_adaptiveResolutionApplied || _ffi.ffiModel.viewOnly || !mounted) {
+          if (_adaptiveResolutionApplied ||
+              !_isMainWindow ||
+              _ffi.ffiModel.viewOnly ||
+              !mounted) {
             return;
           }
           final peerAdaptiveResRaw = await bind.sessionGetOption(
@@ -284,14 +289,16 @@ class _RemotePageState extends State<RemotePage>
                   ? peerAdaptiveResRaw
                   : await bind.mainGetOption(key: 'solunar-adaptive-resolution');
           if (adaptiveResRaw != 'Y' || !mounted) return;
-          await Future.delayed(const Duration(milliseconds: 250));
+          await Future.delayed(const Duration(milliseconds: 300));
           if (!mounted || _adaptiveResolutionApplied) return;
+          final isFullscreenNow = stateGlobal.fullscreen.isTrue;
+          if (!isFullscreenNow) return;
           final pi = _ffi.ffiModel.pi;
           if (pi.currentDisplay == kAllDisplayValue) return;
           final mq = MediaQuery.of(context);
           final targetW = (mq.size.width * mq.devicePixelRatio).round();
           final targetH = (mq.size.height * mq.devicePixelRatio).round();
-          if (targetW <= 0 || targetH <= 0) return;
+          if (targetW < 1280 || targetH < 720) return;
           final resolutions = pi.resolutions;
           final currentDisplayObj = pi.tryGetDisplayIfNotAllDisplay();
           double macScale = 1.0;

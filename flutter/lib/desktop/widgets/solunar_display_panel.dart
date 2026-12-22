@@ -442,9 +442,30 @@ class _SolunarDisplayPanelState extends State<SolunarDisplayPanel> {
       value: value ? 'Y' : 'N',
     );
     if (!value || !mounted) return;
-    final mq = MediaQuery.of(context);
-    final targetW = (mq.size.width * mq.devicePixelRatio).round();
-    final targetH = (mq.size.height * mq.devicePixelRatio).round();
+    int targetW = 0;
+    int targetH = 0;
+    try {
+      final manager = SolunarDisplayLayoutManager.instance;
+      final screens = await manager.fetchLocalScreens();
+      if (screens.isNotEmpty) {
+        final localIdx = await manager.detectWindowLocalScreenIndex(
+          screens,
+          windowId: stateGlobal.windowId,
+        );
+        final screen = screens.firstWhere(
+          (s) => s.index == localIdx,
+          orElse: () => screens.first,
+        );
+        targetW = screen.widthPx;
+        targetH = screen.heightPx;
+      }
+    } catch (_) {}
+    if (!mounted) return;
+    if (targetW < 1280 || targetH < 720) {
+      final mq = MediaQuery.of(context);
+      targetW = (mq.size.width * mq.devicePixelRatio).round();
+      targetH = (mq.size.height * mq.devicePixelRatio).round();
+    }
     if (targetW <= 0 || targetH <= 0) return;
     int bestW = targetW;
     int bestH = targetH;
