@@ -1785,8 +1785,8 @@ class _MonitorMenu extends StatelessWidget {
             openMonitorInTheSameTab(0, ffi, pi, updateCursorPos: false);
           }
           appState.setWindowedDisplayTabs(
-            ffi.id,
-            pi.displays.length,
+            peerId: ffi.id,
+            displayCount: pi.displays.length,
             activeDisplay: active,
           );
         } else {

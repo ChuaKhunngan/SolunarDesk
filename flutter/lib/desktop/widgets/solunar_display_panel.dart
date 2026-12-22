@@ -336,8 +336,8 @@ class _SolunarDisplayPanelState extends State<SolunarDisplayPanel> {
         openMonitorInTheSameTab(0, widget.ffi, _pi, updateCursorPos: false);
       }
       appState.setWindowedDisplayTabs(
-        widget.id,
-        _pi.displays.length,
+        peerId: widget.id,
+        displayCount: _pi.displays.length,
         activeDisplay: active,
       );
     } else {
