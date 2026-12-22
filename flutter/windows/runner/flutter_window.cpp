@@ -289,7 +289,7 @@ bool FlutterWindow::OnCreate() {
           rw = getInt("remoteW");
           rh = getInt("remoteH");
         }
-        HMODULE rust_mod = GetModuleHandleA("librustdesk.dll");
+        HMODULE rust_mod = GetModuleHandleA("libsolunardesk.dll");
         if (rust_mod) {
           using ConfigureFn = void (*)(int, int, int, int, int);
           auto fn = reinterpret_cast<ConfigureFn>(GetProcAddress(rust_mod, "solunar_raw_input_configure"));
@@ -649,7 +649,7 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
                             buf, &size, sizeof(RAWINPUTHEADER)) == size) {
           auto* raw = reinterpret_cast<const RAWINPUT*>(buf);
           if (raw->header.dwType == RIM_TYPEMOUSE) {
-            HMODULE rust_mod = GetModuleHandleA("librustdesk.dll");
+            HMODULE rust_mod = GetModuleHandleA("libsolunardesk.dll");
             if (rust_mod) {
               uint32_t mods = 0;
               if (GetKeyState(VK_MENU) & 0x8000) mods |= (1u << 0);
