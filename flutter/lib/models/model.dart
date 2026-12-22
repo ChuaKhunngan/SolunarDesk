@@ -43,6 +43,7 @@ import '../utils/image.dart' as img;
 import '../common/widgets/dialog.dart';
 import 'input_model.dart';
 import 'platform_model.dart';
+import 'package:flutter_hbb/solunar/state/app_state.dart';
 import 'package:flutter_hbb/utils/scale.dart';
 
 import 'package:flutter_hbb/generated_bridge.dart'
@@ -1590,6 +1591,14 @@ class FfiModel with ChangeNotifier {
 
     if (!isCache && !isDesktop) {
       tryUseAllMyDisplaysForTheRemoteSession(peerId);
+    } else if (!isCache &&
+        isDesktop &&
+        isMainDesktopWindow &&
+        connType == ConnType.defaultConn &&
+        parent.target != null &&
+        Get.isRegistered<SolunarAppState>()) {
+      Get.find<SolunarAppState>()
+          .syncMultiDisplayForPeer(peerId, parent.target!);
     }
   }
 
@@ -1835,6 +1844,15 @@ class FfiModel with ChangeNotifier {
     parent.target!.canvasModel
         .tryUpdateScrollStyle(Duration(milliseconds: 300), null);
     notifyListeners();
+
+    if (evt['displays'] != null &&
+        isDesktop &&
+        isMainDesktopWindow &&
+        parent.target?.connType == ConnType.defaultConn &&
+        Get.isRegistered<SolunarAppState>()) {
+      Get.find<SolunarAppState>()
+          .syncMultiDisplayForPeer(peerId, parent.target!);
+    }
   }
 
   handlePlatformAdditions(

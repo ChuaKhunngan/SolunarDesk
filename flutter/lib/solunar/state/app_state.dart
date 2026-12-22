@@ -1220,6 +1220,80 @@ class SolunarAppState extends ChangeNotifier {
     }
   }
 
+  /// Re-syncs windowed tab splitting or fullscreen multi-monitor distribution
+  /// when a peer's display list arrives (initial connect) or changes (e.g.
+  /// SolunarVDD virtual display hot-plugged/removed) while the toggle is
+  /// already persisted as ON.
+  void syncMultiDisplayForPeer(String peerId, FFI ffi) {
+    if (!isDesktop || !isLiveBackend) return;
+    final hasControlTab =
+        openSessions.any((s) => s.peerId == peerId && s.mode == 'control');
+    if (!hasControlTab) return;
+    final pi = ffi.ffiModel.pi;
+    final count = pi.displays.length;
+    final activeIdx =
+        (pi.currentDisplay < 0 || pi.currentDisplay >= count)
+            ? 0
+            : pi.currentDisplay;
+
+    if (!isRemoteFullscreen) {
+      final wantTabs = count > 1 &&
+          bind.sessionGetDisplaysAsIndividualWindows(
+                  sessionId: ffi.sessionId) ==
+              'Y';
+      if (wantTabs) {
+        final existingDisplayTabs = openSessions
+            .where((s) =>
+                s.peerId == peerId &&
+                s.mode == 'control' &&
+                s.displayIndex != null)
+            .length;
+        if (existingDisplayTabs != count) {
+          setWindowedDisplayTabs(
+            peerId: peerId,
+            displayCount: count,
+            activeDisplay: activeIdx,
+          );
+        }
+      } else {
+        collapseWindowedDisplayTabs(peerId);
+      }
+      return;
+    }
+
+    // Fullscreen mode: auto-sync only for the currently active control session.
+    if (activeSession?.peerId != peerId || activeSession?.mode != 'control') {
+      return;
+    }
+    final wantAllDisplays = count > 1 &&
+        bind.sessionGetUseAllMyDisplaysForTheRemoteSession(
+                sessionId: ffi.sessionId) ==
+            'Y';
+    final mgr = SolunarDisplayLayoutManager.instance;
+    if (wantAllDisplays) {
+      final assignedRemoteCount = mgr.activeAssignments.values
+          .fold<int>(0, (sum, list) => sum + list.length);
+      if (mgr.activeAssignments.length <= 1 || assignedRemoteCount < count) {
+        if (mgr.customArrangement != null) {
+          unawaited(mgr.applyCustomArrangement(
+            peerId: peerId,
+            ffi: ffi,
+            arrangement: mgr.customArrangement!,
+          ));
+        } else {
+          unawaited(mgr.applyFullscreenDistribution(
+            peerId: peerId,
+            ffi: ffi,
+            selectedRemoteDisplay: activeIdx,
+            allowMultiDisplay: true,
+          ));
+        }
+      }
+    } else if (count <= 1) {
+      unawaited(mgr.closeAllAuxWindows());
+    }
+  }
+
   /// Closes all control tabs (including any display-split tabs) for [peerId].
   void closeAllControlTabsForPeer(String peerId) {
     final hadAny =

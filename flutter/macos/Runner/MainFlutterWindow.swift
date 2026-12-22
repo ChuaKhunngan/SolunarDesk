@@ -1812,7 +1812,7 @@ final class SolunarCvTextureRegistryStore {
                     )
                     result(true)
                 } else {
-                    SolunarRawInputBridge.shared.disable()
+                    SolunarRawInputBridge.shared.remove(window: weakView?.window)
                     result(false)
                 }
             default:
@@ -2072,14 +2072,17 @@ final class SolunarRawInputBridge {
     private let buttonFn: ButtonFn?
     private let wheelFn: WheelFn?
 
-    private var active: Bool = false
-    private weak var targetWindow: NSWindow?
-    private var videoRect: CGRect = .zero
-    private var originX: Int32 = 0
-    private var originY: Int32 = 0
-    private var remoteW: Int32 = 0
-    private var remoteH: Int32 = 0
-    private var relativeMode: Bool = false
+    private struct WindowRawConfig {
+        weak var window: NSWindow?
+        var videoRect: CGRect
+        var originX: Int32
+        var originY: Int32
+        var remoteW: Int32
+        var remoteH: Int32
+        var relativeMode: Bool
+    }
+
+    private var configs: [ObjectIdentifier: WindowRawConfig] = [:]
     private var eventMonitor: Any?
 
     private init() {
@@ -2101,28 +2104,51 @@ final class SolunarRawInputBridge {
         remoteH: Int32,
         relative: Bool
     ) {
+        guard let win = window else { return }
+        let key = ObjectIdentifier(win)
         let canEnable = active && videoRect.width > 1 && videoRect.height > 1 && remoteW > 0 && remoteH > 0
-        self.active = canEnable
-        self.targetWindow = window
-        self.videoRect = videoRect
-        self.originX = originX
-        self.originY = originY
-        self.remoteW = remoteW
-        self.remoteH = remoteH
-        self.relativeMode = relative
-        configureFn?(canEnable ? 1 : 0, originX, originY, remoteW, remoteH)
         if canEnable {
-            installMonitorIfNeeded()
+            configs[key] = WindowRawConfig(
+                window: win,
+                videoRect: videoRect,
+                originX: originX,
+                originY: originY,
+                remoteW: remoteW,
+                remoteH: remoteH,
+                relativeMode: relative
+            )
         } else {
-            removeMonitor()
+            configs.removeValue(forKey: key)
         }
+        pruneDeadWindows()
+        syncRustAndMonitor()
+    }
+
+    func remove(window: NSWindow?) {
+        if let win = window {
+            configs.removeValue(forKey: ObjectIdentifier(win))
+        }
+        pruneDeadWindows()
+        syncRustAndMonitor()
     }
 
     func disable() {
-        active = false
-        targetWindow = nil
-        configureFn?(0, 0, 0, 0, 0)
-        removeMonitor()
+        configs.removeAll()
+        syncRustAndMonitor()
+    }
+
+    private func pruneDeadWindows() {
+        configs = configs.filter { $0.value.window != nil }
+    }
+
+    private func syncRustAndMonitor() {
+        if !configs.isEmpty {
+            configureFn?(1, 0, 0, 1, 1)
+            installMonitorIfNeeded()
+        } else {
+            configureFn?(0, 0, 0, 0, 0)
+            removeMonitor()
+        }
     }
 
     private func installMonitorIfNeeded() {
@@ -2155,24 +2181,24 @@ final class SolunarRawInputBridge {
     }
 
     private func handleEvent(_ event: NSEvent) -> NSEvent? {
-        guard active,
-              NSApp.modalWindow == nil,
-              let win = targetWindow ?? event.window,
-              win.attachedSheet == nil,
-              win.isKeyWindow,
-              win.styleMask.contains(.fullScreen),
-              let contentView = win.contentView else {
+        guard NSApp.modalWindow == nil,
+              let evWin = event.window,
+              let cfg = configs[ObjectIdentifier(evWin)],
+              evWin.attachedSheet == nil,
+              evWin.isKeyWindow,
+              evWin.styleMask.contains(.fullScreen),
+              let contentView = evWin.contentView else {
             return event
         }
         let loc = event.locationInWindow
         let topY = contentView.bounds.height - loc.y
         // Yield the full top floating toolbar band to Flutter so left telemetry,
         // center menus, and right fullscreen/disconnect buttons never get intercepted.
-        if !relativeMode && topY < 68.0 {
+        if !cfg.relativeMode && topY < 68.0 {
             return event
         }
         let mods = modifierMask(event.modifierFlags)
-        if relativeMode {
+        if cfg.relativeMode {
             switch event.type {
             case .mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged:
                 let dx = Int32(event.deltaX.rounded())
@@ -2185,13 +2211,13 @@ final class SolunarRawInputBridge {
                 break
             }
         }
-        guard videoRect.contains(CGPoint(x: loc.x, y: topY)) else {
+        guard cfg.videoRect.contains(CGPoint(x: loc.x, y: topY)) else {
             return event
         }
-        let nx = (loc.x - videoRect.origin.x) / videoRect.width
-        let ny = (topY - videoRect.origin.y) / videoRect.height
-        let rx = originX + Int32((nx * Double(remoteW)).rounded())
-        let ry = originY + Int32((ny * Double(remoteH)).rounded())
+        let nx = (loc.x - cfg.videoRect.origin.x) / cfg.videoRect.width
+        let ny = (topY - cfg.videoRect.origin.y) / cfg.videoRect.height
+        let rx = cfg.originX + Int32((nx * Double(cfg.remoteW)).rounded())
+        let ry = cfg.originY + Int32((ny * Double(cfg.remoteH)).rounded())
 
         switch event.type {
         case .mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged:
@@ -2329,7 +2355,7 @@ class MainFlutterWindow: NSWindow {
             queue: .main
         ) { [weak self] _ in
             SolunarMetalDirectRenderer.shared.disableFromSystemEvent()
-            SolunarRawInputBridge.shared.disable()
+            SolunarRawInputBridge.shared.remove(window: self)
             SolunarCvTextureRegistryStore.shared.updateDisplay(screen: self?.screen, forOwner: self)
             solunarWindowChannel.invokeMethod("onFullScreenChanged", arguments: false)
         }
@@ -2408,8 +2434,16 @@ class MainFlutterWindow: NSWindow {
                     object: win,
                     queue: .main
                 ) { [weak win] _ in
+                    SolunarRawInputBridge.shared.remove(window: win)
                     SolunarCvTextureRegistryStore.shared.updateDisplay(screen: win?.screen, forOwner: win)
                     subWindowChannel.invokeMethod("onFullScreenChanged", arguments: false)
+                }
+                NotificationCenter.default.addObserver(
+                    forName: NSWindow.willCloseNotification,
+                    object: win,
+                    queue: .main
+                ) { [weak win] _ in
+                    SolunarRawInputBridge.shared.remove(window: win)
                 }
                 NotificationCenter.default.addObserver(
                     forName: NSWindow.didChangeScreenNotification,
