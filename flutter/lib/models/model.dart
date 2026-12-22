@@ -1544,7 +1544,9 @@ class FfiModel with ChangeNotifier {
         _reconnects = 1;
         _offlineReconnectStartTime = null;
         resetRestartReconnectState();
-        waitForFirstImage.value = true;
+        if (!isCache) {
+          waitForFirstImage.value = true;
+        }
         isRefreshing = false;
       }
       Map<String, dynamic> features = json.decode(evt['features']);
@@ -4631,35 +4633,41 @@ class FFI {
 
     imageModel.updateUserTextureRender();
     final hasGpuTextureRender = bind.mainHasGpuTextureRender();
-    final SimpleWrapper<bool> isToNewWindowNotified = SimpleWrapper(false);
+    if (tabWindowId != null) {
+      // Fetch cached peer info immediately rather than racing the first video frame;
+      // otherwise EventToUI_Texture can arrive first and get overwritten by waitForFirstImage=true.
+      Future.delayed(Duration.zero, () async {
+        if (closed) return;
+        final args = jsonEncode({'id': id, 'close': display == null});
+        final cachedData = await DesktopMultiWindow.invokeMethod(
+            tabWindowId, kWindowEventGetCachedSessionData, args);
+        if (closed) return;
+        if (cachedData == null) {
+          debugPrint('Unreachable, the cached data is empty.');
+          return;
+        }
+        final data = CachedPeerData.fromString(cachedData);
+        if (data == null) {
+          debugPrint('Unreachable, the cached data cannot be decoded.');
+          return;
+        }
+        ffiModel.setPermissions(data.permissions);
+        await ffiModel.handleCachedPeerData(data, id);
+        if (closed) return;
+        if (ffiModel.waitForFirstImage.value) {
+          // Ensure Rust resets notify_render_type so the refreshed keyframe emits EventToUI_Texture.
+          bind.sessionOnWaitingForImageDialogShow(sessionId: sessionId);
+        } else {
+          await canvasModel.updateViewStyle();
+        }
+        await sessionRefreshVideo(sessionId, ffiModel.pi);
+        await bind.sessionRequestNewDisplayInitMsgs(
+            sessionId: sessionId, display: ffiModel.pi.currentDisplay);
+      });
+    }
     // Preserved for the rgba data.
     stream.listen((message) {
       if (closed) return;
-      if (tabWindowId != null && !isToNewWindowNotified.value) {
-        // Session is read to be moved to a new window.
-        // Get the cached data and handle the cached data.
-        Future.delayed(Duration.zero, () async {
-          final args = jsonEncode({'id': id, 'close': display == null});
-          final cachedData = await DesktopMultiWindow.invokeMethod(
-              tabWindowId, kWindowEventGetCachedSessionData, args);
-          if (cachedData == null) {
-            // unreachable
-            debugPrint('Unreachable, the cached data is empty.');
-            return;
-          }
-          final data = CachedPeerData.fromString(cachedData);
-          if (data == null) {
-            debugPrint('Unreachable, the cached data cannot be decoded.');
-            return;
-          }
-          ffiModel.setPermissions(data.permissions);
-          await ffiModel.handleCachedPeerData(data, id);
-          await sessionRefreshVideo(sessionId, ffiModel.pi);
-          await bind.sessionRequestNewDisplayInitMsgs(
-              sessionId: sessionId, display: ffiModel.pi.currentDisplay);
-        });
-        isToNewWindowNotified.value = true;
-      }
       () async {
         if (message is EventToUI_Event) {
           if (message.field0 == "close") {

@@ -844,6 +844,7 @@ class _RemotePageState extends State<RemotePage>
     // https://github.com/flutter/flutter/issues/64935
     _tabStateSubscription?.cancel();
     if (isMacOS) {
+      RemoteToolbar.resetOpenMenuCount();
       SolunarDirectMetalBridge.disable();
       // Tab moves release before transfer to avoid a late retained-session leave.
       if (closeSession) {

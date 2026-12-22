@@ -3462,8 +3462,14 @@ tryMoveToScreenAndSetFullscreen(Rect? screenRect) async {
   if (screenRect == null) {
     return;
   }
-  final frame =
-      Rect.fromLTWH(screenRect.left + 30, screenRect.top + 30, 600, 400);
+  final targetW = (screenRect.width * 0.8).clamp(600.0, 1280.0);
+  final targetH = (screenRect.height * 0.8).clamp(400.0, 720.0);
+  final frame = Rect.fromLTWH(
+    screenRect.left + ((screenRect.width - targetW) / 2).clamp(20.0, 200.0),
+    screenRect.top + ((screenRect.height - targetH) / 2).clamp(20.0, 200.0),
+    targetW,
+    targetH,
+  );
   if (stateGlobal.windowId == kMainWindowId) {
     final curFrame = await windowManager.getBounds();
     if (stateGlobal.fullscreen.isTrue &&
@@ -3481,6 +3487,7 @@ tryMoveToScreenAndSetFullscreen(Rect? screenRect) async {
     return;
   }
   final wc = WindowController.fromWindowId(stateGlobal.windowId);
+  await wc.show();
   final curFrame = await wc.getFrame();
   if (stateGlobal.fullscreen.isTrue &&
       curFrame.left <= frame.left &&
@@ -3490,8 +3497,10 @@ tryMoveToScreenAndSetFullscreen(Rect? screenRect) async {
     return;
   }
   await wc.setFrame(frame);
-  // An duration is needed to avoid the window being restored after fullscreen.
-  Future.delayed(const Duration(milliseconds: 300), () async {
+  // A short delay is needed so macOS moves the window onto the target monitor
+  // before entering native fullscreen on that Space.
+  Future.delayed(const Duration(milliseconds: 350), () async {
+    await wc.show();
     stateGlobal.setFullscreen(true);
   });
 }

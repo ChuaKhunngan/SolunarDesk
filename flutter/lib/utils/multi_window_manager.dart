@@ -101,18 +101,19 @@ class RustDeskMultiWindowManager {
       Rect? screenRect, int windowType) async {
     final isCamera = windowType == WindowType.ViewCamera.index;
     final windowIDs = isCamera ? _viewCameraWindows : _remoteDesktopWindows;
-    if (windowIDs.length > 1) {
-      for (final windowId in windowIDs) {
+    for (final existingId in windowIDs) {
+      if (_inactiveWindows.contains(existingId)) continue;
+      try {
         if (await DesktopMultiWindow.invokeMethod(
-            windowId,
+            existingId,
             kWindowEventActiveDisplaySession,
             jsonEncode({
               'id': peerId,
               'display': display,
-            }))) {
+            })) == true) {
           return;
         }
-      }
+      } catch (_) {}
     }
 
     final displays = display == kAllDisplayValue
@@ -198,18 +199,21 @@ class RustDeskMultiWindowManager {
       }
     } else {
       if (_inactiveWindows.isNotEmpty) {
-        for (final windowId in windows) {
+        for (final windowId in List<int>.from(windows)) {
           if (_inactiveWindows.contains(windowId)) {
-            if (screenRect == null) {
-              await restoreWindowPosition(type,
-                  windowId: windowId, peerId: remoteId);
+            try {
+              if (screenRect == null) {
+                await restoreWindowPosition(type,
+                    windowId: windowId, peerId: remoteId);
+              }
+              await WindowController.fromWindowId(windowId).show();
+              await DesktopMultiWindow.invokeMethod(windowId, methodName, msg);
+              registerActiveWindow(windowId);
+              return MultiWindowCallResult(windowId, null);
+            } catch (_) {
+              _inactiveWindows.remove(windowId);
+              windows.remove(windowId);
             }
-            await DesktopMultiWindow.invokeMethod(windowId, methodName, msg);
-            if (methodName != kWindowEventNewRemoteDesktop) {
-              WindowController.fromWindowId(windowId).show();
-            }
-            registerActiveWindow(windowId);
-            return MultiWindowCallResult(windowId, null);
           }
         }
       }

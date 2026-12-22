@@ -82,6 +82,8 @@ class SolunarDirectMetalBridge {
   static bool framePacingEnabled = true;
   static bool framePacingInitialized = false;
   static bool rawFullscreenInputEnabled = true;
+  static bool _rawInputSuspended = false;
+  static bool _desiredRawActive = false;
   static bool _lastRawActive = false;
   static Rect _lastRawRect = Rect.zero;
   static int _lastRawOriginX = 0;
@@ -89,6 +91,12 @@ class SolunarDirectMetalBridge {
   static int _lastRawW = 0;
   static int _lastRawH = 0;
   static bool _lastRawRelative = false;
+
+  static Future<void> setRawInputSuspended(bool suspended) async {
+    if (_rawInputSuspended == suspended) return;
+    _rawInputSuspended = suspended;
+    await _pushRawInputConfig();
+  }
 
   static Future<void> setRawInputConfig({
     required bool active,
@@ -100,39 +108,53 @@ class SolunarDirectMetalBridge {
     bool relative = false,
   }) async {
     if (isWeb) return;
-    final effective = active && rawFullscreenInputEnabled;
-    if (!effective && !_lastRawActive) return;
-    if (effective &&
-        _lastRawActive &&
-        (videoRect.left - _lastRawRect.left).abs() < 0.5 &&
-        (videoRect.top - _lastRawRect.top).abs() < 0.5 &&
-        (videoRect.width - _lastRawRect.width).abs() < 0.5 &&
-        (videoRect.height - _lastRawRect.height).abs() < 0.5 &&
-        originX == _lastRawOriginX &&
-        originY == _lastRawOriginY &&
-        remoteW == _lastRawW &&
-        remoteH == _lastRawH &&
-        relative == _lastRawRelative) {
-      return;
+    final prevDesired = _desiredRawActive;
+    _desiredRawActive = active;
+    if (active) {
+      final sameGeometry = prevDesired &&
+          (videoRect.left - _lastRawRect.left).abs() < 0.5 &&
+          (videoRect.top - _lastRawRect.top).abs() < 0.5 &&
+          (videoRect.width - _lastRawRect.width).abs() < 0.5 &&
+          (videoRect.height - _lastRawRect.height).abs() < 0.5 &&
+          originX == _lastRawOriginX &&
+          originY == _lastRawOriginY &&
+          remoteW == _lastRawW &&
+          remoteH == _lastRawH &&
+          relative == _lastRawRelative;
+      _lastRawRect = videoRect;
+      _lastRawOriginX = originX;
+      _lastRawOriginY = originY;
+      _lastRawW = remoteW;
+      _lastRawH = remoteH;
+      _lastRawRelative = relative;
+      if (sameGeometry &&
+          _lastRawActive ==
+              (_desiredRawActive &&
+                  rawFullscreenInputEnabled &&
+                  !_rawInputSuspended)) {
+        return;
+      }
     }
+    await _pushRawInputConfig();
+  }
+
+  static Future<void> _pushRawInputConfig() async {
+    if (isWeb) return;
+    final effective =
+        _desiredRawActive && rawFullscreenInputEnabled && !_rawInputSuspended;
+    if (!effective && !_lastRawActive) return;
     _lastRawActive = effective;
-    _lastRawRect = videoRect;
-    _lastRawOriginX = originX;
-    _lastRawOriginY = originY;
-    _lastRawW = remoteW;
-    _lastRawH = remoteH;
-    _lastRawRelative = relative;
     final args = <String, dynamic>{
       'active': effective,
-      'x': videoRect.left,
-      'y': videoRect.top,
-      'width': videoRect.width,
-      'height': videoRect.height,
-      'originX': originX,
-      'originY': originY,
-      'remoteW': remoteW,
-      'remoteH': remoteH,
-      'relative': relative,
+      'x': _lastRawRect.left,
+      'y': _lastRawRect.top,
+      'width': _lastRawRect.width,
+      'height': _lastRawRect.height,
+      'originX': _lastRawOriginX,
+      'originY': _lastRawOriginY,
+      'remoteW': _lastRawW,
+      'remoteH': _lastRawH,
+      'relative': _lastRawRelative,
     };
     try {
       if (Platform.isMacOS) {

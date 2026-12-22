@@ -1656,9 +1656,14 @@ final class SolunarCvTexture: NSObject, FlutterTexture {
 }
 
 final class SolunarCvTextureRegistryStore {
+    private struct TextureKey: Hashable {
+        let registryId: ObjectIdentifier
+        let textureId: Int64
+    }
+
     static let shared = SolunarCvTextureRegistryStore()
     private var lock = os_unfair_lock_s()
-    private var textures: [Int64: (texture: SolunarCvTexture, registry: FlutterTextureRegistry, ownerKey: ObjectIdentifier?)] = [:]
+    private var textures: [TextureKey: (texture: SolunarCvTexture, registry: FlutterTextureRegistry, ownerKey: ObjectIdentifier?)] = [:]
 
     func register(with registry: FlutterTextureRegistry, owner: AnyObject? = nil, initialScreen: NSScreen? = nil) -> (Int64, Int) {
         let tex = SolunarCvTexture(registry: registry)
@@ -1666,8 +1671,9 @@ final class SolunarCvTextureRegistryStore {
         tex.textureId = id
         tex.updateDisplay(screen: initialScreen ?? NSScreen.main)
         let key = owner.map { ObjectIdentifier($0) }
+        let compositeKey = TextureKey(registryId: ObjectIdentifier(registry), textureId: id)
         os_unfair_lock_lock(&lock)
-        textures[id] = (tex, registry, key)
+        textures[compositeKey] = (tex, registry, key)
         os_unfair_lock_unlock(&lock)
         let ptr = Int(bitPattern: Unmanaged.passUnretained(tex).toOpaque())
         return (id, ptr)
@@ -1697,21 +1703,24 @@ final class SolunarCvTextureRegistryStore {
     func currentPixelBuffer(for textureId: Int64) -> CVPixelBuffer? {
         guard textureId >= 0 else { return nil }
         os_unfair_lock_lock(&lock)
-        let entry = textures[textureId]
+        let entry = textures.first(where: { $0.key.textureId == textureId })?.value
         os_unfair_lock_unlock(&lock)
         return entry?.texture.currentPixelBuffer()
     }
 
     func notifyFrameAvailable(textureId: Int64) {
         os_unfair_lock_lock(&lock)
-        let entry = textures[textureId]
+        let matching = textures.filter { $0.key.textureId == textureId }.map { $0.value }
         os_unfair_lock_unlock(&lock)
-        entry?.registry.textureFrameAvailable(textureId)
+        for entry in matching {
+            entry.registry.textureFrameAvailable(textureId)
+        }
     }
 
-    func unregister(textureId: Int64) {
+    func unregister(textureId: Int64, from registry: FlutterTextureRegistry) {
+        let compositeKey = TextureKey(registryId: ObjectIdentifier(registry), textureId: textureId)
         os_unfair_lock_lock(&lock)
-        let entry = textures.removeValue(forKey: textureId)
+        let entry = textures.removeValue(forKey: compositeKey)
         os_unfair_lock_unlock(&lock)
         if let entry = entry {
             entry.texture.shutdown()
@@ -1745,7 +1754,7 @@ final class SolunarCvTextureRegistryStore {
                 result(["textureId": id, "output": ptr])
             case "unregisterTexture":
                 if let id = (call.arguments as? NSNumber)?.int64Value {
-                    SolunarCvTextureRegistryStore.shared.unregister(textureId: id)
+                    SolunarCvTextureRegistryStore.shared.unregister(textureId: id, from: registry)
                 }
                 result(nil)
             case "setDirectMetalOverlay":
@@ -2147,7 +2156,9 @@ final class SolunarRawInputBridge {
 
     private func handleEvent(_ event: NSEvent) -> NSEvent? {
         guard active,
+              NSApp.modalWindow == nil,
               let win = targetWindow ?? event.window,
+              win.attachedSheet == nil,
               win.isKeyWindow,
               win.styleMask.contains(.fullScreen),
               let contentView = win.contentView else {
@@ -2155,9 +2166,9 @@ final class SolunarRawInputBridge {
         }
         let loc = event.locationInWindow
         let topY = contentView.bounds.height - loc.y
-        // Yield top-center floating toolbar hotzone to Flutter so hover/click works seamlessly.
-        let centerX = contentView.bounds.width * 0.5
-        if topY < 56.0 && abs(loc.x - centerX) < 260.0 {
+        // Yield the full top floating toolbar band to Flutter so left telemetry,
+        // center menus, and right fullscreen/disconnect buttons never get intercepted.
+        if !relativeMode && topY < 68.0 {
             return event
         }
         let mods = modifierMask(event.modifierFlags)

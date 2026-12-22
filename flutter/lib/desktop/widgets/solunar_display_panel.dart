@@ -297,6 +297,18 @@ class _SolunarDisplayPanelState extends State<SolunarDisplayPanel> {
     setState(() => _individualWindows = value);
     await bind.sessionSetDisplaysAsIndividualWindows(
         sessionId: _sessionId, value: value ? 'Y' : 'N');
+    if (value && _pi.displays.length > 1) {
+      final keepDisplay = _pi.currentDisplay == kAllDisplayValue
+          ? 0
+          : _pi.currentDisplay;
+      if (_pi.currentDisplay == kAllDisplayValue) {
+        _switchDisplay(0);
+      }
+      for (var i = 0; i < _pi.displays.length; i++) {
+        if (i == keepDisplay) continue;
+        openMonitorInNewTabOrWindow(i, widget.id, _pi);
+      }
+    }
   }
 
   Future<void> _toggleUseAllMyDisplays(bool value) async {

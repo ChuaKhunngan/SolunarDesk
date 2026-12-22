@@ -20,6 +20,7 @@ import 'package:desktop_multi_window/desktop_multi_window.dart';
 import 'package:window_size/window_size.dart' as window_size;
 
 import '../../common.dart';
+import '../../models/desktop_render_texture.dart';
 import '../../models/model.dart';
 import '../../models/platform_model.dart';
 import '../../common/shared_state.dart';
@@ -467,12 +468,30 @@ class RemoteMenuEntry {
 
 class RemoteToolbar extends StatefulWidget {
   static int _openMenuCount = 0;
+  static bool _isToolbarHovered = false;
   static bool get isAnyMenuOpen => _openMenuCount > 0;
-  static void onToolbarMenuOpened() => _openMenuCount++;
+  static void _syncRawInputSuspension() {
+    SolunarDirectMetalBridge.setRawInputSuspended(
+        _openMenuCount > 0 || _isToolbarHovered);
+  }
+  static void onToolbarMenuOpened() {
+    _openMenuCount++;
+    _syncRawInputSuspension();
+  }
   static void onToolbarMenuClosed() {
     if (_openMenuCount > 0) _openMenuCount--;
+    _syncRawInputSuspension();
   }
-  static void resetOpenMenuCount() => _openMenuCount = 0;
+  static void setToolbarHovered(bool hovered) {
+    if (_isToolbarHovered == hovered) return;
+    _isToolbarHovered = hovered;
+    _syncRawInputSuspension();
+  }
+  static void resetOpenMenuCount() {
+    _openMenuCount = 0;
+    _isToolbarHovered = false;
+    _syncRawInputSuspension();
+  }
 
   final String id;
   final FFI ffi;
@@ -1354,6 +1373,11 @@ class _RemoteToolbarState extends State<RemoteToolbar> {
         ),
       ),
     );
+    final interactiveToolbar = MouseRegion(
+      onEnter: (_) => RemoteToolbar.setToolbarHovered(true),
+      onExit: (_) => RemoteToolbar.setToolbarHovered(false),
+      child: toolbarMaterial,
+    );
     final handle = _buildDraggableCollapse(context, edge, isHorizontal);
     if (isHorizontal) {
       return Padding(
@@ -1361,12 +1385,12 @@ class _RemoteToolbarState extends State<RemoteToolbar> {
           top: edge == _ToolbarEdge.top ? 10 : 0,
           bottom: edge == _ToolbarEdge.bottom ? 10 : 0,
         ),
-        child: toolbarMaterial,
+        child: interactiveToolbar,
       );
     }
     final children = (edge == _ToolbarEdge.top || edge == _ToolbarEdge.left)
-        ? [toolbarMaterial, handle]
-        : [handle, toolbarMaterial];
+        ? [interactiveToolbar, handle]
+        : [handle, interactiveToolbar];
     return Padding(
       padding: EdgeInsets.only(
         top: edge == _ToolbarEdge.top ? 10 : 0,
