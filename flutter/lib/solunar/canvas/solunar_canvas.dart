@@ -1,28 +1,33 @@
-import 'dart:io';
-
 import 'package:flutter/foundation.dart';
-import 'package:flutter/services.dart';
 import 'package:window_size/window_size.dart' as window_size;
 
-import 'stage_plan.dart';
-import 'stage_topology.dart';
+import 'canvas_backend.dart';
+import 'canvas_plan.dart';
+import 'canvas_topology.dart';
 
-export 'stage_plan.dart';
-export 'stage_topology.dart';
+export 'canvas_backend.dart';
+export 'canvas_plan.dart';
+export 'canvas_topology.dart';
 
-/// Top-level versioned orchestrator (`SolunarStage`) governing multi-display
-/// topology discovery, primary-monitor pacing designation, and canvas viewport
-/// planning without touching the underlying codec / QoS / fallback pipelines.
-class SolunarStage extends ChangeNotifier {
-  SolunarStage._();
+/// Top-level versioned cross-platform canvas & rendering orchestrator (`SolunarCanvas`).
+///
+/// Unifies Win→Win, Mac→Mac, Win→Mac, and Mac→Win multi-display topology discovery,
+/// primary-monitor pacing designation, HDR/SDR per-surface routing, hardware encoder
+/// limits (including 2×2 tile packing for >8K canvases), and UV-crop planning — while
+/// keeping Rust's stable encode/transport/QoS/fallback pipeline completely untouched.
+class SolunarCanvas extends ChangeNotifier {
+  SolunarCanvas({CanvasRenderBackendAdapter? adapter})
+      : _adapter = adapter ?? MethodChannelCanvasBackend();
 
-  static final SolunarStage instance = SolunarStage._();
+  static final SolunarCanvas instance = SolunarCanvas();
 
-  static const MethodChannel _displaysChannel =
-      MethodChannel('solunar/displays');
+  final CanvasRenderBackendAdapter _adapter;
 
-  String get moduleName => kSolunarStageName;
-  String get moduleVersion => kSolunarStageVersion;
+  String get moduleName => kSolunarCanvasName;
+  String get moduleVersion => kSolunarCanvasVersion;
+  CanvasPlatform get localPlatform => _adapter.platform;
+  CanvasRenderBackend get activeBackend => _adapter.backend;
+  CanvasRenderBackendAdapter get backendAdapter => _adapter;
 
   List<LocalPhysicalDisplay> _localDisplays = const [];
   List<LocalPhysicalDisplay> get localDisplays =>
@@ -31,8 +36,8 @@ class SolunarStage extends ChangeNotifier {
   int? _preferredPrimaryDisplayId;
   int? get preferredPrimaryDisplayId => _preferredPrimaryDisplayId;
 
-  StageCanvasPlan _activePlan = StageCanvasPlan.single();
-  StageCanvasPlan get activePlan => _activePlan;
+  CanvasPlan _activePlan = CanvasPlan.single();
+  CanvasPlan get activePlan => _activePlan;
 
   /// Effective primary display ID: user-designated primary if still connected,
   /// otherwise the OS primary display.
@@ -47,27 +52,10 @@ class SolunarStage extends ChangeNotifier {
     return _localDisplays.isNotEmpty ? _localDisplays.first.displayId : 0;
   }
 
-  /// Queries OS-native display topology (real physical pixels, system arrangement
-  /// bounds, refresh rate, primary flag, HDR/EDR capability) with a safe fallback
-  /// to `window_size` on platforms where the native bridge is not yet registered.
+  /// Queries OS-native display topology across macOS & Windows with safe fallback
+  /// to `window_size` on platforms where the native bridge is not yet implemented.
   Future<List<LocalPhysicalDisplay>> refreshLocalTopology() async {
-    List<LocalPhysicalDisplay> parsed = const [];
-
-    if (!kIsWeb && Platform.isMacOS) {
-      try {
-        final raw =
-            await _displaysChannel.invokeMethod<List<dynamic>>('getDisplays');
-        if (raw != null && raw.isNotEmpty) {
-          parsed = [
-            for (var i = 0; i < raw.length; i++)
-              if (raw[i] is Map)
-                LocalPhysicalDisplay.fromMap(raw[i] as Map, i),
-          ];
-        }
-      } catch (e) {
-        debugPrint('[SolunarStage] native solunar/displays fallback: $e');
-      }
-    }
+    var parsed = await _adapter.queryLocalDisplays();
 
     if (parsed.isEmpty && !kIsWeb) {
       try {
@@ -77,7 +65,7 @@ class SolunarStage extends ChangeNotifier {
             _fromWindowSizeScreen(screens[i], i),
         ];
       } catch (e) {
-        debugPrint('[SolunarStage] window_size fallback failed: $e');
+        debugPrint('[SolunarCanvas] window_size fallback failed: $e');
       }
     }
 
@@ -108,26 +96,42 @@ class SolunarStage extends ChangeNotifier {
       refreshRateHz: 60.0,
       supportsHdr: false,
       maxEdr: 1.0,
+      backendHint: _adapter.backend,
     );
   }
 
-  /// Designates which local monitor acts as the authoritative pacing primary.
+  /// Designates which local monitor owns the authoritative adaptive FramePacer.
   void setPrimaryLocalDisplay(int displayId) {
     if (_preferredPrimaryDisplayId == displayId) return;
     _preferredPrimaryDisplayId = displayId;
     notifyListeners();
   }
 
-  /// Builds a validated [StageCanvasPlan] from a local->remote mapping.
-  StageCanvasPlan buildPlanFromMapping({
+  /// Evaluates hardware encoder bounds for a stitched remote bounding box and
+  /// selects between direct single-canvas crop and 2×2 tile packing.
+  CanvasRenderMode resolveOptimalCropMode({
+    required int canvasWidth,
+    required int canvasHeight,
+    CanvasEncoderConstraints constraints =
+        CanvasEncoderConstraints.hevcAv1Modern,
+  }) {
+    return constraints.fitsDirectly(canvasWidth, canvasHeight)
+        ? CanvasRenderMode.singleCanvasCrop
+        : CanvasRenderMode.tilePackedCrop;
+  }
+
+  /// Compiles a validated cross-platform [CanvasPlan] from a local→remote mapping.
+  CanvasPlan buildPlanFromMapping({
     required List<LocalPhysicalDisplay> localDisplays,
     required List<RemoteDisplaySource> remoteDisplays,
     required Map<int, List<int>> mapping,
     int? primaryLocalDisplayId,
-    StageRenderMode mode = StageRenderMode.multiStream,
+    CanvasRenderMode mode = CanvasRenderMode.multiStream,
+    CanvasEncoderConstraints encoderConstraints =
+        CanvasEncoderConstraints.hevcAv1Modern,
   }) {
     if (localDisplays.isEmpty || remoteDisplays.isEmpty) {
-      return StageCanvasPlan.single();
+      return CanvasPlan.single(backend: _adapter.backend);
     }
 
     final resolvedPrimaryId = primaryLocalDisplayId ??
@@ -135,7 +139,6 @@ class SolunarStage extends ChangeNotifier {
             ? effectivePrimaryDisplayId
             : localDisplays.first.displayId);
 
-    // Compute total remote bounding box in physical pixels (used by singleCanvasCrop).
     var minX = remoteDisplays.first.x;
     var minY = remoteDisplays.first.y;
     var maxX = remoteDisplays.first.x + remoteDisplays.first.width;
@@ -146,10 +149,30 @@ class SolunarStage extends ChangeNotifier {
       if (r.x + r.width > maxX) maxX = r.x + r.width;
       if (r.y + r.height > maxY) maxY = r.y + r.height;
     }
-    final canvasW = (maxX - minX).clamp(1, 32768);
-    final canvasH = (maxY - minY).clamp(1, 32768);
+    var canvasW = (maxX - minX).clamp(1, 32768);
+    var canvasH = (maxY - minY).clamp(1, 32768);
+    if (encoderConstraints.requiresEvenDimensions) {
+      if (canvasW.isOdd) canvasW += 1;
+      if (canvasH.isOdd) canvasH += 1;
+    }
 
-    final viewports = <StageViewportAssignment>[];
+    var effectiveMode = mode;
+    var tileCols = 1;
+    var tileRows = 1;
+    if (mode == CanvasRenderMode.singleCanvasCrop ||
+        mode == CanvasRenderMode.tilePackedCrop) {
+      effectiveMode = resolveOptimalCropMode(
+        canvasWidth: canvasW,
+        canvasHeight: canvasH,
+        constraints: encoderConstraints,
+      );
+      if (effectiveMode == CanvasRenderMode.tilePackedCrop) {
+        tileCols = 2;
+        tileRows = 2;
+      }
+    }
+
+    final surfaces = <CanvasSurfaceAssignment>[];
     for (final local in localDisplays) {
       final assigned = (mapping[local.index] ?? const <int>[])
           .where((idx) => idx >= 0 && idx < remoteDisplays.length)
@@ -172,17 +195,23 @@ class SolunarStage extends ChangeNotifier {
       final rw = (rMaxX - rMinX).clamp(1, 32768);
       final rh = (rMaxY - rMinY).clamp(1, 32768);
 
-      final uv = mode == StageRenderMode.singleCanvasCrop
-          ? StageUvRect(
+      final uv = (effectiveMode == CanvasRenderMode.singleCanvasCrop)
+          ? CanvasUvRect(
               (rMinX - minX) / canvasW,
               (rMinY - minY) / canvasH,
               rw / canvasW,
               rh / canvasH,
             )
-          : StageUvRect.full;
+          : CanvasUvRect.full;
 
-      viewports.add(
-        StageViewportAssignment(
+      final hdrMode = local.supportsHdr
+          ? (_adapter.platform == CanvasPlatform.macos
+              ? CanvasHdrMode.edrExtendedLinear
+              : CanvasHdrMode.hdr10Pq)
+          : CanvasHdrMode.autoTonemap;
+
+      surfaces.add(
+        CanvasSurfaceAssignment(
           localDisplayId: local.displayId,
           localScreenIndex: local.index,
           remoteDisplayIndices: assigned,
@@ -192,29 +221,36 @@ class SolunarStage extends ChangeNotifier {
           remoteWidth: rw,
           remoteHeight: rh,
           isPrimaryPacer: local.displayId == resolvedPrimaryId,
+          hdrMode: hdrMode,
+          rotationDegrees: local.rotationDegrees,
+          targetRefreshHz: local.refreshRateHz,
         ),
       );
     }
 
-    return StageCanvasPlan(
-      mode: mode,
+    return CanvasPlan(
+      mode: effectiveMode,
+      backend: _adapter.backend,
       primaryLocalDisplayId: resolvedPrimaryId,
       canvasPhysicalWidth: canvasW,
       canvasPhysicalHeight: canvasH,
-      viewports: viewports,
+      tileGridCols: tileCols,
+      tileGridRows: tileRows,
+      surfaces: surfaces,
     );
   }
 
-  /// Commits a new [StageCanvasPlan] as the active orchestration state.
-  void applyPlan(StageCanvasPlan plan) {
+  /// Commits a new [CanvasPlan] as the active orchestration state.
+  void applyPlan(CanvasPlan plan) {
     _activePlan = plan;
     notifyListeners();
   }
 
   /// Cleanly resets back to the zero-overhead 1:1 single-display baseline.
   void resetToSingle() {
-    _activePlan = StageCanvasPlan.single(
+    _activePlan = CanvasPlan.single(
       primaryLocalDisplayId: effectivePrimaryDisplayId,
+      backend: _adapter.backend,
     );
     notifyListeners();
   }

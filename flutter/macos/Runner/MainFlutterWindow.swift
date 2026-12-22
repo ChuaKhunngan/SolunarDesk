@@ -2427,9 +2427,9 @@ class RelativeMouseState {
     private init() {}
 }
 
-/// Native macOS display topology provider for SolunarStage (`solunar/displays`).
+/// Native macOS display topology provider for SolunarCanvas (`solunar/displays`).
 /// Exposes OS-authoritative physical pixels, system arrangement bounds, refresh rate,
-/// primary monitor identity, and HDR/EDR capability per connected screen.
+/// rotation, primary monitor identity, and HDR/EDR capability per connected screen.
 final class SolunarDisplayTopologyProvider {
     static func snapshot() -> [[String: Any]] {
         let mainId = CGMainDisplayID()
@@ -2460,6 +2460,7 @@ final class SolunarDisplayTopologyProvider {
                     hz = maxFps
                 }
             }
+            let rotation = Int(CGDisplayRotation(displayId).rounded())
             let maxEdr = Double(screen.maximumPotentialExtendedDynamicRangeColorComponentValue)
             let supportsHdr = maxEdr > 1.05
             let displayName: String = {
@@ -2481,8 +2482,12 @@ final class SolunarDisplayTopologyProvider {
                 "physicalHeight": physH,
                 "scaleFactor": scale,
                 "refreshRateHz": hz,
+                "rotationDegrees": rotation,
                 "supportsHdr": supportsHdr,
                 "maxEdr": maxEdr,
+                "maxLuminanceNits": 0.0,
+                "colorSpace": supportsHdr ? "displayP3" : "srgb",
+                "backend": "metalDirect",
             ]
         }
     }
