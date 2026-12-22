@@ -581,7 +581,6 @@ class _SolunarDisplayPanelState extends State<SolunarDisplayPanel> {
         label: st('屏幕编排...'),
         selected: false,
         enabled: true,
-        badge: st('拖拽'),
         accent: accent,
         onTap: _openDisplayArrangementDialog,
       ));

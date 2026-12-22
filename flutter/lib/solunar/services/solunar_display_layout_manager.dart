@@ -6,6 +6,7 @@ import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/models/model.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
+import 'package:flutter_hbb/solunar/canvas/solunar_canvas.dart';
 import 'package:flutter_hbb/utils/multi_window_manager.dart';
 import 'package:window_manager/window_manager.dart';
 import 'package:window_size/window_size.dart' as window_size;
@@ -26,16 +27,25 @@ class SolunarLocalScreen {
     required this.rect,
     required this.scaleFactor,
     required this.isPrimary,
-  });
+    int? physicalWidth,
+    int? physicalHeight,
+    this.refreshRateHz = 60.0,
+    this.supportsHdr = false,
+  })  : _physicalWidth = physicalWidth,
+        _physicalHeight = physicalHeight;
 
   final int index;
   final String name;
   final Rect rect;
   final double scaleFactor;
   final bool isPrimary;
+  final int? _physicalWidth;
+  final int? _physicalHeight;
+  final double refreshRateHz;
+  final bool supportsHdr;
 
-  int get widthPx => rect.width.round();
-  int get heightPx => rect.height.round();
+  int get widthPx => _physicalWidth ?? (rect.width * scaleFactor).round();
+  int get heightPx => _physicalHeight ?? (rect.height * scaleFactor).round();
 }
 
 /// Unified, decoupled coordinator for Fullscreen Multi-Display mapping.
@@ -69,6 +79,27 @@ class SolunarDisplayLayoutManager {
     final result = <SolunarLocalScreen>[];
     if (isMainDesktopWindow && (isMacOS || isWindows || isLinux)) {
       try {
+        final topology = await SolunarCanvas.instance.refreshLocalTopology();
+        for (int i = 0; i < topology.length; i++) {
+          final d = topology[i];
+          result.add(SolunarLocalScreen(
+            index: i,
+            name: d.isPrimary ? '主屏幕' : '扩展屏 ${i + 1}',
+            rect: d.logicalFrame,
+            scaleFactor: d.scaleFactor,
+            isPrimary: d.isPrimary,
+            physicalWidth: d.physicalWidth,
+            physicalHeight: d.physicalHeight,
+            refreshRateHz: d.refreshRateHz,
+            supportsHdr: d.supportsHdr,
+          ));
+        }
+      } catch (e) {
+        debugPrint('[SolunarDisplayLayout] SolunarCanvas topology failed: $e');
+      }
+    }
+    if (result.isEmpty && isMainDesktopWindow && (isMacOS || isWindows || isLinux)) {
+      try {
         final screens = await window_size.getScreenList();
         for (int i = 0; i < screens.length; i++) {
           final s = screens[i];
@@ -78,14 +109,17 @@ class SolunarDisplayLayoutManager {
             s.frame.right,
             s.frame.bottom,
           );
+          final scale = s.scaleFactor > 0 ? s.scaleFactor : 1.0;
           final isPrimary =
               (rect.left.abs() < 2 && rect.top.abs() < 2) || i == 0;
           result.add(SolunarLocalScreen(
             index: i,
-            name: i == 0 ? '主屏幕' : '扩展屏 ${i + 1}',
+            name: isPrimary ? '主屏幕' : '扩展屏 ${i + 1}',
             rect: rect,
-            scaleFactor: s.scaleFactor > 0 ? s.scaleFactor : 1.0,
+            scaleFactor: scale,
             isPrimary: isPrimary,
+            physicalWidth: (rect.width * scale).round(),
+            physicalHeight: (rect.height * scale).round(),
           ));
         }
       } catch (e) {

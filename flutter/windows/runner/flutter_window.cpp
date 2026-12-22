@@ -17,8 +17,10 @@
 
 #include <algorithm>
 #include <cmath>
-#include <optional>
 #include <memory>
+#include <optional>
+#include <string>
+#include <vector>
 
 #include "solunar_win_hdr_direct.h"
 #include "solunar_win_pacer.h"
@@ -177,6 +179,91 @@ void ApplyCmTransparentFrame(HWND hwnd) {
   MARGINS margins = {-1, -1, -1, -1};
   DwmExtendFrameIntoClientArea(hwnd, &margins);
   ApplyTransparentAccent(hwnd, true);
+}
+
+std::string WideToUtf8(const wchar_t* wstr) {
+  if (!wstr || !*wstr) return {};
+  int len = WideCharToMultiByte(CP_UTF8, 0, wstr, -1, nullptr, 0, nullptr, nullptr);
+  if (len <= 1) return {};
+  std::string out(static_cast<size_t>(len - 1), '\0');
+  WideCharToMultiByte(CP_UTF8, 0, wstr, -1, out.data(), len, nullptr, nullptr);
+  return out;
+}
+
+flutter::EncodableList QueryWindowsDisplayTopology() {
+  struct EnumCtx {
+    std::vector<flutter::EncodableMap> items;
+  } ctx;
+
+  EnumDisplayMonitors(
+      nullptr, nullptr,
+      [](HMONITOR hmon, HDC, LPRECT, LPARAM lparam) -> BOOL {
+        auto* c = reinterpret_cast<EnumCtx*>(lparam);
+        MONITORINFOEXW mi{};
+        mi.cbSize = sizeof(mi);
+        if (!GetMonitorInfoW(hmon, &mi)) return TRUE;
+
+        const int idx = static_cast<int>(c->items.size());
+        const bool is_primary = (mi.dwFlags & MONITORINFOF_PRIMARY) != 0;
+        const double lx = static_cast<double>(mi.rcMonitor.left);
+        const double ly = static_cast<double>(mi.rcMonitor.top);
+        const double lw = static_cast<double>(mi.rcMonitor.right - mi.rcMonitor.left);
+        const double lh = static_cast<double>(mi.rcMonitor.bottom - mi.rcMonitor.top);
+
+        int pw = static_cast<int>(mi.rcMonitor.right - mi.rcMonitor.left);
+        int ph = static_cast<int>(mi.rcMonitor.bottom - mi.rcMonitor.top);
+        double hz = 60.0;
+        int rot_deg = 0;
+        DEVMODEW dm{};
+        dm.dmSize = sizeof(dm);
+        if (EnumDisplaySettingsW(mi.szDevice, ENUM_CURRENT_SETTINGS, &dm)) {
+          if (dm.dmPelsWidth > 0) pw = static_cast<int>(dm.dmPelsWidth);
+          if (dm.dmPelsHeight > 0) ph = static_cast<int>(dm.dmPelsHeight);
+          if (dm.dmDisplayFrequency >= 24) hz = static_cast<double>(dm.dmDisplayFrequency);
+          switch (dm.dmDisplayOrientation) {
+            case DMDO_90: rot_deg = 90; break;
+            case DMDO_180: rot_deg = 180; break;
+            case DMDO_270: rot_deg = 270; break;
+            default: rot_deg = 0; break;
+          }
+        }
+
+        UINT dpi = GetEffectiveDpi(nullptr, hmon);
+        double scale = dpi > 0 ? static_cast<double>(dpi) / 96.0 : 1.0;
+
+        std::string name = WideToUtf8(mi.szDevice);
+        if (name.empty()) {
+          name = is_primary ? "Primary Display" : ("Display " + std::to_string(idx + 1));
+        }
+
+        flutter::EncodableMap m;
+        m[flutter::EncodableValue("displayId")] = flutter::EncodableValue(idx + 1);
+        m[flutter::EncodableValue("index")] = flutter::EncodableValue(idx);
+        m[flutter::EncodableValue("name")] = flutter::EncodableValue(name);
+        m[flutter::EncodableValue("isPrimary")] = flutter::EncodableValue(is_primary);
+        m[flutter::EncodableValue("logicalX")] = flutter::EncodableValue(lx);
+        m[flutter::EncodableValue("logicalY")] = flutter::EncodableValue(ly);
+        m[flutter::EncodableValue("logicalWidth")] = flutter::EncodableValue(lw);
+        m[flutter::EncodableValue("logicalHeight")] = flutter::EncodableValue(lh);
+        m[flutter::EncodableValue("physicalWidth")] = flutter::EncodableValue(pw);
+        m[flutter::EncodableValue("physicalHeight")] = flutter::EncodableValue(ph);
+        m[flutter::EncodableValue("scaleFactor")] = flutter::EncodableValue(scale);
+        m[flutter::EncodableValue("refreshRateHz")] = flutter::EncodableValue(hz);
+        m[flutter::EncodableValue("rotationDegrees")] = flutter::EncodableValue(rot_deg);
+        m[flutter::EncodableValue("supportsHdr")] = flutter::EncodableValue(false);
+        m[flutter::EncodableValue("maxEdr")] = flutter::EncodableValue(1.0);
+        m[flutter::EncodableValue("backend")] = flutter::EncodableValue(std::string("d3d11DirectComposition"));
+        c->items.push_back(std::move(m));
+        return TRUE;
+      },
+      reinterpret_cast<LPARAM>(&ctx));
+
+  flutter::EncodableList list;
+  list.reserve(ctx.items.size());
+  for (auto& item : ctx.items) {
+    list.push_back(flutter::EncodableValue(std::move(item)));
+  }
+  return list;
 }
 
 }  // namespace
@@ -365,6 +452,20 @@ bool FlutterWindow::OnCreate() {
         result->NotImplemented();
       }
     });
+
+  flutter::MethodChannel<> displays_channel(
+      flutter_controller_->engine()->messenger(),
+      "solunar/displays",
+      &flutter::StandardMethodCodec::GetInstance());
+  displays_channel.SetMethodCallHandler(
+      [](const flutter::MethodCall<>& call,
+         std::unique_ptr<flutter::MethodResult<>> result) {
+        if (call.method_name() == "getDisplays") {
+          result->Success(flutter::EncodableValue(QueryWindowsDisplayTopology()));
+        } else {
+          result->NotImplemented();
+        }
+      });
 
   DesktopMultiWindowSetWindowCreatedCallback([](void *controller) {
     auto *flutter_view_controller =
