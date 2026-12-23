@@ -18,6 +18,7 @@
 #include <wrl/client.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cwchar>
 #include <memory>
@@ -33,6 +34,8 @@
 #include "win32_desktop.h"
 
 namespace {
+
+std::atomic<bool> g_win_raw_mouse_relative_active{false};
 
 // If the window is resized between the creation of the Flutter surface and the
 // present of the first frame - which is what the PowerToys FancyZones option
@@ -476,133 +479,13 @@ bool HandleWinDirectMethod(HWND hwnd,
     result->Success(true);
     return true;
   }
-  if (method == "setDirectMetalOverlay") {
-    if (!hwnd || !call.arguments() ||
-        !std::holds_alternative<flutter::EncodableMap>(*call.arguments())) {
-      if (hwnd) SolunarWinDirectClearHwnd(hwnd);
-      result->Success(false);
-      return true;
-    }
-    const auto& m = std::get<flutter::EncodableMap>(*call.arguments());
-    auto actIt = m.find(flutter::EncodableValue("active"));
-    const bool active = actIt != m.end() &&
-                        std::holds_alternative<bool>(actIt->second) &&
-                        std::get<bool>(actIt->second);
-    if (!active) {
-      SolunarWinDirectClearHwnd(hwnd);
-      result->Success(true);
-      return true;
-    }
-    auto getD = [&](const char* k, double def) {
-      auto it = m.find(flutter::EncodableValue(k));
-      return it != m.end() ? EncodableToDouble(it->second, def) : def;
-    };
-    auto tidIt = m.find(flutter::EncodableValue("textureId"));
-    const int64_t tid = tidIt != m.end() ? EncodableToInt64(tidIt->second, -1) : -1;
-    if (tid < 0) {
-      SolunarWinDirectClearHwnd(hwnd);
-      result->Success(false);
-      return true;
-    }
-    RECT client{};
-    GetClientRect(hwnd, &client);
-    const double cw = static_cast<double>((std::max)(1L, client.right - client.left));
-    const double ch = static_cast<double>((std::max)(1L, client.bottom - client.top));
-    HMONITOR mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
-    const UINT dpi = GetEffectiveDpi(hwnd, mon);
-    const double scale = dpi > 0 ? static_cast<double>(dpi) / 96.0 : 1.0;
-
-    const double px = getD("x", 0.0) * scale;
-    const double py = getD("y", 0.0) * scale;
-    const double pw = getD("width", cw / scale) * scale;
-    const double ph = getD("height", ch / scale) * scale;
-
-    SolunarWinDirectPiece piece{};
-    piece.texture_id = tid;
-    piece.dst_x = static_cast<float>((std::clamp)(px / cw, 0.0, 1.0));
-    piece.dst_y = static_cast<float>((std::clamp)(py / ch, 0.0, 1.0));
-    piece.dst_w = static_cast<float>((std::clamp)(pw / cw, 0.0, 1.0));
-    piece.dst_h = static_cast<float>((std::clamp)(ph / ch, 0.0, 1.0));
-    piece.uv_x = static_cast<float>(getD("uvX", 0.0));
-    piece.uv_y = static_cast<float>(getD("uvY", 0.0));
-    piece.uv_w = static_cast<float>(getD("uvW", 1.0));
-    piece.uv_h = static_cast<float>(getD("uvH", 1.0));
-    const float sharp = static_cast<float>(getD("sharpness", 0.35));
-    const int ok = SolunarWinDirectSetPieces(hwnd, &piece, 1, sharp);
-    result->Success(ok != 0);
-    return true;
-  }
-  if (method == "setDirectMetalPieces") {
-    if (!hwnd || !call.arguments() ||
-        !std::holds_alternative<flutter::EncodableMap>(*call.arguments())) {
-      if (hwnd) SolunarWinDirectClearHwnd(hwnd);
-      result->Success(false);
-      return true;
-    }
-    const auto& m = std::get<flutter::EncodableMap>(*call.arguments());
-    auto actIt = m.find(flutter::EncodableValue("active"));
-    const bool active = actIt != m.end() &&
-                        std::holds_alternative<bool>(actIt->second) &&
-                        std::get<bool>(actIt->second);
-    if (!active) {
-      SolunarWinDirectClearHwnd(hwnd);
-      result->Success(true);
-      return true;
-    }
-    auto getD = [&](const char* k, double def) {
-      auto it = m.find(flutter::EncodableValue(k));
-      return it != m.end() ? EncodableToDouble(it->second, def) : def;
-    };
-    RECT client{};
-    GetClientRect(hwnd, &client);
-    const double cw = static_cast<double>((std::max)(1L, client.right - client.left));
-    const double ch = static_cast<double>((std::max)(1L, client.bottom - client.top));
-    HMONITOR mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
-    const UINT dpi = GetEffectiveDpi(hwnd, mon);
-    const double scale = dpi > 0 ? static_cast<double>(dpi) / 96.0 : 1.0;
-
-    const double bx = getD("x", 0.0) * scale;
-    const double by = getD("y", 0.0) * scale;
-    const double bw = getD("width", cw / scale) * scale;
-    const double bh = getD("height", ch / scale) * scale;
-    const float sharp = static_cast<float>(getD("sharpness", 0.35));
-
-    std::vector<SolunarWinDirectPiece> pieces;
-    auto pIt = m.find(flutter::EncodableValue("pieces"));
-    if (pIt != m.end() && std::holds_alternative<flutter::EncodableList>(pIt->second)) {
-      const auto& plist = std::get<flutter::EncodableList>(pIt->second);
-      pieces.reserve(plist.size());
-      for (const auto& item : plist) {
-        if (!std::holds_alternative<flutter::EncodableMap>(item)) continue;
-        const auto& pm = std::get<flutter::EncodableMap>(item);
-        auto pGetD = [&](const char* k, double def) {
-          auto it = pm.find(flutter::EncodableValue(k));
-          return it != pm.end() ? EncodableToDouble(it->second, def) : def;
-        };
-        auto tidIt = pm.find(flutter::EncodableValue("textureId"));
-        const int64_t tid = tidIt != pm.end() ? EncodableToInt64(tidIt->second, -1) : -1;
-        if (tid < 0) continue;
-        SolunarWinDirectPiece p{};
-        p.texture_id = tid;
-        p.dst_x = static_cast<float>((std::clamp)((bx + pGetD("dstX", 0.0) * bw) / cw, 0.0, 1.0));
-        p.dst_y = static_cast<float>((std::clamp)((by + pGetD("dstY", 0.0) * bh) / ch, 0.0, 1.0));
-        p.dst_w = static_cast<float>((std::clamp)((pGetD("dstW", 1.0) * bw) / cw, 0.0, 1.0));
-        p.dst_h = static_cast<float>((std::clamp)((pGetD("dstH", 1.0) * bh) / ch, 0.0, 1.0));
-        p.uv_x = static_cast<float>(pGetD("uvX", 0.0));
-        p.uv_y = static_cast<float>(pGetD("uvY", 0.0));
-        p.uv_w = static_cast<float>(pGetD("uvW", 1.0));
-        p.uv_h = static_cast<float>(pGetD("uvH", 1.0));
-        pieces.push_back(p);
-      }
-    }
-    if (pieces.empty()) {
-      SolunarWinDirectClearHwnd(hwnd);
-      result->Success(false);
-      return true;
-    }
-    const int ok = SolunarWinDirectSetPieces(
-        hwnd, pieces.data(), static_cast<int>(pieces.size()), sharp);
-    result->Success(ok != 0);
+  if (method == "setDirectMetalOverlay" || method == "setDirectMetalPieces") {
+    // Windows fullscreen renders video through Flutter's zero-copy GPU texture
+    // widget (fed by SolunarWinFramePacer + SolunarWinProcessCasTexture) so
+    // RemoteToolbar and menus always composite cleanly above video instead of
+    // being occluded by an opaque parent-HWND DirectComposition target.
+    if (hwnd) SolunarWinDirectClearHwnd(hwnd);
+    result->Success(false);
     return true;
   }
   return false;
@@ -647,6 +530,7 @@ flutter::EncodableMap QueryWindowRenderTelemetry(HWND hwnd) {
 
 bool ApplyRawInputConfig(HWND hwnd, const flutter::EncodableValue* arguments) {
   bool active = false;
+  bool relative = false;
   int ox = 0, oy = 0, rw = 0, rh = 0;
   if (arguments && std::holds_alternative<flutter::EncodableMap>(*arguments)) {
     auto argsMap = std::get<flutter::EncodableMap>(*arguments);
@@ -662,27 +546,32 @@ bool ApplyRawInputConfig(HWND hwnd, const flutter::EncodableValue* arguments) {
                  : 0;
     };
     active = getBool("active");
+    relative = getBool("relative");
     ox = getInt("originX");
     oy = getInt("originY");
     rw = getInt("remoteW");
     rh = getInt("remoteH");
   }
+  // Only capture WM_INPUT raw mouse deltas in relative-mouse mode; in normal
+  // absolute cursor mode, Flutter's InputModel handles exact pointer mapping.
+  const bool enable_raw = active && relative;
+  g_win_raw_mouse_relative_active.store(enable_raw, std::memory_order_release);
   HMODULE rust_mod = GetModuleHandleA("libsolunardesk.dll");
   if (rust_mod) {
     using ConfigureFn = void (*)(int, int, int, int, int);
     auto fn = reinterpret_cast<ConfigureFn>(
         GetProcAddress(rust_mod, "solunar_raw_input_configure"));
     if (fn) {
-      fn(active ? 1 : 0, ox, oy, rw, rh);
+      fn(enable_raw ? 1 : 0, ox, oy, rw, rh);
     }
   }
   RAWINPUTDEVICE rid{};
   rid.usUsagePage = 0x01;
   rid.usUsage = 0x02;  // HID_USAGE_GENERIC_MOUSE
-  rid.dwFlags = active ? 0 : RIDEV_REMOVE;
-  rid.hwndTarget = active ? hwnd : nullptr;
+  rid.dwFlags = enable_raw ? 0 : RIDEV_REMOVE;
+  rid.hwndTarget = enable_raw ? hwnd : nullptr;
   RegisterRawInputDevices(&rid, 1, sizeof(rid));
-  return active;
+  return enable_raw;
 }
 
 flutter::EncodableList QueryWindowsDisplayTopology() {
@@ -1289,6 +1178,9 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
 
   switch (message) {
     case WM_INPUT: {
+      if (!g_win_raw_mouse_relative_active.load(std::memory_order_acquire)) {
+        break;
+      }
       UINT size = 0;
       if (GetRawInputData(reinterpret_cast<HRAWINPUT>(lparam), RID_INPUT,
                           nullptr, &size, sizeof(RAWINPUTHEADER)) == 0 && size > 0 && size <= 256) {

@@ -1020,8 +1020,7 @@ class _RemotePageState extends State<RemotePage>
 
     return Obx(() {
       final directMetalActive = SolunarDirectMetalBridge.active.value;
-      final transparentForDirectMetal =
-          (isMacOS || isWindows) && directMetalActive;
+      final transparentForDirectMetal = isMacOS && directMetalActive;
       return Scaffold(
       backgroundColor: transparentForDirectMetal
           ? Colors.transparent
@@ -1600,7 +1599,8 @@ class _ImagePaintState extends State<ImagePaint> {
           snapPx(vRect.width * sizeScale),
           snapPx(vRect.height * sizeScale),
         );
-        final allowRawFullscreen = isDesktop &&
+        final allowRawFullscreen = (isMacOS ||
+                (isWindows && widget.ffi.inputModel.relativeMouseMode.value)) &&
             stateGlobal.fullscreen.isTrue &&
             !widget.ffi.ffiModel.viewOnly &&
             widget.ffi.ffiModel.pi.currentDisplay != kAllDisplayValue &&
@@ -1636,12 +1636,12 @@ class _ImagePaintState extends State<ImagePaint> {
               final texId = textureId.value;
               final isGpuTex =
                   widget.ffi.textureModel.isGpuTextureActive(displayIdx);
-              final canDirectMetal = (isMacOS || isWindows) &&
+              final canDirectMetal = isMacOS &&
                   stateGlobal.fullscreen.value &&
                   tiles.length == 1 &&
                   texId >= 0 &&
                   isGpuTex;
-              if (isMacOS || isWindows) {
+              if (isMacOS) {
                 WidgetsBinding.instance.addPostFrameCallback((_) {
                   if (!mounted) return;
                   if (canDirectMetal) {
@@ -1705,7 +1705,7 @@ class _ImagePaintState extends State<ImagePaint> {
       height: size.height,
       child: Obx(() {
         final metalPieces = <Map<String, dynamic>>[];
-        bool allGpuReady = (isMacOS || isWindows) &&
+        bool allGpuReady = isMacOS &&
             stateGlobal.fullscreen.value &&
             pieces.isNotEmpty;
         for (final piece in pieces) {
@@ -1733,7 +1733,7 @@ class _ImagePaintState extends State<ImagePaint> {
           }
         }
 
-        if (isMacOS || isWindows) {
+        if (isMacOS) {
           WidgetsBinding.instance.addPostFrameCallback((_) {
             if (!mounted) return;
             if (allGpuReady && metalPieces.isNotEmpty) {
