@@ -609,13 +609,11 @@ impl Server {
 
     #[cfg(target_os = "macos")]
     fn update_enable_retina(&self) {
-        let mut video_service_count = 0;
-        for (name, service) in self.services.iter() {
-            if Self::is_video_service_name(&name) && service.ok() {
-                video_service_count += 1;
-            }
-        }
-        *scrap::quartz::ENABLE_RETINA.lock().unwrap() = video_service_count < 2;
+        // Keep HiDPI/Retina physical capture enabled even when streaming multiple
+        // displays simultaneously (e.g. primary + virtual display in SolunarCanvas);
+        // Apple Silicon VideoToolbox handles concurrent HiDPI streams without
+        // forcing a 4x pixel drop to 1x logical resolution.
+        *scrap::quartz::ENABLE_RETINA.lock().unwrap() = true;
     }
 }
 
