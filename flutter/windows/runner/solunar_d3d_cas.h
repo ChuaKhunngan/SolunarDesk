@@ -13,6 +13,9 @@ extern "C" {
 __declspec(dllexport) void* SolunarWinProcessCasTexture(void* d3d11_tex,
                                                         float sharpness);
 
+// Releases all cached per-device CAS pipelines and output texture rings.
+__declspec(dllexport) void SolunarWinCasClearCache();
+
 #ifdef __cplusplus
 }
 #endif

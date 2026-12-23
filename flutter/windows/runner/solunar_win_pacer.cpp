@@ -16,6 +16,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <deque>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -209,8 +210,14 @@ struct QueuedFrame {
 
 constexpr size_t kCadenceWindowSize = 24;
 
+struct StreamCopyRing {
+  std::mutex mutex;
+  GpuCopyRing ring;
+};
+
 struct OutputStreamState {
   SolunarWinDeliverTextureFn deliver_fn = nullptr;
+  std::shared_ptr<StreamCopyRing> copy_ring;
   std::deque<QueuedFrame> queue;
   bool delivered_first_frame = false;
   double last_arrival_time = 0.0;
@@ -442,13 +449,27 @@ class SolunarWinFramePacer {
       return;
     }
 
-    // Produce an owned raw VRAM frame inside the shared copy ring so decoder
-    // reuse never corrupts queued textures waiting for VSync, and so Fullscreen
-    // DirectComposition applies 1-pass CAS itself without double-sharpening.
+    // Produce an owned raw VRAM frame inside this stream's dedicated copy ring
+    // so multi-display streams with different resolutions/devices never thrash
+    // each other's D3D11 textures, and decoder reuse never corrupts queued frames.
+    std::shared_ptr<StreamCopyRing> copy_ring;
+    {
+      std::lock_guard<std::mutex> lock(queue_mutex_);
+      if (shutdown_) {
+        EmitPacerLog("Windows pacer=1 skipped: shutdown_=true");
+        return;
+      }
+      auto& st = streams_[output_ptr];
+      active_stream_count_.store(streams_.size(), std::memory_order_release);
+      if (!st.copy_ring) {
+        st.copy_ring = std::make_shared<StreamCopyRing>();
+      }
+      copy_ring = st.copy_ring;
+    }
     ComPtr<ID3D11Texture2D> owned_tex;
     {
-      std::lock_guard<std::mutex> clock(copy_ring_mutex_);
-      owned_tex = copy_ring_.CopyFrom(static_cast<ID3D11Texture2D*>(d3d11_tex));
+      std::lock_guard<std::mutex> clock(copy_ring->mutex);
+      owned_tex = copy_ring->ring.CopyFrom(static_cast<ID3D11Texture2D*>(d3d11_tex));
     }
     if (!owned_tex) {
       EmitPacerLog("Windows pacer=1 fallback: owned_tex is null");
@@ -639,15 +660,12 @@ class SolunarWinFramePacer {
       to_join.join();
     }
     {
-      std::lock_guard<std::mutex> clock(copy_ring_mutex_);
-      copy_ring_.Reset();
-    }
-    {
       std::lock_guard<std::mutex> wlock(window_mutex_);
       cached_dxgi_output_.Reset();
       dxgi_device_ref_.Reset();
       cached_monitor_ = nullptr;
     }
+    SolunarWinCasClearCache();
     SolunarWinHdrShutdown();
     {
       // Allow the process-wide singleton to restart cleanly for later windows.
@@ -934,8 +952,6 @@ class SolunarWinFramePacer {
   bool shutdown_ = false;
   std::thread worker_;
 
-  std::mutex copy_ring_mutex_;
-  GpuCopyRing copy_ring_;
 
   std::mutex window_mutex_;
   HWND target_hwnd_ = nullptr;

@@ -5,9 +5,12 @@
 #include <wrl/client.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cstdint>
 #include <cstring>
+#include <memory>
 #include <mutex>
+#include <unordered_map>
 
 namespace {
 
@@ -63,9 +66,46 @@ float4 PSMain(float4 svPos : SV_Position) : SV_Target {
 }
 )HLSL";
 
-constexpr size_t kOutputRingSize = 6;
+constexpr size_t kOutputRingSize = 8;
+constexpr size_t kMaxRingsPerDevice = 8;
+constexpr size_t kMaxCachedDevices = 8;
 
-struct CasPipelineState {
+struct CasOutputKey {
+  UINT width = 0;
+  UINT height = 0;
+  DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN;
+
+  bool operator==(const CasOutputKey& other) const {
+    return width == other.width && height == other.height &&
+           format == other.format;
+  }
+};
+
+struct CasOutputKeyHash {
+  size_t operator()(const CasOutputKey& k) const {
+    size_t h = static_cast<size_t>(k.width);
+    h = h * 31u + static_cast<size_t>(k.height);
+    h = h * 31u + static_cast<size_t>(k.format);
+    return h;
+  }
+};
+
+struct CasOutputRing {
+  ComPtr<ID3D11Texture2D> out_tex[kOutputRingSize];
+  ComPtr<ID3D11RenderTargetView> out_rtv[kOutputRingSize];
+  size_t ring_index = 0;
+  uint64_t last_used_seq = 0;
+};
+
+struct CompiledCasShaders {
+  ComPtr<ID3DBlob> vs_blob;
+  ComPtr<ID3DBlob> ps_blob;
+  bool attempted = false;
+  bool ok = false;
+};
+
+struct DeviceCasContext {
+  std::mutex mutex;
   ComPtr<ID3D11Device> device;
   ComPtr<ID3D11VertexShader> vs;
   ComPtr<ID3D11PixelShader> ps;
@@ -73,42 +113,142 @@ struct CasPipelineState {
   ComPtr<ID3D11RasterizerState> rasterizer;
   ComPtr<ID3D11BlendState> blend;
   ComPtr<ID3D11DepthStencilState> depth_stencil;
+  bool initialized = false;
+  bool init_failed = false;
 
-  UINT width = 0;
-  UINT height = 0;
-  DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN;
-  ComPtr<ID3D11Texture2D> out_tex[kOutputRingSize];
-  ComPtr<ID3D11RenderTargetView> out_rtv[kOutputRingSize];
-  size_t ring_index = 0;
+  std::unordered_map<CasOutputKey, CasOutputRing, CasOutputKeyHash> rings;
+  std::atomic<uint64_t> last_used_seq{0};
 
-  bool compile_failed = false;
+  explicit DeviceCasContext(ID3D11Device* dev) : device(dev) {}
 
-  void ResetAll() {
-    device.Reset();
-    vs.Reset();
-    ps.Reset();
-    cbuffer.Reset();
-    rasterizer.Reset();
-    blend.Reset();
-    depth_stencil.Reset();
-    ResetOutputs();
-    compile_failed = false;
+  bool EnsurePipelineLocked(ID3DBlob* vs_blob, ID3DBlob* ps_blob) {
+    if (initialized) {
+      return !init_failed && vs && ps;
+    }
+    initialized = true;
+    if (!device || !vs_blob || !ps_blob) {
+      init_failed = true;
+      return false;
+    }
+
+    HRESULT hr = device->CreateVertexShader(vs_blob->GetBufferPointer(),
+                                            vs_blob->GetBufferSize(), nullptr,
+                                            &vs);
+    if (FAILED(hr)) {
+      init_failed = true;
+      return false;
+    }
+
+    hr = device->CreatePixelShader(ps_blob->GetBufferPointer(),
+                                   ps_blob->GetBufferSize(), nullptr, &ps);
+    if (FAILED(hr)) {
+      init_failed = true;
+      return false;
+    }
+
+    D3D11_BUFFER_DESC cb_desc{};
+    cb_desc.ByteWidth = sizeof(CasConstants);
+    cb_desc.Usage = D3D11_USAGE_DEFAULT;
+    cb_desc.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+    hr = device->CreateBuffer(&cb_desc, nullptr, &cbuffer);
+    if (FAILED(hr)) {
+      init_failed = true;
+      return false;
+    }
+
+    D3D11_RASTERIZER_DESC rs_desc{};
+    rs_desc.FillMode = D3D11_FILL_SOLID;
+    rs_desc.CullMode = D3D11_CULL_NONE;
+    rs_desc.DepthClipEnable = FALSE;
+    hr = device->CreateRasterizerState(&rs_desc, &rasterizer);
+    if (FAILED(hr)) {
+      init_failed = true;
+      return false;
+    }
+
+    D3D11_BLEND_DESC bs_desc{};
+    bs_desc.RenderTarget[0].BlendEnable = FALSE;
+    bs_desc.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
+    hr = device->CreateBlendState(&bs_desc, &blend);
+    if (FAILED(hr)) {
+      init_failed = true;
+      return false;
+    }
+
+    D3D11_DEPTH_STENCIL_DESC ds_desc{};
+    ds_desc.DepthEnable = FALSE;
+    ds_desc.StencilEnable = FALSE;
+    hr = device->CreateDepthStencilState(&ds_desc, &depth_stencil);
+    if (FAILED(hr)) {
+      init_failed = true;
+      return false;
+    }
+
+    return true;
   }
 
-  void ResetOutputs() {
-    width = 0;
-    height = 0;
-    format = DXGI_FORMAT_UNKNOWN;
-    for (size_t i = 0; i < kOutputRingSize; ++i) {
-      out_tex[i].Reset();
-      out_rtv[i].Reset();
+  CasOutputRing* EnsureOutputRingLocked(UINT width, UINT height,
+                                        DXGI_FORMAT format, uint64_t seq) {
+    CasOutputKey key{width, height, format};
+    auto it = rings.find(key);
+    if (it != rings.end()) {
+      it->second.last_used_seq = seq;
+      return &it->second;
     }
-    ring_index = 0;
+
+    if (rings.size() >= kMaxRingsPerDevice) {
+      auto oldest = rings.begin();
+      for (auto iter = rings.begin(); iter != rings.end(); ++iter) {
+        if (iter->second.last_used_seq < oldest->second.last_used_seq) {
+          oldest = iter;
+        }
+      }
+      rings.erase(oldest);
+    }
+
+    CasOutputRing ring{};
+    ring.last_used_seq = seq;
+
+    D3D11_TEXTURE2D_DESC desc{};
+    desc.Width = width;
+    desc.Height = height;
+    desc.MipLevels = 1;
+    desc.ArraySize = 1;
+    desc.Format = format;
+    desc.SampleDesc.Count = 1;
+    desc.SampleDesc.Quality = 0;
+    desc.Usage = D3D11_USAGE_DEFAULT;
+    desc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
+    desc.CPUAccessFlags = 0;
+    desc.MiscFlags = D3D11_RESOURCE_MISC_SHARED;
+
+    for (size_t i = 0; i < kOutputRingSize; ++i) {
+      HRESULT hr = device->CreateTexture2D(&desc, nullptr, &ring.out_tex[i]);
+      if (FAILED(hr)) {
+        return nullptr;
+      }
+
+      D3D11_RENDER_TARGET_VIEW_DESC rtv_desc{};
+      rtv_desc.Format = format;
+      rtv_desc.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2D;
+      rtv_desc.Texture2D.MipSlice = 0;
+      hr = device->CreateRenderTargetView(ring.out_tex[i].Get(), &rtv_desc,
+                                          &ring.out_rtv[i]);
+      if (FAILED(hr)) {
+        return nullptr;
+      }
+    }
+
+    auto inserted = rings.emplace(key, std::move(ring));
+    return &inserted.first->second;
   }
 };
 
-std::mutex g_cas_mutex;
-CasPipelineState g_cas_state;
+std::mutex g_cas_map_mutex;
+CompiledCasShaders g_cas_shaders;
+std::unordered_map<ID3D11Device*, std::shared_ptr<DeviceCasContext>>
+    g_cas_devices;
+std::atomic<uint64_t> g_cas_seq{0};
 
 bool IsSupportedFormat(DXGI_FORMAT fmt) {
   return fmt == DXGI_FORMAT_B8G8R8A8_UNORM ||
@@ -116,140 +256,33 @@ bool IsSupportedFormat(DXGI_FORMAT fmt) {
          fmt == DXGI_FORMAT_R16G16B16A16_FLOAT;
 }
 
-bool EnsureDevicePipeline(ID3D11Device* device) {
-  if (g_cas_state.device.Get() == device) {
-    return !g_cas_state.compile_failed && g_cas_state.vs && g_cas_state.ps;
+bool EnsureCompiledShadersLocked() {
+  if (g_cas_shaders.attempted) {
+    return g_cas_shaders.ok;
   }
-
-  g_cas_state.ResetAll();
-  g_cas_state.device = device;
+  g_cas_shaders.attempted = true;
 
   const size_t src_len = std::strlen(kCasHlslSource);
-  ComPtr<ID3DBlob> vs_blob;
-  ComPtr<ID3DBlob> ps_blob;
   ComPtr<ID3DBlob> err_blob;
 
   HRESULT hr = D3DCompile(kCasHlslSource, src_len, "solunar_cas.hlsl", nullptr,
                           nullptr, "VSMain", "vs_5_0",
-                          D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &vs_blob,
-                          &err_blob);
-  if (FAILED(hr) || !vs_blob) {
-    g_cas_state.compile_failed = true;
+                          D3DCOMPILE_OPTIMIZATION_LEVEL3, 0,
+                          &g_cas_shaders.vs_blob, &err_blob);
+  if (FAILED(hr) || !g_cas_shaders.vs_blob) {
     return false;
   }
 
   err_blob.Reset();
   hr = D3DCompile(kCasHlslSource, src_len, "solunar_cas.hlsl", nullptr, nullptr,
                   "PSMain", "ps_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0,
-                  &ps_blob, &err_blob);
-  if (FAILED(hr) || !ps_blob) {
-    g_cas_state.compile_failed = true;
+                  &g_cas_shaders.ps_blob, &err_blob);
+  if (FAILED(hr) || !g_cas_shaders.ps_blob) {
+    g_cas_shaders.vs_blob.Reset();
     return false;
   }
 
-  hr = device->CreateVertexShader(vs_blob->GetBufferPointer(),
-                                  vs_blob->GetBufferSize(), nullptr,
-                                  &g_cas_state.vs);
-  if (FAILED(hr)) {
-    g_cas_state.compile_failed = true;
-    return false;
-  }
-
-  hr = device->CreatePixelShader(ps_blob->GetBufferPointer(),
-                                 ps_blob->GetBufferSize(), nullptr,
-                                 &g_cas_state.ps);
-  if (FAILED(hr)) {
-    g_cas_state.compile_failed = true;
-    return false;
-  }
-
-  D3D11_BUFFER_DESC cb_desc{};
-  cb_desc.ByteWidth = sizeof(CasConstants);
-  cb_desc.Usage = D3D11_USAGE_DEFAULT;
-  cb_desc.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
-  hr = device->CreateBuffer(&cb_desc, nullptr, &g_cas_state.cbuffer);
-  if (FAILED(hr)) {
-    g_cas_state.compile_failed = true;
-    return false;
-  }
-
-  D3D11_RASTERIZER_DESC rs_desc{};
-  rs_desc.FillMode = D3D11_FILL_SOLID;
-  rs_desc.CullMode = D3D11_CULL_NONE;
-  rs_desc.DepthClipEnable = FALSE;
-  hr = device->CreateRasterizerState(&rs_desc, &g_cas_state.rasterizer);
-  if (FAILED(hr)) {
-    g_cas_state.compile_failed = true;
-    return false;
-  }
-
-  D3D11_BLEND_DESC bs_desc{};
-  bs_desc.RenderTarget[0].BlendEnable = FALSE;
-  bs_desc.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
-  hr = device->CreateBlendState(&bs_desc, &g_cas_state.blend);
-  if (FAILED(hr)) {
-    g_cas_state.compile_failed = true;
-    return false;
-  }
-
-  D3D11_DEPTH_STENCIL_DESC ds_desc{};
-  ds_desc.DepthEnable = FALSE;
-  ds_desc.StencilEnable = FALSE;
-  hr = device->CreateDepthStencilState(&ds_desc, &g_cas_state.depth_stencil);
-  if (FAILED(hr)) {
-    g_cas_state.compile_failed = true;
-    return false;
-  }
-
-  return true;
-}
-
-bool EnsureOutputTextures(ID3D11Device* device, UINT width, UINT height,
-                          DXGI_FORMAT format) {
-  if (g_cas_state.width == width && g_cas_state.height == height &&
-      g_cas_state.format == format && g_cas_state.out_tex[0] &&
-      g_cas_state.out_rtv[0]) {
-    return true;
-  }
-
-  g_cas_state.ResetOutputs();
-
-  D3D11_TEXTURE2D_DESC desc{};
-  desc.Width = width;
-  desc.Height = height;
-  desc.MipLevels = 1;
-  desc.ArraySize = 1;
-  desc.Format = format;
-  desc.SampleDesc.Count = 1;
-  desc.SampleDesc.Quality = 0;
-  desc.Usage = D3D11_USAGE_DEFAULT;
-  desc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
-  desc.CPUAccessFlags = 0;
-  desc.MiscFlags = D3D11_RESOURCE_MISC_SHARED;
-
-  for (size_t i = 0; i < kOutputRingSize; ++i) {
-    HRESULT hr =
-        device->CreateTexture2D(&desc, nullptr, &g_cas_state.out_tex[i]);
-    if (FAILED(hr)) {
-      g_cas_state.ResetOutputs();
-      return false;
-    }
-
-    D3D11_RENDER_TARGET_VIEW_DESC rtv_desc{};
-    rtv_desc.Format = format;
-    rtv_desc.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2D;
-    rtv_desc.Texture2D.MipSlice = 0;
-    hr = device->CreateRenderTargetView(g_cas_state.out_tex[i].Get(), &rtv_desc,
-                                        &g_cas_state.out_rtv[i]);
-    if (FAILED(hr)) {
-      g_cas_state.ResetOutputs();
-      return false;
-    }
-  }
-
-  g_cas_state.width = width;
-  g_cas_state.height = height;
-  g_cas_state.format = format;
+  g_cas_shaders.ok = true;
   return true;
 }
 
@@ -324,6 +357,11 @@ struct D3D11StateGuard {
 
 }  // namespace
 
+extern "C" __declspec(dllexport) void SolunarWinCasClearCache() {
+  std::lock_guard<std::mutex> lock(g_cas_map_mutex);
+  g_cas_devices.clear();
+}
+
 extern "C" __declspec(dllexport) void* SolunarWinProcessCasTexture(
     void* d3d11_tex, float sharpness) {
   if (!d3d11_tex || sharpness <= 0.001f) {
@@ -353,13 +391,58 @@ extern "C" __declspec(dllexport) void* SolunarWinProcessCasTexture(
     return d3d11_tex;
   }
 
-  std::lock_guard<std::mutex> lock(g_cas_mutex);
+  const uint64_t seq = g_cas_seq.fetch_add(1, std::memory_order_relaxed) + 1;
+  std::shared_ptr<DeviceCasContext> dev_ctx;
+  ComPtr<ID3DBlob> vs_blob;
+  ComPtr<ID3DBlob> ps_blob;
+  {
+    std::lock_guard<std::mutex> map_lock(g_cas_map_mutex);
+    if (!EnsureCompiledShadersLocked()) {
+      return d3d11_tex;
+    }
+    vs_blob = g_cas_shaders.vs_blob;
+    ps_blob = g_cas_shaders.ps_blob;
 
-  if (!EnsureDevicePipeline(device.Get())) {
+    auto it = g_cas_devices.find(device.Get());
+    if (it != g_cas_devices.end()) {
+      dev_ctx = it->second;
+      dev_ctx->last_used_seq.store(seq, std::memory_order_relaxed);
+    } else {
+      // Prune removed devices first, then evict LRU if at capacity.
+      for (auto iter = g_cas_devices.begin(); iter != g_cas_devices.end();) {
+        if (!iter->second || !iter->second->device ||
+            iter->second->device->GetDeviceRemovedReason() != S_OK) {
+          iter = g_cas_devices.erase(iter);
+        } else {
+          ++iter;
+        }
+      }
+      if (g_cas_devices.size() >= kMaxCachedDevices) {
+        auto oldest = g_cas_devices.begin();
+        for (auto iter = g_cas_devices.begin(); iter != g_cas_devices.end();
+             ++iter) {
+          if (iter->second->last_used_seq.load(std::memory_order_relaxed) <
+              oldest->second->last_used_seq.load(std::memory_order_relaxed)) {
+            oldest = iter;
+          }
+        }
+        g_cas_devices.erase(oldest);
+      }
+
+      dev_ctx = std::make_shared<DeviceCasContext>(device.Get());
+      dev_ctx->last_used_seq.store(seq, std::memory_order_relaxed);
+      g_cas_devices.emplace(device.Get(), dev_ctx);
+    }
+  }
+
+  std::lock_guard<std::mutex> dev_lock(dev_ctx->mutex);
+
+  if (!dev_ctx->EnsurePipelineLocked(vs_blob.Get(), ps_blob.Get())) {
     return d3d11_tex;
   }
-  if (!EnsureOutputTextures(device.Get(), src_desc.Width, src_desc.Height,
-                            src_desc.Format)) {
+  CasOutputRing* ring = dev_ctx->EnsureOutputRingLocked(
+      src_desc.Width, src_desc.Height, src_desc.Format, seq);
+  if (!ring) {
     return d3d11_tex;
   }
 
@@ -374,18 +457,17 @@ extern "C" __declspec(dllexport) void* SolunarWinProcessCasTexture(
     return d3d11_tex;
   }
 
-  const size_t out_idx = g_cas_state.ring_index;
-  g_cas_state.ring_index = (out_idx + 1) % kOutputRingSize;
-  ID3D11RenderTargetView* rtv = g_cas_state.out_rtv[out_idx].Get();
-  ID3D11Texture2D* out_tex = g_cas_state.out_tex[out_idx].Get();
+  const size_t out_idx = ring->ring_index;
+  ring->ring_index = (out_idx + 1) % kOutputRingSize;
+  ID3D11RenderTargetView* rtv = ring->out_rtv[out_idx].Get();
+  ID3D11Texture2D* out_tex = ring->out_tex[out_idx].Get();
 
   CasConstants constants{};
   constants.sharpness = clamped_sharpness;
   constants.width = static_cast<uint32_t>(src_desc.Width);
   constants.height = static_cast<uint32_t>(src_desc.Height);
   constants.pad = 0.0f;
-  ctx->UpdateSubresource(g_cas_state.cbuffer.Get(), 0, nullptr, &constants, 0,
-                         0);
+  ctx->UpdateSubresource(dev_ctx->cbuffer.Get(), 0, nullptr, &constants, 0, 0);
 
   D3D11_VIEWPORT vp{};
   vp.TopLeftX = 0.0f;
@@ -395,7 +477,7 @@ extern "C" __declspec(dllexport) void* SolunarWinProcessCasTexture(
   vp.MinDepth = 0.0f;
   vp.MaxDepth = 1.0f;
 
-  ID3D11Buffer* cbs[1] = {g_cas_state.cbuffer.Get()};
+  ID3D11Buffer* cbs[1] = {dev_ctx->cbuffer.Get()};
   ID3D11ShaderResourceView* srvs[1] = {src_srv.Get()};
   ID3D11RenderTargetView* rtvs[1] = {rtv};
   const float blend_factor[4] = {0.0f, 0.0f, 0.0f, 0.0f};
@@ -408,14 +490,14 @@ extern "C" __declspec(dllexport) void* SolunarWinProcessCasTexture(
   ctx->OMSetRenderTargets(1, rtvs, nullptr);
   ctx->IASetInputLayout(nullptr);
   ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-  ctx->VSSetShader(g_cas_state.vs.Get(), nullptr, 0);
-  ctx->PSSetShader(g_cas_state.ps.Get(), nullptr, 0);
+  ctx->VSSetShader(dev_ctx->vs.Get(), nullptr, 0);
+  ctx->PSSetShader(dev_ctx->ps.Get(), nullptr, 0);
   ctx->PSSetConstantBuffers(0, 1, cbs);
   ctx->PSSetShaderResources(0, 1, srvs);
-  ctx->RSSetState(g_cas_state.rasterizer.Get());
+  ctx->RSSetState(dev_ctx->rasterizer.Get());
   ctx->RSSetViewports(1, &vp);
-  ctx->OMSetBlendState(g_cas_state.blend.Get(), blend_factor, 0xFFFFFFFFu);
-  ctx->OMSetDepthStencilState(g_cas_state.depth_stencil.Get(), 0);
+  ctx->OMSetBlendState(dev_ctx->blend.Get(), blend_factor, 0xFFFFFFFFu);
+  ctx->OMSetDepthStencilState(dev_ctx->depth_stencil.Get(), 0);
 
   ctx->Draw(3, 0);
 

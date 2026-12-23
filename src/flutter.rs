@@ -709,51 +709,65 @@ impl VideoRenderer {
 
     #[cfg(any(feature = "vram", target_os = "macos"))]
     pub fn on_texture(&self, display: usize, texture: *mut c_void) -> bool {
-        let mut write_lock = self.map_display_sessions.write().unwrap();
-        let opt_info = if !self.is_support_multi_ui_session {
-            write_lock.values_mut().next()
-        } else {
-            write_lock.get_mut(&display)
-        };
-        let Some(info) = opt_info else {
-            self.dropped_before_register.write().unwrap().insert(display);
-            return false;
-        };
-        if info.gpu_output_ptr == usize::default() {
-            self.dropped_before_register.write().unwrap().insert(display);
-            return false;
-        }
-        if let Some(func) = &self.on_texture_func {
-            #[cfg(all(target_os = "windows", feature = "vram"))]
-            {
-                let sharpness =
-                    f32::from_bits(SOLUNAR_WIN_CAS_SHARPNESS.load(Ordering::Relaxed));
-                if let Some(submit_fn) = &self.win_submit_texture_func {
-                    unsafe {
-                        submit_fn(info.gpu_output_ptr as _, texture, sharpness, **func);
-                    }
-                } else {
-                    let texture = if let Some(cas_fn) = &self.cas_process_func {
-                        if sharpness > 0.001 {
-                            unsafe { cas_fn(texture, sharpness) }
-                        } else {
-                            texture
+        let need_notify = {
+            let read_lock = self.map_display_sessions.read().unwrap();
+            let opt_info = if !self.is_support_multi_ui_session {
+                read_lock.values().next()
+            } else {
+                read_lock.get(&display)
+            };
+            let Some(info) = opt_info else {
+                drop(read_lock);
+                self.dropped_before_register.write().unwrap().insert(display);
+                return false;
+            };
+            if info.gpu_output_ptr == usize::default() {
+                drop(read_lock);
+                self.dropped_before_register.write().unwrap().insert(display);
+                return false;
+            }
+            if let Some(func) = &self.on_texture_func {
+                #[cfg(all(target_os = "windows", feature = "vram"))]
+                {
+                    let sharpness =
+                        f32::from_bits(SOLUNAR_WIN_CAS_SHARPNESS.load(Ordering::Relaxed));
+                    if let Some(submit_fn) = &self.win_submit_texture_func {
+                        unsafe {
+                            submit_fn(info.gpu_output_ptr as _, texture, sharpness, **func);
                         }
                     } else {
-                        texture
-                    };
-                    unsafe { func(info.gpu_output_ptr as _, texture) };
+                        let texture = if let Some(cas_fn) = &self.cas_process_func {
+                            if sharpness > 0.001 {
+                                unsafe { cas_fn(texture, sharpness) }
+                            } else {
+                                texture
+                            }
+                        } else {
+                            texture
+                        };
+                        unsafe { func(info.gpu_output_ptr as _, texture) };
+                    }
+                }
+                #[cfg(not(all(target_os = "windows", feature = "vram")))]
+                unsafe { func(info.gpu_output_ptr as _, texture) };
+            }
+            info.notify_render_type != Some(RenderType::Texture)
+        };
+        if need_notify {
+            let mut write_lock = self.map_display_sessions.write().unwrap();
+            let opt_info = if !self.is_support_multi_ui_session {
+                write_lock.values_mut().next()
+            } else {
+                write_lock.get_mut(&display)
+            };
+            if let Some(info) = opt_info {
+                if info.notify_render_type != Some(RenderType::Texture) {
+                    info.notify_render_type = Some(RenderType::Texture);
+                    return true;
                 }
             }
-            #[cfg(not(all(target_os = "windows", feature = "vram")))]
-            unsafe { func(info.gpu_output_ptr as _, texture) };
         }
-        if info.notify_render_type != Some(RenderType::Texture) {
-            info.notify_render_type = Some(RenderType::Texture);
-            true
-        } else {
-            false
-        }
+        false
     }
 
     pub fn reset_all_display_render_type(&self) {
