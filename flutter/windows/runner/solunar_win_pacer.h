@@ -12,6 +12,9 @@ typedef void (*SolunarWinDeliverTextureFn)(void* output_ptr, void* d3d11_tex);
 // the pacer with zero buffering overhead.
 __declspec(dllexport) void SolunarWinSetFramePacing(int enabled);
 
+// Returns 1 if the Windows adaptive VSync frame pacer is currently enabled.
+__declspec(dllexport) int SolunarWinGetFramePacing();
+
 // Associates the active Viewer HWND so the pacer tracks the exact monitor's
 // refresh rate (60/120/144/240/360/480Hz) and DXGI output.
 __declspec(dllexport) void SolunarWinSetTargetWindow(void* hwnd);

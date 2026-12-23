@@ -7,27 +7,74 @@
 extern "C" {
 #endif
 
+// Describes one non-overlapping video piece to composite directly into an
+// HWND's DirectComposition swap chain (matching macOS Multi-Piece Direct Metal).
+struct SolunarWinDirectPiece {
+  int64_t texture_id;
+  float dst_x;  // Normalized [0..1] destination X in HWND client area.
+  float dst_y;  // Normalized [0..1] destination Y in HWND client area.
+  float dst_w;  // Normalized [0..1] destination width in HWND client area.
+  float dst_h;  // Normalized [0..1] destination height in HWND client area.
+  float uv_x;   // Normalized [0..1] source UV left.
+  float uv_y;   // Normalized [0..1] source UV top.
+  float uv_w;   // Normalized [0..1] source UV width.
+  float uv_h;   // Normalized [0..1] source UV height.
+};
+
 // Updates the active host HDR10 stream state and static mastering/content
 // luminance metadata (MaxCLL / MaxFALL in nits) received from TestDelay.
 __declspec(dllexport) void SolunarWinSetHdrMetadata(int active,
                                                     uint32_t max_cll,
                                                     uint32_t max_fall);
 
-// Associates the active Viewer HWND with the DirectComposition HDR presenter.
+// Legacy single-window target / fullscreen hooks (retained for symbol
+// compatibility with existing callers).
 __declspec(dllexport) void SolunarWinHdrSetTargetWindow(void* hwnd);
-
-// Enables or disables fullscreen DirectComposition / DXGI Flip Model bypass.
 __declspec(dllexport) void SolunarWinHdrSetFullscreen(int fullscreen);
 
-// Attempts to present a decoded D3D11 VRAM texture (P010 / NV12 / BGRA /
-// R10G10B10A2 / FP16) directly through DirectComposition + IDXGISwapChain4
-// (DXGI_SWAP_EFFECT_FLIP_DISCARD + ALLOW_TEARING).
-// Returns 1 if presented directly; returns 0 to fall back to Flutter's GPU
-// texture renderer.
+// Registers / unregisters the mapping between a Flutter GPU textureId and the
+// native D3D11 output_ptr passed into SolunarWinSubmitTexture.
+__declspec(dllexport) void SolunarWinDirectRegisterTexture(int64_t texture_id,
+                                                           void* output_ptr);
+__declspec(dllexport) void SolunarWinDirectUnregisterTexture(
+    int64_t texture_id);
+__declspec(dllexport) void SolunarWinDirectUnregisterOutput(void* output_ptr);
+
+// Configures per-HWND multi-piece DirectComposition direct scanout (fullscreen
+// SDR, HDR10, single-display, multi-display, or SolunarCanvas free-layer
+// cropped compositions). Returns 1 if active, 0 otherwise.
+__declspec(dllexport) int SolunarWinDirectSetPieces(
+    void* hwnd,
+    const SolunarWinDirectPiece* pieces,
+    int count,
+    float sharpness);
+
+// Disables DirectComposition direct scanout for a specific HWND (e.g. when
+// exiting fullscreen back to Windowed Mode or closing a secondary window).
+__declspec(dllexport) void SolunarWinDirectClearHwnd(void* hwnd);
+
+// Updates the global CAS sharpness used by active DirectComposition presenters.
+__declspec(dllexport) void SolunarWinDirectSetSharpness(float sharpness);
+
+// Submits a decoded D3D11 VRAM texture for output_ptr. Caches the latest
+// texture handle and presents every fullscreen HWND whose active piece list
+// references output_ptr. Returns 1 if DirectComposition handled presentation
+// (bypassing Flutter's GPU texture delivery), or 0 to deliver to Flutter.
+__declspec(dllexport) int SolunarWinDirectSubmitFrame(void* output_ptr,
+                                                      void* d3d11_tex,
+                                                      float sharpness);
+
+// Legacy single-texture entry point (kept for ABI compatibility).
 __declspec(dllexport) int SolunarWinHdrTryPresent(void* d3d11_tex,
                                                   float sharpness);
 
-// Detaches the DirectComposition visual and releases all swap-chain / shader
+// Returns 1 if the DirectComposition visual is currently attached to hwnd.
+__declspec(dllexport) int SolunarWinHdrIsActiveForHwnd(void* hwnd);
+
+// Returns 1 if the remote host stream is currently signaling HDR10 metadata.
+__declspec(dllexport) int SolunarWinHdrIsStreamActive();
+
+// Detaches all DirectComposition visuals and releases all swap-chain / shader
 // resources cleanly.
 __declspec(dllexport) void SolunarWinHdrShutdown();
 

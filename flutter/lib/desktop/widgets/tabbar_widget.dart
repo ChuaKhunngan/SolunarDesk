@@ -592,7 +592,7 @@ class _DesktopTabState extends State<DesktopTab>
             }())));
     if (tabType == DesktopTabType.remoteScreen) {
       return Obx(() => Container(
-          color: (isMacOS && SolunarDirectMetalBridge.active.value)
+          color: ((isMacOS || isWindows) && SolunarDirectMetalBridge.active.value)
               ? Colors.transparent
               : kColorCanvas,
           child: child));

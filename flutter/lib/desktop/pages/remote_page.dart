@@ -873,6 +873,9 @@ class _RemotePageState extends State<RemotePage>
         _releaseMacOSRemoteInput();
       }
       WidgetsBinding.instance.removeObserver(this);
+    } else if (isWindows) {
+      RemoteToolbar.resetOpenMenuCount();
+      SolunarDirectMetalBridge.disable();
     }
     super.dispose();
     debugPrint("REMOTE PAGE dispose session $sessionId ${widget.id}");
@@ -1017,7 +1020,8 @@ class _RemotePageState extends State<RemotePage>
 
     return Obx(() {
       final directMetalActive = SolunarDirectMetalBridge.active.value;
-      final transparentForDirectMetal = isMacOS && directMetalActive;
+      final transparentForDirectMetal =
+          (isMacOS || isWindows) && directMetalActive;
       return Scaffold(
       backgroundColor: transparentForDirectMetal
           ? Colors.transparent
@@ -1632,12 +1636,12 @@ class _ImagePaintState extends State<ImagePaint> {
               final texId = textureId.value;
               final isGpuTex =
                   widget.ffi.textureModel.isGpuTextureActive(displayIdx);
-              final canDirectMetal = isMacOS &&
+              final canDirectMetal = (isMacOS || isWindows) &&
                   stateGlobal.fullscreen.value &&
                   tiles.length == 1 &&
                   texId >= 0 &&
                   isGpuTex;
-              if (isMacOS) {
+              if (isMacOS || isWindows) {
                 WidgetsBinding.instance.addPostFrameCallback((_) {
                   if (!mounted) return;
                   if (canDirectMetal) {
@@ -1701,8 +1705,9 @@ class _ImagePaintState extends State<ImagePaint> {
       height: size.height,
       child: Obx(() {
         final metalPieces = <Map<String, dynamic>>[];
-        bool allGpuReady =
-            isMacOS && stateGlobal.fullscreen.value && pieces.isNotEmpty;
+        bool allGpuReady = (isMacOS || isWindows) &&
+            stateGlobal.fullscreen.value &&
+            pieces.isNotEmpty;
         for (final piece in pieces) {
           if (piece.displayIndex < 0 || piece.displayIndex >= displays.length) {
             continue;
@@ -1728,7 +1733,7 @@ class _ImagePaintState extends State<ImagePaint> {
           }
         }
 
-        if (isMacOS) {
+        if (isMacOS || isWindows) {
           WidgetsBinding.instance.addPostFrameCallback((_) {
             if (!mounted) return;
             if (allGpuReady && metalPieces.isNotEmpty) {

@@ -137,7 +137,7 @@ class _ConnectionTabPageState extends State<ConnectionTabPage> {
   Widget build(BuildContext context) {
     final child = Obx(() {
       final transparentForDirectMetal =
-          isMacOS && SolunarDirectMetalBridge.active.value;
+          (isMacOS || isWindows) && SolunarDirectMetalBridge.active.value;
       return Scaffold(
         backgroundColor: transparentForDirectMetal
             ? Colors.transparent

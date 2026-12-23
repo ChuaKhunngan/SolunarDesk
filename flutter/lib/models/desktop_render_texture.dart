@@ -131,9 +131,10 @@ class SolunarDirectMetalBridge {
 
   static Future<void> setSharpness(double sharpness) async {
     currentSharpness = sharpness.clamp(0.0, 1.0);
-    if (isWeb || !Platform.isMacOS) return;
+    if (isWeb || (!Platform.isMacOS && !Platform.isWindows)) return;
     try {
-      await _channel.invokeMethod<bool>('setSharpness', currentSharpness);
+      final ch = Platform.isMacOS ? _channel : _winHostChannel;
+      await ch.invokeMethod<bool>('setSharpness', currentSharpness);
     } catch (_) {}
   }
 
@@ -237,14 +238,38 @@ class SolunarDirectMetalBridge {
     } catch (_) {}
   }
 
+  static Future<void> registerWinTextureOutput(
+      int textureId, int outputPtr) async {
+    if (isWeb || !Platform.isWindows) return;
+    try {
+      await _winHostChannel.invokeMethod<bool>('registerTextureOutput', {
+        'textureId': textureId,
+        'output': outputPtr,
+      });
+    } catch (_) {}
+  }
+
+  static Future<void> unregisterWinTextureOutput(int textureId) async {
+    if (isWeb || !Platform.isWindows) return;
+    try {
+      await _winHostChannel.invokeMethod<bool>(
+          'unregisterTextureOutput', textureId);
+    } catch (_) {}
+  }
+
   static Future<SolunarNativeRenderTelemetry?> getRenderTelemetry(
       int textureId) async {
-    if (isWeb || !Platform.isMacOS) return null;
+    if (isWeb || (!Platform.isMacOS && !Platform.isWindows)) return null;
     try {
-      final res = await _channel.invokeMapMethod<String, dynamic>(
-        'getRenderTelemetry',
-        {'textureId': textureId},
-      );
+      final res = Platform.isMacOS
+          ? await _channel.invokeMapMethod<String, dynamic>(
+              'getRenderTelemetry',
+              {'textureId': textureId},
+            )
+          : await _winHostChannel.invokeMapMethod<String, dynamic>(
+              'getRenderTelemetry',
+              {'textureId': textureId},
+            );
       if (res == null) return null;
       return SolunarNativeRenderTelemetry(
         directMetalActive: res['directMetalActive'] == true,
@@ -271,7 +296,7 @@ class SolunarDirectMetalBridge {
     Rect uvRect = const Rect.fromLTWH(0.0, 0.0, 1.0, 1.0),
   }) async {
     final effectiveSharpness = sharpness ?? currentSharpness;
-    if (isWeb || !Platform.isMacOS) return;
+    if (isWeb || (!Platform.isMacOS && !Platform.isWindows)) return;
     if (!enable || textureId < 0 || rect.width <= 1 || rect.height <= 1) {
       await disable();
       return;
@@ -298,7 +323,8 @@ class SolunarDirectMetalBridge {
     _lastPiecesKey = '';
     _lastSharpness = effectiveSharpness;
     try {
-      final ok = await _channel.invokeMethod<bool>('setDirectMetalOverlay', {
+      final ch = Platform.isMacOS ? _channel : _winHostChannel;
+      final ok = await ch.invokeMethod<bool>('setDirectMetalOverlay', {
         'active': true,
         'textureId': textureId,
         'x': rect.left,
@@ -327,7 +353,7 @@ class SolunarDirectMetalBridge {
     double? sharpness,
   }) async {
     final effectiveSharpness = sharpness ?? currentSharpness;
-    if (isWeb || !Platform.isMacOS) return;
+    if (isWeb || (!Platform.isMacOS && !Platform.isWindows)) return;
     if (!enable || pieces.isEmpty || rect.width <= 1 || rect.height <= 1) {
       await disable();
       return;
@@ -359,7 +385,8 @@ class SolunarDirectMetalBridge {
     _lastPiecesKey = key;
     _lastSharpness = effectiveSharpness;
     try {
-      final ok = await _channel.invokeMethod<bool>('setDirectMetalPieces', {
+      final ch = Platform.isMacOS ? _channel : _winHostChannel;
+      final ok = await ch.invokeMethod<bool>('setDirectMetalPieces', {
         'active': true,
         'x': rect.left,
         'y': rect.top,
@@ -376,7 +403,7 @@ class SolunarDirectMetalBridge {
 
   static Future<void> disable() async {
     setRawInputConfig(active: false);
-    if (isWeb || !Platform.isMacOS) return;
+    if (isWeb || (!Platform.isMacOS && !Platform.isWindows)) return;
     if (!active.value && _lastTextureId < 0 && _lastPiecesKey.isEmpty) return;
     active.value = false;
     _lastTextureId = -1;
@@ -385,7 +412,8 @@ class SolunarDirectMetalBridge {
     _lastPiecesKey = '';
     _lastSharpness = -1.0;
     try {
-      await _channel.invokeMethod('setDirectMetalOverlay', {
+      final ch = Platform.isMacOS ? _channel : _winHostChannel;
+      await ch.invokeMethod('setDirectMetalOverlay', {
         'active': false,
         'textureId': -1,
         'x': 0.0,
@@ -454,6 +482,10 @@ class _GpuTexture {
           final output = await gpuTextureRenderer.output(id);
           _output = output;
           if (output != null) {
+            if (!isWeb && Platform.isWindows) {
+              await SolunarDirectMetalBridge.registerWinTextureOutput(
+                  id, output);
+            }
             platformFFI.registerGpuTexture(sessionId, d, output);
           }
           debugPrint(
@@ -477,6 +509,9 @@ class _GpuTexture {
       if (!isWeb && Platform.isMacOS) {
         await _macCvChannel.invokeMethod('unregisterTexture', _textureId);
       } else {
+        if (!isWeb && Platform.isWindows) {
+          await SolunarDirectMetalBridge.unregisterWinTextureOutput(_textureId);
+        }
         await gpuTextureRenderer.unregisterTexture(_textureId);
       }
       _textureId = -1;

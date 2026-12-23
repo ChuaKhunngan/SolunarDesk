@@ -27,7 +27,7 @@ class DesktopRemoteScreen extends StatelessWidget {
         ],
         child: Obx(() {
           final transparentForDirectMetal =
-              isMacOS && SolunarDirectMetalBridge.active.value;
+              (isMacOS || isWindows) && SolunarDirectMetalBridge.active.value;
           return Scaffold(
             // Set transparent background for padding the resize area out of the flutter view
             // (Linux) or to reveal the native CAMetalLayer direct-out surface (macOS fullscreen).

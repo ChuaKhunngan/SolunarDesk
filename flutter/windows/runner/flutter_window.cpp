@@ -14,12 +14,18 @@
 
 #include <windows.h>
 #include <dwmapi.h>
+#include <dxgi1_6.h>
+#include <wrl/client.h>
 
 #include <algorithm>
 #include <cmath>
+#include <cwchar>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
+#include <unordered_set>
+#include <utility>
 #include <vector>
 
 #include "solunar_win_hdr_direct.h"
@@ -190,6 +196,495 @@ std::string WideToUtf8(const wchar_t* wstr) {
   return out;
 }
 
+struct WinMonitorExtraInfo {
+  std::string friendly_name;
+  bool supports_hdr = false;
+  bool hdr_active = false;
+  double max_luminance_nits = 0.0;
+  double sdr_white_nits = 203.0;
+  double max_edr = 1.0;
+};
+
+WinMonitorExtraInfo QueryWinMonitorExtraInfo(HMONITOR hmon,
+                                             const wchar_t* gdi_device_name) {
+  WinMonitorExtraInfo info;
+
+  // 1. DisplayConfig: friendly monitor name, HDR support/active state, and SDR white level.
+  if (gdi_device_name && *gdi_device_name) {
+    UINT32 path_count = 0;
+    UINT32 mode_count = 0;
+    if (GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &path_count,
+                                    &mode_count) == ERROR_SUCCESS &&
+        path_count > 0) {
+      std::vector<DISPLAYCONFIG_PATH_INFO> paths(path_count);
+      std::vector<DISPLAYCONFIG_MODE_INFO> modes(mode_count);
+      if (QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &path_count, paths.data(),
+                             &mode_count, modes.data(),
+                             nullptr) == ERROR_SUCCESS) {
+        for (UINT32 i = 0; i < path_count; ++i) {
+          DISPLAYCONFIG_SOURCE_DEVICE_NAME src_name{};
+          src_name.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME;
+          src_name.header.size = sizeof(src_name);
+          src_name.header.adapterId = paths[i].sourceInfo.adapterId;
+          src_name.header.id = paths[i].sourceInfo.id;
+          if (DisplayConfigGetDeviceInfo(&src_name.header) != ERROR_SUCCESS) {
+            continue;
+          }
+          if (std::wcscmp(src_name.viewGdiDeviceName, gdi_device_name) != 0) {
+            continue;
+          }
+
+          DISPLAYCONFIG_TARGET_DEVICE_NAME target_name{};
+          target_name.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME;
+          target_name.header.size = sizeof(target_name);
+          target_name.header.adapterId = paths[i].targetInfo.adapterId;
+          target_name.header.id = paths[i].targetInfo.id;
+          if (DisplayConfigGetDeviceInfo(&target_name.header) == ERROR_SUCCESS &&
+              target_name.monitorFriendlyDeviceName[0] != L'\0') {
+            info.friendly_name = WideToUtf8(target_name.monitorFriendlyDeviceName);
+          }
+
+          DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO adv_color{};
+          adv_color.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO;
+          adv_color.header.size = sizeof(adv_color);
+          adv_color.header.adapterId = paths[i].targetInfo.adapterId;
+          adv_color.header.id = paths[i].targetInfo.id;
+          if (DisplayConfigGetDeviceInfo(&adv_color.header) == ERROR_SUCCESS) {
+            if (adv_color.advancedColorSupported != 0) {
+              info.supports_hdr = true;
+            }
+            if (adv_color.advancedColorEnabled != 0) {
+              info.supports_hdr = true;
+              info.hdr_active = true;
+            }
+          }
+
+          DISPLAYCONFIG_SDR_WHITE_LEVEL white_level{};
+          white_level.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_SDR_WHITE_LEVEL;
+          white_level.header.size = sizeof(white_level);
+          white_level.header.adapterId = paths[i].targetInfo.adapterId;
+          white_level.header.id = paths[i].targetInfo.id;
+          if (DisplayConfigGetDeviceInfo(&white_level.header) == ERROR_SUCCESS &&
+              white_level.SDRWhiteLevel > 0) {
+            const double nits = static_cast<double>(white_level.SDRWhiteLevel) * 0.08;
+            info.sdr_white_nits = (std::clamp)(nits, 80.0, 480.0);
+          }
+          break;
+        }
+      }
+    }
+  }
+
+  // 2. DXGI IDXGIOutput6: true peak luminance (nits) and live PQ color space.
+  if (hmon) {
+    Microsoft::WRL::ComPtr<IDXGIFactory1> factory;
+    if (SUCCEEDED(CreateDXGIFactory1(IID_PPV_ARGS(&factory))) && factory) {
+      bool found = false;
+      for (UINT a = 0; !found; ++a) {
+        Microsoft::WRL::ComPtr<IDXGIAdapter1> adapter;
+        if (factory->EnumAdapters1(a, &adapter) == DXGI_ERROR_NOT_FOUND) break;
+        if (!adapter) continue;
+        for (UINT o = 0;; ++o) {
+          Microsoft::WRL::ComPtr<IDXGIOutput> output;
+          if (adapter->EnumOutputs(o, &output) == DXGI_ERROR_NOT_FOUND) break;
+          if (!output) continue;
+          DXGI_OUTPUT_DESC desc{};
+          if (SUCCEEDED(output->GetDesc(&desc)) && desc.Monitor == hmon) {
+            Microsoft::WRL::ComPtr<IDXGIOutput6> output6;
+            if (SUCCEEDED(output.As(&output6)) && output6) {
+              DXGI_OUTPUT_DESC1 desc1{};
+              if (SUCCEEDED(output6->GetDesc1(&desc1))) {
+                if (desc1.MaxLuminance > 0.0f) {
+                  info.max_luminance_nits = static_cast<double>(desc1.MaxLuminance);
+                }
+                if (desc1.ColorSpace ==
+                    DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020) {
+                  info.supports_hdr = true;
+                  info.hdr_active = true;
+                }
+              }
+            }
+            found = true;
+            break;
+          }
+        }
+      }
+    }
+  }
+
+  if (info.supports_hdr) {
+    if (info.max_luminance_nits > info.sdr_white_nits && info.sdr_white_nits > 1.0) {
+      info.max_edr = (std::clamp)(info.max_luminance_nits / info.sdr_white_nits,
+                                  1.25, 16.0);
+    } else {
+      info.max_edr = 2.0;
+    }
+  }
+  return info;
+}
+
+std::vector<std::pair<HMONITOR, RECT>> EnumWindowsMonitorList() {
+  struct ListCtx {
+    std::vector<std::pair<HMONITOR, RECT>> monitors;
+  } ctx;
+  EnumDisplayMonitors(
+      nullptr, nullptr,
+      [](HMONITOR hmon, HDC, LPRECT, LPARAM lparam) -> BOOL {
+        auto* c = reinterpret_cast<ListCtx*>(lparam);
+        MONITORINFO mi{};
+        mi.cbSize = sizeof(mi);
+        if (GetMonitorInfoW(hmon, &mi)) {
+          c->monitors.emplace_back(hmon, mi.rcMonitor);
+        }
+        return TRUE;
+      },
+      reinterpret_cast<LPARAM>(&ctx));
+  return ctx.monitors;
+}
+
+int GetWindowCurrentScreenIndex(HWND hwnd) {
+  if (!hwnd) return 0;
+  HMONITOR target = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+  auto monitors = EnumWindowsMonitorList();
+  for (size_t i = 0; i < monitors.size(); ++i) {
+    if (monitors[i].first == target) {
+      return static_cast<int>(i);
+    }
+  }
+  return 0;
+}
+
+bool MoveWindowToScreenIndex(HWND hwnd, int screen_index, bool fullscreen) {
+  if (!hwnd || screen_index < 0) return false;
+  auto monitors = EnumWindowsMonitorList();
+  if (static_cast<size_t>(screen_index) >= monitors.size()) return false;
+  const RECT& rc = monitors[static_cast<size_t>(screen_index)].second;
+  const int w = rc.right - rc.left;
+  const int h = rc.bottom - rc.top;
+  if (w <= 0 || h <= 0) return false;
+
+  if (fullscreen) {
+    SetWindowPos(hwnd, nullptr, rc.left, rc.top, w, h,
+                 SWP_NOZORDER | SWP_FRAMECHANGED);
+  } else {
+    RECT cur{};
+    GetWindowRect(hwnd, &cur);
+    int cw = (std::min)(static_cast<int>(cur.right - cur.left), w);
+    int ch = (std::min)(static_cast<int>(cur.bottom - cur.top), h);
+    if (cw <= 100) cw = (std::min)(1280, w);
+    if (ch <= 100) ch = (std::min)(720, h);
+    int nx = rc.left + (w - cw) / 2;
+    int ny = rc.top + (h - ch) / 2;
+    SetWindowPos(hwnd, nullptr, nx, ny, cw, ch,
+                 SWP_NOZORDER | SWP_FRAMECHANGED);
+  }
+
+  HWND child = GetWindow(hwnd, GW_CHILD);
+  if (child) {
+    RECT client{};
+    GetClientRect(hwnd, &client);
+    MoveWindow(child, 0, 0, client.right - client.left,
+               client.bottom - client.top, TRUE);
+    ForceChildRefresh(child);
+  }
+  SolunarWinSetTargetWindow(hwnd);
+  return true;
+}
+
+// Tracks which HWNDs are currently in fullscreen so closing/exiting fullscreen
+// on a secondary monitor window never disables VSync fullscreen pacing on the
+// still-fullscreen main window, nor steals its primary target HWND.
+void UpdateWindowFullscreenState(HWND hwnd, bool fullscreen, bool is_main) {
+  static std::mutex fs_mutex;
+  static std::unordered_set<HWND> fs_windows;
+  bool any_fullscreen = false;
+  {
+    std::lock_guard<std::mutex> lock(fs_mutex);
+    if (hwnd) {
+      if (fullscreen) {
+        fs_windows.insert(hwnd);
+      } else {
+        fs_windows.erase(hwnd);
+      }
+    }
+    for (auto it = fs_windows.begin(); it != fs_windows.end();) {
+      if (!IsWindow(*it)) {
+        it = fs_windows.erase(it);
+      } else {
+        ++it;
+      }
+    }
+    any_fullscreen = !fs_windows.empty();
+  }
+  if (is_main && hwnd) {
+    SolunarWinSetTargetWindow(hwnd);
+  }
+  SolunarWinSetFullscreenMode(any_fullscreen ? 1 : 0);
+}
+
+double EncodableToDouble(const flutter::EncodableValue& v, double fallback = 0.0) {
+  if (std::holds_alternative<double>(v)) return std::get<double>(v);
+  if (std::holds_alternative<int>(v)) return static_cast<double>(std::get<int>(v));
+  if (std::holds_alternative<int64_t>(v)) return static_cast<double>(std::get<int64_t>(v));
+  return fallback;
+}
+
+int64_t EncodableToInt64(const flutter::EncodableValue& v, int64_t fallback = 0) {
+  if (std::holds_alternative<int64_t>(v)) return std::get<int64_t>(v);
+  if (std::holds_alternative<int>(v)) return static_cast<int64_t>(std::get<int>(v));
+  if (std::holds_alternative<double>(v)) return static_cast<int64_t>(std::get<double>(v));
+  return fallback;
+}
+
+bool HandleWinDirectMethod(HWND hwnd,
+                           const flutter::MethodCall<>& call,
+                           std::unique_ptr<flutter::MethodResult<>>& result) {
+  const auto& method = call.method_name();
+  if (method == "registerTextureOutput") {
+    if (call.arguments() &&
+        std::holds_alternative<flutter::EncodableMap>(*call.arguments())) {
+      const auto& m = std::get<flutter::EncodableMap>(*call.arguments());
+      auto tidIt = m.find(flutter::EncodableValue("textureId"));
+      auto outIt = m.find(flutter::EncodableValue("output"));
+      if (tidIt != m.end() && outIt != m.end()) {
+        const int64_t tid = EncodableToInt64(tidIt->second, -1);
+        const uintptr_t out_ptr = static_cast<uintptr_t>(EncodableToInt64(outIt->second, 0));
+        if (tid >= 0 && out_ptr != 0) {
+          SolunarWinDirectRegisterTexture(tid, reinterpret_cast<void*>(out_ptr));
+        }
+      }
+    }
+    result->Success(true);
+    return true;
+  }
+  if (method == "unregisterTextureOutput") {
+    if (call.arguments()) {
+      const int64_t tid = EncodableToInt64(*call.arguments(), -1);
+      if (tid >= 0) {
+        SolunarWinDirectUnregisterTexture(tid);
+      }
+    }
+    result->Success(true);
+    return true;
+  }
+  if (method == "setSharpness") {
+    double s = 0.35;
+    if (call.arguments()) {
+      s = EncodableToDouble(*call.arguments(), 0.35);
+    }
+    SolunarWinDirectSetSharpness(static_cast<float>(s));
+    result->Success(true);
+    return true;
+  }
+  if (method == "setDirectMetalOverlay") {
+    if (!hwnd || !call.arguments() ||
+        !std::holds_alternative<flutter::EncodableMap>(*call.arguments())) {
+      if (hwnd) SolunarWinDirectClearHwnd(hwnd);
+      result->Success(false);
+      return true;
+    }
+    const auto& m = std::get<flutter::EncodableMap>(*call.arguments());
+    auto actIt = m.find(flutter::EncodableValue("active"));
+    const bool active = actIt != m.end() &&
+                        std::holds_alternative<bool>(actIt->second) &&
+                        std::get<bool>(actIt->second);
+    if (!active) {
+      SolunarWinDirectClearHwnd(hwnd);
+      result->Success(true);
+      return true;
+    }
+    auto getD = [&](const char* k, double def) {
+      auto it = m.find(flutter::EncodableValue(k));
+      return it != m.end() ? EncodableToDouble(it->second, def) : def;
+    };
+    auto tidIt = m.find(flutter::EncodableValue("textureId"));
+    const int64_t tid = tidIt != m.end() ? EncodableToInt64(tidIt->second, -1) : -1;
+    if (tid < 0) {
+      SolunarWinDirectClearHwnd(hwnd);
+      result->Success(false);
+      return true;
+    }
+    RECT client{};
+    GetClientRect(hwnd, &client);
+    const double cw = static_cast<double>((std::max)(1L, client.right - client.left));
+    const double ch = static_cast<double>((std::max)(1L, client.bottom - client.top));
+    HMONITOR mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+    const UINT dpi = GetEffectiveDpi(hwnd, mon);
+    const double scale = dpi > 0 ? static_cast<double>(dpi) / 96.0 : 1.0;
+
+    const double px = getD("x", 0.0) * scale;
+    const double py = getD("y", 0.0) * scale;
+    const double pw = getD("width", cw / scale) * scale;
+    const double ph = getD("height", ch / scale) * scale;
+
+    SolunarWinDirectPiece piece{};
+    piece.texture_id = tid;
+    piece.dst_x = static_cast<float>((std::clamp)(px / cw, 0.0, 1.0));
+    piece.dst_y = static_cast<float>((std::clamp)(py / ch, 0.0, 1.0));
+    piece.dst_w = static_cast<float>((std::clamp)(pw / cw, 0.0, 1.0));
+    piece.dst_h = static_cast<float>((std::clamp)(ph / ch, 0.0, 1.0));
+    piece.uv_x = static_cast<float>(getD("uvX", 0.0));
+    piece.uv_y = static_cast<float>(getD("uvY", 0.0));
+    piece.uv_w = static_cast<float>(getD("uvW", 1.0));
+    piece.uv_h = static_cast<float>(getD("uvH", 1.0));
+    const float sharp = static_cast<float>(getD("sharpness", 0.35));
+    const int ok = SolunarWinDirectSetPieces(hwnd, &piece, 1, sharp);
+    result->Success(ok != 0);
+    return true;
+  }
+  if (method == "setDirectMetalPieces") {
+    if (!hwnd || !call.arguments() ||
+        !std::holds_alternative<flutter::EncodableMap>(*call.arguments())) {
+      if (hwnd) SolunarWinDirectClearHwnd(hwnd);
+      result->Success(false);
+      return true;
+    }
+    const auto& m = std::get<flutter::EncodableMap>(*call.arguments());
+    auto actIt = m.find(flutter::EncodableValue("active"));
+    const bool active = actIt != m.end() &&
+                        std::holds_alternative<bool>(actIt->second) &&
+                        std::get<bool>(actIt->second);
+    if (!active) {
+      SolunarWinDirectClearHwnd(hwnd);
+      result->Success(true);
+      return true;
+    }
+    auto getD = [&](const char* k, double def) {
+      auto it = m.find(flutter::EncodableValue(k));
+      return it != m.end() ? EncodableToDouble(it->second, def) : def;
+    };
+    RECT client{};
+    GetClientRect(hwnd, &client);
+    const double cw = static_cast<double>((std::max)(1L, client.right - client.left));
+    const double ch = static_cast<double>((std::max)(1L, client.bottom - client.top));
+    HMONITOR mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+    const UINT dpi = GetEffectiveDpi(hwnd, mon);
+    const double scale = dpi > 0 ? static_cast<double>(dpi) / 96.0 : 1.0;
+
+    const double bx = getD("x", 0.0) * scale;
+    const double by = getD("y", 0.0) * scale;
+    const double bw = getD("width", cw / scale) * scale;
+    const double bh = getD("height", ch / scale) * scale;
+    const float sharp = static_cast<float>(getD("sharpness", 0.35));
+
+    std::vector<SolunarWinDirectPiece> pieces;
+    auto pIt = m.find(flutter::EncodableValue("pieces"));
+    if (pIt != m.end() && std::holds_alternative<flutter::EncodableList>(pIt->second)) {
+      const auto& plist = std::get<flutter::EncodableList>(pIt->second);
+      pieces.reserve(plist.size());
+      for (const auto& item : plist) {
+        if (!std::holds_alternative<flutter::EncodableMap>(item)) continue;
+        const auto& pm = std::get<flutter::EncodableMap>(item);
+        auto pGetD = [&](const char* k, double def) {
+          auto it = pm.find(flutter::EncodableValue(k));
+          return it != pm.end() ? EncodableToDouble(it->second, def) : def;
+        };
+        auto tidIt = pm.find(flutter::EncodableValue("textureId"));
+        const int64_t tid = tidIt != pm.end() ? EncodableToInt64(tidIt->second, -1) : -1;
+        if (tid < 0) continue;
+        SolunarWinDirectPiece p{};
+        p.texture_id = tid;
+        p.dst_x = static_cast<float>((std::clamp)((bx + pGetD("dstX", 0.0) * bw) / cw, 0.0, 1.0));
+        p.dst_y = static_cast<float>((std::clamp)((by + pGetD("dstY", 0.0) * bh) / ch, 0.0, 1.0));
+        p.dst_w = static_cast<float>((std::clamp)((pGetD("dstW", 1.0) * bw) / cw, 0.0, 1.0));
+        p.dst_h = static_cast<float>((std::clamp)((pGetD("dstH", 1.0) * bh) / ch, 0.0, 1.0));
+        p.uv_x = static_cast<float>(pGetD("uvX", 0.0));
+        p.uv_y = static_cast<float>(pGetD("uvY", 0.0));
+        p.uv_w = static_cast<float>(pGetD("uvW", 1.0));
+        p.uv_h = static_cast<float>(pGetD("uvH", 1.0));
+        pieces.push_back(p);
+      }
+    }
+    if (pieces.empty()) {
+      SolunarWinDirectClearHwnd(hwnd);
+      result->Success(false);
+      return true;
+    }
+    const int ok = SolunarWinDirectSetPieces(
+        hwnd, pieces.data(), static_cast<int>(pieces.size()), sharp);
+    result->Success(ok != 0);
+    return true;
+  }
+  return false;
+}
+
+flutter::EncodableMap QueryWindowRenderTelemetry(HWND hwnd) {
+  flutter::EncodableMap resp;
+  HMONITOR mon = hwnd ? MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST)
+                      : MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY);
+  int refresh_hz = 60;
+  bool screen_supports_hdr = false;
+  if (mon) {
+    MONITORINFOEXW mi{};
+    mi.cbSize = sizeof(mi);
+    if (GetMonitorInfoW(mon, &mi)) {
+      DEVMODEW dm{};
+      dm.dmSize = sizeof(dm);
+      if (EnumDisplaySettingsW(mi.szDevice, ENUM_CURRENT_SETTINGS, &dm) &&
+          dm.dmDisplayFrequency >= 24) {
+        refresh_hz = static_cast<int>(dm.dmDisplayFrequency);
+      }
+      WinMonitorExtraInfo extra = QueryWinMonitorExtraInfo(mon, mi.szDevice);
+      screen_supports_hdr = extra.supports_hdr;
+    }
+  }
+  const bool direct_active = SolunarWinHdrIsActiveForHwnd(hwnd) != 0;
+  const bool stream_hdr = SolunarWinHdrIsStreamActive() != 0;
+  const bool pacer_on = SolunarWinGetFramePacing() != 0;
+  resp[flutter::EncodableValue("directMetalActive")] =
+      flutter::EncodableValue(direct_active);
+  resp[flutter::EncodableValue("screenSupportsHdr")] =
+      flutter::EncodableValue(screen_supports_hdr);
+  resp[flutter::EncodableValue("streamIsHdr10Pq")] =
+      flutter::EncodableValue(stream_hdr);
+  resp[flutter::EncodableValue("hdrOutputActive")] =
+      flutter::EncodableValue(direct_active && screen_supports_hdr && stream_hdr);
+  resp[flutter::EncodableValue("chroma")] = flutter::EncodableValue(std::string());
+  resp[flutter::EncodableValue("pacerEnabled")] = flutter::EncodableValue(pacer_on);
+  resp[flutter::EncodableValue("localRefreshHz")] = flutter::EncodableValue(refresh_hz);
+  return resp;
+}
+
+bool ApplyRawInputConfig(HWND hwnd, const flutter::EncodableValue* arguments) {
+  bool active = false;
+  int ox = 0, oy = 0, rw = 0, rh = 0;
+  if (arguments && std::holds_alternative<flutter::EncodableMap>(*arguments)) {
+    auto argsMap = std::get<flutter::EncodableMap>(*arguments);
+    auto getBool = [&](const char* k) {
+      auto it = argsMap.find(flutter::EncodableValue(k));
+      return it != argsMap.end() && std::holds_alternative<bool>(it->second) &&
+             std::get<bool>(it->second);
+    };
+    auto getInt = [&](const char* k) {
+      auto it = argsMap.find(flutter::EncodableValue(k));
+      return (it != argsMap.end() && std::holds_alternative<int>(it->second))
+                 ? std::get<int>(it->second)
+                 : 0;
+    };
+    active = getBool("active");
+    ox = getInt("originX");
+    oy = getInt("originY");
+    rw = getInt("remoteW");
+    rh = getInt("remoteH");
+  }
+  HMODULE rust_mod = GetModuleHandleA("libsolunardesk.dll");
+  if (rust_mod) {
+    using ConfigureFn = void (*)(int, int, int, int, int);
+    auto fn = reinterpret_cast<ConfigureFn>(
+        GetProcAddress(rust_mod, "solunar_raw_input_configure"));
+    if (fn) {
+      fn(active ? 1 : 0, ox, oy, rw, rh);
+    }
+  }
+  RAWINPUTDEVICE rid{};
+  rid.usUsagePage = 0x01;
+  rid.usUsage = 0x02;  // HID_USAGE_GENERIC_MOUSE
+  rid.dwFlags = active ? 0 : RIDEV_REMOVE;
+  rid.hwndTarget = active ? hwnd : nullptr;
+  RegisterRawInputDevices(&rid, 1, sizeof(rid));
+  return active;
+}
+
 flutter::EncodableList QueryWindowsDisplayTopology() {
   struct EnumCtx {
     std::vector<flutter::EncodableMap> items;
@@ -231,7 +726,36 @@ flutter::EncodableList QueryWindowsDisplayTopology() {
         UINT dpi = GetEffectiveDpi(nullptr, hmon);
         double scale = dpi > 0 ? static_cast<double>(dpi) / 96.0 : 1.0;
 
-        std::string name = WideToUtf8(mi.szDevice);
+        // Query true physical panel size in millimeters via display DC (EDID).
+        double width_mm = 0.0;
+        double height_mm = 0.0;
+        HDC mon_dc = CreateDCW(L"DISPLAY", mi.szDevice, nullptr, nullptr);
+        if (mon_dc) {
+          const int raw_w_mm = GetDeviceCaps(mon_dc, HORZSIZE);
+          const int raw_h_mm = GetDeviceCaps(mon_dc, VERTSIZE);
+          DeleteDC(mon_dc);
+          if (raw_w_mm >= 80 && raw_w_mm <= 3000 && raw_h_mm >= 80 &&
+              raw_h_mm <= 3000) {
+            width_mm = static_cast<double>(raw_w_mm);
+            height_mm = static_cast<double>(raw_h_mm);
+            // Align physical orientation with current pixel orientation when
+            // rotated 90/270 degrees (some drivers report unrotated EDID mm).
+            if ((pw > ph && width_mm < height_mm) ||
+                (ph > pw && height_mm < width_mm)) {
+              std::swap(width_mm, height_mm);
+            }
+          }
+        }
+        if (width_mm < 80.0 || height_mm < 80.0) {
+          const double eff_dpi = dpi > 0 ? static_cast<double>(dpi) : 96.0;
+          width_mm = (static_cast<double>(pw) / eff_dpi) * 25.4;
+          height_mm = (static_cast<double>(ph) / eff_dpi) * 25.4;
+        }
+
+        WinMonitorExtraInfo extra = QueryWinMonitorExtraInfo(hmon, mi.szDevice);
+        std::string name = !extra.friendly_name.empty()
+                               ? extra.friendly_name
+                               : WideToUtf8(mi.szDevice);
         if (name.empty()) {
           name = is_primary ? "Primary Display" : ("Display " + std::to_string(idx + 1));
         }
@@ -247,12 +771,19 @@ flutter::EncodableList QueryWindowsDisplayTopology() {
         m[flutter::EncodableValue("logicalHeight")] = flutter::EncodableValue(lh);
         m[flutter::EncodableValue("physicalWidth")] = flutter::EncodableValue(pw);
         m[flutter::EncodableValue("physicalHeight")] = flutter::EncodableValue(ph);
+        m[flutter::EncodableValue("widthMm")] = flutter::EncodableValue(width_mm);
+        m[flutter::EncodableValue("heightMm")] = flutter::EncodableValue(height_mm);
         m[flutter::EncodableValue("scaleFactor")] = flutter::EncodableValue(scale);
         m[flutter::EncodableValue("refreshRateHz")] = flutter::EncodableValue(hz);
         m[flutter::EncodableValue("rotationDegrees")] = flutter::EncodableValue(rot_deg);
-        m[flutter::EncodableValue("supportsHdr")] = flutter::EncodableValue(false);
-        m[flutter::EncodableValue("maxEdr")] = flutter::EncodableValue(1.0);
-        m[flutter::EncodableValue("backend")] = flutter::EncodableValue(std::string("d3d11DirectComposition"));
+        m[flutter::EncodableValue("supportsHdr")] = flutter::EncodableValue(extra.supports_hdr);
+        m[flutter::EncodableValue("maxEdr")] = flutter::EncodableValue(extra.max_edr);
+        m[flutter::EncodableValue("maxLuminanceNits")] =
+            flutter::EncodableValue(extra.max_luminance_nits);
+        m[flutter::EncodableValue("colorSpace")] = flutter::EncodableValue(
+            std::string(extra.hdr_active ? "bt2020Pq" : "srgb"));
+        m[flutter::EncodableValue("backend")] =
+            flutter::EncodableValue(std::string("d3d11DirectComposition"));
         c->items.push_back(std::move(m));
         return TRUE;
       },
@@ -264,6 +795,57 @@ flutter::EncodableList QueryWindowsDisplayTopology() {
     list.push_back(flutter::EncodableValue(std::move(item)));
   }
   return list;
+}
+
+void RegisterSolunarDisplayAndWindowChannels(flutter::BinaryMessenger* messenger,
+                                             HWND hwnd) {
+  if (!messenger) return;
+  auto displays_channel = std::make_shared<flutter::MethodChannel<>>(
+      messenger,
+      "solunar/displays",
+      &flutter::StandardMethodCodec::GetInstance());
+  displays_channel->SetMethodCallHandler(
+      [displays_channel](const flutter::MethodCall<>& call,
+                         std::unique_ptr<flutter::MethodResult<>> result) {
+        if (call.method_name() == "getDisplays") {
+          result->Success(flutter::EncodableValue(QueryWindowsDisplayTopology()));
+        } else {
+          result->NotImplemented();
+        }
+      });
+
+  auto window_channel = std::make_shared<flutter::MethodChannel<>>(
+      messenger,
+      "solunar/window",
+      &flutter::StandardMethodCodec::GetInstance());
+  window_channel->SetMethodCallHandler(
+      [hwnd, window_channel](const flutter::MethodCall<>& call,
+                             std::unique_ptr<flutter::MethodResult<>> result) {
+        if (call.method_name() == "getCurrentScreenIndex") {
+          result->Success(flutter::EncodableValue(GetWindowCurrentScreenIndex(hwnd)));
+        } else if (call.method_name() == "moveToScreen") {
+          int screen_index = -1;
+          bool fullscreen = true;
+          if (call.arguments() &&
+              std::holds_alternative<flutter::EncodableMap>(*call.arguments())) {
+            auto argsMap = std::get<flutter::EncodableMap>(*call.arguments());
+            auto idxIt = argsMap.find(flutter::EncodableValue("screenIndex"));
+            if (idxIt != argsMap.end() &&
+                std::holds_alternative<int>(idxIt->second)) {
+              screen_index = std::get<int>(idxIt->second);
+            }
+            auto fsIt = argsMap.find(flutter::EncodableValue("fullscreen"));
+            if (fsIt != argsMap.end() &&
+                std::holds_alternative<bool>(fsIt->second)) {
+              fullscreen = std::get<bool>(fsIt->second);
+            }
+          }
+          result->Success(flutter::EncodableValue(
+              MoveWindowToScreenIndex(hwnd, screen_index, fullscreen)));
+        } else {
+          result->NotImplemented();
+        }
+      });
 }
 
 }  // namespace
@@ -358,39 +940,7 @@ bool FlutterWindow::OnCreate() {
           result->Success();
         }
       } else if (call.method_name() == "setRawInputConfig") {
-        bool active = false;
-        int ox = 0, oy = 0, rw = 0, rh = 0;
-        if (call.arguments() && std::holds_alternative<flutter::EncodableMap>(*call.arguments())) {
-          auto argsMap = std::get<flutter::EncodableMap>(*call.arguments());
-          auto getBool = [&](const char* k) {
-            auto it = argsMap.find(flutter::EncodableValue(k));
-            return it != argsMap.end() && std::holds_alternative<bool>(it->second) && std::get<bool>(it->second);
-          };
-          auto getInt = [&](const char* k) {
-            auto it = argsMap.find(flutter::EncodableValue(k));
-            return (it != argsMap.end() && std::holds_alternative<int>(it->second)) ? std::get<int>(it->second) : 0;
-          };
-          active = getBool("active");
-          ox = getInt("originX");
-          oy = getInt("originY");
-          rw = getInt("remoteW");
-          rh = getInt("remoteH");
-        }
-        HMODULE rust_mod = GetModuleHandleA("libsolunardesk.dll");
-        if (rust_mod) {
-          using ConfigureFn = void (*)(int, int, int, int, int);
-          auto fn = reinterpret_cast<ConfigureFn>(GetProcAddress(rust_mod, "solunar_raw_input_configure"));
-          if (fn) {
-            fn(active ? 1 : 0, ox, oy, rw, rh);
-          }
-        }
-        RAWINPUTDEVICE rid{};
-        rid.usUsagePage = 0x01;
-        rid.usUsage = 0x02; // HID_USAGE_GENERIC_MOUSE
-        rid.dwFlags = active ? 0 : RIDEV_REMOVE;
-        rid.hwndTarget = active ? hwnd : nullptr;
-        RegisterRawInputDevices(&rid, 1, sizeof(rid));
-        result->Success(active);
+        result->Success(ApplyRawInputConfig(hwnd, call.arguments()));
       } else if (call.method_name() == "setCmAuraMode") {
         bool docked = false;
         if (call.arguments() && std::holds_alternative<flutter::EncodableMap>(*call.arguments())) {
@@ -445,27 +995,19 @@ bool FlutterWindow::OnCreate() {
         if (call.arguments() && std::holds_alternative<bool>(*call.arguments())) {
           fullscreen = std::get<bool>(*call.arguments());
         }
-        SolunarWinSetTargetWindow(hwnd);
-        SolunarWinSetFullscreenMode(fullscreen ? 1 : 0);
+        UpdateWindowFullscreenState(hwnd, fullscreen, /*is_main=*/true);
         result->Success(true);
+      } else if (call.method_name() == "getRenderTelemetry") {
+        result->Success(flutter::EncodableValue(QueryWindowRenderTelemetry(hwnd)));
+      } else if (HandleWinDirectMethod(hwnd, call, result)) {
+        // Handled by per-HWND Multi-Piece DirectComposition manager.
       } else {
         result->NotImplemented();
       }
     });
 
-  flutter::MethodChannel<> displays_channel(
-      flutter_controller_->engine()->messenger(),
-      "solunar/displays",
-      &flutter::StandardMethodCodec::GetInstance());
-  displays_channel.SetMethodCallHandler(
-      [](const flutter::MethodCall<>& call,
-         std::unique_ptr<flutter::MethodResult<>> result) {
-        if (call.method_name() == "getDisplays") {
-          result->Success(flutter::EncodableValue(QueryWindowsDisplayTopology()));
-        } else {
-          result->NotImplemented();
-        }
-      });
+  RegisterSolunarDisplayAndWindowChannels(
+      flutter_controller_->engine()->messenger(), hwnd);
 
   DesktopMultiWindowSetWindowCreatedCallback([](void *controller) {
     auto *flutter_view_controller =
@@ -475,10 +1017,12 @@ bool FlutterWindow::OnCreate() {
         registry->GetRegistrarForPlugin("TextureRgbaRendererPlugin"));
     FlutterGpuTextureRendererPluginCApiRegisterWithRegistrar(
         registry->GetRegistrarForPlugin("FlutterGpuTextureRendererPluginCApi"));
-    // Register org.solunar.solunardesk/host on sub-windows for multi-monitor parity.
+    // Register org.solunar.solunardesk/host, solunar/displays, and solunar/window
+    // on sub-windows for full multi-monitor & SolunarCanvas parity.
     HWND sub_hwnd = flutter_view_controller->view()
                         ? GetAncestor(flutter_view_controller->view()->GetNativeWindow(), GA_ROOT)
                         : nullptr;
+    RegisterSolunarDisplayAndWindowChannels(registry->messenger(), sub_hwnd);
     auto sub_channel = std::make_shared<flutter::MethodChannel<>>(
         registry->messenger(),
         "org.solunar.solunardesk/host",
@@ -501,6 +1045,8 @@ bool FlutterWindow::OnCreate() {
               }
             }
             result->Success(Win32Desktop::BumpMouse(dx, dy));
+          } else if (call.method_name() == "setRawInputConfig") {
+            result->Success(ApplyRawInputConfig(sub_hwnd, call.arguments()));
           } else if (call.method_name() == "setFramePacing") {
             bool enabled = true;
             if (call.arguments() && std::holds_alternative<bool>(*call.arguments())) {
@@ -513,11 +1059,12 @@ bool FlutterWindow::OnCreate() {
             if (call.arguments() && std::holds_alternative<bool>(*call.arguments())) {
               fullscreen = std::get<bool>(*call.arguments());
             }
-            if (sub_hwnd) {
-              SolunarWinSetTargetWindow(sub_hwnd);
-            }
-            SolunarWinSetFullscreenMode(fullscreen ? 1 : 0);
+            UpdateWindowFullscreenState(sub_hwnd, fullscreen, /*is_main=*/false);
             result->Success(true);
+          } else if (call.method_name() == "getRenderTelemetry") {
+            result->Success(flutter::EncodableValue(QueryWindowRenderTelemetry(sub_hwnd)));
+          } else if (HandleWinDirectMethod(sub_hwnd, call, result)) {
+            // Handled by per-HWND Multi-Piece DirectComposition manager.
           } else if (call.method_name() == "getCursorRelativeToWindow") {
             POINT pt;
             RECT rect;

@@ -395,7 +395,7 @@ class SolunarDisplayLayoutManager {
 
   Future<bool> _moveMainWindowToScreen(int screenIndex,
       {bool fullscreen = true}) async {
-    if (!isMacOS || !isMainDesktopWindow) return false;
+    if ((!isMacOS && !isWindows) || !isMainDesktopWindow) return false;
     isRelocatingMainWindow = true;
     try {
       final ok = await _windowChannel.invokeMethod<bool>('moveToScreen', {
@@ -486,7 +486,8 @@ class SolunarDisplayLayoutManager {
     int? windowId,
   }) async {
     if (screens.isEmpty) return 0;
-    if (isMacOS && (windowId == null || windowId == kMainWindowId)) {
+    if ((isMacOS || isWindows) &&
+        (windowId == null || windowId == kMainWindowId)) {
       try {
         final idx =
             await _windowChannel.invokeMethod<int>('getCurrentScreenIndex');
@@ -820,7 +821,7 @@ class SolunarDisplayLayoutManager {
         canvasPieces: mainPieces.isNotEmpty ? mainPieces : null,
       );
 
-      if (spawnedAnyAux && isMacOS) {
+      if (spawnedAnyAux && (isMacOS || isWindows)) {
         Future.delayed(const Duration(milliseconds: 350), () async {
           try {
             await windowManager.focus();
@@ -949,7 +950,7 @@ class SolunarDisplayLayoutManager {
       );
       if (winId != null) {
         _auxWindowByLocalScreen[localIdx] = winId;
-        if (isMacOS) {
+        if (isMacOS || isWindows) {
           Future.delayed(const Duration(milliseconds: 350), () async {
             try {
               await windowManager.focus();

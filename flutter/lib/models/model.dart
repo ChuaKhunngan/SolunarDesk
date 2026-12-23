@@ -4234,7 +4234,7 @@ class QualityMonitorModel with ChangeNotifier {
   }
 
   Future<void> syncNativeRenderTelemetry({bool force = false}) async {
-    if (isWeb || !isMacOS) return;
+    if (isWeb || (!isMacOS && !isWindows)) return;
     final now = DateTime.now();
     if (!force &&
         _lastNativeTelemetryPoll != null &&

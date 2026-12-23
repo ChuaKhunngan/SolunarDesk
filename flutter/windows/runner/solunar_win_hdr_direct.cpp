@@ -3,15 +3,19 @@
 #include <d3d11.h>
 #include <d3dcompiler.h>
 #include <dcomp.h>
+#include <dwmapi.h>
 #include <dxgi1_6.h>
 #include <windows.h>
 #include <wrl/client.h>
 
 #include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <cstring>
 #include <cwchar>
+#include <memory>
 #include <mutex>
+#include <unordered_map>
 #include <vector>
 
 namespace {
@@ -32,12 +36,14 @@ VSOut main(uint id : SV_VertexID) {
 }
 )";
 
-// Unified HDR10 / SDR DirectComposition pixel shader:
-// - input_mode == 0: RGB/RGBA texture (R10G10B10A2 / BGRA / FP16)
+// Unified SDR / HDR10 DirectComposition Multi-Piece pixel shader:
+// - Supports arbitrary uv_rect cropping per piece with clamped CAS sampling
+// - input_mode == 0: RGB/RGBA texture (R10G10B10A2 / BGRA / RGBA / FP16)
 // - input_mode == 1: 10-bit P010 bi-planar YCbCr (BT.2020 limited-range PQ)
 // - input_mode == 2: 8-bit NV12 bi-planar YCbCr (BT.709 limited-range)
-// - output_mode == 1: True HDR10 PQ passthrough (R10G10B10A2 + BT.2020 ST.2084)
-// - output_mode == 0: ST.2084 PQ -> linear BT.2020 -> BT.709 filmic tonemap + sRGB
+// - output_is_hdr == 1 && source_is_pq == 1: True HDR10 PQ passthrough
+// - output_is_hdr == 0 && source_is_pq == 1: Calibrated PQ -> SDR filmic tonemap
+// - source_is_pq == 0: Crisp zero-copy SDR direct scanout
 // - Optional 1-pass FidelityFX CAS sharpening when sharpness > 0.001
 constexpr const char* kHdrPsSource = R"(
 Texture2D<float4> tex0 : register(t0);
@@ -52,6 +58,7 @@ cbuffer HdrParams : register(b0) {
   uint output_is_hdr;
   uint source_is_pq;
   float sdr_white_nits;
+  float4 uv_rect;
 };
 
 float3 ycbcr_bt2020_to_rgb(float y, float2 cbcr) {
@@ -115,8 +122,6 @@ float3 linear_to_srgb(float3 lin) {
 
 float3 tonemap_pq_to_sdr(float3 pq) {
   float3 nits = pq_to_linear_nits(pq);
-  // Normalize against the monitor's calibrated Windows SDR white level (default 203 nits),
-  // then apply smooth luminance-preserving shoulder compression for HDR highlights.
   float ref_white = max(sdr_white_nits, 80.0);
   float3 lin709 = bt2020_to_bt709(nits / ref_white);
   float peak_white = max(max_cll_nits / ref_white, 2.0);
@@ -126,11 +131,11 @@ float3 tonemap_pq_to_sdr(float3 pq) {
   return linear_to_srgb(lin709 * scale);
 }
 
-float3 apply_cas(float2 uv, float3 e) {
-  float3 b = sample_source(uv + float2(0.0, -inv_size.y));
-  float3 d = sample_source(uv + float2(-inv_size.x, 0.0));
-  float3 f = sample_source(uv + float2(inv_size.x, 0.0));
-  float3 h = sample_source(uv + float2(0.0, inv_size.y));
+float3 apply_cas(float2 uv, float3 e, float2 uv_min, float2 uv_max) {
+  float3 b = sample_source(clamp(uv + float2(0.0, -inv_size.y), uv_min, uv_max));
+  float3 d = sample_source(clamp(uv + float2(-inv_size.x, 0.0), uv_min, uv_max));
+  float3 f = sample_source(clamp(uv + float2(inv_size.x, 0.0), uv_min, uv_max));
+  float3 h = sample_source(clamp(uv + float2(0.0, inv_size.y), uv_min, uv_max));
   float3 mn = min(min(min(d, e), min(f, b)), h);
   float3 mx = max(max(max(d, e), max(f, b)), h);
   float3 amp = saturate(min(mn, 1.0 - mx) / max(mx, 1e-5));
@@ -142,9 +147,12 @@ float3 apply_cas(float2 uv, float3 e) {
 }
 
 float4 main(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
-  float3 c = sample_source(uv);
+  float2 uv_min = uv_rect.xy;
+  float2 uv_max = uv_rect.xy + uv_rect.zw;
+  float2 sample_uv = clamp(uv_min + uv * uv_rect.zw, uv_min, uv_max);
+  float3 c = sample_source(sample_uv);
   if (sharpness > 0.001) {
-    c = apply_cas(uv, c);
+    c = apply_cas(sample_uv, c, uv_min, uv_max);
   }
   if (output_is_hdr == 0u && source_is_pq != 0u) {
     c = tonemap_pq_to_sdr(c);
@@ -161,158 +169,212 @@ struct HdrShaderParams {
   uint32_t output_is_hdr;
   uint32_t source_is_pq;
   float sdr_white_nits;
+  float uv_rect[4];
 };
+static_assert(sizeof(HdrShaderParams) == 48,
+              "HdrShaderParams must be 16-byte aligned");
 
-class SolunarWinHdrDirectPresenter {
+bool QueryMonitorHdrForHwnd(HWND hwnd, IDXGIDevice* dxgi_dev) {
+  if (!hwnd || !dxgi_dev) return false;
+  HMONITOR mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+  if (!mon) return false;
+  ComPtr<IDXGIAdapter> adapter;
+  if (FAILED(dxgi_dev->GetAdapter(&adapter)) || !adapter) return false;
+  for (UINT i = 0;; ++i) {
+    ComPtr<IDXGIOutput> output;
+    if (adapter->EnumOutputs(i, &output) == DXGI_ERROR_NOT_FOUND) break;
+    if (!output) continue;
+    DXGI_OUTPUT_DESC desc{};
+    if (SUCCEEDED(output->GetDesc(&desc)) && desc.Monitor == mon) {
+      ComPtr<IDXGIOutput6> output6;
+      if (SUCCEEDED(output.As(&output6)) && output6) {
+        DXGI_OUTPUT_DESC1 desc1{};
+        if (SUCCEEDED(output6->GetDesc1(&desc1))) {
+          return desc1.ColorSpace ==
+                 DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020;
+        }
+      }
+      break;
+    }
+  }
+  return false;
+}
+
+float QueryMonitorSdrWhiteNitsForHwnd(HWND hwnd) {
+  constexpr float kDefaultSdrWhiteNits = 203.0f;
+  if (!hwnd) return kDefaultSdrWhiteNits;
+  HMONITOR mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+  if (!mon) return kDefaultSdrWhiteNits;
+
+  MONITORINFOEXW mon_info{};
+  mon_info.cbSize = sizeof(mon_info);
+  if (!GetMonitorInfoW(mon, &mon_info)) return kDefaultSdrWhiteNits;
+
+  UINT32 path_count = 0;
+  UINT32 mode_count = 0;
+  if (GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &path_count,
+                                  &mode_count) != ERROR_SUCCESS ||
+      path_count == 0) {
+    return kDefaultSdrWhiteNits;
+  }
+
+  std::vector<DISPLAYCONFIG_PATH_INFO> paths(path_count);
+  std::vector<DISPLAYCONFIG_MODE_INFO> modes(mode_count);
+  if (QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &path_count, paths.data(),
+                         &mode_count, modes.data(),
+                         nullptr) != ERROR_SUCCESS) {
+    return kDefaultSdrWhiteNits;
+  }
+
+  for (UINT32 i = 0; i < path_count; ++i) {
+    DISPLAYCONFIG_SOURCE_DEVICE_NAME src_name{};
+    src_name.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME;
+    src_name.header.size = sizeof(src_name);
+    src_name.header.adapterId = paths[i].sourceInfo.adapterId;
+    src_name.header.id = paths[i].sourceInfo.id;
+    if (DisplayConfigGetDeviceInfo(&src_name.header) != ERROR_SUCCESS) {
+      continue;
+    }
+    if (std::wcscmp(src_name.viewGdiDeviceName, mon_info.szDevice) != 0) {
+      continue;
+    }
+
+    DISPLAYCONFIG_SDR_WHITE_LEVEL white_level{};
+    white_level.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_SDR_WHITE_LEVEL;
+    white_level.header.size = sizeof(white_level);
+    white_level.header.adapterId = paths[i].targetInfo.adapterId;
+    white_level.header.id = paths[i].targetInfo.id;
+    if (DisplayConfigGetDeviceInfo(&white_level.header) == ERROR_SUCCESS &&
+        white_level.SDRWhiteLevel > 0) {
+      const float nits = static_cast<float>(white_level.SDRWhiteLevel) * 0.08f;
+      return (std::clamp)(nits, 80.0f, 480.0f);
+    }
+    break;
+  }
+  return kDefaultSdrWhiteNits;
+}
+
+// Per-HWND DirectComposition swap-chain presenter supporting 1..N non-overlapping
+// pieces with independent dstRect, uvRect, CAS sharpening, and SDR/HDR10 output.
+class HwndDirectPresenter {
  public:
-  static SolunarWinHdrDirectPresenter& Instance() {
-    static SolunarWinHdrDirectPresenter instance;
-    return instance;
-  }
+  explicit HwndDirectPresenter(HWND hwnd) : hwnd_(hwnd) {}
+  ~HwndDirectPresenter() { ResetSwapChain(); }
 
-  void SetHdrMetadata(bool active, uint32_t max_cll, uint32_t max_fall) {
-    std::lock_guard<std::mutex> lock(mutex_);
-    const bool changed = (hdr_active_ != active) || (max_cll_ != max_cll) ||
-                         (max_fall_ != max_fall);
-    hdr_active_ = active;
-    max_cll_ = max_cll > 0 ? max_cll : 1000;
-    max_fall_ = max_fall > 0 ? max_fall : 400;
-    if (!hdr_active_) {
-      DetachVisualLocked();
-    } else if (changed && swap_chain_ && output_is_hdr_) {
-      ApplyHdrMetaDataLocked();
+  HWND hwnd() const { return hwnd_; }
+  bool active() const { return active_; }
+  bool visual_attached() const { return visual_attached_; }
+  const std::vector<SolunarWinDirectPiece>& pieces() const { return pieces_; }
+
+  void SetPieces(const SolunarWinDirectPiece* pieces,
+                 int count,
+                 float sharpness) {
+    pieces_.clear();
+    if (pieces && count > 0) {
+      pieces_.assign(pieces, pieces + count);
+      sharpness_ = (std::clamp)(sharpness, 0.0f, 1.0f);
+      active_ = true;
+    } else {
+      active_ = false;
+      DetachVisual();
     }
   }
 
-  void SetTargetWindow(HWND hwnd) {
-    std::lock_guard<std::mutex> lock(mutex_);
-    if (hwnd_ != hwnd) {
-      ResetSwapChainLocked();
-      hwnd_ = hwnd;
-    }
+  void SetSharpness(float sharpness) {
+    sharpness_ = (std::clamp)(sharpness, 0.0f, 1.0f);
   }
 
-  void SetFullscreen(bool fullscreen) {
-    std::lock_guard<std::mutex> lock(mutex_);
-    if (fullscreen_ != fullscreen) {
-      fullscreen_ = fullscreen;
-      if (!fullscreen_) {
-        DetachVisualLocked();
+  void Clear() {
+    pieces_.clear();
+    active_ = false;
+    DetachVisual();
+  }
+
+  void ApplyHdrMetaData(uint32_t max_cll, uint32_t max_fall) {
+    if (!swap_chain_ || !output_is_hdr_) return;
+    DXGI_HDR_METADATA_HDR10 meta{};
+    meta.RedPrimary[0] = 35400;
+    meta.RedPrimary[1] = 14600;
+    meta.GreenPrimary[0] = 8500;
+    meta.GreenPrimary[1] = 39850;
+    meta.BluePrimary[0] = 6550;
+    meta.BluePrimary[1] = 2300;
+    meta.WhitePoint[0] = 15635;
+    meta.WhitePoint[1] = 16450;
+    meta.MaxMasteringLuminance = max_cll * 10000u;
+    meta.MinMasteringLuminance = 50u;
+    meta.MaxContentLightLevel =
+        static_cast<UINT16>((std::min)(max_cll, 10000u));
+    meta.MaxFrameAverageLightLevel =
+        static_cast<UINT16>((std::min)(max_fall, 10000u));
+    swap_chain_->SetHDRMetaData(DXGI_HDR_METADATA_TYPE_HDR10, sizeof(meta),
+                                &meta);
+  }
+
+  bool RenderAndPresent(
+      const std::unordered_map<int64_t, void*>& tex_to_output,
+      const std::unordered_map<void*, ComPtr<ID3D11Texture2D>>& output_textures,
+      bool hdr_stream_active,
+      uint32_t max_cll,
+      uint32_t max_fall,
+      float fallback_sharpness) {
+    if (!active_ || pieces_.empty() || !hwnd_ || !IsWindow(hwnd_) ||
+        !IsWindowVisible(hwnd_)) {
+      DetachVisual();
+      return false;
+    }
+
+    // Resolve the first available D3D11 texture to obtain the owning device.
+    ID3D11Texture2D* first_tex = nullptr;
+    for (const auto& p : pieces_) {
+      auto oit = tex_to_output.find(p.texture_id);
+      if (oit == tex_to_output.end()) continue;
+      auto tit = output_textures.find(oit->second);
+      if (tit != output_textures.end() && tit->second) {
+        first_tex = tit->second.Get();
+        break;
       }
     }
-  }
-
-  int TryPresent(ID3D11Texture2D* src_tex, float sharpness) {
-    if (!src_tex) return 0;
-
-    std::lock_guard<std::mutex> lock(mutex_);
-    if (!fullscreen_ || !hdr_active_ || !hwnd_ || !IsWindow(hwnd_) ||
-        !IsWindowVisible(hwnd_)) {
-      DetachVisualLocked();
-      return 0;
-    }
-
-    D3D11_TEXTURE2D_DESC src_desc{};
-    src_tex->GetDesc(&src_desc);
-    if (src_desc.Width == 0 || src_desc.Height == 0) {
-      return 0;
+    if (!first_tex) {
+      return false;
     }
 
     RECT client{};
     if (!GetClientRect(hwnd_, &client)) {
-      return 0;
+      return false;
     }
-    const UINT target_w = static_cast<UINT>(
-        (std::max)(1L, client.right - client.left));
-    const UINT target_h = static_cast<UINT>(
-        (std::max)(1L, client.bottom - client.top));
+    const UINT target_w =
+        static_cast<UINT>((std::max)(1L, client.right - client.left));
+    const UINT target_h =
+        static_cast<UINT>((std::max)(1L, client.bottom - client.top));
 
     ComPtr<ID3D11Device> dev;
-    src_tex->GetDevice(&dev);
-    if (!dev) return 0;
+    first_tex->GetDevice(&dev);
+    if (!dev) return false;
 
-    if (!EnsurePipelineLocked(dev.Get(), target_w, target_h)) {
-      DetachVisualLocked();
-      return 0;
-    }
-
-    // Create input SRVs matching P010 / NV12 / RGB texture format.
-    ComPtr<ID3D11ShaderResourceView> srv0;
-    ComPtr<ID3D11ShaderResourceView> srv1;
-    uint32_t input_mode = 0;
-    if (src_desc.Format == DXGI_FORMAT_P010) {
-      input_mode = 1;
-      D3D11_SHADER_RESOURCE_VIEW_DESC y_desc{};
-      y_desc.Format = DXGI_FORMAT_R16_UNORM;
-      y_desc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
-      y_desc.Texture2D.MipLevels = 1;
-      D3D11_SHADER_RESOURCE_VIEW_DESC uv_desc{};
-      uv_desc.Format = DXGI_FORMAT_R16G16_UNORM;
-      uv_desc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
-      uv_desc.Texture2D.MipLevels = 1;
-      if (FAILED(dev->CreateShaderResourceView(src_tex, &y_desc, &srv0)) ||
-          FAILED(dev->CreateShaderResourceView(src_tex, &uv_desc, &srv1))) {
-        return 0;
-      }
-    } else if (src_desc.Format == DXGI_FORMAT_NV12) {
-      input_mode = 2;
-      D3D11_SHADER_RESOURCE_VIEW_DESC y_desc{};
-      y_desc.Format = DXGI_FORMAT_R8_UNORM;
-      y_desc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
-      y_desc.Texture2D.MipLevels = 1;
-      D3D11_SHADER_RESOURCE_VIEW_DESC uv_desc{};
-      uv_desc.Format = DXGI_FORMAT_R8G8_UNORM;
-      uv_desc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
-      uv_desc.Texture2D.MipLevels = 1;
-      if (FAILED(dev->CreateShaderResourceView(src_tex, &y_desc, &srv0)) ||
-          FAILED(dev->CreateShaderResourceView(src_tex, &uv_desc, &srv1))) {
-        return 0;
-      }
-    } else {
-      input_mode = 0;
-      D3D11_SHADER_RESOURCE_VIEW_DESC rgb_desc{};
-      rgb_desc.Format = src_desc.Format;
-      rgb_desc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
-      rgb_desc.Texture2D.MipLevels = 1;
-      if (FAILED(dev->CreateShaderResourceView(src_tex, &rgb_desc, &srv0))) {
-        return 0;
-      }
+    if (!EnsurePipeline(dev.Get(), target_w, target_h, hdr_stream_active,
+                        max_cll, max_fall)) {
+      DetachVisual();
+      return false;
     }
 
     ComPtr<ID3D11Texture2D> back_buffer;
     if (FAILED(swap_chain_->GetBuffer(0, IID_PPV_ARGS(&back_buffer))) ||
         !back_buffer) {
-      ResetSwapChainLocked();
-      return 0;
+      ResetSwapChain();
+      return false;
     }
 
     ComPtr<ID3D11RenderTargetView> rtv;
     if (FAILED(dev->CreateRenderTargetView(back_buffer.Get(), nullptr, &rtv)) ||
         !rtv) {
-      return 0;
+      return false;
     }
 
-    HdrShaderParams params{};
-    params.inv_size[0] = 1.0f / static_cast<float>(src_desc.Width);
-    params.inv_size[1] = 1.0f / static_cast<float>(src_desc.Height);
-    params.sharpness = sharpness;
-    params.max_cll_nits = static_cast<float>(max_cll_);
-    params.input_mode = input_mode;
-    params.output_is_hdr = output_is_hdr_ ? 1u : 0u;
-    params.source_is_pq = hdr_active_ ? 1u : 0u;
-    params.sdr_white_nits = sdr_white_nits_;
-    context_->UpdateSubresource(cbuffer_.Get(), 0, nullptr, &params, 0, 0);
-
-    D3D11_VIEWPORT vp{};
-    vp.TopLeftX = 0.0f;
-    vp.TopLeftY = 0.0f;
-    vp.Width = static_cast<float>(target_w);
-    vp.Height = static_cast<float>(target_h);
-    vp.MinDepth = 0.0f;
-    vp.MaxDepth = 1.0f;
+    const float clear_black[4] = {0.0f, 0.0f, 0.0f, 1.0f};
+    context_->ClearRenderTargetView(rtv.Get(), clear_black);
 
     ID3D11RenderTargetView* rtvs[1] = {rtv.Get()};
-    ID3D11ShaderResourceView* srvs[2] = {srv0.Get(), srv1.Get()};
     ID3D11Buffer* cbs[1] = {cbuffer_.Get()};
     ID3D11SamplerState* samplers[1] = {sampler_.Get()};
 
@@ -320,137 +382,168 @@ class SolunarWinHdrDirectPresenter {
     context_->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFF);
     context_->OMSetDepthStencilState(nullptr, 0);
     context_->RSSetState(nullptr);
-    context_->RSSetViewports(1, &vp);
     context_->IASetInputLayout(nullptr);
     context_->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     context_->VSSetShader(vs_.Get(), nullptr, 0);
     context_->PSSetShader(ps_.Get(), nullptr, 0);
     context_->PSSetConstantBuffers(0, 1, cbs);
     context_->PSSetSamplers(0, 1, samplers);
-    context_->PSSetShaderResources(0, 2, srvs);
-    context_->Draw(3, 0);
+
+    const float eff_sharp =
+        sharpness_ >= 0.0f ? sharpness_ : fallback_sharpness;
+    int drawn_count = 0;
+
+    for (const auto& p : pieces_) {
+      auto oit = tex_to_output.find(p.texture_id);
+      if (oit == tex_to_output.end()) continue;
+      auto tit = output_textures.find(oit->second);
+      if (tit == output_textures.end() || !tit->second) continue;
+
+      ID3D11Texture2D* src_tex = tit->second.Get();
+      ComPtr<ID3D11Device> piece_dev;
+      src_tex->GetDevice(&piece_dev);
+      if (piece_dev.Get() != dev.Get()) continue;
+
+      D3D11_TEXTURE2D_DESC src_desc{};
+      src_tex->GetDesc(&src_desc);
+      if (src_desc.Width == 0 || src_desc.Height == 0) continue;
+
+      ComPtr<ID3D11ShaderResourceView> srv0;
+      ComPtr<ID3D11ShaderResourceView> srv1;
+      uint32_t input_mode = 0;
+      if (src_desc.Format == DXGI_FORMAT_P010) {
+        input_mode = 1;
+        D3D11_SHADER_RESOURCE_VIEW_DESC y_desc{};
+        y_desc.Format = DXGI_FORMAT_R16_UNORM;
+        y_desc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+        y_desc.Texture2D.MipLevels = 1;
+        D3D11_SHADER_RESOURCE_VIEW_DESC uv_desc{};
+        uv_desc.Format = DXGI_FORMAT_R16G16_UNORM;
+        uv_desc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+        uv_desc.Texture2D.MipLevels = 1;
+        if (FAILED(dev->CreateShaderResourceView(src_tex, &y_desc, &srv0)) ||
+            FAILED(dev->CreateShaderResourceView(src_tex, &uv_desc, &srv1))) {
+          continue;
+        }
+      } else if (src_desc.Format == DXGI_FORMAT_NV12) {
+        input_mode = 2;
+        D3D11_SHADER_RESOURCE_VIEW_DESC y_desc{};
+        y_desc.Format = DXGI_FORMAT_R8_UNORM;
+        y_desc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+        y_desc.Texture2D.MipLevels = 1;
+        D3D11_SHADER_RESOURCE_VIEW_DESC uv_desc{};
+        uv_desc.Format = DXGI_FORMAT_R8G8_UNORM;
+        uv_desc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+        uv_desc.Texture2D.MipLevels = 1;
+        if (FAILED(dev->CreateShaderResourceView(src_tex, &y_desc, &srv0)) ||
+            FAILED(dev->CreateShaderResourceView(src_tex, &uv_desc, &srv1))) {
+          continue;
+        }
+      } else {
+        input_mode = 0;
+        D3D11_SHADER_RESOURCE_VIEW_DESC rgb_desc{};
+        rgb_desc.Format = src_desc.Format;
+        rgb_desc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+        rgb_desc.Texture2D.MipLevels = 1;
+        if (FAILED(dev->CreateShaderResourceView(src_tex, &rgb_desc, &srv0))) {
+          continue;
+        }
+      }
+
+      const float vx = (std::clamp)(p.dst_x, 0.0f, 1.0f) *
+                       static_cast<float>(target_w);
+      const float vy = (std::clamp)(p.dst_y, 0.0f, 1.0f) *
+                       static_cast<float>(target_h);
+      const float vw = (std::clamp)(p.dst_w, 0.0f, 1.0f) *
+                       static_cast<float>(target_w);
+      const float vh = (std::clamp)(p.dst_h, 0.0f, 1.0f) *
+                       static_cast<float>(target_h);
+      if (vw < 1.0f || vh < 1.0f) continue;
+
+      D3D11_VIEWPORT vp{};
+      vp.TopLeftX = vx;
+      vp.TopLeftY = vy;
+      vp.Width = vw;
+      vp.Height = vh;
+      vp.MinDepth = 0.0f;
+      vp.MaxDepth = 1.0f;
+
+      HdrShaderParams params{};
+      params.inv_size[0] = 1.0f / static_cast<float>(src_desc.Width);
+      params.inv_size[1] = 1.0f / static_cast<float>(src_desc.Height);
+      params.sharpness = eff_sharp;
+      params.max_cll_nits = static_cast<float>(max_cll);
+      params.input_mode = input_mode;
+      params.output_is_hdr = output_is_hdr_ ? 1u : 0u;
+      params.source_is_pq = hdr_stream_active ? 1u : 0u;
+      params.sdr_white_nits = sdr_white_nits_;
+      params.uv_rect[0] = (std::clamp)(p.uv_x, 0.0f, 1.0f);
+      params.uv_rect[1] = (std::clamp)(p.uv_y, 0.0f, 1.0f);
+      params.uv_rect[2] = (std::clamp)(p.uv_w, 1e-4f, 1.0f);
+      params.uv_rect[3] = (std::clamp)(p.uv_h, 1e-4f, 1.0f);
+      context_->UpdateSubresource(cbuffer_.Get(), 0, nullptr, &params, 0, 0);
+
+      ID3D11ShaderResourceView* srvs[2] = {srv0.Get(), srv1.Get()};
+      context_->RSSetViewports(1, &vp);
+      context_->PSSetShaderResources(0, 2, srvs);
+      context_->Draw(3, 0);
+      ++drawn_count;
+    }
 
     ID3D11ShaderResourceView* null_srvs[2] = {nullptr, nullptr};
     context_->PSSetShaderResources(0, 2, null_srvs);
     context_->OMSetRenderTargets(0, nullptr, nullptr);
 
-    AttachVisualLocked();
+    if (drawn_count == 0) {
+      return false;
+    }
+
+    AttachVisual();
 
     const UINT sync_interval = allow_tearing_ ? 0u : 1u;
     const UINT present_flags = allow_tearing_ ? DXGI_PRESENT_ALLOW_TEARING : 0u;
     HRESULT hr = swap_chain_->Present(sync_interval, present_flags);
     if (FAILED(hr)) {
-      ResetSwapChainLocked();
-      return 0;
+      ResetSwapChain();
+      return false;
     }
-    return 1;
+    return true;
   }
 
-  void Shutdown() {
-    std::lock_guard<std::mutex> lock(mutex_);
-    ResetSwapChainLocked();
-    hwnd_ = nullptr;
-    fullscreen_ = false;
-    hdr_active_ = false;
+  void ResetSwapChain() {
+    DetachVisual();
+    dcomp_visual_.Reset();
+    dcomp_target_.Reset();
+    dcomp_device_.Reset();
+    swap_chain_.Reset();
+    sampler_.Reset();
+    cbuffer_.Reset();
+    ps_.Reset();
+    vs_.Reset();
+    context_.Reset();
+    device_.Reset();
+    sc_width_ = 0;
+    sc_height_ = 0;
+    output_is_hdr_ = false;
+    allow_tearing_ = false;
   }
 
  private:
-  SolunarWinHdrDirectPresenter() = default;
-  ~SolunarWinHdrDirectPresenter() { Shutdown(); }
-
-  bool QueryMonitorHdrLocked(IDXGIDevice* dxgi_dev) {
-    HMONITOR mon = MonitorFromWindow(hwnd_, MONITOR_DEFAULTTONEAREST);
-    if (!mon || !dxgi_dev) return false;
-    ComPtr<IDXGIAdapter> adapter;
-    if (FAILED(dxgi_dev->GetAdapter(&adapter)) || !adapter) return false;
-    for (UINT i = 0;; ++i) {
-      ComPtr<IDXGIOutput> output;
-      if (adapter->EnumOutputs(i, &output) == DXGI_ERROR_NOT_FOUND) break;
-      if (!output) continue;
-      DXGI_OUTPUT_DESC desc{};
-      if (SUCCEEDED(output->GetDesc(&desc)) && desc.Monitor == mon) {
-        ComPtr<IDXGIOutput6> output6;
-        if (SUCCEEDED(output.As(&output6)) && output6) {
-          DXGI_OUTPUT_DESC1 desc1{};
-          if (SUCCEEDED(output6->GetDesc1(&desc1))) {
-            return desc1.ColorSpace ==
-                   DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020;
-          }
-        }
-        break;
-      }
-    }
-    return false;
-  }
-
-  float QueryMonitorSdrWhiteNitsLocked() {
-    constexpr float kDefaultSdrWhiteNits = 203.0f;
-    if (!hwnd_) return kDefaultSdrWhiteNits;
-    HMONITOR mon = MonitorFromWindow(hwnd_, MONITOR_DEFAULTTONEAREST);
-    if (!mon) return kDefaultSdrWhiteNits;
-
-    MONITORINFOEXW mon_info{};
-    mon_info.cbSize = sizeof(mon_info);
-    if (!GetMonitorInfoW(mon, &mon_info)) return kDefaultSdrWhiteNits;
-
-    UINT32 path_count = 0;
-    UINT32 mode_count = 0;
-    if (GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &path_count,
-                                    &mode_count) != ERROR_SUCCESS ||
-        path_count == 0) {
-      return kDefaultSdrWhiteNits;
-    }
-
-    std::vector<DISPLAYCONFIG_PATH_INFO> paths(path_count);
-    std::vector<DISPLAYCONFIG_MODE_INFO> modes(mode_count);
-    if (QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &path_count, paths.data(),
-                           &mode_count, modes.data(),
-                           nullptr) != ERROR_SUCCESS) {
-      return kDefaultSdrWhiteNits;
-    }
-
-    for (UINT32 i = 0; i < path_count; ++i) {
-      DISPLAYCONFIG_SOURCE_DEVICE_NAME src_name{};
-      src_name.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME;
-      src_name.header.size = sizeof(src_name);
-      src_name.header.adapterId = paths[i].sourceInfo.adapterId;
-      src_name.header.id = paths[i].sourceInfo.id;
-      if (DisplayConfigGetDeviceInfo(&src_name.header) != ERROR_SUCCESS) {
-        continue;
-      }
-      if (std::wcscmp(src_name.viewGdiDeviceName, mon_info.szDevice) != 0) {
-        continue;
-      }
-
-      DISPLAYCONFIG_SDR_WHITE_LEVEL white_level{};
-      white_level.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_SDR_WHITE_LEVEL;
-      white_level.header.size = sizeof(white_level);
-      white_level.header.adapterId = paths[i].targetInfo.adapterId;
-      white_level.header.id = paths[i].targetInfo.id;
-      if (DisplayConfigGetDeviceInfo(&white_level.header) == ERROR_SUCCESS &&
-          white_level.SDRWhiteLevel > 0) {
-        // Windows reports SDRWhiteLevel in 1/1000ths of 80 nits (1000 == 80 nits).
-        const float nits = static_cast<float>(white_level.SDRWhiteLevel) * 0.08f;
-        return (std::clamp)(nits, 80.0f, 480.0f);
-      }
-      break;
-    }
-    return kDefaultSdrWhiteNits;
-  }
-
-  bool EnsureShadersLocked(ID3D11Device* dev) {
+  bool EnsureShaders(ID3D11Device* dev) {
     if (vs_ && ps_ && cbuffer_ && sampler_) return true;
 
     ComPtr<ID3DBlob> vs_blob;
     ComPtr<ID3DBlob> ps_blob;
     ComPtr<ID3DBlob> err_blob;
     if (FAILED(D3DCompile(kHdrVsSource, std::strlen(kHdrVsSource), nullptr,
-                          nullptr, nullptr, "main", "vs_5_0", 0, 0, &vs_blob,
+                          nullptr, nullptr, "main", "vs_5_0",
+                          D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &vs_blob,
                           &err_blob))) {
       return false;
     }
     if (FAILED(D3DCompile(kHdrPsSource, std::strlen(kHdrPsSource), nullptr,
-                          nullptr, nullptr, "main", "ps_5_0", 0, 0, &ps_blob,
+                          nullptr, nullptr, "main", "ps_5_0",
+                          D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &ps_blob,
                           &err_blob))) {
       return false;
     }
@@ -485,46 +578,30 @@ class SolunarWinHdrDirectPresenter {
     return true;
   }
 
-  void ApplyHdrMetaDataLocked() {
-    if (!swap_chain_ || !output_is_hdr_) return;
-    DXGI_HDR_METADATA_HDR10 meta{};
-    // ITU-R BT.2020 chromaticity primaries in 0.00002 increments.
-    meta.RedPrimary[0] = 35400;
-    meta.RedPrimary[1] = 14600;
-    meta.GreenPrimary[0] = 8500;
-    meta.GreenPrimary[1] = 39850;
-    meta.BluePrimary[0] = 6550;
-    meta.BluePrimary[1] = 2300;
-    meta.WhitePoint[0] = 15635;
-    meta.WhitePoint[1] = 16450;
-    meta.MaxMasteringLuminance = max_cll_ * 10000u;
-    meta.MinMasteringLuminance = 50u;  // 0.005 cd/m^2
-    meta.MaxContentLightLevel = static_cast<UINT16>(
-        (std::min)(max_cll_, 10000u));
-    meta.MaxFrameAverageLightLevel = static_cast<UINT16>(
-        (std::min)(max_fall_, 10000u));
-    swap_chain_->SetHDRMetaData(DXGI_HDR_METADATA_TYPE_HDR10, sizeof(meta),
-                                &meta);
-  }
-
-  bool EnsurePipelineLocked(ID3D11Device* dev, UINT width, UINT height) {
+  bool EnsurePipeline(ID3D11Device* dev,
+                      UINT width,
+                      UINT height,
+                      bool hdr_stream_active,
+                      uint32_t max_cll,
+                      uint32_t max_fall) {
     ComPtr<IDXGIDevice> dxgi_dev;
     if (FAILED(dev->QueryInterface(IID_PPV_ARGS(&dxgi_dev))) || !dxgi_dev) {
       return false;
     }
 
-    const bool hdr_out = QueryMonitorHdrLocked(dxgi_dev.Get());
-    sdr_white_nits_ = QueryMonitorSdrWhiteNitsLocked();
+    const bool monitor_hdr = QueryMonitorHdrForHwnd(hwnd_, dxgi_dev.Get());
+    const bool hdr_out = monitor_hdr && hdr_stream_active;
+    sdr_white_nits_ = QueryMonitorSdrWhiteNitsForHwnd(hwnd_);
     if (device_.Get() == dev && swap_chain_ && sc_width_ == width &&
         sc_height_ == height && output_is_hdr_ == hdr_out) {
       return true;
     }
 
-    ResetSwapChainLocked();
+    ResetSwapChain();
     device_ = dev;
     dev->GetImmediateContext(&context_);
     if (!context_) return false;
-    if (!EnsureShadersLocked(dev)) return false;
+    if (!EnsureShaders(dev)) return false;
 
     ComPtr<IDXGIAdapter> adapter;
     if (FAILED(dxgi_dev->GetAdapter(&adapter)) || !adapter) return false;
@@ -562,46 +639,47 @@ class SolunarWinHdrDirectPresenter {
     HRESULT hr = factory2->CreateSwapChainForComposition(dev, &sc_desc, nullptr,
                                                          &sc1);
     if (FAILED(hr) && allow_tearing_) {
-      // Retry without ALLOW_TEARING if composition swap chain rejects it on
-      // older WDDM drivers.
       allow_tearing_ = false;
       sc_desc.Flags = 0;
       hr = factory2->CreateSwapChainForComposition(dev, &sc_desc, nullptr, &sc1);
     }
     if (FAILED(hr) || !sc1) {
-      ResetSwapChainLocked();
+      ResetSwapChain();
       return false;
     }
 
     if (FAILED(sc1.As(&swap_chain_)) || !swap_chain_) {
-      ResetSwapChainLocked();
+      ResetSwapChain();
       return false;
     }
 
     output_is_hdr_ = hdr_out;
     if (output_is_hdr_) {
       swap_chain_->SetColorSpace1(DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020);
-      ApplyHdrMetaDataLocked();
+      ApplyHdrMetaData(max_cll, max_fall);
     }
 
     if (FAILED(DCompositionCreateDevice(dxgi_dev.Get(),
                                         IID_PPV_ARGS(&dcomp_device_))) ||
         !dcomp_device_) {
-      ResetSwapChainLocked();
+      ResetSwapChain();
       return false;
     }
+    // topmost = FALSE places the DirectComposition video surface strictly behind
+    // the child FlutterView HWND so Flutter's transparent cutout reveals video
+    // while floating toolbars, menus, telemetry, and SolunarCanvas paint on top.
     if (FAILED(dcomp_device_->CreateTargetForHwnd(hwnd_, FALSE,
                                                   &dcomp_target_)) ||
         !dcomp_target_) {
-      ResetSwapChainLocked();
+      ResetSwapChain();
       return false;
     }
     if (FAILED(dcomp_device_->CreateVisual(&dcomp_visual_)) || !dcomp_visual_) {
-      ResetSwapChainLocked();
+      ResetSwapChain();
       return false;
     }
     if (FAILED(dcomp_visual_->SetContent(swap_chain_.Get()))) {
-      ResetSwapChainLocked();
+      ResetSwapChain();
       return false;
     }
 
@@ -611,48 +689,38 @@ class SolunarWinHdrDirectPresenter {
     return true;
   }
 
-  void AttachVisualLocked() {
+  void AttachVisual() {
     if (!visual_attached_ && dcomp_target_ && dcomp_visual_ && dcomp_device_) {
+      if (hwnd_ && IsWindow(hwnd_)) {
+        MARGINS margins = {-1, -1, -1, -1};
+        DwmExtendFrameIntoClientArea(hwnd_, &margins);
+        dwm_extended_ = true;
+      }
       dcomp_target_->SetRoot(dcomp_visual_.Get());
       dcomp_device_->Commit();
       visual_attached_ = true;
     }
   }
 
-  void DetachVisualLocked() {
+  void DetachVisual() {
     if (visual_attached_ && dcomp_target_ && dcomp_device_) {
       dcomp_target_->SetRoot(nullptr);
       dcomp_device_->Commit();
       visual_attached_ = false;
     }
+    if (dwm_extended_ && hwnd_ && IsWindow(hwnd_)) {
+      MARGINS margins = {0, 0, 0, 0};
+      DwmExtendFrameIntoClientArea(hwnd_, &margins);
+      dwm_extended_ = false;
+    }
   }
 
-  void ResetSwapChainLocked() {
-    DetachVisualLocked();
-    dcomp_visual_.Reset();
-    dcomp_target_.Reset();
-    dcomp_device_.Reset();
-    swap_chain_.Reset();
-    sampler_.Reset();
-    cbuffer_.Reset();
-    ps_.Reset();
-    vs_.Reset();
-    context_.Reset();
-    device_.Reset();
-    sc_width_ = 0;
-    sc_height_ = 0;
-    output_is_hdr_ = false;
-    allow_tearing_ = false;
-  }
-
-  std::mutex mutex_;
   HWND hwnd_ = nullptr;
-  bool fullscreen_ = false;
-  bool hdr_active_ = false;
-  uint32_t max_cll_ = 1000;
-  uint32_t max_fall_ = 400;
-  float sdr_white_nits_ = 203.0f;
+  bool active_ = false;
+  float sharpness_ = 0.35f;
+  std::vector<SolunarWinDirectPiece> pieces_;
 
+  float sdr_white_nits_ = 203.0f;
   ComPtr<ID3D11Device> device_;
   ComPtr<ID3D11DeviceContext> context_;
   ComPtr<ID3D11VertexShader> vs_;
@@ -668,6 +736,191 @@ class SolunarWinHdrDirectPresenter {
   bool output_is_hdr_ = false;
   bool allow_tearing_ = false;
   bool visual_attached_ = false;
+  bool dwm_extended_ = false;
+};
+
+class SolunarWinDirectManager {
+ public:
+  static SolunarWinDirectManager& Instance() {
+    static SolunarWinDirectManager instance;
+    return instance;
+  }
+
+  void SetHdrMetadata(bool active, uint32_t max_cll, uint32_t max_fall) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    const bool changed = (hdr_active_ != active) || (max_cll_ != max_cll) ||
+                         (max_fall_ != max_fall);
+    hdr_active_ = active;
+    max_cll_ = max_cll > 0 ? max_cll : 1000;
+    max_fall_ = max_fall > 0 ? max_fall : 400;
+    if (changed) {
+      for (auto& kv : presenters_) {
+        if (kv.second) {
+          kv.second->ApplyHdrMetaData(max_cll_, max_fall_);
+        }
+      }
+    }
+  }
+
+  void RegisterTexture(int64_t texture_id, void* output_ptr) {
+    if (texture_id < 0 || !output_ptr) return;
+    std::lock_guard<std::mutex> lock(mutex_);
+    tex_to_output_[texture_id] = output_ptr;
+  }
+
+  void UnregisterTexture(int64_t texture_id) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    tex_to_output_.erase(texture_id);
+  }
+
+  void UnregisterOutput(void* output_ptr) {
+    if (!output_ptr) return;
+    std::lock_guard<std::mutex> lock(mutex_);
+    output_textures_.erase(output_ptr);
+    for (auto it = tex_to_output_.begin(); it != tex_to_output_.end();) {
+      if (it->second == output_ptr) {
+        it = tex_to_output_.erase(it);
+      } else {
+        ++it;
+      }
+    }
+  }
+
+  int SetPieces(HWND hwnd,
+                const SolunarWinDirectPiece* pieces,
+                int count,
+                float sharpness) {
+    if (!hwnd || !IsWindow(hwnd)) return 0;
+    std::lock_guard<std::mutex> lock(mutex_);
+    PruneDeadWindowsLocked();
+    if (!pieces || count <= 0) {
+      auto it = presenters_.find(hwnd);
+      if (it != presenters_.end() && it->second) {
+        it->second->Clear();
+      }
+      return 0;
+    }
+
+    auto& presenter = presenters_[hwnd];
+    if (!presenter) {
+      presenter = std::make_unique<HwndDirectPresenter>(hwnd);
+    }
+    presenter->SetPieces(pieces, count, sharpness);
+    // Attempt an immediate present using cached VRAM textures so entering
+    // fullscreen or moving SolunarCanvas pieces updates on frame 0.
+    presenter->RenderAndPresent(tex_to_output_, output_textures_, hdr_active_,
+                                max_cll_, max_fall_, global_sharpness_);
+    return 1;
+  }
+
+  void ClearHwnd(HWND hwnd) {
+    if (!hwnd) return;
+    std::lock_guard<std::mutex> lock(mutex_);
+    auto it = presenters_.find(hwnd);
+    if (it != presenters_.end()) {
+      if (it->second) {
+        it->second->Clear();
+      }
+      presenters_.erase(it);
+    }
+  }
+
+  void SetSharpness(float sharpness) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    global_sharpness_ = (std::clamp)(sharpness, 0.0f, 1.0f);
+    for (auto& kv : presenters_) {
+      if (kv.second && kv.second->active()) {
+        kv.second->SetSharpness(global_sharpness_);
+        kv.second->RenderAndPresent(tex_to_output_, output_textures_,
+                                    hdr_active_, max_cll_, max_fall_,
+                                    global_sharpness_);
+      }
+    }
+  }
+
+  int SubmitFrame(void* output_ptr, ID3D11Texture2D* src_tex, float sharpness) {
+    if (!output_ptr || !src_tex) return 0;
+    std::lock_guard<std::mutex> lock(mutex_);
+    output_textures_[output_ptr] = src_tex;
+    if (presenters_.empty()) {
+      return 0;
+    }
+
+    bool any_active_match = false;
+    bool any_presented = false;
+    for (auto& kv : presenters_) {
+      HwndDirectPresenter* p = kv.second.get();
+      if (!p || !p->active()) continue;
+      bool uses_output = false;
+      for (const auto& piece : p->pieces()) {
+        auto oit = tex_to_output_.find(piece.texture_id);
+        if (oit != tex_to_output_.end() && oit->second == output_ptr) {
+          uses_output = true;
+          break;
+        }
+      }
+      if (!uses_output) continue;
+      any_active_match = true;
+      if (p->RenderAndPresent(tex_to_output_, output_textures_, hdr_active_,
+                              max_cll_, max_fall_, sharpness)) {
+        any_presented = true;
+      }
+    }
+    return (any_active_match && any_presented) ? 1 : 0;
+  }
+
+  bool IsActiveForHwnd(HWND hwnd) {
+    if (!hwnd) return false;
+    std::lock_guard<std::mutex> lock(mutex_);
+    auto it = presenters_.find(hwnd);
+    return it != presenters_.end() && it->second && it->second->active() &&
+           it->second->visual_attached();
+  }
+
+  bool IsStreamActive() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return hdr_active_;
+  }
+
+  void Shutdown() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    for (auto& kv : presenters_) {
+      if (kv.second) {
+        kv.second->ResetSwapChain();
+      }
+    }
+    presenters_.clear();
+    output_textures_.clear();
+    tex_to_output_.clear();
+    hdr_active_ = false;
+  }
+
+ private:
+  SolunarWinDirectManager() = default;
+  ~SolunarWinDirectManager() { Shutdown(); }
+
+  void PruneDeadWindowsLocked() {
+    for (auto it = presenters_.begin(); it != presenters_.end();) {
+      if (!it->first || !IsWindow(it->first)) {
+        if (it->second) {
+          it->second->ResetSwapChain();
+        }
+        it = presenters_.erase(it);
+      } else {
+        ++it;
+      }
+    }
+  }
+
+  std::mutex mutex_;
+  bool hdr_active_ = false;
+  uint32_t max_cll_ = 1000;
+  uint32_t max_fall_ = 400;
+  float global_sharpness_ = 0.35f;
+
+  std::unordered_map<int64_t, void*> tex_to_output_;
+  std::unordered_map<void*, ComPtr<ID3D11Texture2D>> output_textures_;
+  std::unordered_map<HWND, std::unique_ptr<HwndDirectPresenter>> presenters_;
 };
 
 }  // namespace
@@ -676,26 +929,71 @@ extern "C" __declspec(dllexport) void SolunarWinSetHdrMetadata(
     int active,
     uint32_t max_cll,
     uint32_t max_fall) {
-  SolunarWinHdrDirectPresenter::Instance().SetHdrMetadata(active != 0, max_cll,
-                                                          max_fall);
+  SolunarWinDirectManager::Instance().SetHdrMetadata(active != 0, max_cll,
+                                                     max_fall);
 }
 
-extern "C" __declspec(dllexport) void SolunarWinHdrSetTargetWindow(void* hwnd) {
-  SolunarWinHdrDirectPresenter::Instance().SetTargetWindow(
-      static_cast<HWND>(hwnd));
+extern "C" __declspec(dllexport) void SolunarWinHdrSetTargetWindow(void*) {}
+
+extern "C" __declspec(dllexport) void SolunarWinHdrSetFullscreen(int) {}
+
+extern "C" __declspec(dllexport) void SolunarWinDirectRegisterTexture(
+    int64_t texture_id,
+    void* output_ptr) {
+  SolunarWinDirectManager::Instance().RegisterTexture(texture_id, output_ptr);
 }
 
-extern "C" __declspec(dllexport) void SolunarWinHdrSetFullscreen(
-    int fullscreen) {
-  SolunarWinHdrDirectPresenter::Instance().SetFullscreen(fullscreen != 0);
+extern "C" __declspec(dllexport) void SolunarWinDirectUnregisterTexture(
+    int64_t texture_id) {
+  SolunarWinDirectManager::Instance().UnregisterTexture(texture_id);
 }
 
-extern "C" __declspec(dllexport) int SolunarWinHdrTryPresent(void* d3d11_tex,
-                                                             float sharpness) {
-  return SolunarWinHdrDirectPresenter::Instance().TryPresent(
-      static_cast<ID3D11Texture2D*>(d3d11_tex), sharpness);
+extern "C" __declspec(dllexport) void SolunarWinDirectUnregisterOutput(
+    void* output_ptr) {
+  SolunarWinDirectManager::Instance().UnregisterOutput(output_ptr);
+}
+
+extern "C" __declspec(dllexport) int SolunarWinDirectSetPieces(
+    void* hwnd,
+    const SolunarWinDirectPiece* pieces,
+    int count,
+    float sharpness) {
+  return SolunarWinDirectManager::Instance().SetPieces(
+      static_cast<HWND>(hwnd), pieces, count, sharpness);
+}
+
+extern "C" __declspec(dllexport) void SolunarWinDirectClearHwnd(void* hwnd) {
+  SolunarWinDirectManager::Instance().ClearHwnd(static_cast<HWND>(hwnd));
+}
+
+extern "C" __declspec(dllexport) void SolunarWinDirectSetSharpness(
+    float sharpness) {
+  SolunarWinDirectManager::Instance().SetSharpness(sharpness);
+}
+
+extern "C" __declspec(dllexport) int SolunarWinDirectSubmitFrame(
+    void* output_ptr,
+    void* d3d11_tex,
+    float sharpness) {
+  return SolunarWinDirectManager::Instance().SubmitFrame(
+      output_ptr, static_cast<ID3D11Texture2D*>(d3d11_tex), sharpness);
+}
+
+extern "C" __declspec(dllexport) int SolunarWinHdrTryPresent(void*, float) {
+  return 0;
+}
+
+extern "C" __declspec(dllexport) int SolunarWinHdrIsActiveForHwnd(void* hwnd) {
+  return SolunarWinDirectManager::Instance().IsActiveForHwnd(
+             static_cast<HWND>(hwnd))
+             ? 1
+             : 0;
+}
+
+extern "C" __declspec(dllexport) int SolunarWinHdrIsStreamActive() {
+  return SolunarWinDirectManager::Instance().IsStreamActive() ? 1 : 0;
 }
 
 extern "C" __declspec(dllexport) void SolunarWinHdrShutdown() {
-  SolunarWinHdrDirectPresenter::Instance().Shutdown();
+  SolunarWinDirectManager::Instance().Shutdown();
 }

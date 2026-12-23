@@ -371,8 +371,14 @@ class SolunarWinFramePacer {
         for (auto& item : flushed) {
           if (IsOutputRegisteredLocked(item.first) && item.second.first &&
               item.second.second) {
-            if (SolunarWinHdrTryPresent(item.second.second.Get(), sharp) == 0) {
-              item.second.first(item.first, item.second.second.Get());
+            if (SolunarWinDirectSubmitFrame(item.first,
+                                            item.second.second.Get(),
+                                            sharp) == 0) {
+              void* out_tex = item.second.second.Get();
+              if (sharp > 0.001f) {
+                out_tex = SolunarWinProcessCasTexture(out_tex, sharp);
+              }
+              item.second.first(item.first, out_tex);
             }
           }
         }
@@ -404,7 +410,7 @@ class SolunarWinFramePacer {
 
     // Fast bypass path when Frame Pacer is disabled (0ms buffering).
     if (!enabled_.load(std::memory_order_acquire)) {
-      if (SolunarWinHdrTryPresent(d3d11_tex, sharpness) == 0) {
+      if (SolunarWinDirectSubmitFrame(output_ptr, d3d11_tex, sharpness) == 0) {
         void* out_tex = d3d11_tex;
         if (sharpness > 0.001f) {
           out_tex = SolunarWinProcessCasTexture(d3d11_tex, sharpness);
@@ -416,6 +422,7 @@ class SolunarWinFramePacer {
       {
         std::lock_guard<std::mutex> lock(queue_mutex_);
         auto& st = streams_[output_ptr];
+        active_stream_count_.store(streams_.size(), std::memory_order_release);
         if (st.last_arrival_time > 0.0) {
           const double dt = now - st.last_arrival_time;
           if (dt >= 0.0002 && dt <= 0.5) st.stats_arr_ms.push_back(dt * 1000.0);
@@ -435,18 +442,11 @@ class SolunarWinFramePacer {
       return;
     }
 
-    // Produce an owned VRAM frame inside a 6-slot shared ring so decoder reuse
-    // never corrupts queued textures waiting for VSync.
+    // Produce an owned raw VRAM frame inside the shared copy ring so decoder
+    // reuse never corrupts queued textures waiting for VSync, and so Fullscreen
+    // DirectComposition applies 1-pass CAS itself without double-sharpening.
     ComPtr<ID3D11Texture2D> owned_tex;
-    bool used_cas = false;
-    if (sharpness > 0.001f) {
-      void* cas_out = SolunarWinProcessCasTexture(d3d11_tex, sharpness);
-      if (cas_out && cas_out != d3d11_tex) {
-        owned_tex = static_cast<ID3D11Texture2D*>(cas_out);
-        used_cas = true;
-      }
-    }
-    if (!owned_tex) {
+    {
       std::lock_guard<std::mutex> clock(copy_ring_mutex_);
       owned_tex = copy_ring_.CopyFrom(static_cast<ID3D11Texture2D*>(d3d11_tex));
     }
@@ -477,6 +477,7 @@ class SolunarWinFramePacer {
         EnsureWorkerStartedLocked();
 
         auto& st = streams_[output_ptr];
+        active_stream_count_.store(streams_.size(), std::memory_order_release);
         st.deliver_fn = deliver_fn;
         if (!st.delivered_first_frame) {
           // Deliver the very first frame synchronously before returning so
@@ -582,15 +583,23 @@ class SolunarWinFramePacer {
         char buf[224];
         std::snprintf(
             buf, sizeof(buf),
-            "Windows first-frame sync deliver: out=%p %ux%u fmt=%u bind=0x%x misc=0x%x cas=%d sharp=%.2f",
+            "Windows first-frame sync deliver: out=%p %ux%u fmt=%u bind=0x%x misc=0x%x sharp=%.2f",
             output_ptr, desc.Width, desc.Height,
             static_cast<unsigned>(desc.Format), desc.BindFlags, desc.MiscFlags,
-            used_cas ? 1 : 0, sharpness);
+            sharpness);
         EmitPacerLog(buf);
       }
       std::lock_guard<std::mutex> dlock(deliver_mutex_);
       if (IsOutputRegisteredLocked(output_ptr)) {
-        deliver_fn(output_ptr, owned_tex.Get());
+        // Cache frame 0 in DirectComposition manager so immediate fullscreen
+        // renders without waiting for frame 2, and still deliver to Flutter so
+        // D3D11Output::EnsureTexture initializes surface_desc_.
+        SolunarWinDirectSubmitFrame(output_ptr, owned_tex.Get(), sharpness);
+        void* out_tex = owned_tex.Get();
+        if (sharpness > 0.001f) {
+          out_tex = SolunarWinProcessCasTexture(out_tex, sharpness);
+        }
+        deliver_fn(output_ptr, out_tex);
       }
       return;
     }
@@ -605,6 +614,12 @@ class SolunarWinFramePacer {
     std::lock_guard<std::mutex> dlock(deliver_mutex_);
     std::lock_guard<std::mutex> qlock(queue_mutex_);
     streams_.erase(output_ptr);
+    active_stream_count_.store(streams_.size(), std::memory_order_release);
+    SolunarWinDirectUnregisterOutput(output_ptr);
+  }
+
+  bool IsEnabled() const {
+    return enabled_.load(std::memory_order_acquire);
   }
 
   void Shutdown() {
@@ -614,6 +629,7 @@ class SolunarWinFramePacer {
       std::lock_guard<std::mutex> qlock(queue_mutex_);
       shutdown_ = true;
       streams_.clear();
+      active_stream_count_.store(0, std::memory_order_release);
       if (worker_.joinable()) {
         to_join = std::move(worker_);
       }
@@ -876,8 +892,13 @@ class SolunarWinFramePacer {
           std::lock_guard<std::mutex> dlock(deliver_mutex_);
           for (auto& item : batch) {
             if (IsOutputRegisteredLocked(item.output_ptr)) {
-              if (SolunarWinHdrTryPresent(item.texture.Get(), sharp) == 0) {
-                item.deliver_fn(item.output_ptr, item.texture.Get());
+              if (SolunarWinDirectSubmitFrame(item.output_ptr,
+                                              item.texture.Get(), sharp) == 0) {
+                void* out_tex = item.texture.Get();
+                if (sharp > 0.001f) {
+                  out_tex = SolunarWinProcessCasTexture(out_tex, sharp);
+                }
+                item.deliver_fn(item.output_ptr, out_tex);
               }
             }
           }
@@ -900,6 +921,7 @@ class SolunarWinFramePacer {
 
   std::atomic<bool> enabled_{true};
   std::atomic<bool> fullscreen_{false};
+  std::atomic<size_t> active_stream_count_{0};
   std::atomic<double> refresh_period_sec_{1.0 / 60.0};
   std::atomic<float> last_sharpness_{0.35f};
 
@@ -926,6 +948,10 @@ class SolunarWinFramePacer {
 
 extern "C" __declspec(dllexport) void SolunarWinSetFramePacing(int enabled) {
   SolunarWinFramePacer::Instance().SetEnabled(enabled != 0);
+}
+
+extern "C" __declspec(dllexport) int SolunarWinGetFramePacing() {
+  return SolunarWinFramePacer::Instance().IsEnabled() ? 1 : 0;
 }
 
 extern "C" __declspec(dllexport) void SolunarWinSetTargetWindow(void* hwnd) {
