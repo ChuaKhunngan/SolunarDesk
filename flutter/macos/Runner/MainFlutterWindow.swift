@@ -254,6 +254,71 @@ fragment float4 solunar_yuv444_cas_fs(VertexOut in [[stage_in]],
     float3 e = sample_yuv444(texY, texU, texV, linSampler, clamp_uv(uv + float2( texel.x, 0.0), u.uvRect), u.fullRange, u.colorMatrix);
     return float4(apply_cas(c, n, s, w, e, u.sharpness), 1.0);
 }
+
+inline float3 srgb_to_linear_bt2020(float3 srgb) {
+    float3 lin709 = select(srgb / 12.92, pow((srgb + 0.055) / 1.055, float3(2.4)), srgb > float3(0.04045));
+    // Linear Rec.709 (sRGB) -> Linear ITU-R BT.2020 (D65) for EDR rgba16Float output
+    float3 lin2020 = float3(
+        0.6274040 * lin709.r + 0.3292820 * lin709.g + 0.0433136 * lin709.b,
+        0.0690970 * lin709.r + 0.9195400 * lin709.g + 0.0113612 * lin709.b,
+        0.0163916 * lin709.r + 0.0880132 * lin709.g + 0.8955950 * lin709.b
+    );
+    return max(lin2020, float3(0.0));
+}
+
+fragment float4 solunar_nv12_cas_edr_fs(VertexOut in [[stage_in]],
+                                        texture2d<float, access::sample> texY [[texture(0)]],
+                                        texture2d<float, access::sample> texUV [[texture(1)]],
+                                        sampler linSampler [[sampler(0)]],
+                                        constant SolunarDirectUniforms& u [[buffer(0)]]) {
+    float2 uv = map_uv(in.uv, u.uvRect);
+    float3 c = sample_nv12(texY, texUV, linSampler, uv, u.fullRange, u.colorMatrix);
+    if (u.sharpness > 0.001) {
+        float2 texel = float2(1.0 / float(texY.get_width()), 1.0 / float(texY.get_height()));
+        float3 n = sample_nv12(texY, texUV, linSampler, clamp_uv(uv + float2(0.0, -texel.y), u.uvRect), u.fullRange, u.colorMatrix);
+        float3 s = sample_nv12(texY, texUV, linSampler, clamp_uv(uv + float2(0.0,  texel.y), u.uvRect), u.fullRange, u.colorMatrix);
+        float3 w = sample_nv12(texY, texUV, linSampler, clamp_uv(uv + float2(-texel.x, 0.0), u.uvRect), u.fullRange, u.colorMatrix);
+        float3 e = sample_nv12(texY, texUV, linSampler, clamp_uv(uv + float2( texel.x, 0.0), u.uvRect), u.fullRange, u.colorMatrix);
+        c = apply_cas(c, n, s, w, e, u.sharpness);
+    }
+    return float4(srgb_to_linear_bt2020(c), 1.0);
+}
+
+fragment float4 solunar_bgra_cas_edr_fs(VertexOut in [[stage_in]],
+                                        texture2d<float, access::sample> texRGBA [[texture(0)]],
+                                        sampler linSampler [[sampler(0)]],
+                                        constant SolunarDirectUniforms& u [[buffer(0)]]) {
+    float2 uv = map_uv(in.uv, u.uvRect);
+    float3 c = texRGBA.sample(linSampler, uv).rgb;
+    if (u.sharpness > 0.001) {
+        float2 texel = float2(1.0 / float(texRGBA.get_width()), 1.0 / float(texRGBA.get_height()));
+        float3 n = texRGBA.sample(linSampler, clamp_uv(uv + float2(0.0, -texel.y), u.uvRect)).rgb;
+        float3 s = texRGBA.sample(linSampler, clamp_uv(uv + float2(0.0,  texel.y), u.uvRect)).rgb;
+        float3 w = texRGBA.sample(linSampler, clamp_uv(uv + float2(-texel.x, 0.0), u.uvRect)).rgb;
+        float3 e = texRGBA.sample(linSampler, clamp_uv(uv + float2( texel.x, 0.0), u.uvRect)).rgb;
+        c = apply_cas(c, n, s, w, e, u.sharpness);
+    }
+    return float4(srgb_to_linear_bt2020(c), 1.0);
+}
+
+fragment float4 solunar_yuv444_cas_edr_fs(VertexOut in [[stage_in]],
+                                          texture2d<float, access::sample> texY [[texture(0)]],
+                                          texture2d<float, access::sample> texU [[texture(1)]],
+                                          texture2d<float, access::sample> texV [[texture(2)]],
+                                          sampler linSampler [[sampler(0)]],
+                                          constant SolunarDirectUniforms& u [[buffer(0)]]) {
+    float2 uv = map_uv(in.uv, u.uvRect);
+    float3 c = sample_yuv444(texY, texU, texV, linSampler, uv, u.fullRange, u.colorMatrix);
+    if (u.sharpness > 0.001) {
+        float2 texel = float2(1.0 / float(texY.get_width()), 1.0 / float(texY.get_height()));
+        float3 n = sample_yuv444(texY, texU, texV, linSampler, clamp_uv(uv + float2(0.0, -texel.y), u.uvRect), u.fullRange, u.colorMatrix);
+        float3 s = sample_yuv444(texY, texU, texV, linSampler, clamp_uv(uv + float2(0.0,  texel.y), u.uvRect), u.fullRange, u.colorMatrix);
+        float3 w = sample_yuv444(texY, texU, texV, linSampler, clamp_uv(uv + float2(-texel.x, 0.0), u.uvRect), u.fullRange, u.colorMatrix);
+        float3 e = sample_yuv444(texY, texU, texV, linSampler, clamp_uv(uv + float2( texel.x, 0.0), u.uvRect), u.fullRange, u.colorMatrix);
+        c = apply_cas(c, n, s, w, e, u.sharpness);
+    }
+    return float4(srgb_to_linear_bt2020(c), 1.0);
+}
 """
 
 private struct SolunarDirectUniformsSwift {
@@ -307,46 +372,71 @@ final class SolunarMetalDirectRenderer {
     private let device: MTLDevice?
     private let commandQueue: MTLCommandQueue?
     private var textureCache: CVMetalTextureCache?
+    private var windowedTextureCache: CVMetalTextureCache?
+    struct DirectPiece: Equatable {
+        let textureId: Int64
+        let dstNorm: CGRect
+        let srcUv: CGRect
+    }
+
     private let nv12Pipeline: MTLRenderPipelineState?
     private let bgraPipeline: MTLRenderPipelineState?
     private let hdr10PqPipeline: MTLRenderPipelineState?
     private let hdr10PqTonemapPipeline: MTLRenderPipelineState?
     private let yuv444Pipeline: MTLRenderPipelineState?
+    private let nv12EdrPipeline: MTLRenderPipelineState?
+    private let bgraEdrPipeline: MTLRenderPipelineState?
+    private let yuv444EdrPipeline: MTLRenderPipelineState?
     private let sdrSrgbColorSpace: CGColorSpace?
     private let sdrP3ColorSpace: CGColorSpace?
     private let hdrColorSpace: CGColorSpace?
     private let sampler: MTLSamplerState?
-    private let renderQueue = DispatchQueue(label: "com.solunar.metal.direct", qos: .userInteractive)
 
     private final class SurfaceEntry {
         let key: ObjectIdentifier
+        // Per-window serial Metal render queue so a slower 60Hz monitor's
+        // nextDrawable() wait never stalls a 120Hz ProMotion/XDR display.
+        let renderQueue: DispatchQueue
         weak var window: NSWindow?
         weak var metalView: SolunarMetalDirectView?
         weak var flutterVC: FlutterViewController?
         var active: Bool = false
         var textureId: Int64 = -1
         var uvRect: CGRect = CGRect(x: 0, y: 0, width: 1, height: 1)
+        var pieces: [DirectPiece] = []
         var renderInFlight: Bool = false
+        var needsRedraw: Bool = false
         var lastPresentedSeq: UInt64 = 0
         var pullLink: CVDisplayLink?
         var pullDisplayId: CGDirectDisplayID = 0
+        var screenSupportsHdr: Bool = false
+        var streamIsHdr10Pq: Bool = false
+        var hdrOutputActive: Bool = false
+        var chroma: String = ""
 
         init(key: ObjectIdentifier, window: NSWindow, metalView: SolunarMetalDirectView, flutterVC: FlutterViewController) {
             self.key = key
+            self.renderQueue = DispatchQueue(label: "com.solunar.metal.direct.\(UInt(bitPattern: key))", qos: .userInteractive)
             self.window = window
             self.metalView = metalView
             self.flutterVC = flutterVC
         }
     }
 
+    private struct BufferKey: Hashable {
+        let ownerKey: ObjectIdentifier
+        let textureId: Int64
+    }
+
     private var lock = os_unfair_lock_s()
     private var surfaces: [ObjectIdentifier: SurfaceEntry] = [:]
-    private var latestBuffers: [Int64: (buffer: CVPixelBuffer, seq: UInt64)] = [:]
+    private var pendingSurfaces: [ObjectIdentifier: (metalView: SolunarMetalDirectView, flutterVC: FlutterViewController)] = [:]
+    private var latestBuffers: [BufferKey: (buffer: CVPixelBuffer, seq: UInt64)] = [:]
     private var globalFrameSeq: UInt64 = 0
     private var sharpness: Float = 0.35
     private var windowedPools: [String: CVPixelBufferPool] = [:]
     private var windowedPoolOrder: [String] = []
-    private let maxWindowedPools = 6
+    private let maxWindowedPools = 12
     private var windowedLock = os_unfair_lock_s()
     private let opaqueBgColor = NSColor(srgbRed: 0.039, green: 0.047, blue: 0.082, alpha: 1.0)
 
@@ -358,6 +448,9 @@ final class SolunarMetalDirectRenderer {
             var cache: CVMetalTextureCache?
             CVMetalTextureCacheCreate(kCFAllocatorDefault, nil, dev, nil, &cache)
             self.textureCache = cache
+            var wCache: CVMetalTextureCache?
+            CVMetalTextureCacheCreate(kCFAllocatorDefault, nil, dev, nil, &wCache)
+            self.windowedTextureCache = wCache
 
             let sampDesc = MTLSamplerDescriptor()
             sampDesc.minFilter = .linear
@@ -411,12 +504,45 @@ final class SolunarMetalDirectRenderer {
                 } else {
                     self.yuv444Pipeline = nil
                 }
+
+                if let fsNv12Edr = lib.makeFunction(name: "solunar_nv12_cas_edr_fs") {
+                    let de1 = MTLRenderPipelineDescriptor()
+                    de1.vertexFunction = vs
+                    de1.fragmentFunction = fsNv12Edr
+                    de1.colorAttachments[0].pixelFormat = .rgba16Float
+                    self.nv12EdrPipeline = try? dev.makeRenderPipelineState(descriptor: de1)
+                } else {
+                    self.nv12EdrPipeline = nil
+                }
+
+                if let fsBgraEdr = lib.makeFunction(name: "solunar_bgra_cas_edr_fs") {
+                    let de2 = MTLRenderPipelineDescriptor()
+                    de2.vertexFunction = vs
+                    de2.fragmentFunction = fsBgraEdr
+                    de2.colorAttachments[0].pixelFormat = .rgba16Float
+                    self.bgraEdrPipeline = try? dev.makeRenderPipelineState(descriptor: de2)
+                } else {
+                    self.bgraEdrPipeline = nil
+                }
+
+                if let fs444Edr = lib.makeFunction(name: "solunar_yuv444_cas_edr_fs") {
+                    let de3 = MTLRenderPipelineDescriptor()
+                    de3.vertexFunction = vs
+                    de3.fragmentFunction = fs444Edr
+                    de3.colorAttachments[0].pixelFormat = .rgba16Float
+                    self.yuv444EdrPipeline = try? dev.makeRenderPipelineState(descriptor: de3)
+                } else {
+                    self.yuv444EdrPipeline = nil
+                }
             } else {
                 self.nv12Pipeline = nil
                 self.bgraPipeline = nil
                 self.hdr10PqPipeline = nil
                 self.hdr10PqTonemapPipeline = nil
                 self.yuv444Pipeline = nil
+                self.nv12EdrPipeline = nil
+                self.bgraEdrPipeline = nil
+                self.yuv444EdrPipeline = nil
             }
             self.sdrSrgbColorSpace = CGColorSpace(name: CGColorSpace.sRGB)
             self.sdrP3ColorSpace = CGColorSpace(name: CGColorSpace.displayP3)
@@ -429,6 +555,9 @@ final class SolunarMetalDirectRenderer {
             self.hdr10PqPipeline = nil
             self.hdr10PqTonemapPipeline = nil
             self.yuv444Pipeline = nil
+            self.nv12EdrPipeline = nil
+            self.bgraEdrPipeline = nil
+            self.yuv444EdrPipeline = nil
             self.sdrSrgbColorSpace = nil
             self.sdrP3ColorSpace = nil
             self.hdrColorSpace = nil
@@ -445,12 +574,18 @@ final class SolunarMetalDirectRenderer {
         view.autoresizingMask = [.width, .height]
         flutterViewController.view.wantsLayer = true
         flutterViewController.view.addSubview(view, positioned: .below, relativeTo: nil)
-        guard let win = window ?? flutterViewController.view.window else { return }
-        let key = ObjectIdentifier(win)
-        let entry = SurfaceEntry(key: key, window: win, metalView: view, flutterVC: flutterViewController)
-        os_unfair_lock_lock(&lock)
-        surfaces[key] = entry
-        os_unfair_lock_unlock(&lock)
+        if let win = window ?? flutterViewController.view.window {
+            let key = ObjectIdentifier(win)
+            let entry = SurfaceEntry(key: key, window: win, metalView: view, flutterVC: flutterViewController)
+            os_unfair_lock_lock(&lock)
+            surfaces[key] = entry
+            os_unfair_lock_unlock(&lock)
+        } else {
+            let vcKey = ObjectIdentifier(flutterViewController)
+            os_unfair_lock_lock(&lock)
+            pendingSurfaces[vcKey] = (view, flutterViewController)
+            os_unfair_lock_unlock(&lock)
+        }
     }
 
     func disableFromSystemEvent(window: NSWindow? = nil) {
@@ -487,6 +622,40 @@ final class SolunarMetalDirectRenderer {
                 view.metalLayer.displaySyncEnabled = enabled
             }
         }
+    }
+
+    /// Returns live per-window render telemetry (HDR capability, active native HDR10 output,
+    /// decoded chroma subsampling, adaptive frame pacing state, and local monitor refresh rate).
+    func renderTelemetry(window: NSWindow?, textureId: Int64) -> [String: Any] {
+        let screen = window?.screen ?? NSScreen.main
+        let screenSupportsHdr = (screen?.maximumPotentialExtendedDynamicRangeColorComponentValue ?? 1.0) > 1.05
+        var localRefreshHz = 60
+        if #available(macOS 12.0, *), let scr = screen {
+            localRefreshHz = max(1, scr.maximumFramesPerSecond)
+        }
+        os_unfair_lock_lock(&lock)
+        let entry = resolveSurfaceLocked(for: window)
+        let directMetalActive = (entry?.active == true) && (textureId < 0 || entry?.textureId == textureId || (entry?.pieces.contains(where: { $0.textureId == textureId }) ?? false))
+        let entryStreamHdr = entry?.streamIsHdr10Pq ?? false
+        let entryHdrOut = entry?.hdrOutputActive ?? false
+        let entryChroma = entry?.chroma ?? ""
+        os_unfair_lock_unlock(&lock)
+
+        let ownerKey = window.map { ObjectIdentifier($0) }
+        let raw = SolunarCvTextureRegistryStore.shared.rawStreamTelemetry(for: textureId, ownerKey: ownerKey)
+        let streamIsHdr10Pq = directMetalActive ? (entryStreamHdr || raw.isHdr10Pq) : raw.isHdr10Pq
+        let hdrOutputActive = directMetalActive && entryHdrOut && screenSupportsHdr && streamIsHdr10Pq
+        let chroma = (directMetalActive && !entryChroma.isEmpty) ? entryChroma : raw.chroma
+
+        return [
+            "directMetalActive": directMetalActive,
+            "screenSupportsHdr": screenSupportsHdr,
+            "streamIsHdr10Pq": streamIsHdr10Pq,
+            "hdrOutputActive": hdrOutputActive,
+            "chroma": chroma,
+            "pacerEnabled": SolunarFramePacer.globalEnabled,
+            "localRefreshHz": localRefreshHz,
+        ]
     }
 
     /// Detects the YCbCr->RGB matrix from VideoToolbox VUI attachments.
@@ -562,16 +731,32 @@ final class SolunarMetalDirectRenderer {
         }
     }
 
+    /// Drops per-texture CVPixelBufferPools when a SolunarCvTexture is unregistered.
+    func removeWindowedPools(for ownerId: Int64) {
+        let prefix = "\(ownerId)_"
+        os_unfair_lock_lock(&windowedLock)
+        let keys = windowedPools.keys.filter { $0.hasPrefix(prefix) }
+        for k in keys {
+            windowedPools.removeValue(forKey: k)
+        }
+        windowedPoolOrder.removeAll { $0.hasPrefix(prefix) }
+        if let wCache = self.windowedTextureCache {
+            CVMetalTextureCacheFlush(wCache, 0)
+        }
+        os_unfair_lock_unlock(&windowedLock)
+    }
+
     /// 1-pass GPU Metal FidelityFX CAS sharpener for windowed macOS rendering.
     /// Converts NV12 / P010 / YUV444P / BGRA into a sharpened IOSurface-backed
-    /// BGRA CVPixelBuffer without any CPU readback. Returns nil to pass through
-    /// unchanged when sharpening is disabled or on 10-bit PQ HDR10 frames.
-    func sharpenForWindowed(_ pixelBuffer: CVPixelBuffer) -> CVPixelBuffer? {
+    /// BGRA CVPixelBuffer without any CPU readback. Uses an isolated per-texture
+    /// CVPixelBufferPool and dedicated CVMetalTextureCache so concurrent same-size
+    /// displays (e.g. dual 2560x1600 side-by-side) never cross-talk IOSurfaces.
+    func sharpenForWindowed(_ pixelBuffer: CVPixelBuffer, poolOwnerId: Int64 = 0) -> CVPixelBuffer? {
         os_unfair_lock_lock(&lock)
         let sharp = self.sharpness
         os_unfair_lock_unlock(&lock)
         guard let queue = self.commandQueue,
-              let cache = self.textureCache,
+              let cache = self.windowedTextureCache ?? self.textureCache,
               let sampler = self.sampler else { return nil }
 
         let fmt = CVPixelBufferGetPixelFormatType(pixelBuffer)
@@ -608,7 +793,7 @@ final class SolunarMetalDirectRenderer {
         os_unfair_lock_lock(&windowedLock)
         defer { os_unfair_lock_unlock(&windowedLock) }
 
-        let poolKey = "\(width)x\(height)"
+        let poolKey = "\(poolOwnerId)_\(width)x\(height)"
         var resolvedPool = windowedPools[poolKey]
         if resolvedPool == nil {
             let poolAttrs: [CFString: Any] = [
@@ -782,7 +967,18 @@ final class SolunarMetalDirectRenderer {
     private func resolveSurfaceLocked(for window: NSWindow?) -> SurfaceEntry? {
         surfaces = surfaces.filter { $0.value.window != nil }
         if let win = window {
-            return surfaces[ObjectIdentifier(win)]
+            let key = ObjectIdentifier(win)
+            if let existing = surfaces[key] {
+                return existing
+            }
+            // Promote any sub-window surface that attached before its NSWindow existed.
+            if let match = pendingSurfaces.first(where: { $0.value.flutterVC.view.window === win }) {
+                pendingSurfaces.removeValue(forKey: match.key)
+                let entry = SurfaceEntry(key: key, window: win, metalView: match.value.metalView, flutterVC: match.value.flutterVC)
+                surfaces[key] = entry
+                return entry
+            }
+            return nil
         }
         return surfaces.count == 1 ? surfaces.values.first : nil
     }
@@ -818,17 +1014,21 @@ final class SolunarMetalDirectRenderer {
             os_unfair_lock_unlock(&lock)
             return false
         }
+        let ownerKey = entry.key
+        let wasActive = entry.active
         let prevTexId = entry.textureId
         entry.active = canActivate
         entry.textureId = canActivate ? textureId : -1
         entry.uvRect = clampedUv
+        entry.pieces = canActivate ? [DirectPiece(textureId: textureId, dstNorm: CGRect(x: 0, y: 0, width: 1, height: 1), srcUv: clampedUv)] : []
         self.sharpness = max(0.0, min(1.0, sharpness))
-        let buffered = self.latestBuffers[textureId]?.buffer
-            ?? SolunarCvTextureRegistryStore.shared.currentPixelBuffer(for: textureId)
+        let buffered = self.latestBuffers[BufferKey(ownerKey: ownerKey, textureId: textureId)]?.buffer
+            ?? SolunarCvTextureRegistryStore.shared.currentPixelBuffer(for: textureId, ownerKey: ownerKey)
         let metalView = entry.metalView
         let vc = entry.flutterVC
         if !canActivate {
             stopPullLink(entry)
+            entry.hdrOutputActive = false
         }
         os_unfair_lock_unlock(&lock)
 
@@ -837,6 +1037,8 @@ final class SolunarMetalDirectRenderer {
                   let metalView = metalView,
                   let vc = vc else { return }
             if canActivate {
+                SolunarCvTextureRegistryStore.shared.bindOwner(vc.view.window, forTextureIds: [textureId], screen: vc.view.window?.screen)
+                SolunarCvTextureRegistryStore.shared.updateDisplay(screen: vc.view.window?.screen, forOwner: vc.view.window)
                 let bounds = vc.view.bounds
                 let scale = vc.view.window?.backingScaleFactor
                     ?? NSScreen.main?.backingScaleFactor ?? 2.0
@@ -854,29 +1056,132 @@ final class SolunarMetalDirectRenderer {
                     height: max(1.0, (CGFloat(height) * scale).rounded())
                 )
                 metalView.isHidden = false
+                vc.view.window?.backgroundColor = .black
                 vc.backgroundColor = .clear
+                if !wasActive || prevTexId != textureId {
+                    let msg = String(format: "[SolunarDirectMetal] active=1 win=%p texId=%lld frame=%.0fx%.0f@%.1fx", vc.view.window ?? vc, textureId, width, height, scale)
+                    NSLog("%@", msg)
+                    SolunarFramePacer.emitLog(msg)
+                }
                 if let pb = buffered {
-                    _ = self.present(pixelBuffer: pb, textureId: textureId)
+                    _ = self.present(pixelBuffer: pb, textureId: textureId, ownerKey: ownerKey)
                 }
             } else {
                 metalView.isHidden = true
                 vc.backgroundColor = self.opaqueBgColor
+                if wasActive {
+                    let msg = String(format: "[SolunarDirectMetal] active=0 win=%p prevTexId=%lld", vc.view.window ?? vc, prevTexId)
+                    NSLog("%@", msg)
+                    SolunarFramePacer.emitLog(msg)
+                }
                 if prevTexId >= 0 {
-                    SolunarCvTextureRegistryStore.shared.notifyFrameAvailable(textureId: prevTexId)
+                    SolunarCvTextureRegistryStore.shared.notifyFrameAvailable(textureId: prevTexId, ownerKey: ownerKey)
                 }
             }
         }
         return canActivate
     }
 
-    func isActive(for textureId: Int64) -> Bool {
+    /// Configures multi-piece zero-overdraw Direct Metal composition on a single
+    /// local monitor so 2+ non-overlapping remote displays share ONE Metal pass
+    /// and run with per-monitor Adaptive Frame Pacing + per-piece HDR/tonemapping.
+    func configurePieces(
+        window: NSWindow? = nil,
+        active: Bool,
+        pieces: [DirectPiece],
+        x: Double,
+        y: Double,
+        width: Double,
+        height: Double,
+        sharpness: Float
+    ) -> Bool {
+        let validPieces = pieces.filter {
+            $0.textureId >= 0 && $0.dstNorm.width > 1e-4 && $0.dstNorm.height > 1e-4
+                && $0.srcUv.width > 1e-4 && $0.srcUv.height > 1e-4
+        }
+        let canActivate = active && isReady && !validPieces.isEmpty && width > 1 && height > 1
         os_unfair_lock_lock(&lock)
-        let activeForId = surfaces.values.contains { $0.window != nil && $0.active && $0.textureId == textureId }
+        guard let entry = resolveSurfaceLocked(for: window) else {
+            os_unfair_lock_unlock(&lock)
+            return false
+        }
+        let ownerKey = entry.key
+        let wasActive = entry.active
+        let prevPieces = entry.pieces
+        entry.active = canActivate
+        entry.pieces = canActivate ? validPieces : []
+        entry.textureId = canActivate ? validPieces[0].textureId : -1
+        entry.uvRect = canActivate ? validPieces[0].srcUv : CGRect(x: 0, y: 0, width: 1, height: 1)
+        self.sharpness = max(0.0, min(1.0, sharpness))
+        let sharp = self.sharpness
+        if !canActivate {
+            stopPullLink(entry)
+            entry.hdrOutputActive = false
+        }
+        os_unfair_lock_unlock(&lock)
+
+        DispatchQueue.main.async { [weak self, weak entry] in
+            guard let self = self, let entry = entry,
+                  let metalView = entry.metalView,
+                  let vc = entry.flutterVC else { return }
+            if canActivate {
+                SolunarCvTextureRegistryStore.shared.bindOwner(vc.view.window, forTextureIds: validPieces.map { $0.textureId }, screen: vc.view.window?.screen)
+                SolunarCvTextureRegistryStore.shared.updateDisplay(screen: vc.view.window?.screen, forOwner: vc.view.window)
+                let bounds = vc.view.bounds
+                let scale = vc.view.window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0
+                let cocoaY = max(0.0, bounds.height - CGFloat(y) - CGFloat(height))
+                let frame = NSRect(x: CGFloat(x), y: cocoaY, width: CGFloat(width), height: CGFloat(height))
+                metalView.frame = frame
+                metalView.metalLayer.contentsScale = scale
+                metalView.metalLayer.drawableSize = CGSize(
+                    width: max(1.0, (CGFloat(width) * scale).rounded()),
+                    height: max(1.0, (CGFloat(height) * scale).rounded())
+                )
+                metalView.isHidden = false
+                vc.view.window?.backgroundColor = .black
+                vc.backgroundColor = .clear
+                if !wasActive || prevPieces != validPieces {
+                    let msg = String(format: "[SolunarDirectMetal] active=1 win=%p pieces=%d frame=%.0fx%.0f@%.1fx", vc.view.window ?? vc, validPieces.count, width, height, scale)
+                    NSLog("%@", msg)
+                    SolunarFramePacer.emitLog(msg)
+                }
+                os_unfair_lock_lock(&self.lock)
+                let canDrawNow = entry.active && !entry.renderInFlight
+                if canDrawNow {
+                    entry.renderInFlight = true
+                }
+                os_unfair_lock_unlock(&self.lock)
+                if canDrawNow {
+                    self.dispatchMultiPieceDraw(entry: entry, sharp: sharp)
+                }
+            } else {
+                metalView.isHidden = true
+                vc.backgroundColor = self.opaqueBgColor
+                if wasActive {
+                    let msg = String(format: "[SolunarDirectMetal] active=0 win=%p prevPieces=%d", vc.view.window ?? vc, prevPieces.count)
+                    NSLog("%@", msg)
+                    SolunarFramePacer.emitLog(msg)
+                }
+                for p in prevPieces {
+                    SolunarCvTextureRegistryStore.shared.notifyFrameAvailable(textureId: p.textureId, ownerKey: ownerKey)
+                }
+            }
+        }
+        return canActivate
+    }
+
+    func isActive(for textureId: Int64, ownerKey: ObjectIdentifier? = nil) -> Bool {
+        os_unfair_lock_lock(&lock)
+        let activeForId = surfaces.values.contains { entry in
+            entry.window != nil && entry.active
+                && (entry.textureId == textureId || entry.pieces.contains(where: { $0.textureId == textureId }))
+                && (ownerKey == nil || entry.key == ownerKey)
+        }
         os_unfair_lock_unlock(&lock)
         return activeForId
     }
 
-    func present(pixelBuffer: CVPixelBuffer, textureId: Int64) -> Bool {
+    func present(pixelBuffer: CVPixelBuffer, textureId: Int64, ownerKey: ObjectIdentifier? = nil) -> Bool {
         let fmt = CVPixelBufferGetPixelFormatType(pixelBuffer)
         let isNv12_8 = fmt == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
             || fmt == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
@@ -892,21 +1197,35 @@ final class SolunarMetalDirectRenderer {
 
         os_unfair_lock_lock(&lock)
         surfaces = surfaces.filter { $0.value.window != nil }
-        let targets = surfaces.values.filter { $0.active && $0.textureId == textureId }
+        let targets = surfaces.values.filter { entry in
+            entry.active
+                && (entry.textureId == textureId || entry.pieces.contains(where: { $0.textureId == textureId }))
+                && (ownerKey == nil || entry.key == ownerKey)
+        }
         guard !targets.isEmpty else {
             os_unfair_lock_unlock(&lock)
             return false
         }
         globalFrameSeq &+= 1
         let seq = globalFrameSeq
-        latestBuffers[textureId] = (pixelBuffer, seq)
+        for entry in targets {
+            latestBuffers[BufferKey(ownerKey: entry.key, textureId: textureId)] = (pixelBuffer, seq)
+        }
         let sharp = self.sharpness
-        var toDispatch: [(SurfaceEntry, CGRect)] = []
+        var toDispatchSingle: [(SurfaceEntry, CGRect)] = []
+        var toDispatchMulti: [SurfaceEntry] = []
         for entry in targets {
             if !entry.renderInFlight {
                 entry.renderInFlight = true
+                entry.needsRedraw = false
                 entry.lastPresentedSeq = seq
-                toDispatch.append((entry, entry.uvRect))
+                if entry.pieces.count > 1 {
+                    toDispatchMulti.append(entry)
+                } else {
+                    toDispatchSingle.append((entry, entry.uvRect))
+                }
+            } else {
+                entry.needsRedraw = true
             }
         }
         os_unfair_lock_unlock(&lock)
@@ -923,7 +1242,7 @@ final class SolunarMetalDirectRenderer {
             }
         }
 
-        for (entry, uvRect) in toDispatch {
+        for (entry, uvRect) in toDispatchSingle {
             dispatchSurfaceDraw(
                 entry: entry,
                 pixelBuffer: pixelBuffer,
@@ -936,6 +1255,9 @@ final class SolunarMetalDirectRenderer {
                 isYuv444Planar: isYuv444Planar,
                 isHdr10Pq: isHdr10Pq
             )
+        }
+        for entry in toDispatchMulti {
+            dispatchMultiPieceDraw(entry: entry, sharp: sharp)
         }
         return true
     }
@@ -958,17 +1280,24 @@ final class SolunarMetalDirectRenderer {
             if let scr = entry.window?.screen {
                 return scr.maximumPotentialExtendedDynamicRangeColorComponentValue > 1.05
             }
-            return true
+            return false
         }()
         let useNativeHdr = isHdr10Pq && screenSupportsHdr && self.hdr10PqPipeline != nil
         let useTonemapHdr = isHdr10Pq && !useNativeHdr && self.hdr10PqTonemapPipeline != nil
+        let chromaStr = (isBiPlanar444 || isYuv444Planar) ? "4:4:4" : ((isNv12_8 || isP010) ? "4:2:0" : "")
+        os_unfair_lock_lock(&self.lock)
+        entry.screenSupportsHdr = screenSupportsHdr
+        entry.streamIsHdr10Pq = isHdr10Pq
+        entry.hdrOutputActive = useNativeHdr
+        if !chromaStr.isEmpty {
+            entry.chroma = chromaStr
+        }
+        os_unfair_lock_unlock(&self.lock)
 
-        renderQueue.async { [weak self, weak entry] in
+        entry.renderQueue.async { [weak self, weak entry] in
             guard let self = self, let entry = entry else { return }
             defer {
-                os_unfair_lock_lock(&self.lock)
-                entry.renderInFlight = false
-                os_unfair_lock_unlock(&self.lock)
+                self.finishSurfaceDraw(entry: entry)
             }
             guard let metalView = entry.metalView,
                   let queue = self.commandQueue,
@@ -1011,6 +1340,7 @@ final class SolunarMetalDirectRenderer {
                 uvH: Float(uvRect.size.height)
             )
 
+            var retainedTextures: [CVMetalTexture] = []
             if isNv12_8 || isBiPlanar444 || isP010 {
                 let chosenPipe: MTLRenderPipelineState?
                 if useNativeHdr {
@@ -1039,11 +1369,14 @@ final class SolunarMetalDirectRenderer {
                     kCFAllocatorDefault, cache, pixelBuffer, nil, fmtUV, wUV, hUV, 1, &cvTexUV
                 )
                 guard r1 == kCVReturnSuccess, r2 == kCVReturnSuccess,
-                      let ty = cvTexY.flatMap({ CVMetalTextureGetTexture($0) }),
-                      let tuv = cvTexUV.flatMap({ CVMetalTextureGetTexture($0) }) else {
+                      let cty = cvTexY, let ctuv = cvTexUV,
+                      let ty = CVMetalTextureGetTexture(cty),
+                      let tuv = CVMetalTextureGetTexture(ctuv) else {
                     enc.endEncoding()
                     return
                 }
+                retainedTextures.append(cty)
+                retainedTextures.append(ctuv)
                 enc.setRenderPipelineState(pipe)
                 enc.setFragmentTexture(ty, index: 0)
                 enc.setFragmentTexture(tuv, index: 1)
@@ -1074,12 +1407,16 @@ final class SolunarMetalDirectRenderer {
                     kCFAllocatorDefault, cache, pixelBuffer, nil, .r8Unorm, wV, hV, 2, &cvV
                 )
                 guard r1 == kCVReturnSuccess, r2 == kCVReturnSuccess, r3 == kCVReturnSuccess,
-                      let ty = cvY.flatMap({ CVMetalTextureGetTexture($0) }),
-                      let tu = cvU.flatMap({ CVMetalTextureGetTexture($0) }),
-                      let tv = cvV.flatMap({ CVMetalTextureGetTexture($0) }) else {
+                      let cty = cvY, let ctu = cvU, let ctv = cvV,
+                      let ty = CVMetalTextureGetTexture(cty),
+                      let tu = CVMetalTextureGetTexture(ctu),
+                      let tv = CVMetalTextureGetTexture(ctv) else {
                     enc.endEncoding()
                     return
                 }
+                retainedTextures.append(cty)
+                retainedTextures.append(ctu)
+                retainedTextures.append(ctv)
                 enc.setRenderPipelineState(pipe)
                 enc.setFragmentTexture(ty, index: 0)
                 enc.setFragmentTexture(tu, index: 1)
@@ -1099,10 +1436,12 @@ final class SolunarMetalDirectRenderer {
                     kCFAllocatorDefault, cache, pixelBuffer, nil, .bgra8Unorm, w, h, 0, &cvTex
                 )
                 guard r == kCVReturnSuccess,
-                      let t = cvTex.flatMap({ CVMetalTextureGetTexture($0) }) else {
+                      let ct = cvTex,
+                      let t = CVMetalTextureGetTexture(ct) else {
                     enc.endEncoding()
                     return
                 }
+                retainedTextures.append(ct)
                 enc.setRenderPipelineState(pipe)
                 enc.setFragmentTexture(t, index: 0)
                 enc.setFragmentSamplerState(sampler, index: 0)
@@ -1110,9 +1449,288 @@ final class SolunarMetalDirectRenderer {
                 enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
             }
             enc.endEncoding()
+            cmdBuf.addCompletedHandler { _ in
+                _ = pixelBuffer
+                _ = retainedTextures
+            }
             cmdBuf.present(drawable)
             cmdBuf.commit()
+            CVMetalTextureCacheFlush(cache, 0)
         }
+    }
+
+    private func dispatchMultiPieceDraw(entry: SurfaceEntry, sharp: Float) {
+        let screenSupportsHdr: Bool = {
+            if let scr = entry.window?.screen {
+                return scr.maximumPotentialExtendedDynamicRangeColorComponentValue > 1.05
+            }
+            return false
+        }()
+        os_unfair_lock_lock(&self.lock)
+        let ownerKey = entry.key
+        let pieces = entry.pieces
+        var resolved: [(piece: DirectPiece, pb: CVPixelBuffer)] = []
+        for piece in pieces {
+            if let pb = self.latestBuffers[BufferKey(ownerKey: ownerKey, textureId: piece.textureId)]?.buffer
+                ?? SolunarCvTextureRegistryStore.shared.currentPixelBuffer(for: piece.textureId, ownerKey: ownerKey) {
+                resolved.append((piece, pb))
+            }
+        }
+        os_unfair_lock_unlock(&self.lock)
+
+        var anyHdr10Pq = false
+        var detectedChroma = ""
+        for item in resolved {
+            let fmt = CVPixelBufferGetPixelFormatType(item.pb)
+            let isP010 = fmt == kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange
+                || fmt == kCVPixelFormatType_420YpCbCr10BiPlanarFullRange
+            let isBiPlanar444 = fmt == OSType(0x34343476) || fmt == OSType(0x34343466)
+            let isYuv444Planar = CVPixelBufferGetPlaneCount(item.pb) == 3 && self.yuv444Pipeline != nil
+            if detectedChroma.isEmpty {
+                detectedChroma = (isBiPlanar444 || isYuv444Planar) ? "4:4:4" : "4:2:0"
+            }
+            if isP010 {
+                if let trc = CVBufferGetAttachment(item.pb, kCVImageBufferTransferFunctionKey, nil)?.takeUnretainedValue(),
+                   CFEqual(trc, kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ) {
+                    anyHdr10Pq = true
+                }
+            }
+        }
+
+        let useNativeHdr = anyHdr10Pq && screenSupportsHdr && self.hdr10PqPipeline != nil
+        os_unfair_lock_lock(&self.lock)
+        entry.screenSupportsHdr = screenSupportsHdr
+        entry.streamIsHdr10Pq = anyHdr10Pq
+        entry.hdrOutputActive = useNativeHdr
+        if !detectedChroma.isEmpty {
+            entry.chroma = detectedChroma
+        }
+        os_unfair_lock_unlock(&self.lock)
+
+        entry.renderQueue.async { [weak self, weak entry] in
+            guard let self = self, let entry = entry else { return }
+            defer {
+                self.finishSurfaceDraw(entry: entry)
+            }
+            guard !resolved.isEmpty,
+                  let metalView = entry.metalView,
+                  let queue = self.commandQueue,
+                  let cache = self.textureCache,
+                  let sampler = self.sampler else { return }
+            let layer = metalView.metalLayer
+            let targetFmt: MTLPixelFormat = useNativeHdr ? .rgba16Float : .bgra8Unorm
+            if layer.pixelFormat != targetFmt {
+                layer.pixelFormat = targetFmt
+            }
+            let targetColorSpace: CGColorSpace?
+            if useNativeHdr {
+                targetColorSpace = self.hdrColorSpace
+            } else if anyHdr10Pq {
+                targetColorSpace = self.sdrP3ColorSpace ?? self.sdrSrgbColorSpace
+            } else {
+                targetColorSpace = self.sdrSrgbColorSpace
+            }
+            if layer.colorspace !== targetColorSpace {
+                layer.colorspace = targetColorSpace
+            }
+            guard let drawable = layer.nextDrawable(),
+                  let cmdBuf = queue.makeCommandBuffer() else { return }
+
+            let pass = MTLRenderPassDescriptor()
+            pass.colorAttachments[0].texture = drawable.texture
+            pass.colorAttachments[0].loadAction = .clear
+            pass.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 1)
+            pass.colorAttachments[0].storeAction = .store
+
+            guard let enc = cmdBuf.makeRenderCommandEncoder(descriptor: pass) else { return }
+            let drawW = Double(drawable.texture.width)
+            let drawH = Double(drawable.texture.height)
+
+            var retainedTextures: [CVMetalTexture] = []
+            for item in resolved {
+                let piece = item.piece
+                let pb = item.pb
+                let vpX = max(0.0, min(drawW, Double(piece.dstNorm.origin.x) * drawW))
+                let vpY = max(0.0, min(drawH, Double(piece.dstNorm.origin.y) * drawH))
+                let vpW = max(1.0, min(drawW - vpX, Double(piece.dstNorm.size.width) * drawW))
+                let vpH = max(1.0, min(drawH - vpY, Double(piece.dstNorm.size.height) * drawH))
+                enc.setViewport(MTLViewport(originX: vpX, originY: vpY, width: vpW, height: vpH, znear: 0, zfar: 1))
+
+                let fmt = CVPixelBufferGetPixelFormatType(pb)
+                let isNv12_8 = fmt == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+                    || fmt == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
+                let isBiPlanar444 = fmt == OSType(0x34343476) || fmt == OSType(0x34343466)
+                let isP010 = fmt == kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange
+                    || fmt == kCVPixelFormatType_420YpCbCr10BiPlanarFullRange
+                let isYuv444Planar = CVPixelBufferGetPlaneCount(pb) == 3 && self.yuv444Pipeline != nil
+                let fullRange: UInt32 = (fmt == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
+                    || fmt == kCVPixelFormatType_420YpCbCr10BiPlanarFullRange
+                    || fmt == OSType(0x34343466)) ? 1 : 0
+                var pieceIsHdr10Pq = false
+                if isP010,
+                   let trc = CVBufferGetAttachment(pb, kCVImageBufferTransferFunctionKey, nil)?.takeUnretainedValue(),
+                   CFEqual(trc, kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ) {
+                    pieceIsHdr10Pq = true
+                }
+                let colorMatrix = self.detectYuvMatrixMode(for: pb)
+                var uniforms = SolunarDirectUniformsSwift(
+                    sharpness: sharp,
+                    fullRange: fullRange,
+                    colorMatrix: colorMatrix,
+                    _pad: 0,
+                    uvX: Float(piece.srcUv.origin.x),
+                    uvY: Float(piece.srcUv.origin.y),
+                    uvW: Float(piece.srcUv.size.width),
+                    uvH: Float(piece.srcUv.size.height)
+                )
+
+                if isNv12_8 || isBiPlanar444 || isP010 {
+                    let chosenPipe: MTLRenderPipelineState?
+                    if pieceIsHdr10Pq {
+                        chosenPipe = useNativeHdr ? self.hdr10PqPipeline : self.hdr10PqTonemapPipeline
+                    } else {
+                        chosenPipe = useNativeHdr ? (self.nv12EdrPipeline ?? self.nv12Pipeline) : self.nv12Pipeline
+                    }
+                    guard let pipe = chosenPipe else { continue }
+                    let wY = CVPixelBufferGetWidthOfPlane(pb, 0)
+                    let hY = CVPixelBufferGetHeightOfPlane(pb, 0)
+                    let wUV = CVPixelBufferGetWidthOfPlane(pb, 1)
+                    let hUV = CVPixelBufferGetHeightOfPlane(pb, 1)
+                    let fmtY: MTLPixelFormat = isP010 ? .r16Unorm : .r8Unorm
+                    let fmtUV: MTLPixelFormat = isP010 ? .rg16Unorm : .rg8Unorm
+                    var cvTexY: CVMetalTexture?
+                    var cvTexUV: CVMetalTexture?
+                    let r1 = CVMetalTextureCacheCreateTextureFromImage(kCFAllocatorDefault, cache, pb, nil, fmtY, wY, hY, 0, &cvTexY)
+                    let r2 = CVMetalTextureCacheCreateTextureFromImage(kCFAllocatorDefault, cache, pb, nil, fmtUV, wUV, hUV, 1, &cvTexUV)
+                    guard r1 == kCVReturnSuccess, r2 == kCVReturnSuccess,
+                          let cty = cvTexY, let ctuv = cvTexUV,
+                          let ty = CVMetalTextureGetTexture(cty),
+                          let tuv = CVMetalTextureGetTexture(ctuv) else { continue }
+                    retainedTextures.append(cty)
+                    retainedTextures.append(ctuv)
+                    enc.setRenderPipelineState(pipe)
+                    enc.setFragmentTexture(ty, index: 0)
+                    enc.setFragmentTexture(tuv, index: 1)
+                    enc.setFragmentSamplerState(sampler, index: 0)
+                    enc.setFragmentBytes(&uniforms, length: MemoryLayout<SolunarDirectUniformsSwift>.size, index: 0)
+                    enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+                } else if isYuv444Planar {
+                    guard let pipe = useNativeHdr ? (self.yuv444EdrPipeline ?? self.yuv444Pipeline) : self.yuv444Pipeline else { continue }
+                    let wY = CVPixelBufferGetWidthOfPlane(pb, 0)
+                    let hY = CVPixelBufferGetHeightOfPlane(pb, 0)
+                    let wU = CVPixelBufferGetWidthOfPlane(pb, 1)
+                    let hU = CVPixelBufferGetHeightOfPlane(pb, 1)
+                    let wV = CVPixelBufferGetWidthOfPlane(pb, 2)
+                    let hV = CVPixelBufferGetHeightOfPlane(pb, 2)
+                    var cvY: CVMetalTexture?
+                    var cvU: CVMetalTexture?
+                    var cvV: CVMetalTexture?
+                    let r1 = CVMetalTextureCacheCreateTextureFromImage(kCFAllocatorDefault, cache, pb, nil, .r8Unorm, wY, hY, 0, &cvY)
+                    let r2 = CVMetalTextureCacheCreateTextureFromImage(kCFAllocatorDefault, cache, pb, nil, .r8Unorm, wU, hU, 1, &cvU)
+                    let r3 = CVMetalTextureCacheCreateTextureFromImage(kCFAllocatorDefault, cache, pb, nil, .r8Unorm, wV, hV, 2, &cvV)
+                    guard r1 == kCVReturnSuccess, r2 == kCVReturnSuccess, r3 == kCVReturnSuccess,
+                          let cty = cvY, let ctu = cvU, let ctv = cvV,
+                          let ty = CVMetalTextureGetTexture(cty),
+                          let tu = CVMetalTextureGetTexture(ctu),
+                          let tv = CVMetalTextureGetTexture(ctv) else { continue }
+                    retainedTextures.append(cty)
+                    retainedTextures.append(ctu)
+                    retainedTextures.append(ctv)
+                    enc.setRenderPipelineState(pipe)
+                    enc.setFragmentTexture(ty, index: 0)
+                    enc.setFragmentTexture(tu, index: 1)
+                    enc.setFragmentTexture(tv, index: 2)
+                    enc.setFragmentSamplerState(sampler, index: 0)
+                    enc.setFragmentBytes(&uniforms, length: MemoryLayout<SolunarDirectUniformsSwift>.size, index: 0)
+                    enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+                } else {
+                    guard let pipe = useNativeHdr ? (self.bgraEdrPipeline ?? self.bgraPipeline) : self.bgraPipeline else { continue }
+                    let w = CVPixelBufferGetWidth(pb)
+                    let h = CVPixelBufferGetHeight(pb)
+                    var cvTex: CVMetalTexture?
+                    let r = CVMetalTextureCacheCreateTextureFromImage(kCFAllocatorDefault, cache, pb, nil, .bgra8Unorm, w, h, 0, &cvTex)
+                    guard r == kCVReturnSuccess,
+                          let ct = cvTex,
+                          let t = CVMetalTextureGetTexture(ct) else { continue }
+                    retainedTextures.append(ct)
+                    enc.setRenderPipelineState(pipe)
+                    enc.setFragmentTexture(t, index: 0)
+                    enc.setFragmentSamplerState(sampler, index: 0)
+                    enc.setFragmentBytes(&uniforms, length: MemoryLayout<SolunarDirectUniformsSwift>.size, index: 0)
+                    enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+                }
+            }
+            enc.endEncoding()
+            let retainedBuffers = resolved.map { $0.pb }
+            cmdBuf.addCompletedHandler { _ in
+                _ = retainedBuffers
+                _ = retainedTextures
+            }
+            cmdBuf.present(drawable)
+            cmdBuf.commit()
+            CVMetalTextureCacheFlush(cache, 0)
+        }
+    }
+
+    /// Completes an in-flight draw and immediately re-dispatches if a newer
+    /// paced frame arrived while the previous GPU pass was busy, preventing
+    /// silent frame drops and micro-stutter on multi-piece or high-Hz surfaces.
+    private func finishSurfaceDraw(entry: SurfaceEntry) {
+        os_unfair_lock_lock(&self.lock)
+        guard entry.active && entry.needsRedraw && entry.window != nil else {
+            entry.renderInFlight = false
+            entry.needsRedraw = false
+            os_unfair_lock_unlock(&self.lock)
+            return
+        }
+        entry.needsRedraw = false
+        let sharp = self.sharpness
+        let isMulti = entry.pieces.count > 1
+        let uvRect = entry.uvRect
+        let texId = entry.textureId
+        let ownerKey = entry.key
+        let pendingPb: CVPixelBuffer? = isMulti ? nil : self.latestBuffers[BufferKey(ownerKey: ownerKey, textureId: texId)]?.buffer
+        os_unfair_lock_unlock(&self.lock)
+
+        if isMulti {
+            self.dispatchMultiPieceDraw(entry: entry, sharp: sharp)
+            return
+        }
+        guard let pixelBuffer = pendingPb else {
+            os_unfair_lock_lock(&self.lock)
+            entry.renderInFlight = false
+            os_unfair_lock_unlock(&self.lock)
+            return
+        }
+        let fmt = CVPixelBufferGetPixelFormatType(pixelBuffer)
+        let isNv12_8 = fmt == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+            || fmt == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
+        let isBiPlanar444 = fmt == OSType(0x34343476) || fmt == OSType(0x34343466)
+        let isP010 = fmt == kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange
+            || fmt == kCVPixelFormatType_420YpCbCr10BiPlanarFullRange
+        let isYuv444Planar = CVPixelBufferGetPlaneCount(pixelBuffer) == 3
+            && self.yuv444Pipeline != nil
+        let fullRange: UInt32 = (fmt == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
+            || fmt == kCVPixelFormatType_420YpCbCr10BiPlanarFullRange
+            || fmt == OSType(0x34343466)) ? 1 : 0
+        var isHdr10Pq = false
+        if isP010,
+           let trc = CVBufferGetAttachment(pixelBuffer, kCVImageBufferTransferFunctionKey, nil)?.takeUnretainedValue(),
+           CFEqual(trc, kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ) {
+            isHdr10Pq = true
+        }
+        self.dispatchSurfaceDraw(
+            entry: entry,
+            pixelBuffer: pixelBuffer,
+            uvRect: uvRect,
+            sharp: sharp,
+            fullRange: fullRange,
+            isNv12_8: isNv12_8,
+            isBiPlanar444: isBiPlanar444,
+            isP010: isP010,
+            isYuv444Planar: isYuv444Planar,
+            isHdr10Pq: isHdr10Pq
+        )
     }
 }
 
@@ -1201,14 +1819,14 @@ final class SolunarFramePacer {
     private var statsArrIntervalsMs: [Double] = []
     private var statsDelIntervalsMs: [Double] = []
 
-    private let maxQueueCapacity = 8
+    private let maxQueueCapacity = 4
     private let cadenceWindowSize = 24
     private let idleSleepTimeoutSec: CFTimeInterval = 1.5
     private let statsReportIntervalSec: CFTimeInterval = 2.0
 
     init(onDeliver: @escaping (CVPixelBuffer) -> Void) {
         self.onDeliver = onDeliver
-        self.queue.reserveCapacity(9)
+        self.queue.reserveCapacity(5)
         self.recentDts.reserveCapacity(24)
         self.statsArrIntervalsMs.reserveCapacity(512)
         self.statsDelIntervalsMs.reserveCapacity(512)
@@ -1234,14 +1852,11 @@ final class SolunarFramePacer {
     }
 
     private func computeTargetCushionLocked(baseCadence: CFTimeInterval) -> Double {
-        if jitterEnvelope >= 0.012 || jitterEnvelope >= baseCadence * 1.3 {
-            return 2.5
-        }
         if jitterEnvelope >= 0.008 || jitterEnvelope >= baseCadence * 0.85 {
-            return 2.0
+            return 1.5
         }
         if jitterEnvelope >= 0.003 || jitterEnvelope >= baseCadence * 0.30 {
-            return 1.25
+            return 1.0
         }
         return 0.5
     }
@@ -1399,8 +2014,9 @@ final class SolunarFramePacer {
         let period = refreshPeriodSec
         let dt = lastArrivalTime > 0 ? (now - lastArrivalTime) : 0
         let vfrIdleThreshold = max(period * 4.0, 0.065)
+        let hardIdleThreshold = max(period * 6.0, 0.120)
 
-        if lastArrivalTime == 0 || dt > vfrIdleThreshold {
+        if lastArrivalTime == 0 || (queue.isEmpty && dt > vfrIdleThreshold) || dt > hardIdleThreshold {
             // Zone 0: VFR Idle Instant Wakeup — flush stale queue and anchor next
             // frame for 0ms hold while preserving learned cadence across short pauses.
             queue.removeAll(keepingCapacity: true)
@@ -1638,7 +2254,7 @@ final class SolunarFramePacer {
         }
 
         let headAge = now - queue[0].arrivalTime
-        let keepFrames = min(5, max(2, Int(ceil(targetCushion)) + 1))
+        let keepFrames = min(3, max(2, Int(ceil(targetCushion)) + 1))
         let severeAge = max(baseCadence * 6.0, 0.090)
         let severeOverflow = (queue.count >= maxQueueCapacity)
             || (queue.count > keepFrames + 1 && headAge > severeAge)
@@ -1716,7 +2332,10 @@ final class SolunarCvTexture: NSObject, FlutterTexture {
     private let registry: FlutterTextureRegistry
     private var lock = os_unfair_lock_s()
     private var currentBuffer: CVPixelBuffer?
+    private var lastRawIsHdr10Pq: Bool = false
+    private var lastRawChroma: String = ""
     var textureId: Int64 = -1
+    var ownerKey: ObjectIdentifier?
     private lazy var pacer: SolunarFramePacer = SolunarFramePacer { [weak self] buf in
         self?.publishPreparedBuffer(buf)
     }
@@ -1728,6 +2347,12 @@ final class SolunarCvTexture: NSObject, FlutterTexture {
 
     deinit {
         pacer.shutdown()
+    }
+
+    func setOwnerKey(_ key: ObjectIdentifier?) {
+        os_unfair_lock_lock(&lock)
+        ownerKey = key
+        os_unfair_lock_unlock(&lock)
     }
 
     func updateDisplay(screen: NSScreen?) {
@@ -1744,8 +2369,8 @@ final class SolunarCvTexture: NSObject, FlutterTexture {
 
     /// Pre-converts '444v'/NV12/BGRA into a pooled Metal-processed BGRA CVPixelBuffer
     /// on the decode thread so CVDisplayLink onVSync() never blocks on GPU completion.
-    private func prepareDisplayBuffer(_ buffer: CVPixelBuffer) -> CVPixelBuffer {
-        if let sharpened = SolunarMetalDirectRenderer.shared.sharpenForWindowed(buffer) {
+    private func prepareDisplayBuffer(_ buffer: CVPixelBuffer, poolOwnerId: Int64) -> CVPixelBuffer {
+        if let sharpened = SolunarMetalDirectRenderer.shared.sharpenForWindowed(buffer, poolOwnerId: poolOwnerId) {
             return sharpened
         }
         SolunarMetalDirectRenderer.shared.ensureSdrColorAttachments(on: buffer)
@@ -1756,28 +2381,50 @@ final class SolunarCvTexture: NSObject, FlutterTexture {
     private func publishPreparedBuffer(_ displayBuffer: CVPixelBuffer) {
         os_unfair_lock_lock(&lock)
         let id = textureId
+        let owner = ownerKey
         guard id >= 0 else {
             os_unfair_lock_unlock(&lock)
             return
         }
         currentBuffer = displayBuffer
         os_unfair_lock_unlock(&lock)
-        if SolunarMetalDirectRenderer.shared.present(pixelBuffer: displayBuffer, textureId: id) {
+        if SolunarMetalDirectRenderer.shared.present(pixelBuffer: displayBuffer, textureId: id, ownerKey: owner) {
             return
         }
         registry.textureFrameAvailable(id)
     }
 
     func setPixelBuffer(_ buffer: CVPixelBuffer) {
+        let fmt = CVPixelBufferGetPixelFormatType(buffer)
+        let isP010 = (fmt == kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange
+            || fmt == kCVPixelFormatType_420YpCbCr10BiPlanarFullRange)
+        let isNv12 = (fmt == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+            || fmt == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange)
+        let is444 = (fmt == OSType(0x34343476) || fmt == OSType(0x34343466)
+            || (CVPixelBufferGetPlaneCount(buffer) == 3
+                && CVPixelBufferGetWidthOfPlane(buffer, 1) == CVPixelBufferGetWidthOfPlane(buffer, 0)))
+        var rawHdr10Pq = false
+        if isP010,
+           let trc = CVBufferGetAttachment(buffer, kCVImageBufferTransferFunctionKey, nil)?.takeUnretainedValue(),
+           CFEqual(trc, kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ) {
+            rawHdr10Pq = true
+        }
+        let rawChroma = is444 ? "4:4:4" : ((isNv12 || isP010) ? "4:2:0" : "")
+
         os_unfair_lock_lock(&lock)
         let id = textureId
+        let owner = ownerKey
+        lastRawIsHdr10Pq = rawHdr10Pq
+        if !rawChroma.isEmpty {
+            lastRawChroma = rawChroma
+        }
         os_unfair_lock_unlock(&lock)
         if id >= 0 {
-            if SolunarMetalDirectRenderer.shared.isActive(for: id) {
+            if SolunarMetalDirectRenderer.shared.isActive(for: id, ownerKey: owner) {
                 if SolunarFramePacer.globalEnabled {
                     pacer.enqueue(buffer)
                 } else {
-                    _ = SolunarMetalDirectRenderer.shared.present(pixelBuffer: buffer, textureId: id)
+                    _ = SolunarMetalDirectRenderer.shared.present(pixelBuffer: buffer, textureId: id, ownerKey: owner)
                     os_unfair_lock_lock(&lock)
                     currentBuffer = buffer
                     os_unfair_lock_unlock(&lock)
@@ -1785,7 +2432,7 @@ final class SolunarCvTexture: NSObject, FlutterTexture {
                 }
                 return
             }
-            let prepared = prepareDisplayBuffer(buffer)
+            let prepared = prepareDisplayBuffer(buffer, poolOwnerId: id)
             if SolunarFramePacer.globalEnabled {
                 pacer.enqueue(prepared)
             } else {
@@ -1797,6 +2444,13 @@ final class SolunarCvTexture: NSObject, FlutterTexture {
             currentBuffer = buffer
             os_unfair_lock_unlock(&lock)
         }
+    }
+
+    func rawStreamTelemetry() -> (isHdr10Pq: Bool, chroma: String) {
+        os_unfair_lock_lock(&lock)
+        let res = (lastRawIsHdr10Pq, lastRawChroma)
+        os_unfair_lock_unlock(&lock)
+        return res
     }
 
     func currentPixelBuffer() -> CVPixelBuffer? {
@@ -1828,9 +2482,10 @@ final class SolunarCvTextureRegistryStore {
     func register(with registry: FlutterTextureRegistry, owner: AnyObject? = nil, initialScreen: NSScreen? = nil) -> (Int64, Int) {
         let tex = SolunarCvTexture(registry: registry)
         let id = registry.register(tex)
-        tex.textureId = id
-        tex.updateDisplay(screen: initialScreen ?? NSScreen.main)
         let key = owner.map { ObjectIdentifier($0) }
+        tex.textureId = id
+        tex.ownerKey = key
+        tex.updateDisplay(screen: initialScreen ?? NSScreen.main)
         let compositeKey = TextureKey(registryId: ObjectIdentifier(registry), textureId: id)
         os_unfair_lock_lock(&lock)
         textures[compositeKey] = (tex, registry, key)
@@ -1839,11 +2494,53 @@ final class SolunarCvTextureRegistryStore {
         return (id, ptr)
     }
 
+    func bindOwner(_ owner: AnyObject?, forTextureIds ids: [Int64], screen: NSScreen? = nil) {
+        guard let owner = owner, !ids.isEmpty else { return }
+        let ownerKey = ObjectIdentifier(owner)
+        let idSet = Set(ids)
+        var boundTextures: [SolunarCvTexture] = []
+        os_unfair_lock_lock(&lock)
+        for (k, entry) in textures {
+            if idSet.contains(k.textureId) && (entry.ownerKey == nil || entry.ownerKey == ownerKey) {
+                textures[k] = (entry.texture, entry.registry, ownerKey)
+                boundTextures.append(entry.texture)
+            }
+        }
+        os_unfair_lock_unlock(&lock)
+        for tex in boundTextures {
+            tex.setOwnerKey(ownerKey)
+            if let scr = screen {
+                tex.updateDisplay(screen: scr)
+            }
+        }
+    }
+
+    func bindUnboundTextures(forRegistry registry: FlutterTextureRegistry, owner: AnyObject?, screen: NSScreen? = nil) {
+        guard let owner = owner else { return }
+        let ownerKey = ObjectIdentifier(owner)
+        let regId = ObjectIdentifier(registry)
+        var boundTextures: [SolunarCvTexture] = []
+        os_unfair_lock_lock(&lock)
+        for (k, entry) in textures {
+            if k.registryId == regId && entry.ownerKey == nil {
+                textures[k] = (entry.texture, entry.registry, ownerKey)
+                boundTextures.append(entry.texture)
+            }
+        }
+        os_unfair_lock_unlock(&lock)
+        for tex in boundTextures {
+            tex.setOwnerKey(ownerKey)
+            if let scr = screen {
+                tex.updateDisplay(screen: scr)
+            }
+        }
+    }
+
     func updateDisplay(screen: NSScreen?, forOwner owner: AnyObject? = nil) {
         let targetKey = owner.map { ObjectIdentifier($0) }
         os_unfair_lock_lock(&lock)
         let matching = textures.values.filter { entry in
-            targetKey == nil || entry.ownerKey == nil || entry.ownerKey == targetKey
+            targetKey == nil || entry.ownerKey == targetKey
         }
         os_unfair_lock_unlock(&lock)
         for entry in matching {
@@ -1860,17 +2557,31 @@ final class SolunarCvTextureRegistryStore {
         }
     }
 
-    func currentPixelBuffer(for textureId: Int64) -> CVPixelBuffer? {
+    func currentPixelBuffer(for textureId: Int64, ownerKey: ObjectIdentifier? = nil) -> CVPixelBuffer? {
         guard textureId >= 0 else { return nil }
         os_unfair_lock_lock(&lock)
-        let entry = textures.first(where: { $0.key.textureId == textureId })?.value
+        let entry = textures.first(where: { pair in
+            pair.key.textureId == textureId && (ownerKey == nil || pair.value.ownerKey == ownerKey)
+        })?.value
         os_unfair_lock_unlock(&lock)
         return entry?.texture.currentPixelBuffer()
     }
 
-    func notifyFrameAvailable(textureId: Int64) {
+    func rawStreamTelemetry(for textureId: Int64, ownerKey: ObjectIdentifier? = nil) -> (isHdr10Pq: Bool, chroma: String) {
+        guard textureId >= 0 else { return (false, "") }
         os_unfair_lock_lock(&lock)
-        let matching = textures.filter { $0.key.textureId == textureId }.map { $0.value }
+        let entry = textures.first(where: { pair in
+            pair.key.textureId == textureId && (ownerKey == nil || pair.value.ownerKey == ownerKey)
+        })?.value ?? textures.first(where: { $0.key.textureId == textureId })?.value
+        os_unfair_lock_unlock(&lock)
+        return entry?.texture.rawStreamTelemetry() ?? (false, "")
+    }
+
+    func notifyFrameAvailable(textureId: Int64, ownerKey: ObjectIdentifier? = nil) {
+        os_unfair_lock_lock(&lock)
+        let matching = textures.filter { pair in
+            pair.key.textureId == textureId && (ownerKey == nil || pair.value.ownerKey == ownerKey)
+        }.map { $0.value }
         os_unfair_lock_unlock(&lock)
         for entry in matching {
             entry.registry.textureFrameAvailable(textureId)
@@ -1884,6 +2595,7 @@ final class SolunarCvTextureRegistryStore {
         os_unfair_lock_unlock(&lock)
         if let entry = entry {
             entry.texture.shutdown()
+            SolunarMetalDirectRenderer.shared.removeWindowedPools(for: textureId)
             entry.registry.unregisterTexture(textureId)
         }
     }
@@ -1947,6 +2659,48 @@ final class SolunarCvTextureRegistryStore {
                     SolunarMetalDirectRenderer.shared.disableFromSystemEvent(window: targetWin)
                     result(false)
                 }
+            case "setDirectMetalPieces":
+                let targetWin = (weakOwner as? NSWindow) ?? weakView?.window
+                if let args = call.arguments as? [String: Any] {
+                    let active = (args["active"] as? Bool) ?? false
+                    let x = (args["x"] as? NSNumber)?.doubleValue ?? 0
+                    let y = (args["y"] as? NSNumber)?.doubleValue ?? 0
+                    let w = (args["width"] as? NSNumber)?.doubleValue ?? 0
+                    let h = (args["height"] as? NSNumber)?.doubleValue ?? 0
+                    let sharp = (args["sharpness"] as? NSNumber)?.floatValue ?? 0.35
+                    let rawPieces = (args["pieces"] as? [[String: Any]]) ?? []
+                    var parsed: [SolunarMetalDirectRenderer.DirectPiece] = []
+                    for p in rawPieces {
+                        let tid = (p["textureId"] as? NSNumber)?.int64Value ?? -1
+                        let dx = (p["dstX"] as? NSNumber)?.doubleValue ?? 0.0
+                        let dy = (p["dstY"] as? NSNumber)?.doubleValue ?? 0.0
+                        let dw = (p["dstW"] as? NSNumber)?.doubleValue ?? 0.0
+                        let dh = (p["dstH"] as? NSNumber)?.doubleValue ?? 0.0
+                        let ux = (p["uvX"] as? NSNumber)?.doubleValue ?? 0.0
+                        let uy = (p["uvY"] as? NSNumber)?.doubleValue ?? 0.0
+                        let uw = (p["uvW"] as? NSNumber)?.doubleValue ?? 1.0
+                        let uh = (p["uvH"] as? NSNumber)?.doubleValue ?? 1.0
+                        parsed.append(SolunarMetalDirectRenderer.DirectPiece(
+                            textureId: tid,
+                            dstNorm: CGRect(x: dx, y: dy, width: dw, height: dh),
+                            srcUv: CGRect(x: ux, y: uy, width: uw, height: uh)
+                        ))
+                    }
+                    let ok = SolunarMetalDirectRenderer.shared.configurePieces(
+                        window: targetWin,
+                        active: active,
+                        pieces: parsed,
+                        x: x,
+                        y: y,
+                        width: w,
+                        height: h,
+                        sharpness: sharp
+                    )
+                    result(ok)
+                } else {
+                    SolunarMetalDirectRenderer.shared.disableFromSystemEvent(window: targetWin)
+                    result(false)
+                }
             case "setSharpness":
                 let sharp = (call.arguments as? NSNumber)?.floatValue ?? 0.35
                 SolunarMetalDirectRenderer.shared.setSharpness(sharp)
@@ -1955,6 +2709,15 @@ final class SolunarCvTextureRegistryStore {
                 let enabled = (call.arguments as? Bool) ?? true
                 SolunarMetalDirectRenderer.shared.setFramePacing(enabled)
                 result(true)
+            case "getRenderTelemetry":
+                let targetWin = (weakOwner as? NSWindow) ?? weakView?.window
+                var texId: Int64 = -1
+                if let args = call.arguments as? [String: Any] {
+                    texId = (args["textureId"] as? NSNumber)?.int64Value ?? -1
+                } else if let num = call.arguments as? NSNumber {
+                    texId = num.int64Value
+                }
+                result(SolunarMetalDirectRenderer.shared.renderTelemetry(window: targetWin, textureId: texId))
             case "setRawInputConfig":
                 if let args = call.arguments as? [String: Any] {
                     let active = (args["active"] as? Bool) ?? false
@@ -1975,7 +2738,8 @@ final class SolunarCvTextureRegistryStore {
                         originY: oy,
                         remoteW: rw,
                         remoteH: rh,
-                        relative: rel
+                        relative: rel,
+                        channel: channel
                     )
                     result(true)
                 } else {
@@ -2241,12 +3005,14 @@ final class SolunarRawInputBridge {
 
     private struct WindowRawConfig {
         weak var window: NSWindow?
+        weak var channel: FlutterMethodChannel?
         var videoRect: CGRect
         var originX: Int32
         var originY: Int32
         var remoteW: Int32
         var remoteH: Int32
         var relativeMode: Bool
+        var wasInsideVideo: Bool = false
     }
 
     private var configs: [ObjectIdentifier: WindowRawConfig] = [:]
@@ -2269,20 +3035,24 @@ final class SolunarRawInputBridge {
         originY: Int32,
         remoteW: Int32,
         remoteH: Int32,
-        relative: Bool
+        relative: Bool,
+        channel: FlutterMethodChannel? = nil
     ) {
         guard let win = window else { return }
         let key = ObjectIdentifier(win)
         let canEnable = active && videoRect.width > 1 && videoRect.height > 1 && remoteW > 0 && remoteH > 0
         if canEnable {
+            let prevInside = configs[key]?.wasInsideVideo ?? false
             configs[key] = WindowRawConfig(
                 window: win,
+                channel: channel,
                 videoRect: videoRect,
                 originX: originX,
                 originY: originY,
                 remoteW: remoteW,
                 remoteH: remoteH,
-                relativeMode: relative
+                relativeMode: relative,
+                wasInsideVideo: prevInside
             )
         } else {
             configs.removeValue(forKey: key)
@@ -2349,8 +3119,11 @@ final class SolunarRawInputBridge {
 
     private func handleEvent(_ event: NSEvent) -> NSEvent? {
         guard NSApp.modalWindow == nil,
-              let evWin = event.window,
-              let cfg = configs[ObjectIdentifier(evWin)],
+              let evWin = event.window else {
+            return event
+        }
+        let winKey = ObjectIdentifier(evWin)
+        guard let cfg = configs[winKey],
               evWin.attachedSheet == nil,
               evWin.isKeyWindow,
               evWin.styleMask.contains(.fullScreen),
@@ -2362,6 +3135,7 @@ final class SolunarRawInputBridge {
         // Yield the full top floating toolbar band to Flutter so left telemetry,
         // center menus, and right fullscreen/disconnect buttons never get intercepted.
         if !cfg.relativeMode && topY < 68.0 {
+            configs[winKey]?.wasInsideVideo = false
             return event
         }
         let mods = modifierMask(event.modifierFlags)
@@ -2379,7 +3153,13 @@ final class SolunarRawInputBridge {
             }
         }
         guard cfg.videoRect.contains(CGPoint(x: loc.x, y: topY)) else {
+            configs[winKey]?.wasInsideVideo = false
             return event
+        }
+        let isMouseDown = (event.type == .leftMouseDown || event.type == .rightMouseDown || event.type == .otherMouseDown)
+        if !cfg.wasInsideVideo || isMouseDown {
+            configs[winKey]?.wasInsideVideo = true
+            cfg.channel?.invokeMethod("onRawInputFocus", arguments: ["clicked": isMouseDown])
         }
         let nx = (loc.x - cfg.videoRect.origin.x) / cfg.videoRect.width
         let ny = (topY - cfg.videoRect.origin.y) / cfg.videoRect.height
@@ -2468,6 +3248,19 @@ final class SolunarDisplayTopologyProvider {
             let rotation = Int(CGDisplayRotation(displayId).rounded())
             let maxEdr = Double(screen.maximumPotentialExtendedDynamicRangeColorComponentValue)
             let supportsHdr = maxEdr > 1.05
+            let rawMm = CGDisplayScreenSize(displayId)
+            var widthMm = Double(rawMm.width)
+            var heightMm = Double(rawMm.height)
+            if !widthMm.isFinite || !heightMm.isFinite
+                || widthMm < 50.0 || heightMm < 50.0
+                || widthMm > 4000.0 || heightMm > 4000.0 {
+                // Fallback when EDID physical size is unavailable (~96 logical PPI)
+                widthMm = max(120.0, Double(cgBounds.size.width) * 0.264583)
+                heightMm = max(80.0, Double(cgBounds.size.height) * 0.264583)
+            }
+            if (physW > physH) != (widthMm > heightMm) {
+                swap(&widthMm, &heightMm)
+            }
             let displayName: String = {
                 if #available(macOS 10.15, *) {
                     return screen.localizedName
@@ -2485,6 +3278,8 @@ final class SolunarDisplayTopologyProvider {
                 "logicalHeight": Double(cgBounds.size.height),
                 "physicalWidth": physW,
                 "physicalHeight": physH,
+                "widthMm": widthMm,
+                "heightMm": heightMm,
                 "scaleFactor": scale,
                 "refreshRateHz": hz,
                 "rotationDegrees": rotation,
@@ -2511,6 +3306,11 @@ final class SolunarDisplayTopologyProvider {
 }
 
 class MainFlutterWindow: NSWindow {
+    private static let observedSubWindows = NSHashTable<NSWindow>.weakObjects()
+    private var isRelocatingFullscreen: Bool = false
+    private var pendingRelocateScreen: NSScreen?
+    private var pendingRelocateWantFullscreen: Bool = true
+    private var pendingRelocateCompletion: FlutterResult?
     private static let fullscreenWorkAreaSizes = NSMapTable<NSWindow, NSValue>(
         keyOptions: [.weakMemory, .objectPointerPersonality],
         valueOptions: .strongMemory
@@ -2583,6 +3383,69 @@ class MainFlutterWindow: NSWindow {
                 let enabled = (call.arguments as? Bool) ?? true
                 SolunarMetalDirectRenderer.shared.setFramePacing(enabled)
                 result(true)
+            case "getCurrentScreenIndex":
+                if let cur = self.screen, let idx = NSScreen.screens.firstIndex(of: cur) {
+                    result(idx)
+                } else {
+                    result(0)
+                }
+            case "moveToScreen":
+                guard let args = call.arguments as? [String: Any],
+                      let screenIndex = (args["screenIndex"] as? NSNumber)?.intValue else {
+                    result(false)
+                    return
+                }
+                let screens = NSScreen.screens
+                guard screenIndex >= 0 && screenIndex < screens.count else {
+                    result(false)
+                    return
+                }
+                let targetScreen = screens[screenIndex]
+                let wantFs = (args["fullscreen"] as? Bool) ?? true
+                if self.screen == targetScreen {
+                    if wantFs && !self.styleMask.contains(.fullScreen) {
+                        self.toggleFullScreen(nil)
+                    }
+                    result(true)
+                    return
+                }
+                if let prev = self.pendingRelocateCompletion {
+                    self.pendingRelocateCompletion = nil
+                    prev(false)
+                }
+                let finishWithTimeout: () -> Void = { [weak self] in
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 3.0) { [weak self] in
+                        guard let self = self, self.isRelocatingFullscreen else { return }
+                        self.isRelocatingFullscreen = false
+                        self.pendingRelocateScreen = nil
+                        let cb = self.pendingRelocateCompletion
+                        self.pendingRelocateCompletion = nil
+                        cb?(true)
+                    }
+                }
+                if self.styleMask.contains(.fullScreen) {
+                    self.isRelocatingFullscreen = true
+                    self.pendingRelocateScreen = targetScreen
+                    self.pendingRelocateWantFullscreen = wantFs
+                    self.pendingRelocateCompletion = result
+                    self.toggleFullScreen(nil)
+                    finishWithTimeout()
+                } else {
+                    self.setFrame(targetScreen.visibleFrame, display: true)
+                    SolunarCvTextureRegistryStore.shared.updateDisplay(screen: targetScreen, forOwner: self)
+                    if wantFs {
+                        self.isRelocatingFullscreen = true
+                        self.pendingRelocateScreen = nil
+                        self.pendingRelocateWantFullscreen = true
+                        self.pendingRelocateCompletion = result
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [weak self] in
+                            self?.toggleFullScreen(nil)
+                        }
+                        finishWithTimeout()
+                    } else {
+                        result(true)
+                    }
+                }
             default:
                 result(FlutterMethodNotImplemented)
             }
@@ -2592,7 +3455,15 @@ class MainFlutterWindow: NSWindow {
             object: self,
             queue: .main
         ) { [weak self] _ in
-            SolunarCvTextureRegistryStore.shared.updateDisplay(screen: self?.screen, forOwner: self)
+            guard let self = self else { return }
+            SolunarCvTextureRegistryStore.shared.updateDisplay(screen: self.screen, forOwner: self)
+            if self.isRelocatingFullscreen {
+                self.isRelocatingFullscreen = false
+                self.pendingRelocateScreen = nil
+                let cb = self.pendingRelocateCompletion
+                self.pendingRelocateCompletion = nil
+                cb?(true)
+            }
             solunarWindowChannel.invokeMethod("onFullScreenChanged", arguments: true)
         }
         NotificationCenter.default.addObserver(
@@ -2600,9 +3471,36 @@ class MainFlutterWindow: NSWindow {
             object: self,
             queue: .main
         ) { [weak self] _ in
+            guard let self = self else { return }
             SolunarMetalDirectRenderer.shared.disableFromSystemEvent(window: self)
             SolunarRawInputBridge.shared.remove(window: self)
-            SolunarCvTextureRegistryStore.shared.updateDisplay(screen: self?.screen, forOwner: self)
+            if self.isRelocatingFullscreen, let targetScreen = self.pendingRelocateScreen {
+                self.pendingRelocateScreen = nil
+                let wantFs = self.pendingRelocateWantFullscreen
+                // Defer setFrame slightly so AppKit finishes restoring the old
+                // pre-fullscreen frame before we move the window to targetScreen.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { [weak self] in
+                    guard let self = self else { return }
+                    self.setFrame(targetScreen.visibleFrame, display: true)
+                    self.makeKeyAndOrderFront(nil)
+                    SolunarCvTextureRegistryStore.shared.updateDisplay(screen: targetScreen, forOwner: self)
+                    if wantFs {
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) { [weak self] in
+                            guard let self = self, self.isRelocatingFullscreen else { return }
+                            if !self.styleMask.contains(.fullScreen) {
+                                self.toggleFullScreen(nil)
+                            }
+                        }
+                    } else {
+                        self.isRelocatingFullscreen = false
+                        let cb = self.pendingRelocateCompletion
+                        self.pendingRelocateCompletion = nil
+                        cb?(true)
+                    }
+                }
+                return
+            }
+            SolunarCvTextureRegistryStore.shared.updateDisplay(screen: self.screen, forOwner: self)
             solunarWindowChannel.invokeMethod("onFullScreenChanged", arguments: false)
         }
         NotificationCenter.default.addObserver(
@@ -2668,7 +3566,11 @@ class MainFlutterWindow: NSWindow {
                     result(FlutterMethodNotImplemented)
                 }
             }
-            if let win = subWindow {
+            func attachSubWindowObservers(_ win: NSWindow) {
+                guard !MainFlutterWindow.observedSubWindows.contains(win) else { return }
+                MainFlutterWindow.observedSubWindows.add(win)
+                SolunarCvTextureRegistryStore.shared.bindUnboundTextures(forRegistry: subRegistrar.textures, owner: win, screen: win.screen)
+                SolunarCvTextureRegistryStore.shared.updateDisplay(screen: win.screen, forOwner: win)
                 NotificationCenter.default.addObserver(
                     forName: NSWindow.didEnterFullScreenNotification,
                     object: win,
@@ -2701,6 +3603,21 @@ class MainFlutterWindow: NSWindow {
                     queue: .main
                 ) { [weak win] _ in
                     SolunarCvTextureRegistryStore.shared.updateDisplay(screen: win?.screen, forOwner: win)
+                }
+            }
+            if let win = subWindow {
+                attachSubWindowObservers(win)
+            } else {
+                DispatchQueue.main.async { [weak controller] in
+                    if let win = controller?.view.window {
+                        attachSubWindowObservers(win)
+                    } else {
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak controller] in
+                            if let win = controller?.view.window {
+                                attachSubWindowObservers(win)
+                            }
+                        }
+                    }
                 }
             }
 

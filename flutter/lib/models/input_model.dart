@@ -23,6 +23,7 @@ import 'local_flutter_shortcuts.dart';
 import 'relative_mouse_model.dart';
 import '../common.dart';
 import '../consts.dart';
+import '../solunar/canvas/solunar_canvas_compositor.dart';
 
 /// Mouse button enum.
 enum MouseButtons { left, right, wheel, back, forward }
@@ -2336,6 +2337,8 @@ class InputModel {
     return null;
   }
 
+  int? _freeCanvasDragDisplayIndex;
+
   Point? _handlePointerDevicePos(
     String kind,
     double x,
@@ -2347,6 +2350,49 @@ class InputModel {
     bool onExit = false,
     int buttons = kPrimaryMouseButton,
   }) {
+    final freePi = parent.target?.ffiModel.pi;
+    if (freePi != null &&
+        freePi.hasCanvasPieces &&
+        canvas.size.width > 0 &&
+        canvas.size.height > 0) {
+      final normX = (x / canvas.size.width).clamp(0.0, 1.0);
+      final normY = (y / canvas.size.height).clamp(0.0, 1.0);
+      int? lockedDisplay;
+      if (evtType == kMouseEventTypeDown) {
+        lockedDisplay = null;
+      } else if (evtType == kMouseEventTypeUp) {
+        lockedDisplay = _freeCanvasDragDisplayIndex;
+      } else if (buttons != 0) {
+        lockedDisplay = _freeCanvasDragDisplayIndex;
+      } else {
+        _freeCanvasDragDisplayIndex = null;
+        lockedDisplay = null;
+      }
+      final hit = SolunarCanvasCompositor.hitTestMonitorPoint(
+        normPos: Offset(normX, normY),
+        pieces: freePi.canvasPieces!,
+        remoteDisplays: freePi.displays,
+        clampNearest: onExit,
+        lockedDisplayIndex: lockedDisplay,
+      );
+      if (evtType == kMouseEventTypeDown) {
+        _freeCanvasDragDisplayIndex = hit?.displayIndex;
+      } else if (evtType == kMouseEventTypeUp) {
+        _freeCanvasDragDisplayIndex = null;
+      }
+      if (hit == null) return null;
+      return InputModel.getPointInRemoteRect(
+        true,
+        peerPlatform,
+        kind,
+        evtType,
+        hit.point.dx,
+        hit.point.dy,
+        hit.displayRect,
+        buttons: buttons,
+      );
+    }
+    _freeCanvasDragDisplayIndex = null;
     if (rect == null) {
       return null;
     }
@@ -2385,6 +2431,24 @@ class InputModel {
     }
     x += rect.left;
     y += rect.top;
+
+    final pi = parent.target?.ffiModel.pi;
+    if (pi != null && pi.hasCustomCanvasLayout) {
+      final mapped = pi.canvasToRemoteOffset(x, y, clampNearest: onExit);
+      if (mapped == null) {
+        return null;
+      }
+      return InputModel.getPointInRemoteRect(
+        true,
+        peerPlatform,
+        kind,
+        evtType,
+        mapped.point.dx,
+        mapped.point.dy,
+        mapped.displayRect,
+        buttons: buttons,
+      );
+    }
 
     if (onExit) {
       final pos = setNearestEdge(x, y, rect);

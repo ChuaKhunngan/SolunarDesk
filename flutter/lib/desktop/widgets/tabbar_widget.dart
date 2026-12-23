@@ -11,6 +11,7 @@ import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/desktop/pages/remote_page.dart';
 import 'package:flutter_hbb/desktop/pages/view_camera_page.dart';
 import 'package:flutter_hbb/main.dart';
+import 'package:flutter_hbb/models/desktop_render_texture.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:flutter_hbb/models/state_model.dart';
 import 'package:get/get.dart';
@@ -590,7 +591,11 @@ class _DesktopTabState extends State<DesktopTab>
               }
             }())));
     if (tabType == DesktopTabType.remoteScreen) {
-      return Container(color: kColorCanvas, child: child);
+      return Obx(() => Container(
+          color: (isMacOS && SolunarDirectMetalBridge.active.value)
+              ? Colors.transparent
+              : kColorCanvas,
+          child: child));
     } else {
       return child;
     }

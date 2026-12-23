@@ -54,6 +54,11 @@ class LocalPhysicalDisplay {
   final int physicalWidth;
   final int physicalHeight;
 
+  /// Real-world panel dimensions in millimeters from OS EDID (`CGDisplayScreenSize` / EDID).
+  /// `0.0` when unavailable; use [effectiveWidthMm] / [effectiveHeightMm] for safe fallback.
+  final double widthMm;
+  final double heightMm;
+
   final double scaleFactor;
   final double refreshRateHz;
   final int rotationDegrees;
@@ -76,6 +81,8 @@ class LocalPhysicalDisplay {
     required this.logicalFrame,
     required this.physicalWidth,
     required this.physicalHeight,
+    this.widthMm = 0.0,
+    this.heightMm = 0.0,
     required this.scaleFactor,
     required this.refreshRateHz,
     this.rotationDegrees = 0,
@@ -88,6 +95,14 @@ class LocalPhysicalDisplay {
 
   double get physicalAspectRatio =>
       physicalHeight > 0 ? physicalWidth / physicalHeight : 16.0 / 9.0;
+
+  double get effectiveWidthMm => widthMm >= 50.0
+      ? widthMm
+      : (logicalFrame.width > 0 ? logicalFrame.width * 0.264583 : 527.0);
+
+  double get effectiveHeightMm => heightMm >= 50.0
+      ? heightMm
+      : (effectiveWidthMm / physicalAspectRatio);
 
   String get resolutionLabel => '${physicalWidth}×$physicalHeight';
 
@@ -131,6 +146,8 @@ class LocalPhysicalDisplay {
     final lh = (map['logicalHeight'] as num?)?.toDouble() ?? 1080.0;
     final pw = (map['physicalWidth'] as num?)?.toInt() ?? (lw * scale).round();
     final ph = (map['physicalHeight'] as num?)?.toInt() ?? (lh * scale).round();
+    final wMm = (map['widthMm'] as num?)?.toDouble() ?? 0.0;
+    final hMm = (map['heightMm'] as num?)?.toDouble() ?? 0.0;
     final hz = (map['refreshRateHz'] as num?)?.toDouble() ?? 60.0;
     final rot = (map['rotationDegrees'] as num?)?.toInt() ?? 0;
     final edr = (map['maxEdr'] as num?)?.toDouble() ?? 1.0;
@@ -147,6 +164,8 @@ class LocalPhysicalDisplay {
       logicalFrame: Rect.fromLTWH(lx, ly, lw, lh),
       physicalWidth: pw > 0 ? pw : 1920,
       physicalHeight: ph > 0 ? ph : 1080,
+      widthMm: wMm > 0 ? wMm : 0.0,
+      heightMm: hMm > 0 ? hMm : 0.0,
       scaleFactor: scale,
       refreshRateHz: hz >= 24.0 ? hz : 60.0,
       rotationDegrees: rot,
@@ -171,6 +190,8 @@ class LocalPhysicalDisplay {
         'logicalHeight': logicalFrame.height,
         'physicalWidth': physicalWidth,
         'physicalHeight': physicalHeight,
+        'widthMm': widthMm,
+        'heightMm': heightMm,
         'scaleFactor': scaleFactor,
         'refreshRateHz': refreshRateHz,
         'rotationDegrees': rotationDegrees,

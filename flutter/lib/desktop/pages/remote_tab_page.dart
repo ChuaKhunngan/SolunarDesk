@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:async';
+import 'package:flutter_hbb/solunar/canvas/solunar_canvas_compositor.dart';
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
@@ -8,6 +9,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/common/shared_state.dart';
 import 'package:flutter_hbb/consts.dart';
+import 'package:flutter_hbb/models/desktop_render_texture.dart';
 import 'package:flutter_hbb/models/input_model.dart';
 import 'package:flutter_hbb/models/state_model.dart';
 import 'package:flutter_hbb/desktop/pages/remote_page.dart';
@@ -133,9 +135,14 @@ class _ConnectionTabPageState extends State<ConnectionTabPage> {
 
   @override
   Widget build(BuildContext context) {
-    final child = Scaffold(
-      backgroundColor: Theme.of(context).colorScheme.background,
-      body: DesktopTab(
+    final child = Obx(() {
+      final transparentForDirectMetal =
+          isMacOS && SolunarDirectMetalBridge.active.value;
+      return Scaffold(
+        backgroundColor: transparentForDirectMetal
+            ? Colors.transparent
+            : Theme.of(context).colorScheme.background,
+        body: DesktopTab(
         controller: tabController,
         onWindowCloseButton: handleWindowCloseButton,
         tail: Row(
@@ -219,6 +226,7 @@ class _ConnectionTabPageState extends State<ConnectionTabPage> {
         }),
       ),
     );
+    });
     final tabWidget = isLinux
         ? buildVirtualWindowFrame(context, child)
         : workaroundWindowBorder(
@@ -560,6 +568,7 @@ class _ConnectionTabPageState extends State<ConnectionTabPage> {
       final id = args['id'] as String?;
       final display = (args['display'] as num?)?.toInt();
       final displaysRaw = args['displays'] as List<dynamic>?;
+      final piecesRaw = args['pieces'] as List<dynamic>?;
       if (id != null && display != null) {
         RemotePage? targetPage;
         for (final tab in tabController.state.value.tabs) {
@@ -571,17 +580,68 @@ class _ConnectionTabPageState extends State<ConnectionTabPage> {
         if (targetPage != null) {
           final ffi = targetPage.ffi;
           final pi = ffi.ffiModel.pi;
-          if (displaysRaw != null && displaysRaw.length > 1) {
+          final parsedPieces = piecesRaw
+              ?.whereType<Map<String, dynamic>>()
+              .map(SolunarVisiblePiece.fromJson)
+              .toList();
+          if (parsedPieces != null && parsedPieces.isNotEmpty) {
+            final seen = <int>{};
+            final uniqueDisplays = <int>[];
+            for (final p in parsedPieces) {
+              if (seen.add(p.displayIndex)) uniqueDisplays.add(p.displayIndex);
+            }
+            final effectiveDisplay = uniqueDisplays.length > 1
+                ? kAllDisplayValue
+                : uniqueDisplays.first;
+            await bind.sessionSwitchDisplay(
+              isDesktop: isDesktop,
+              sessionId: ffi.sessionId,
+              value: Int32List.fromList(uniqueDisplays),
+            );
+            ffi.ffiModel.switchToNewDisplay(
+              effectiveDisplay,
+              ffi.sessionId,
+              id,
+              displayOrder: uniqueDisplays,
+              canvasPieces: parsedPieces,
+            );
+          } else if (displaysRaw != null && displaysRaw.length > 1) {
             final list = displaysRaw.map((e) => (e as num).toInt()).toList();
             await bind.sessionSwitchDisplay(
               isDesktop: isDesktop,
               sessionId: ffi.sessionId,
               value: Int32List.fromList(list),
             );
-            ffi.ffiModel
-                .switchToNewDisplay(kAllDisplayValue, ffi.sessionId, id);
+            ffi.ffiModel.switchToNewDisplay(
+              kAllDisplayValue,
+              ffi.sessionId,
+              id,
+              displayOrder: list,
+            );
           } else {
-            openMonitorInTheSameTab(display, ffi, pi);
+            ffi.ffiModel.lastUserDisplay = display;
+            ffi.ffiModel.cancelPendingRestoreTimer();
+            ffi.ffiModel.pendingMonitorRestore = null;
+            if (pi.forceTextureRender && display != kAllDisplayValue) {
+              ffi.imageModel.clearImage();
+            }
+            final displays = display == kAllDisplayValue
+                ? List.generate(pi.displays.length, (index) => index)
+                : [display];
+            await bind.sessionSwitchDisplay(
+              isDesktop: isDesktop,
+              sessionId: ffi.sessionId,
+              value: Int32List.fromList(displays),
+            );
+            ffi.ffiModel.switchToNewDisplay(display, ffi.sessionId, id);
+          }
+          for (final delayMs in const [150, 400]) {
+            Future.delayed(Duration(milliseconds: delayMs), () {
+              if (!mounted) return;
+              try {
+                sessionRefreshVideo(ffi.sessionId, pi);
+              } catch (_) {}
+            });
           }
           return true;
         }

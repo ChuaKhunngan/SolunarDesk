@@ -111,6 +111,8 @@ class _SolunarTelemetryPanelState extends State<SolunarTelemetryPanel> {
           sessionId: _sessionId, arg: 'show-quality-monitor');
       final i444 = bind.sessionGetToggleOptionSync(
           sessionId: _sessionId, arg: 'i444');
+      await widget.ffi.qualityMonitorModel
+          .syncNativeRenderTelemetry(force: true);
       if (!SolunarDirectMetalBridge.framePacingInitialized) {
         final rawPacing = await bind.mainGetOption(key: 'solunar-frame-pacing');
         final pacing = rawPacing == null || rawPacing.isEmpty
@@ -164,13 +166,6 @@ class _SolunarTelemetryPanelState extends State<SolunarTelemetryPanel> {
     return trimmed;
   }
 
-  String _formatChroma(String? raw) {
-    final c = (raw ?? '').trim().toUpperCase();
-    if (c.contains('444')) return '4:4:4';
-    if (c.contains('420')) return '4:2:0';
-    if (c.isNotEmpty) return c;
-    return '4:2:0';
-  }
 
   String _formatCodec(String? raw) {
     final c = (raw ?? '').trim().toUpperCase();
@@ -180,22 +175,6 @@ class _SolunarTelemetryPanelState extends State<SolunarTelemetryPanel> {
     return c;
   }
 
-  String _formatResolution() {
-    try {
-      final pi = widget.ffi.ffiModel.pi;
-      if (pi.displays.isNotEmpty) {
-        final idx = (pi.currentDisplay >= 0 &&
-                pi.currentDisplay < pi.displays.length)
-            ? pi.currentDisplay
-            : 0;
-        final d = pi.displays[idx];
-        if (d.width > 0 && d.height > 0) {
-          return '${d.width}×${d.height}';
-        }
-      }
-    } catch (_) {}
-    return '—';
-  }
 
   String _transportBadge() {
     final fm = widget.ffi.ffiModel;
@@ -222,8 +201,8 @@ class _SolunarTelemetryPanelState extends State<SolunarTelemetryPanel> {
           final speed = (qm.data.speed ?? '').trim();
           final targetBitrate = _formatBitrate(qm.data.targetBitrate);
           final codec = _formatCodec(qm.data.codecFormat);
-          final chroma = _formatChroma(qm.data.chroma);
-          final res = _formatResolution();
+          final chroma = qm.chromaLabel;
+          final res = qm.resolutionLabel ?? '—';
           final capLabel =
               _bitrateCapMbps > 0 ? '$_bitrateCapMbps Mbps' : st('自动');
 
@@ -377,7 +356,7 @@ class _SolunarTelemetryPanelState extends State<SolunarTelemetryPanel> {
                 ),
                 _infoRow(
                   label: st('自适应帧步调 (AFP)'),
-                  value: qm.framePacingLabel,
+                  value: qm.framePacingDetailLabel,
                   valueColor: qm.framePacingActive ? green : mutedText,
                   mutedText: mutedText,
                 ),

@@ -44,6 +44,7 @@ import '../common/widgets/dialog.dart';
 import 'input_model.dart';
 import 'platform_model.dart';
 import 'package:flutter_hbb/solunar/state/app_state.dart';
+import 'package:flutter_hbb/solunar/canvas/solunar_canvas_compositor.dart';
 import 'package:flutter_hbb/utils/scale.dart';
 
 import 'package:flutter_hbb/generated_bridge.dart'
@@ -188,7 +189,24 @@ class FfiModel with ChangeNotifier {
   }
 
   Rect? globalDisplaysRect() => _getDisplaysRect(_pi.displays, true);
-  Rect? displaysRect() => _getDisplaysRect(_pi.getCurDisplays(), false);
+  Rect? displaysRect() {
+    if (_pi.hasCustomCanvasLayout) {
+      final tiles = _pi.getCanvasTiles();
+      if (tiles.isEmpty) return null;
+      double l = tiles.first.virtualRect.left;
+      double t = tiles.first.virtualRect.top;
+      double r = tiles.first.virtualRect.right;
+      double b = tiles.first.virtualRect.bottom;
+      for (final tile in tiles.skip(1)) {
+        l = min(l, tile.virtualRect.left);
+        t = min(t, tile.virtualRect.top);
+        r = max(r, tile.virtualRect.right);
+        b = max(b, tile.virtualRect.bottom);
+      }
+      return Rect.fromLTRB(l, t, r, b);
+    }
+    return _getDisplaysRect(_pi.getCurDisplays(), false);
+  }
   Rect? _getDisplaysRect(List<Display> displays, bool useDisplayScale) {
     if (displays.isEmpty) {
       return null;
@@ -1911,10 +1929,59 @@ class FfiModel with ChangeNotifier {
 
   // Directly switch to the new display without waiting for the response.
   switchToNewDisplay(int display, SessionID sessionId, String peerId,
-      {bool updateCursorPos = false}) {
+      {bool updateCursorPos = false,
+      List<int>? displayOrder,
+      List<SolunarVisiblePiece>? canvasPieces}) {
     // no need to wait for the response
+    final prevOrder = pi.customDisplayOrder;
+    final prevPieces = pi.canvasPieces;
     pi.currentDisplay = display;
+    final nextOrder = (display == kAllDisplayValue &&
+            displayOrder != null &&
+            displayOrder.isNotEmpty)
+        ? List<int>.from(displayOrder)
+        : null;
+    final nextPieces = (canvasPieces != null && canvasPieces.isNotEmpty)
+        ? List<SolunarVisiblePiece>.from(canvasPieces)
+        : null;
+    bool orderChanged = (prevOrder == null) != (nextOrder == null);
+    if (!orderChanged && prevOrder != null && nextOrder != null) {
+      if (prevOrder.length != nextOrder.length) {
+        orderChanged = true;
+      } else {
+        for (int i = 0; i < prevOrder.length; i++) {
+          if (prevOrder[i] != nextOrder[i]) {
+            orderChanged = true;
+            break;
+          }
+        }
+      }
+    }
+    bool piecesChanged = (prevPieces == null) != (nextPieces == null);
+    if (!piecesChanged && prevPieces != null && nextPieces != null) {
+      if (prevPieces.length != nextPieces.length) {
+        piecesChanged = true;
+      } else {
+        for (int i = 0; i < prevPieces.length; i++) {
+          if (prevPieces[i] != nextPieces[i]) {
+            piecesChanged = true;
+            break;
+          }
+        }
+      }
+    }
+    pi.customDisplayOrder = nextOrder;
+    pi.canvasPieces = nextPieces;
     updateCurDisplay(sessionId, updateCursorPos: updateCursorPos);
+    if (orderChanged || piecesChanged) {
+      // Swapping side-by-side order or updating free-layer pieces keeps the
+      // same viewport bounds, so `updateViewStyle` may early-return; explicitly
+      // notify CanvasModel so `_BuildPaintTextureRender` repaints.
+      parent.target?.canvasModel
+          .updateViewStyle(refreshMousePos: updateCursorPos);
+      parent.target?.canvasModel.notifyListeners();
+      notifyListeners();
+    }
     try {
       CurrentDisplayState.find(peerId).value = display;
     } catch (e) {
@@ -3360,7 +3427,13 @@ class CursorModel with ChangeNotifier {
 
   double get devicePixelRatio => parent.target!.canvasModel.devicePixelRatio;
 
-  Offset get offset => Offset(_x, _y);
+  Offset get offset {
+    final pi = parent.target?.ffiModel.pi;
+    if (pi != null && pi.hasCustomCanvasLayout) {
+      return pi.remoteToCanvasOffset(_x, _y);
+    }
+    return Offset(_x, _y);
+  }
 
   double get hotx => _hotx;
   double get hoty => _hoty;
@@ -4107,11 +4180,18 @@ class QualityMonitorModel with ChangeNotifier {
   bool _i444Preferred = false;
   bool _framePacingEnabled = SolunarDirectMetalBridge.framePacingEnabled;
   bool _gpuTextureActive = false;
+  SolunarNativeRenderTelemetry? _nativeTelemetry;
+  DateTime? _lastNativeTelemetryPoll;
 
   bool get show => _show;
   QualityMonitorData get data => _data;
   bool get hdr10Enabled => _hdr10Enabled;
-  bool get hdr10Active => _data.hdr10 == true;
+  bool get hdr10Active {
+    if (_nativeTelemetry != null) {
+      return _nativeTelemetry!.hdrOutputActive;
+    }
+    return _data.hdr10 == true;
+  }
   int? get hdrMaxCll => _data.hdrMaxCll;
   int? get hdrMaxFall => _data.hdrMaxFall;
   String get hdrLabel => hdr10Active ? 'HDR10' : 'SDR';
@@ -4129,13 +4209,59 @@ class QualityMonitorModel with ChangeNotifier {
       (isMacOS || isWindows) &&
       _framePacingEnabled &&
       _gpuTextureActive;
+  int? get localRefreshHz => _nativeTelemetry?.localRefreshHz;
   String get framePacingLabel => framePacingActive ? 'AFP ON' : 'AFP OFF';
+  String get framePacingDetailLabel {
+    if (!framePacingActive) return 'AFP OFF';
+    final hz = _nativeTelemetry?.localRefreshHz;
+    if (hz != null && hz > 0) {
+      return 'AFP ON · ${hz}Hz';
+    }
+    return 'AFP ON';
+  }
 
   String get chromaLabel {
+    final nativeChroma = (_nativeTelemetry?.chroma ?? '').trim();
+    if (nativeChroma.isNotEmpty) return nativeChroma;
     final raw = (_data.chroma ?? '').trim().toUpperCase();
     if (raw.contains('444')) return '4:4:4';
     if (raw.contains('420')) return '4:2:0';
     return _i444Preferred ? '4:4:4' : '4:2:0';
+  }
+
+  Future<void> syncNativeRenderTelemetry({bool force = false}) async {
+    if (isWeb || !isMacOS) return;
+    final now = DateTime.now();
+    if (!force &&
+        _lastNativeTelemetryPoll != null &&
+        now.difference(_lastNativeTelemetryPoll!).inMilliseconds < 800) {
+      return;
+    }
+    _lastNativeTelemetryPoll = now;
+    final curDisplay = parent.target?.ffiModel.pi.currentDisplay ?? 0;
+    final disp = curDisplay == kAllDisplayValue ? 0 : curDisplay;
+    final texId = parent.target?.textureModel.getTextureId(disp).value ?? -1;
+    final t = await SolunarDirectMetalBridge.getRenderTelemetry(texId);
+    if (t == null) return;
+    var changed = false;
+    if (_nativeTelemetry != t) {
+      _nativeTelemetry = t;
+      changed = true;
+    }
+    if (_framePacingEnabled != t.pacerEnabled) {
+      _framePacingEnabled = t.pacerEnabled;
+      SolunarDirectMetalBridge.framePacingEnabled = t.pacerEnabled;
+      changed = true;
+    }
+    final gpuActive =
+        parent.target?.textureModel.isGpuTextureActive(disp) ?? false;
+    if (_gpuTextureActive != gpuActive) {
+      _gpuTextureActive = gpuActive;
+      changed = true;
+    }
+    if (changed) {
+      notifyListeners();
+    }
   }
 
   String get codecLabel {
@@ -4214,12 +4340,41 @@ class QualityMonitorModel with ChangeNotifier {
     if (changed) {
       notifyListeners();
     }
+    await syncNativeRenderTelemetry(force: true);
   }
 
   String? get resolutionLabel {
     try {
       final pi = parent.target?.ffiModel.pi;
       if (pi != null && pi.displays.isNotEmpty) {
+        if (pi.hasCanvasPieces) {
+          final seen = <int>{};
+          final parts = <String>[];
+          for (final p in pi.canvasPieces!) {
+            if (p.displayIndex >= 0 &&
+                p.displayIndex < pi.displays.length &&
+                seen.add(p.displayIndex)) {
+              final d = pi.displays[p.displayIndex];
+              if (d.width > 0 && d.height > 0) {
+                parts.add('${d.width}×${d.height}');
+              }
+            }
+          }
+          if (parts.isNotEmpty) {
+            return parts.join(' + ');
+          }
+        }
+        if (pi.currentDisplay == kAllDisplayValue) {
+          final parts = pi
+              .getCanvasTiles()
+              .map((t) => t.display)
+              .where((d) => d.width > 0 && d.height > 0)
+              .map((d) => '${d.width}×${d.height}')
+              .toList();
+          if (parts.isNotEmpty) {
+            return parts.join(' + ');
+          }
+        }
         final idx = (pi.currentDisplay >= 0 &&
                 pi.currentDisplay < pi.displays.length)
             ? pi.currentDisplay
@@ -4350,6 +4505,7 @@ class QualityMonitorModel with ChangeNotifier {
         _data.videoDropCount = int.tryParse(evt['video_drop_count']);
       }
       notifyListeners();
+      unawaited(syncNativeRenderTelemetry());
     } catch (e) {
       //
     }
@@ -4937,6 +5093,13 @@ class Features {
 
 const kInvalidDisplayIndex = -1;
 
+class SolunarCanvasTile {
+  final int displayIndex;
+  final Display display;
+  final Rect virtualRect;
+  const SolunarCanvasTile(this.displayIndex, this.display, this.virtualRect);
+}
+
 class PeerInfo with ChangeNotifier {
   String version = '';
   String username = '';
@@ -4965,7 +5128,8 @@ class PeerInfo with ChangeNotifier {
 
   bool get isSupportMultiDisplay =>
       (isDesktop || isWebDesktop) && isSupportMultiUiSession;
-  bool get forceTextureRender => currentDisplay == kAllDisplayValue;
+  bool get forceTextureRender =>
+      currentDisplay == kAllDisplayValue || hasCanvasPieces;
 
   bool get cursorEmbedded => tryGetDisplay()?.cursorEmbedded ?? false;
 
@@ -5008,8 +5172,163 @@ class PeerInfo with ChangeNotifier {
     }
   }
 
+  /// Optional custom left-to-right display ordering/subset for side-by-side
+  /// canvas mode (`currentDisplay == kAllDisplayValue`), e.g. `[1, 0]` to place
+  /// remote display #2 on the left and #1 on the right.
+  List<int>? customDisplayOrder;
+
+  /// Pre-culled, non-overlapping visible pieces for SolunarCanvas 2.0
+  /// zero-overdraw free-layer composition on this local monitor.
+  List<SolunarVisiblePiece>? canvasPieces;
+
+  bool get hasCanvasPieces =>
+      canvasPieces != null && canvasPieces!.isNotEmpty;
+
+  bool get hasCustomCanvasLayout {
+    if (currentDisplay != kAllDisplayValue) return false;
+    final order = customDisplayOrder;
+    if (order == null || order.isEmpty) return false;
+    final valid = order.where((i) => i >= 0 && i < displays.length).toList();
+    if (valid.isEmpty) return false;
+    if (valid.length != displays.length) return true;
+    for (int i = 0; i < valid.length; i++) {
+      if (valid[i] != i) return true;
+    }
+    return false;
+  }
+
+  List<SolunarCanvasTile> getCanvasTiles() {
+    if (displays.isEmpty) return const [];
+    if (currentDisplay != kAllDisplayValue) {
+      if (currentDisplay >= 0 && currentDisplay < displays.length) {
+        final d = displays[currentDisplay];
+        return [
+          SolunarCanvasTile(
+            currentDisplay,
+            d,
+            Rect.fromLTWH(d.x, d.y, d.width.toDouble(), d.height.toDouble()),
+          ),
+        ];
+      }
+      return const [];
+    }
+    if (!hasCustomCanvasLayout) {
+      return [
+        for (int i = 0; i < displays.length; i++)
+          SolunarCanvasTile(
+            i,
+            displays[i],
+            Rect.fromLTWH(
+              displays[i].x,
+              displays[i].y,
+              displays[i].width.toDouble(),
+              displays[i].height.toDouble(),
+            ),
+          ),
+      ];
+    }
+    final validOrder = <int>[];
+    for (final idx in customDisplayOrder!) {
+      if (idx >= 0 && idx < displays.length && !validOrder.contains(idx)) {
+        validOrder.add(idx);
+      }
+    }
+    if (validOrder.isEmpty) return const [];
+    double maxH = 0;
+    for (final idx in validOrder) {
+      final h = displays[idx].height.toDouble();
+      if (h > maxH) maxH = h;
+    }
+    final tiles = <SolunarCanvasTile>[];
+    double cursorX = 0;
+    for (final idx in validOrder) {
+      final d = displays[idx];
+      final w = d.width.toDouble();
+      final h = d.height.toDouble();
+      final y = ((maxH - h) * 0.5).roundToDouble();
+      tiles.add(SolunarCanvasTile(idx, d, Rect.fromLTWH(cursorX, y, w, h)));
+      cursorX += w;
+    }
+    return tiles;
+  }
+
+  Offset remoteToCanvasOffset(double rx, double ry) {
+    final tiles = getCanvasTiles();
+    for (final tile in tiles) {
+      final d = tile.display;
+      if (rx >= d.x &&
+          rx <= d.x + d.width &&
+          ry >= d.y &&
+          ry <= d.y + d.height) {
+        return Offset(
+          tile.virtualRect.left + (rx - d.x),
+          tile.virtualRect.top + (ry - d.y),
+        );
+      }
+    }
+    return Offset(rx, ry);
+  }
+
+  ({Offset point, Rect displayRect})? canvasToRemoteOffset(
+    double cx,
+    double cy, {
+    bool clampNearest = false,
+  }) {
+    final tiles = getCanvasTiles();
+    if (tiles.isEmpty) return null;
+    SolunarCanvasTile? matched;
+    for (final tile in tiles) {
+      if (cx >= tile.virtualRect.left &&
+          cx <= tile.virtualRect.right &&
+          cy >= tile.virtualRect.top &&
+          cy <= tile.virtualRect.bottom) {
+        matched = tile;
+        break;
+      }
+    }
+    if (matched == null && clampNearest) {
+      double bestDist = double.infinity;
+      for (final tile in tiles) {
+        final clampedX = cx.clamp(tile.virtualRect.left, tile.virtualRect.right);
+        final clampedY = cy.clamp(tile.virtualRect.top, tile.virtualRect.bottom);
+        final dx = cx - clampedX;
+        final dy = cy - clampedY;
+        final dist = dx * dx + dy * dy;
+        if (dist < bestDist) {
+          bestDist = dist;
+          matched = tile;
+        }
+      }
+    }
+    if (matched == null) return null;
+    final d = matched.display;
+    final clampedCx = cx.clamp(matched.virtualRect.left, matched.virtualRect.right);
+    final clampedCy = cy.clamp(matched.virtualRect.top, matched.virtualRect.bottom);
+    final rx = d.x + (clampedCx - matched.virtualRect.left);
+    final ry = d.y + (clampedCy - matched.virtualRect.top);
+    return (
+      point: Offset(rx, ry),
+      displayRect: Rect.fromLTWH(d.x, d.y, d.width.toDouble(), d.height.toDouble()),
+    );
+  }
+
   List<Display> getCurDisplays() {
+    if (hasCanvasPieces) {
+      final seen = <int>{};
+      final result = <Display>[];
+      for (final p in canvasPieces!) {
+        if (p.displayIndex >= 0 &&
+            p.displayIndex < displays.length &&
+            seen.add(p.displayIndex)) {
+          result.add(displays[p.displayIndex]);
+        }
+      }
+      return result;
+    }
     if (currentDisplay == kAllDisplayValue) {
+      if (hasCustomCanvasLayout) {
+        return getCanvasTiles().map((t) => t.display).toList();
+      }
       return displays;
     } else {
       if (currentDisplay >= 0 && currentDisplay < displays.length) {

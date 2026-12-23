@@ -6,12 +6,14 @@ import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/common/shared_state.dart';
 import 'package:flutter_hbb/common/widgets/toolbar.dart';
 import 'package:flutter_hbb/consts.dart';
+import 'package:flutter_hbb/desktop/widgets/remote_toolbar.dart';
 import 'package:flutter_hbb/desktop/widgets/solunar_display_arrangement_dialog.dart';
 import 'package:flutter_hbb/models/model.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:flutter_hbb/models/state_model.dart';
 import 'package:flutter_hbb/solunar/i18n/solunar_i18n.dart';
 import 'package:flutter_hbb/solunar/services/solunar_display_layout_manager.dart';
+import 'package:flutter_hbb/solunar/canvas/solunar_canvas_compositor.dart';
 import 'package:flutter_hbb/solunar/state/app_state.dart';
 import 'package:get/get.dart';
 
@@ -374,28 +376,128 @@ class _SolunarDisplayPanelState extends State<SolunarDisplayPanel> {
   }
 
   Future<void> _openDisplayArrangementDialog() async {
+    // Capture everything before closing the dropdown menu, because closing the
+    // menu unmounts `_SolunarDisplayPanelState` (`mounted` becomes false before
+    // the user finishes dragging and clicks "应用编排").
+    final peerId = widget.id;
+    final ffi = widget.ffi;
+    final sessionId = _sessionId;
+    final wasUseAll = _useAllMyDisplays;
+    final displays = List<Display>.from(_pi.displays);
+    final navContext = Navigator.of(context, rootNavigator: true).context;
+
+    // Keep Raw Fullscreen Input suspended across menu close -> dialog open so
+    // native NSEvent interception never steals clicks from the modal dialog.
+    RemoteToolbar.onToolbarMenuOpened();
     MenuController.maybeOf(context)?.close();
+
+    SolunarArrangementResult? result;
     final manager = SolunarDisplayLayoutManager.instance;
-    final localScreens = await manager.fetchLocalScreens();
-    if (!mounted) return;
-    final initial = manager.customArrangement ?? manager.activeAssignments;
-    final result = await showSolunarDisplayArrangementDialog(
-      context: context,
-      localScreens: localScreens,
-      remoteDisplays: _pi.displays,
-      initialAssignments: initial,
-    );
-    if (result == null || !mounted) return;
-    if (!_useAllMyDisplays) {
-      setState(() => _useAllMyDisplays = true);
-      await bind.sessionSetUseAllMyDisplaysForTheRemoteSession(
-          sessionId: _sessionId, value: 'Y');
+    try {
+      final localScreens = await manager.fetchLocalScreens();
+      if (!navContext.mounted) return;
+      Map<int, List<int>> initialAssignments = {};
+      List<SolunarCanvasLayer>? initialLayers;
+      Map<int, Rect>? initialPhysicalViewportsMm;
+      if (isMainDesktopWindow) {
+        await manager.loadPersistedLayoutIfNeeded(
+          peerId: peerId,
+          remoteCount: displays.length,
+          localScreens: localScreens,
+        );
+        initialLayers = manager.customLayers;
+        initialPhysicalViewportsMm = manager.customPhysicalViewportsMm;
+        initialAssignments =
+            manager.customArrangement ?? manager.activeAssignments;
+      } else {
+        try {
+          final raw = await DesktopMultiWindow.invokeMethod(
+            kMainWindowId,
+            kWindowEventSolunarGetLayers,
+            '',
+          );
+          if (raw is String && raw.isNotEmpty) {
+            final decoded = jsonDecode(raw) as Map<String, dynamic>;
+            final rawLayers = decoded['layers'] as List<dynamic>?;
+            if (rawLayers != null && rawLayers.isNotEmpty) {
+              initialLayers = rawLayers
+                  .whereType<Map<String, dynamic>>()
+                  .map(SolunarCanvasLayer.fromJson)
+                  .toList();
+            }
+            final rawVps = decoded['physicalViewportsMm'];
+            if (rawVps is Map<String, dynamic> && rawVps.isNotEmpty) {
+              initialPhysicalViewportsMm = {};
+              for (final e in rawVps.entries) {
+                final k = int.tryParse(e.key);
+                final v = e.value;
+                if (k != null && v is Map<String, dynamic>) {
+                  initialPhysicalViewportsMm[k] = Rect.fromLTWH(
+                    (v['l'] as num).toDouble(),
+                    (v['t'] as num).toDouble(),
+                    (v['w'] as num).toDouble(),
+                    (v['h'] as num).toDouble(),
+                  );
+                }
+              }
+            }
+            final rawAssign =
+                decoded['assignments'] as Map<String, dynamic>? ?? const {};
+            for (final e in rawAssign.entries) {
+              final k = int.tryParse(e.key);
+              if (k != null && e.value is List) {
+                initialAssignments[k] =
+                    (e.value as List).map((v) => (v as num).toInt()).toList();
+              }
+            }
+          }
+        } catch (_) {}
+      }
+      result = await showSolunarDisplayArrangementDialog(
+        context: navContext,
+        localScreens: localScreens,
+        remoteDisplays: displays,
+        initialAssignments: initialAssignments,
+        initialLayers: initialLayers,
+        initialPhysicalViewportsMm: initialPhysicalViewportsMm,
+      );
+    } finally {
+      RemoteToolbar.onToolbarMenuClosed();
     }
-    await manager.applyCustomArrangement(
-      peerId: widget.id,
-      ffi: widget.ffi,
-      arrangement: result,
-    );
+    if (result == null) return;
+    if (!wasUseAll && displays.length > 1) {
+      if (mounted) {
+        setState(() => _useAllMyDisplays = true);
+      }
+      await bind.sessionSetUseAllMyDisplaysForTheRemoteSession(
+          sessionId: sessionId, value: 'Y');
+    }
+    if (isMainDesktopWindow) {
+      await manager.applyFreeCanvasLayers(
+        peerId: peerId,
+        ffi: ffi,
+        layers: result.layers,
+        physicalViewportsMm: result.physicalViewportsMm,
+      );
+    } else {
+      await DesktopMultiWindow.invokeMethod(
+        kMainWindowId,
+        kWindowEventSolunarApplyLayers,
+        jsonEncode({
+          'id': peerId,
+          'layers': result.layers.map((l) => l.toJson()).toList(),
+          'physicalViewportsMm': {
+            for (final e in result.physicalViewportsMm.entries)
+              e.key.toString(): {
+                'l': e.value.left,
+                't': e.value.top,
+                'w': e.value.width,
+                'h': e.value.height,
+              },
+          },
+        }),
+      );
+    }
   }
 
   Future<void> _toggleFollowCursor(bool value) async {
@@ -597,7 +699,7 @@ class _SolunarDisplayPanelState extends State<SolunarDisplayPanel> {
       accent: accent,
       onTap: hasMultiDisplay ? () => _switchDisplay(kAllDisplayValue) : null,
     ));
-    if (_isFullscreenMode && hasMultiDisplay && isMainDesktopWindow) {
+    if (_isFullscreenMode) {
       gridTiles.add(_displayTile(
         label: st('屏幕编排...'),
         selected: false,

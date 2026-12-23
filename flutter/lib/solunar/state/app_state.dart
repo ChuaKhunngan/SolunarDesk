@@ -190,6 +190,9 @@ class SolunarAppState extends ChangeNotifier {
     }
     _windowChannel.setMethodCallHandler((call) async {
       if (call.method == 'onFullScreenChanged' && call.arguments is bool) {
+        if (SolunarDisplayLayoutManager.instance.isRelocatingMainWindow) {
+          return;
+        }
         final nativeFs = call.arguments as bool;
         if (!nativeFs && isRemoteFullscreen) {
           isRemoteFullscreen = false;
@@ -1270,26 +1273,43 @@ class SolunarAppState extends ChangeNotifier {
                 sessionId: ffi.sessionId) ==
             'Y';
     final mgr = SolunarDisplayLayoutManager.instance;
+    if (mgr.isRelocatingMainWindow) return;
+    if (mgr.hasStaleCustomLayout(count)) {
+      unawaited(mgr.reconcileRemoteDisplayCount(peerId: peerId, ffi: ffi));
+      return;
+    }
     if (wantAllDisplays) {
       final assignedRemoteCount = mgr.activeAssignments.values
           .fold<int>(0, (sum, list) => sum + list.length);
-      if (mgr.activeAssignments.length <= 1 || assignedRemoteCount < count) {
-        if (mgr.customArrangement != null) {
+      if (mgr.customLayers != null && mgr.customLayers!.isNotEmpty) {
+        if (mgr.activeAssignments.isEmpty) {
+          unawaited(mgr.applyFreeCanvasLayers(
+            peerId: peerId,
+            ffi: ffi,
+            layers: mgr.customLayers!,
+            physicalViewportsMm: mgr.customPhysicalViewportsMm,
+          ));
+        }
+      } else if (mgr.customArrangement != null) {
+        // Respect the user's explicit custom arrangement (including placing all
+        // remote displays onto a single local monitor); only apply if not yet active.
+        if (mgr.activeAssignments.isEmpty) {
           unawaited(mgr.applyCustomArrangement(
             peerId: peerId,
             ffi: ffi,
             arrangement: mgr.customArrangement!,
           ));
-        } else {
-          unawaited(mgr.applyFullscreenDistribution(
-            peerId: peerId,
-            ffi: ffi,
-            selectedRemoteDisplay: activeIdx,
-            allowMultiDisplay: true,
-          ));
         }
+      } else if (mgr.activeAssignments.isEmpty ||
+          assignedRemoteCount < count) {
+        unawaited(mgr.applyFullscreenDistribution(
+          peerId: peerId,
+          ffi: ffi,
+          selectedRemoteDisplay: activeIdx,
+          allowMultiDisplay: true,
+        ));
       }
-    } else if (count <= 1) {
+    } else if (count <= 1 && mgr.customLayers == null) {
       unawaited(mgr.closeAllAuxWindows());
     }
   }
@@ -1386,32 +1406,50 @@ class SolunarAppState extends ChangeNotifier {
       final peerId = session.peerId;
       final ffi = Get.find<FFI>(tag: peerId);
       final pi = ffi.ffiModel.pi;
-      if (pi.displays.length > 1 &&
-          bind.sessionGetUseAllMyDisplaysForTheRemoteSession(
-                  sessionId: ffi.sessionId) ==
-              'Y') {
-        Future.delayed(const Duration(milliseconds: 350), () {
-          if (!isRemoteFullscreen || !Get.isRegistered<FFI>(tag: peerId)) {
-            return;
+      Future.delayed(const Duration(milliseconds: 350), () async {
+        if (!isRemoteFullscreen || !Get.isRegistered<FFI>(tag: peerId)) {
+          return;
+        }
+        final mgr = SolunarDisplayLayoutManager.instance;
+        if (mgr.customLayers != null && mgr.customLayers!.isNotEmpty) {
+          if (mgr.hasStaleCustomLayout(pi.displays.length)) {
+            await mgr.reconcileRemoteDisplayCount(peerId: peerId, ffi: ffi);
+          } else {
+            await mgr.applyFreeCanvasLayers(
+              peerId: peerId,
+              ffi: ffi,
+              layers: mgr.customLayers!,
+              physicalViewportsMm: mgr.customPhysicalViewportsMm,
+            );
           }
-          final mgr = SolunarDisplayLayoutManager.instance;
+          return;
+        }
+        final restored = await mgr.tryRestorePersistedLayout(
+          peerId: peerId,
+          ffi: ffi,
+        );
+        if (restored) return;
+        if (pi.displays.length > 1 &&
+            bind.sessionGetUseAllMyDisplaysForTheRemoteSession(
+                    sessionId: ffi.sessionId) ==
+                'Y') {
           if (mgr.customArrangement != null) {
-            unawaited(mgr.applyCustomArrangement(
+            await mgr.applyCustomArrangement(
               peerId: peerId,
               ffi: ffi,
               arrangement: mgr.customArrangement!,
-            ));
+            );
           } else {
             final selected = pi.currentDisplay < 0 ? 0 : pi.currentDisplay;
-            unawaited(mgr.applyFullscreenDistribution(
+            await mgr.applyFullscreenDistribution(
               peerId: peerId,
               ffi: ffi,
               selectedRemoteDisplay: selected,
               allowMultiDisplay: true,
-            ));
+            );
           }
-        });
-      }
+        }
+      });
     }
   }
 

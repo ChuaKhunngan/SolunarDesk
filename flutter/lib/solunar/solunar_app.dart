@@ -14,6 +14,7 @@ import 'package:window_size/window_size.dart' as window_size;
 import 'backend/mock_solunar_backend.dart';
 import 'backend/solunar_backend.dart';
 import 'services/solunar_display_layout_manager.dart';
+import 'package:flutter_hbb/solunar/canvas/solunar_canvas_compositor.dart';
 import 'state/app_state.dart';
 import 'theme/solunar_theme.dart';
 import 'views/files_view.dart';
@@ -246,17 +247,107 @@ class _SolunarDeskShellHostState extends State<SolunarDeskShellHost>
       case kWindowEventSolunarAuxDisplayPicked:
         final params =
             jsonDecode(call.arguments as String) as Map<String, dynamic>;
-        final String peerId = params['peer_id'] as String;
+        final String peerId =
+            (params['id'] ?? params['peer_id']) as String? ?? '';
         final int pickedDisplay = (params['display'] as num).toInt();
-        final bool allowMulti = params['allow_multi'] == true;
-        if (Get.isRegistered<FFI>(tag: peerId)) {
+        final bool allowMulti =
+            (params['allowMultiDisplay'] ?? params['allow_multi']) == true;
+        final int effectiveFromWindowId =
+            (params['fromWindowId'] as num?)?.toInt() ?? fromWindowId;
+        if (peerId.isNotEmpty && Get.isRegistered<FFI>(tag: peerId)) {
           await SolunarDisplayLayoutManager.instance
               .handleAuxWindowDisplayPicked(
-            fromWindowId: fromWindowId,
+            fromWindowId: effectiveFromWindowId,
             peerId: peerId,
             pickedDisplay: pickedDisplay,
             ffi: Get.find<FFI>(tag: peerId),
             allowMultiDisplay: allowMulti,
+          );
+          return true;
+        }
+        return false;
+      case kWindowEventSolunarGetArrangement:
+        final mgr = SolunarDisplayLayoutManager.instance;
+        final src = mgr.customArrangement ?? mgr.activeAssignments;
+        return jsonEncode({
+          for (final e in src.entries) e.key.toString(): e.value,
+        });
+      case kWindowEventSolunarApplyArrangement:
+        final params =
+            jsonDecode(call.arguments as String) as Map<String, dynamic>;
+        final String peerId =
+            (params['id'] ?? params['peer_id']) as String? ?? '';
+        final rawMap = params['arrangement'] as Map<String, dynamic>? ?? {};
+        final arrangement = <int, List<int>>{
+          for (final e in rawMap.entries)
+            if (int.tryParse(e.key) != null && e.value is List)
+              int.parse(e.key):
+                  (e.value as List).map((v) => (v as num).toInt()).toList(),
+        };
+        if (peerId.isNotEmpty && Get.isRegistered<FFI>(tag: peerId)) {
+          await SolunarDisplayLayoutManager.instance.applyCustomArrangement(
+            peerId: peerId,
+            ffi: Get.find<FFI>(tag: peerId),
+            arrangement: arrangement,
+          );
+          return true;
+        }
+        return false;
+      case kWindowEventSolunarGetLayers:
+        final mgr = SolunarDisplayLayoutManager.instance;
+        final layers = mgr.customLayers;
+        final viewportsMm = mgr.customPhysicalViewportsMm;
+        final src = mgr.customArrangement ?? mgr.activeAssignments;
+        return jsonEncode({
+          if (layers != null)
+            'layers': layers.map((l) => l.toJson()).toList(),
+          if (viewportsMm != null && viewportsMm.isNotEmpty)
+            'physicalViewportsMm': {
+              for (final e in viewportsMm.entries)
+                e.key.toString(): {
+                  'l': e.value.left,
+                  't': e.value.top,
+                  'w': e.value.width,
+                  'h': e.value.height,
+                },
+            },
+          'assignments': {
+            for (final e in src.entries) e.key.toString(): e.value,
+          },
+        });
+      case kWindowEventSolunarApplyLayers:
+        final params =
+            jsonDecode(call.arguments as String) as Map<String, dynamic>;
+        final String peerId =
+            (params['id'] ?? params['peer_id']) as String? ?? '';
+        final rawLayers = params['layers'] as List<dynamic>? ?? const [];
+        final parsedLayers = rawLayers
+            .whereType<Map<String, dynamic>>()
+            .map(SolunarCanvasLayer.fromJson)
+            .toList();
+        Map<int, Rect>? parsedViewportsMm;
+        final rawVps = params['physicalViewportsMm'];
+        if (rawVps is Map<String, dynamic> && rawVps.isNotEmpty) {
+          parsedViewportsMm = {};
+          for (final e in rawVps.entries) {
+            final k = int.tryParse(e.key);
+            final v = e.value;
+            if (k != null && v is Map<String, dynamic>) {
+              parsedViewportsMm[k] = Rect.fromLTWH(
+                (v['l'] as num).toDouble(),
+                (v['t'] as num).toDouble(),
+                (v['w'] as num).toDouble(),
+                (v['h'] as num).toDouble(),
+              );
+            }
+          }
+        }
+        if (peerId.isNotEmpty && Get.isRegistered<FFI>(tag: peerId)) {
+          await SolunarDisplayLayoutManager.instance.applyFreeCanvasLayers(
+            peerId: peerId,
+            ffi: Get.find<FFI>(tag: peerId),
+            layers: parsedLayers,
+            physicalViewportsMm: parsedViewportsMm,
           );
           return true;
         }
@@ -268,11 +359,13 @@ class _SolunarDeskShellHostState extends State<SolunarDeskShellHost>
 
   @override
   void onWindowEnterFullScreen() {
+    if (SolunarDisplayLayoutManager.instance.isRelocatingMainWindow) return;
     _state.syncNativeFullscreenState(true);
   }
 
   @override
   void onWindowLeaveFullScreen() {
+    if (SolunarDisplayLayoutManager.instance.isRelocatingMainWindow) return;
     _state.syncNativeFullscreenState(false);
   }
 

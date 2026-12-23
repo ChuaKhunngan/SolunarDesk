@@ -61,6 +61,49 @@ class _PixelbufferTexture {
 
 /// Bridge controlling macOS native CAMetalLayer fullscreen direct-out rendering
 /// (bypasses Flutter's compositor for <0.5ms VideoToolbox -> Metal CAS -> Display scanout).
+class SolunarNativeRenderTelemetry {
+  final bool directMetalActive;
+  final bool screenSupportsHdr;
+  final bool streamIsHdr10Pq;
+  final bool hdrOutputActive;
+  final String chroma;
+  final bool pacerEnabled;
+  final int localRefreshHz;
+
+  const SolunarNativeRenderTelemetry({
+    required this.directMetalActive,
+    required this.screenSupportsHdr,
+    required this.streamIsHdr10Pq,
+    required this.hdrOutputActive,
+    required this.chroma,
+    required this.pacerEnabled,
+    required this.localRefreshHz,
+  });
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is SolunarNativeRenderTelemetry &&
+          directMetalActive == other.directMetalActive &&
+          screenSupportsHdr == other.screenSupportsHdr &&
+          streamIsHdr10Pq == other.streamIsHdr10Pq &&
+          hdrOutputActive == other.hdrOutputActive &&
+          chroma == other.chroma &&
+          pacerEnabled == other.pacerEnabled &&
+          localRefreshHz == other.localRefreshHz;
+
+  @override
+  int get hashCode => Object.hash(
+        directMetalActive,
+        screenSupportsHdr,
+        streamIsHdr10Pq,
+        hdrOutputActive,
+        chroma,
+        pacerEnabled,
+        localRefreshHz,
+      );
+}
+
 class SolunarDirectMetalBridge {
   static const MethodChannel _channel = MethodChannel('solunar/cv_texture');
   static const MethodChannel _winHostChannel =
@@ -70,6 +113,21 @@ class SolunarDirectMetalBridge {
   static Rect _lastRect = Rect.zero;
   static double _lastSharpness = -1.0;
   static double currentSharpness = 0.35;
+  static void Function(bool clicked)? _onRawInputFocus;
+  static bool _channelHandlerAttached = false;
+
+  static void setRawInputFocusHandler(void Function(bool clicked)? handler) {
+    _onRawInputFocus = handler;
+    if (isWeb || !Platform.isMacOS || _channelHandlerAttached) return;
+    _channelHandlerAttached = true;
+    _channel.setMethodCallHandler((call) async {
+      if (call.method == 'onRawInputFocus') {
+        final args = call.arguments;
+        final clicked = args is Map && args['clicked'] == true;
+        _onRawInputFocus?.call(clicked);
+      }
+    });
+  }
 
   static Future<void> setSharpness(double sharpness) async {
     currentSharpness = sharpness.clamp(0.0, 1.0);
@@ -179,7 +237,31 @@ class SolunarDirectMetalBridge {
     } catch (_) {}
   }
 
+  static Future<SolunarNativeRenderTelemetry?> getRenderTelemetry(
+      int textureId) async {
+    if (isWeb || !Platform.isMacOS) return null;
+    try {
+      final res = await _channel.invokeMapMethod<String, dynamic>(
+        'getRenderTelemetry',
+        {'textureId': textureId},
+      );
+      if (res == null) return null;
+      return SolunarNativeRenderTelemetry(
+        directMetalActive: res['directMetalActive'] == true,
+        screenSupportsHdr: res['screenSupportsHdr'] == true,
+        streamIsHdr10Pq: res['streamIsHdr10Pq'] == true,
+        hdrOutputActive: res['hdrOutputActive'] == true,
+        chroma: (res['chroma'] as String?) ?? '',
+        pacerEnabled: res['pacerEnabled'] == true,
+        localRefreshHz: (res['localRefreshHz'] as num?)?.toInt() ?? 60,
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
   static Rect _lastUvRect = const Rect.fromLTWH(0.0, 0.0, 1.0, 1.0);
+  static String _lastPiecesKey = '';
 
   static Future<void> update({
     required bool enable,
@@ -203,6 +285,7 @@ class SolunarDirectMetalBridge {
         (uvRect.width - _lastUvRect.width).abs() < 1e-4 &&
         (uvRect.height - _lastUvRect.height).abs() < 1e-4;
     if (active.value &&
+        _lastPiecesKey.isEmpty &&
         _lastTextureId == textureId &&
         sameRect &&
         sameUv &&
@@ -212,6 +295,7 @@ class SolunarDirectMetalBridge {
     _lastTextureId = textureId;
     _lastRect = rect;
     _lastUvRect = uvRect;
+    _lastPiecesKey = '';
     _lastSharpness = effectiveSharpness;
     try {
       final ok = await _channel.invokeMethod<bool>('setDirectMetalOverlay', {
@@ -233,14 +317,72 @@ class SolunarDirectMetalBridge {
     }
   }
 
+  /// Configures multi-piece zero-overdraw Direct Metal composition on macOS so
+  /// 2+ non-overlapping remote displays (side-by-side, 3-screen strip, PiP, or
+  /// cropped layers) render in ONE Metal pass with per-monitor AFP & HDR.
+  static Future<void> updatePieces({
+    required bool enable,
+    required Rect rect,
+    required List<Map<String, dynamic>> pieces,
+    double? sharpness,
+  }) async {
+    final effectiveSharpness = sharpness ?? currentSharpness;
+    if (isWeb || !Platform.isMacOS) return;
+    if (!enable || pieces.isEmpty || rect.width <= 1 || rect.height <= 1) {
+      await disable();
+      return;
+    }
+    final key = pieces
+        .map((p) =>
+            '${p['textureId']}:'
+            '${(p['dstX'] as num).toStringAsFixed(4)},'
+            '${(p['dstY'] as num).toStringAsFixed(4)},'
+            '${(p['dstW'] as num).toStringAsFixed(4)},'
+            '${(p['dstH'] as num).toStringAsFixed(4)}|'
+            '${(p['uvX'] as num).toStringAsFixed(4)},'
+            '${(p['uvY'] as num).toStringAsFixed(4)},'
+            '${(p['uvW'] as num).toStringAsFixed(4)},'
+            '${(p['uvH'] as num).toStringAsFixed(4)}')
+        .join(';');
+    final sameRect = (rect.left - _lastRect.left).abs() < 0.5 &&
+        (rect.top - _lastRect.top).abs() < 0.5 &&
+        (rect.width - _lastRect.width).abs() < 0.5 &&
+        (rect.height - _lastRect.height).abs() < 0.5;
+    if (active.value &&
+        _lastPiecesKey == key &&
+        sameRect &&
+        (effectiveSharpness - _lastSharpness).abs() < 0.01) {
+      return;
+    }
+    _lastTextureId = (pieces.first['textureId'] as num?)?.toInt() ?? -1;
+    _lastRect = rect;
+    _lastPiecesKey = key;
+    _lastSharpness = effectiveSharpness;
+    try {
+      final ok = await _channel.invokeMethod<bool>('setDirectMetalPieces', {
+        'active': true,
+        'x': rect.left,
+        'y': rect.top,
+        'width': rect.width,
+        'height': rect.height,
+        'sharpness': effectiveSharpness,
+        'pieces': pieces,
+      });
+      active.value = ok == true;
+    } catch (_) {
+      active.value = false;
+    }
+  }
+
   static Future<void> disable() async {
     setRawInputConfig(active: false);
     if (isWeb || !Platform.isMacOS) return;
-    if (!active.value && _lastTextureId < 0) return;
+    if (!active.value && _lastTextureId < 0 && _lastPiecesKey.isEmpty) return;
     active.value = false;
     _lastTextureId = -1;
     _lastRect = Rect.zero;
     _lastUvRect = const Rect.fromLTWH(0.0, 0.0, 1.0, 1.0);
+    _lastPiecesKey = '';
     _lastSharpness = -1.0;
     try {
       await _channel.invokeMethod('setDirectMetalOverlay', {
@@ -352,22 +494,22 @@ class _Control {
   int get rgbaTextureId => _rgbaTextureId;
   int _gpuTextureId = -1;
   int get gpuTextureId => _gpuTextureId;
-  bool _isGpuTexture = false;
-  bool get isGpuTexture => _isGpuTexture;
+  final RxBool _isGpuTexture = false.obs;
+  bool get isGpuTexture => _isGpuTexture.value;
 
   setTextureType({bool gpuTexture = false}) {
-    _isGpuTexture = gpuTexture;
-    textureID.value = _isGpuTexture ? gpuTextureId : rgbaTextureId;
+    _isGpuTexture.value = gpuTexture;
+    textureID.value = _isGpuTexture.value ? gpuTextureId : rgbaTextureId;
   }
 
   setRgbaTextureId(int id) {
     _rgbaTextureId = id;
-    textureID.value = _isGpuTexture ? gpuTextureId : rgbaTextureId;
+    textureID.value = _isGpuTexture.value ? gpuTextureId : rgbaTextureId;
   }
 
   setGpuTextureId(int id) {
     _gpuTextureId = id;
-    textureID.value = _isGpuTexture ? gpuTextureId : rgbaTextureId;
+    textureID.value = _isGpuTexture.value ? gpuTextureId : rgbaTextureId;
   }
 }
 
@@ -450,7 +592,19 @@ class TextureModel {
       }
     }
 
-    if (curDisplay == kAllDisplayValue) {
+    if (ffi.ffiModel.pi.hasCanvasPieces) {
+      final needed = <int>{
+        for (final p in ffi.ffiModel.pi.canvasPieces!) p.displayIndex,
+      };
+      for (final idx in needed) {
+        tryCreateTexture(idx);
+      }
+      for (var i = 0; i < ffi.ffiModel.pi.displays.length; i++) {
+        if (!needed.contains(i)) {
+          tryRemoveTexture(i);
+        }
+      }
+    } else if (curDisplay == kAllDisplayValue) {
       final displays = ffi.ffiModel.pi.getCurDisplays();
       for (var i = 0; i < displays.length; i++) {
         tryCreateTexture(i);

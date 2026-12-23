@@ -171,6 +171,7 @@ class _RemotePageState extends State<RemotePage>
       // SchedulerBinding.instance.lifecycleState is null in the first connection in a new window.
       _macOSLifecycleState = SchedulerBinding.instance.lifecycleState;
       WidgetsBinding.instance.addObserver(this);
+      SolunarDirectMetalBridge.setRawInputFocusHandler(_onMacOSRawInputFocus);
       _tabStateSubscription =
           widget.tabController?.state.listen(_onMacOSTabStateChanged);
     } else if (isWindows) {
@@ -503,6 +504,19 @@ class _RemotePageState extends State<RemotePage>
     _ffi.inputModel.enterOrLeave(false);
     _macOSInputActive = false;
     _rawKeyFocusNode.unfocus();
+  }
+
+  void _onMacOSRawInputFocus(bool clicked) {
+    if (!mounted || !_isSelectedTab) return;
+    if (!clicked && RemoteToolbar.isAnyMenuOpen) return;
+    _isWindowBlur = false;
+    if (!stateGlobal.isFocused.value) {
+      stateGlobal.isFocused.value = true;
+    }
+    _cursorOverImage.value = true;
+    _macOSLocalFocusLost = false;
+    stateGlobal.getInputSource(force: true);
+    _syncMacOSKeyboardGrab(reassert: true, allowInactiveLifecycle: true);
   }
 
   void _onMacOSFocusChange() {
@@ -852,6 +866,7 @@ class _RemotePageState extends State<RemotePage>
     _tabStateSubscription?.cancel();
     if (isMacOS) {
       RemoteToolbar.resetOpenMenuCount();
+      SolunarDirectMetalBridge.setRawInputFocusHandler(null);
       SolunarDirectMetalBridge.disable();
       // Tab moves release before transfer to avoid a late retained-session leave.
       if (closeSession) {
@@ -930,11 +945,13 @@ class _RemotePageState extends State<RemotePage>
           setRemoteState: setState,
         );
 
-    bodyWidget() {
+    bodyWidget({required bool transparentForDirectMetal}) {
       return Stack(
         children: [
           Container(
-              color: kColorCanvas,
+              color: transparentForDirectMetal
+                  ? Colors.transparent
+                  : kColorCanvas,
               child: RawKeyFocusScope(
                   focusNode: _rawKeyFocusNode,
                   onFocusChange: (bool imageFocused) {
@@ -1022,13 +1039,15 @@ class _RemotePageState extends State<RemotePage>
           }
           // Block the whole `bodyWidget()` when dialog shows.
           return BlockableOverlay(
-            underlying: bodyWidget(),
+            underlying: bodyWidget(
+                transparentForDirectMetal: transparentForDirectMetal),
             state: _blockableOverlayState,
           );
         } else {
           // `_blockableOverlayState` is not recreated here.
           // The toolbar's block state won't work properly when reconnecting, but that's okay.
-          return bodyWidget();
+          return bodyWidget(
+              transparentForDirectMetal: transparentForDirectMetal);
         }
       }),
     );
@@ -1543,28 +1562,39 @@ class _ImagePaintState extends State<ImagePaint> {
   Widget _BuildPaintTextureRender(
       CanvasModel c, double s, Offset offset, Size size, bool isViewOriginal) {
     final ffiModel = c.parent.target!.ffiModel;
-    final displays = ffiModel.pi.getCurDisplays();
+    final dpr = MediaQuery.devicePixelRatioOf(context);
+    double snapPx(double v) => (v * dpr).roundToDouble() / dpr;
+
+    if (ffiModel.pi.hasCanvasPieces) {
+      return _buildFreeLayerCanvasRender(
+        ffiModel: ffiModel,
+        size: size,
+        isViewOriginal: isViewOriginal,
+        snapPx: snapPx,
+      );
+    }
+
+    final tiles = ffiModel.pi.getCanvasTiles();
     final children = <Widget>[];
     final rect = ffiModel.rect;
     if (rect == null) {
       return Container();
     }
     final isPeerLinux = ffiModel.isPeerLinux;
-    final curDisplay = ffiModel.pi.currentDisplay;
-    final dpr = MediaQuery.devicePixelRatioOf(context);
-    double snapPx(double v) => (v * dpr).roundToDouble() / dpr;
 
-    for (var i = 0; i < displays.length; i++) {
-      final textureId = widget.ffi.textureModel
-          .getTextureId(curDisplay == kAllDisplayValue ? i : curDisplay);
+    for (final tile in tiles) {
+      final displayIdx = tile.displayIndex;
+      final disp = tile.display;
+      final vRect = tile.virtualRect;
+      final textureId = widget.ffi.textureModel.getTextureId(displayIdx);
       if (true) {
         // both "textureId.value != -1" and "true" seems ok
-        final sizeScale = isPeerLinux ? s / displays[i].scale : s;
+        final sizeScale = isPeerLinux ? s / disp.scale : s;
         final videoRect = Rect.fromLTWH(
-          snapPx((displays[i].x - rect.left) * s + offset.dx),
-          snapPx((displays[i].y - rect.top) * s + offset.dy),
-          snapPx(displays[i].width * sizeScale),
-          snapPx(displays[i].height * sizeScale),
+          snapPx((vRect.left - rect.left) * s + offset.dx),
+          snapPx((vRect.top - rect.top) * s + offset.dy),
+          snapPx(vRect.width * sizeScale),
+          snapPx(vRect.height * sizeScale),
         );
         final allowRawFullscreen = isDesktop &&
             stateGlobal.fullscreen.isTrue &&
@@ -1572,7 +1602,6 @@ class _ImagePaintState extends State<ImagePaint> {
             widget.ffi.ffiModel.pi.currentDisplay != kAllDisplayValue &&
             SolunarDirectMetalBridge.rawFullscreenInputEnabled;
         if (allowRawFullscreen) {
-          final disp = displays[i];
           final rel = widget.ffi.inputModel.relativeMouseMode.value;
           WidgetsBinding.instance.addPostFrameCallback((_) {
             if (!mounted) return;
@@ -1593,6 +1622,7 @@ class _ImagePaintState extends State<ImagePaint> {
           });
         }
         children.add(Positioned(
+          key: ValueKey('solunar_tile_$displayIdx'),
           left: videoRect.left,
           top: videoRect.top,
           width: videoRect.width,
@@ -1600,20 +1630,34 @@ class _ImagePaintState extends State<ImagePaint> {
           child: _trackCursorDisplay(
             Obx(() {
               final texId = textureId.value;
-              // Keep macOS zero-copy CVPixelBuffer + 1-pass Metal FidelityFX CAS
-              // rendering through SolunarCvTexture in both fullscreen and windowed
-              // modes so Flutter's fullscreen backing surface never obscures video.
-              const canDirectMetal = false;
-              final directMetalActive = SolunarDirectMetalBridge.active.value;
-              if (directMetalActive) {
+              final isGpuTex =
+                  widget.ffi.textureModel.isGpuTextureActive(displayIdx);
+              final canDirectMetal = isMacOS &&
+                  stateGlobal.fullscreen.value &&
+                  tiles.length == 1 &&
+                  texId >= 0 &&
+                  isGpuTex;
+              if (isMacOS) {
                 WidgetsBinding.instance.addPostFrameCallback((_) {
-                  if (mounted) SolunarDirectMetalBridge.disable();
+                  if (!mounted) return;
+                  if (canDirectMetal) {
+                    SolunarDirectMetalBridge.update(
+                      enable: true,
+                      textureId: texId,
+                      rect: videoRect,
+                      sharpness: isViewOriginal ? 0.0 : null,
+                    );
+                  } else {
+                    SolunarDirectMetalBridge.disable();
+                  }
                 });
               }
+              final directMetalActive = SolunarDirectMetalBridge.active.value;
               if (canDirectMetal && directMetalActive) {
                 return const ColoredBox(color: Colors.transparent);
               }
               return Texture(
+                key: ValueKey('solunar_tex_${displayIdx}_$texId'),
                 textureId: texId,
                 // macOS zero-copy CVPixelBuffer (NV12/P010) blurs under Skia's
                 // FilterQuality.high cubic shader; use hardware Metal linear
@@ -1623,7 +1667,7 @@ class _ImagePaintState extends State<ImagePaint> {
                     : (isMacOS ? FilterQuality.low : FilterQuality.high),
               );
             }),
-            displays[i],
+            disp,
           ),
         ));
       }
@@ -1632,6 +1676,154 @@ class _ImagePaintState extends State<ImagePaint> {
       width: size.width,
       height: size.height,
       child: Stack(children: children),
+    );
+  }
+
+  /// Renders SolunarCanvas 2.0 pre-culled, non-overlapping pieces with zero
+  /// overdraw. In macOS fullscreen, routes ALL pieces (1, 2, 3, cropped, or
+  /// PiP) through Multi-Piece Direct Metal in a single pass with per-monitor
+  /// Adaptive Frame Pacing and per-piece HDR/tonemapping.
+  Widget _buildFreeLayerCanvasRender({
+    required FfiModel ffiModel,
+    required Size size,
+    required bool isViewOriginal,
+    required double Function(double) snapPx,
+  }) {
+    final pieces = ffiModel.pi.canvasPieces!;
+    final displays = ffiModel.pi.displays;
+
+    // Raw fullscreen input assumes a single uncropped display rect; disable it
+    // for arbitrary free-layer piece compositions so InputModel maps accurately.
+    SolunarDirectMetalBridge.setRawInputConfig(active: false);
+
+    return SizedBox(
+      width: size.width,
+      height: size.height,
+      child: Obx(() {
+        final metalPieces = <Map<String, dynamic>>[];
+        bool allGpuReady =
+            isMacOS && stateGlobal.fullscreen.value && pieces.isNotEmpty;
+        for (final piece in pieces) {
+          if (piece.displayIndex < 0 || piece.displayIndex >= displays.length) {
+            continue;
+          }
+          final texId =
+              widget.ffi.textureModel.getTextureId(piece.displayIndex).value;
+          final isGpuTex =
+              widget.ffi.textureModel.isGpuTextureActive(piece.displayIndex);
+          if (texId < 0 || !isGpuTex) {
+            allGpuReady = false;
+          } else {
+            metalPieces.add({
+              'textureId': texId,
+              'dstX': piece.dstNorm.left,
+              'dstY': piece.dstNorm.top,
+              'dstW': piece.dstNorm.width,
+              'dstH': piece.dstNorm.height,
+              'uvX': piece.srcUv.left,
+              'uvY': piece.srcUv.top,
+              'uvW': piece.srcUv.width,
+              'uvH': piece.srcUv.height,
+            });
+          }
+        }
+
+        if (isMacOS) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (!mounted) return;
+            if (allGpuReady && metalPieces.isNotEmpty) {
+              if (metalPieces.length == 1) {
+                final p = pieces.first;
+                final dstRect = Rect.fromLTRB(
+                  snapPx(p.dstNorm.left * size.width),
+                  snapPx(p.dstNorm.top * size.height),
+                  snapPx(p.dstNorm.right * size.width),
+                  snapPx(p.dstNorm.bottom * size.height),
+                );
+                final texId = (metalPieces.first['textureId'] as num).toInt();
+                SolunarDirectMetalBridge.update(
+                  enable: true,
+                  textureId: texId,
+                  rect: dstRect,
+                  uvRect: p.srcUv,
+                  sharpness: isViewOriginal ? 0.0 : null,
+                );
+              } else {
+                SolunarDirectMetalBridge.updatePieces(
+                  enable: true,
+                  rect: Rect.fromLTWH(0, 0, size.width, size.height),
+                  pieces: metalPieces,
+                  sharpness: isViewOriginal ? 0.0 : null,
+                );
+              }
+            } else {
+              SolunarDirectMetalBridge.disable();
+            }
+          });
+        }
+
+        final directMetalActive = SolunarDirectMetalBridge.active.value;
+        final children = <Widget>[];
+        for (final piece in pieces) {
+          if (piece.displayIndex < 0 || piece.displayIndex >= displays.length) {
+            continue;
+          }
+          final disp = displays[piece.displayIndex];
+          final texId =
+              widget.ffi.textureModel.getTextureId(piece.displayIndex).value;
+          final isGpuTex =
+              widget.ffi.textureModel.isGpuTextureActive(piece.displayIndex);
+          final dstRect = Rect.fromLTRB(
+            snapPx(piece.dstNorm.left * size.width),
+            snapPx(piece.dstNorm.top * size.height),
+            snapPx(piece.dstNorm.right * size.width),
+            snapPx(piece.dstNorm.bottom * size.height),
+          );
+          if (dstRect.width <= 0.5 || dstRect.height <= 0.5) continue;
+
+          if (directMetalActive && allGpuReady) {
+            children.add(Positioned.fromRect(
+              rect: dstRect,
+              child: _trackCursorDisplay(
+                const ColoredBox(color: Colors.transparent),
+                disp,
+              ),
+            ));
+          } else if (texId >= 0) {
+            final fullW = dstRect.width / piece.srcUv.width.clamp(1e-4, 1.0);
+            final fullH = dstRect.height / piece.srcUv.height.clamp(1e-4, 1.0);
+            final texWidget = Texture(
+              key: ValueKey('solunar_free_tex_${piece.displayIndex}_$texId'),
+              textureId: texId,
+              filterQuality: isGpuTex
+                  ? FilterQuality.medium
+                  : (isViewOriginal ? FilterQuality.none : FilterQuality.medium),
+            );
+            children.add(Positioned.fromRect(
+              rect: dstRect,
+              child: _trackCursorDisplay(
+                ClipRect(
+                  child: Stack(
+                    clipBehavior: Clip.hardEdge,
+                    children: [
+                      Positioned(
+                        left: -piece.srcUv.left * fullW,
+                        top: -piece.srcUv.top * fullH,
+                        width: fullW,
+                        height: fullH,
+                        child: texWidget,
+                      ),
+                    ],
+                  ),
+                ),
+                disp,
+              ),
+            ));
+          }
+        }
+
+        return Stack(children: children);
+      }),
     );
   }
 
