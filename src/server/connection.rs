@@ -2372,6 +2372,10 @@ impl Connection<'_> {
                 "supported_privacy_mode_impl".into(),
                 json!(privacy_mode::get_supported_privacy_mode_impl()),
             );
+            platform_additions.insert(
+                "macos_virtual_displays".into(),
+                json!(crate::platform::macos_virtual_display::active_virtual_display_count()),
+            );
         }
 
         #[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]

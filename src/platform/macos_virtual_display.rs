@@ -172,6 +172,30 @@ pub fn create_virtual_display(
             (2880, 1800), // Retina 16:10
             (2560, 1600), // 2.5K 16:10
             (2560, 1440), // 2K 16:9
+            // Ultrawide (21:9 / 32:9) + HiDPI logical counterparts
+            (2560, 1080),
+            (1280, 540),
+            (3440, 1440),
+            (1720, 720),
+            (3840, 1600),
+            (1920, 800),
+            (5120, 1440),
+            (2560, 720),
+            // Native Portrait (9:16 / 10:16) + HiDPI logical counterparts
+            (1080, 1920), // 1080p portrait & 2160x3840 HiDPI
+            (540, 960),   // 1080x1920 HiDPI
+            (1200, 1920), // 16:10 portrait & 2400x3840 HiDPI
+            (600, 960),   // 1200x1920 HiDPI
+            (1440, 2560), // 1440p portrait
+            (720, 1280),  // 1440x2560 HiDPI
+            (1600, 2560), // 2560x1600 portrait
+            (800, 1280),  // 1600x2560 HiDPI
+            (2160, 3840), // 4K 9:16 portrait
+            (2400, 3840), // 4K 10:16 portrait
+            // Rotated Ultrawide (vertical coding/monitoring)
+            (1080, 2560),
+            (1440, 3440),
+            (1600, 3840),
         ]);
         let mut seen = Vec::with_capacity(preset_modes.len());
         for &(w, h) in &preset_modes {

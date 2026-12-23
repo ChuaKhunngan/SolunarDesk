@@ -644,6 +644,15 @@ fn displays_to_msg(displays: Vec<DisplayInfo>) -> Message {
         pi.platform_additions = serde_json::to_string(&m).unwrap_or_default();
     }
 
+    #[cfg(target_os = "macos")]
+    {
+        let count = crate::platform::macos_virtual_display::active_virtual_display_count();
+        pi.platform_additions = serde_json::json!({
+            "macos_virtual_displays": count,
+        })
+        .to_string();
+    }
+
     // current_display should not be used in server.
     // It is set to 0 for compatibility with old clients.
     pi.current_display = 0;

@@ -467,8 +467,8 @@ class _SolunarDisplayPanelState extends State<SolunarDisplayPanel> {
           ? pi.amyuniVirtualDisplayCount
           : (pi.isRustDeskIdd
               ? pi.RustDeskVirtualDisplays.length
-              : (pi.platform == kPeerPlatformMacOS && pi.displays.length > 1
-                  ? 1
+              : (pi.platform == kPeerPlatformMacOS
+                  ? pi.macosVirtualDisplayCount
                   : 0));
 
       result = await showSolunarDisplayArrangementDialog(
