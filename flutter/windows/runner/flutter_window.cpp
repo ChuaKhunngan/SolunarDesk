@@ -1372,6 +1372,9 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
         return 0;
       }
       break;
+    case SOLUNAR_WM_DIRECT_SYNC:
+      SolunarWinDirectSyncWindowPos(hwnd);
+      return 0;
     case WM_WINDOWPOSCHANGED:
     case WM_SIZE:
     case WM_MOVE:

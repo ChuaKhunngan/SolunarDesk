@@ -44,6 +44,7 @@ struct SolunarVtZcEncoder {
   int kbs = 8000;
   IOSurfaceRef last_surface = nullptr;
   std::vector<uint8_t> annexb_buf;
+  std::vector<uint8_t> raw_buf;
   std::mutex encode_mu;
   VtZcFrameSink *current_sink = nullptr;
 };
@@ -156,12 +157,26 @@ static void VtZcOutputCallback(void *outputCallbackRefCon,
   CMBlockBufferRef block_buf = CMSampleBufferGetDataBuffer(sampleBuffer);
   if (!block_buf) return;
 
-  size_t total_len = 0;
-  char *data_ptr = nullptr;
-  if (CMBlockBufferGetDataPointer(block_buf, 0, nullptr, &total_len,
-                                  &data_ptr) != kCMBlockBufferNoErr ||
-      !data_ptr || total_len == 0) {
-    return;
+  size_t total_len = CMBlockBufferGetDataLength(block_buf);
+  if (total_len == 0) return;
+
+  const uint8_t *src = nullptr;
+  if (CMBlockBufferIsRangeContiguous(block_buf, 0, total_len)) {
+    char *data_ptr = nullptr;
+    size_t length_at_offset = 0;
+    if (CMBlockBufferGetDataPointer(block_buf, 0, &length_at_offset, nullptr,
+                                    &data_ptr) != kCMBlockBufferNoErr ||
+        !data_ptr || length_at_offset < total_len) {
+      return;
+    }
+    src = reinterpret_cast<const uint8_t *>(data_ptr);
+  } else {
+    enc->raw_buf.resize(total_len);
+    if (CMBlockBufferCopyDataBytes(block_buf, 0, total_len,
+                                   enc->raw_buf.data()) != kCMBlockBufferNoErr) {
+      return;
+    }
+    src = enc->raw_buf.data();
   }
 
   // Determine NALU length header size (typically 4 bytes for AVCC/HVCC).
@@ -193,7 +208,6 @@ static void VtZcOutputCallback(void *outputCallbackRefCon,
   }
 
   size_t offset = 0;
-  const uint8_t *src = reinterpret_cast<const uint8_t *>(data_ptr);
   while (offset + static_cast<size_t>(nalu_len_bytes) <= total_len) {
     uint32_t nalu_len = 0;
     for (int i = 0; i < nalu_len_bytes; ++i) {

@@ -3,6 +3,11 @@
 
 #include <cstdint>
 
+// Custom message posted from worker threads to the Flutter UI thread to apply
+// underlay HWND visibility/Z-order and host DWM transparency without blocking
+// or holding DirectComposition locks.
+#define SOLUNAR_WM_DIRECT_SYNC (0x8000u + 0x412u)
+
 #ifdef __cplusplus
 extern "C" {
 #endif
