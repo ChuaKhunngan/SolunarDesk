@@ -1391,8 +1391,10 @@ impl Connection<'_> {
                                 }
                             }
                             #[cfg(target_os = "macos")]
-                            if let Some(new_msg) = conn.retina.on_cursor_pos(&pos, conn.display_idx) {
-                                msg = Arc::new(new_msg);
+                            if !conn.multi_ui_session {
+                                if let Some(new_msg) = conn.retina.on_cursor_pos(&pos, conn.display_idx) {
+                                    msg = Arc::new(new_msg);
+                                }
                             }
                         }
                         Some(message::Union::MultiClipboards(_multi_clipboards)) => {
@@ -3661,7 +3663,9 @@ impl Connection<'_> {
                             MOUSE_MOVE_TIME.store(get_time(), Ordering::SeqCst);
                         }
                         #[cfg(target_os = "macos")]
-                        self.retina.on_mouse_event(&mut me, self.display_idx);
+                        if !self.multi_ui_session {
+                            self.retina.on_mouse_event(&mut me, self.display_idx);
+                        }
                         self.input_mouse(
                             me,
                             self.inner.id(),
@@ -3672,7 +3676,9 @@ impl Connection<'_> {
                         );
                     } else if self.show_my_cursor {
                         #[cfg(target_os = "macos")]
-                        self.retina.on_mouse_event(&mut me, self.display_idx);
+                        if !self.multi_ui_session {
+                            self.retina.on_mouse_event(&mut me, self.display_idx);
+                        }
                         self.input_mouse(
                             me,
                             self.inner.id(),
@@ -5298,6 +5304,9 @@ impl Connection<'_> {
                 lock.capture_displays(self.inner.clone(), video_source, &valid_sub, false, true);
             } else {
                 lock.capture_displays(self.inner.clone(), video_source, &valid_set, true, true);
+                if valid_set.len() == 1 {
+                    self.display_idx = valid_set[0];
+                }
             }
             self.multi_ui_session = lock.get_subbed_displays_count(self.inner.id()) > 1;
             if self.follow_remote_window {
@@ -5393,6 +5402,41 @@ impl Connection<'_> {
                             r.height as _,
                         )
                     {
+                        return;
+                    }
+                    #[cfg(target_os = "macos")]
+                    if let Some(res) = crate::platform::macos_virtual_display::change_virtual_display_resolution(
+                        &name,
+                        r.width as _,
+                        r.height as _,
+                    ) {
+                        if let Err(e) = res {
+                            log::error!(
+                                "Failed to change macOS virtual display '{}' to ({},{}): {:?}",
+                                &name,
+                                r.width,
+                                r.height,
+                                e
+                            );
+                        } else {
+                            display_service::force_resync_displays();
+                            if let Ok(updated) = display_service::try_get_displays() {
+                                let infos = updated
+                                    .iter()
+                                    .map(|disp| DisplayInfo {
+                                        x: disp.origin().0 as _,
+                                        y: disp.origin().1 as _,
+                                        width: disp.width() as _,
+                                        height: disp.height() as _,
+                                        name: disp.name(),
+                                        online: disp.is_online(),
+                                        scale: disp.scale(),
+                                        ..Default::default()
+                                    })
+                                    .collect();
+                                self.retina.set_displays(&infos);
+                            }
+                        }
                         return;
                     }
                     #[allow(unused_mut)]

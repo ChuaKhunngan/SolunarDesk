@@ -46,7 +46,18 @@ unsafe impl Encode for VDispPoint {
 struct SendableObj(*mut Object);
 unsafe impl Send for SendableObj {}
 
-static ACTIVE_VIRTUAL_DISPLAYS: Mutex<Vec<(u32, SendableObj)>> = Mutex::new(Vec::new());
+struct VirtualDisplayEntry {
+    id: u32,
+    obj: SendableObj,
+    base_name: String,
+    width: u32,
+    height: u32,
+    refresh_rate: f64,
+    hidpi: bool,
+    serial: u32,
+}
+
+static ACTIVE_VIRTUAL_DISPLAYS: Mutex<Vec<VirtualDisplayEntry>> = Mutex::new(Vec::new());
 static NEXT_SERIAL_NUM: AtomicU32 = AtomicU32::new(1);
 
 /// Returns true if the macOS CoreGraphics runtime exposes `CGVirtualDisplay`.
@@ -57,8 +68,8 @@ pub fn is_virtual_display_supported() -> bool {
         && Class::get("CGVirtualDisplayMode").is_some()
 }
 
-/// Creates a native macOS HiDPI virtual display (`width × height` logical/pixel
-/// target at `refresh_rate` Hz) and returns its `CGDirectDisplayID`.
+/// Creates a native macOS HiDPI virtual display (`width × height` target
+/// at `refresh_rate` Hz) and returns its `CGDirectDisplayID`.
 pub fn create_virtual_display(
     name: &str,
     width: u32,
@@ -66,14 +77,27 @@ pub fn create_virtual_display(
     refresh_rate: f64,
     hidpi: bool,
 ) -> ResultType<u32> {
+    let serial = NEXT_SERIAL_NUM.fetch_add(1, Ordering::Relaxed);
+    create_virtual_display_with_serial(name, width, height, refresh_rate, hidpi, serial)
+}
+
+fn create_virtual_display_with_serial(
+    name: &str,
+    width: u32,
+    height: u32,
+    refresh_rate: f64,
+    hidpi: bool,
+    serial: u32,
+) -> ResultType<u32> {
     if !is_virtual_display_supported() {
         bail!("CGVirtualDisplay is not available on this macOS version");
     }
-    let width = width.clamp(800, 7680);
-    let height = height.clamp(600, 4320);
+    let width = width.clamp(480, 7680);
+    let height = height.clamp(480, 7680);
     let refresh_rate = refresh_rate.clamp(30.0, 240.0);
+    let is_portrait = height > width;
 
-    autoreleasepool(|| unsafe {
+    let display_id = autoreleasepool(|| unsafe {
         let desc_cls = Class::get("CGVirtualDisplayDescriptor").unwrap();
         let settings_cls = Class::get("CGVirtualDisplaySettings").unwrap();
         let mode_cls = Class::get("CGVirtualDisplayMode").unwrap();
@@ -87,7 +111,6 @@ pub fn create_virtual_display(
             bail!("Failed to allocate CGVirtualDisplayDescriptor");
         }
 
-        let serial = NEXT_SERIAL_NUM.fetch_add(1, Ordering::Relaxed);
         let unique_name = if serial == 1 {
             name.to_string()
         } else {
@@ -99,19 +122,47 @@ pub fn create_virtual_display(
         let ns_name: *mut Object =
             msg_send![ns_string_cls, stringWithUTF8String: c_name.as_ptr()];
 
-        let max_w: u32 = if hidpi {
-            width.saturating_mul(2).max(7680).min(7680)
+        // Match descriptor physical orientation and pixel bounds to the target
+        // orientation: macOS WindowServer filters out portrait modes when a
+        // CGVirtualDisplayDescriptor is configured with landscape geometry.
+        let (max_w, max_h, size_mm) = if is_portrait {
+            let mw = if hidpi {
+                width.saturating_mul(2).max(4320).min(7680)
+            } else {
+                width.max(2400).min(7680)
+            };
+            let mh = if hidpi {
+                height.saturating_mul(2).max(7680).min(7680)
+            } else {
+                height.max(3840).min(7680)
+            };
+            (
+                mw,
+                mh,
+                VDispSize {
+                    width: 340.0,
+                    height: 600.0,
+                },
+            )
         } else {
-            width.max(3840).min(7680)
-        };
-        let max_h: u32 = if hidpi {
-            height.saturating_mul(2).max(4320).min(4320)
-        } else {
-            height.max(2400).min(4320)
-        };
-        let size_mm = VDispSize {
-            width: 600.0,
-            height: 340.0,
+            let mw = if hidpi {
+                width.saturating_mul(2).max(7680).min(7680)
+            } else {
+                width.max(3840).min(7680)
+            };
+            let mh = if hidpi {
+                height.saturating_mul(2).max(4320).min(7680)
+            } else {
+                height.max(2400).min(7680)
+            };
+            (
+                mw,
+                mh,
+                VDispSize {
+                    width: 600.0,
+                    height: 340.0,
+                },
+            )
         };
 
         let () = msg_send![descriptor, setName: ns_name];
@@ -158,55 +209,62 @@ pub fn create_virtual_display(
 
         let ns_mut_array_cls = Class::get("NSMutableArray").unwrap();
         let modes: *mut Object = msg_send![ns_mut_array_cls, array];
-        let mut preset_modes: Vec<(u32, u32)> = vec![(width, height)];
-        if hidpi && width >= 1600 && height >= 1000 {
+        let mut preset_modes: Vec<(u32, u32)> = Vec::new();
+        // Register the requested target mode first (HiDPI logical 1/2x and native 1x).
+        if hidpi && width >= 1000 && height >= 1000 {
             preset_modes.push((width / 2, height / 2));
         }
+        preset_modes.push((width, height));
+
         // In HiDPI mode, CGVirtualDisplayMode dimensions are logical points (2x backing pixels).
-        // Register both 16:9 and 16:10 logical-point modes and native pixel modes so
-        // MacSetMode can switch cleanly to any floating-toolbar resolution.
-        preset_modes.extend_from_slice(&[
-            (1920, 1200), // 3840x2400 HiDPI & 1920x1200 1x
-            (1920, 1080), // 3840x2160 HiDPI & 1920x1080 1x
-            (1728, 1117), // 3456x2234 HiDPI (MBP 16")
-            (1512, 982),  // 3024x1964 HiDPI (MBP 14")
-            (1440, 900),  // 2880x1800 HiDPI (16:10)
-            (1280, 800),  // 2560x1600 HiDPI (16:10)
-            (1280, 720),  // 2560x1440 HiDPI (16:9)
-            (960, 600),   // 1920x1200 HiDPI (16:10)
-            (960, 540),   // 1920x1080 HiDPI (16:9)
-            (3840, 2400), // 4K 16:10
-            (3840, 2160), // 4K 16:9
-            (3456, 2234), // MacBook Pro 16" native
-            (3024, 1964), // MacBook Pro 14" native
-            (2880, 1800), // Retina 16:10
-            (2560, 1600), // 2.5K 16:10
-            (2560, 1440), // 2K 16:9
-            // Ultrawide (21:9 / 32:9) + HiDPI logical counterparts
-            (2560, 1080),
-            (1280, 540),
-            (3440, 1440),
-            (1720, 720),
-            (3840, 1600),
-            (1920, 800),
-            (5120, 1440),
-            (2560, 720),
-            // Native Portrait (9:16 / 10:16) + HiDPI logical counterparts
-            (1080, 1920), // 1080p portrait & 2160x3840 HiDPI
-            (540, 960),   // 1080x1920 HiDPI
-            (1200, 1920), // 16:10 portrait & 2400x3840 HiDPI
-            (600, 960),   // 1200x1920 HiDPI
-            (1440, 2560), // 1440p portrait
-            (720, 1280),  // 1440x2560 HiDPI
-            (1600, 2560), // 2560x1600 portrait
-            (800, 1280),  // 1600x2560 HiDPI
-            (2160, 3840), // 4K 9:16 portrait
-            (2400, 3840), // 4K 10:16 portrait
-            // Rotated Ultrawide (vertical coding/monitoring)
-            (1080, 2560),
-            (1440, 3440),
-            (1600, 3840),
-        ]);
+        // Register orientation-matched presets so MacSetMode can switch cleanly without
+        // WindowServer dropping mixed-orientation modes.
+        if is_portrait {
+            preset_modes.extend_from_slice(&[
+                (540, 960),   // 1080x1920 HiDPI
+                (600, 960),   // 1200x1920 HiDPI
+                (720, 1280),  // 1440x2560 HiDPI
+                (800, 1280),  // 1600x2560 HiDPI
+                (900, 1440),  // 1800x2880 HiDPI
+                (1080, 1920), // 1080p portrait & 2160x3840 HiDPI
+                (1200, 1920), // 16:10 portrait & 2400x3840 HiDPI
+                (1440, 2560), // 1440p portrait
+                (1600, 2560), // 2560x1600 portrait
+                (2160, 3840), // 4K 9:16 portrait
+                (2400, 3840), // 4K 10:16 portrait
+                (1080, 2560), // Rotated ultrawide
+                (1440, 3440),
+                (1600, 3840),
+            ]);
+        } else {
+            preset_modes.extend_from_slice(&[
+                (1280, 800),  // 2560x1600 HiDPI (16:10)
+                (1280, 720),  // 2560x1440 HiDPI (16:9)
+                (1920, 1200), // 3840x2400 HiDPI & 1920x1200 1x
+                (1920, 1080), // 3840x2160 HiDPI & 1920x1080 1x
+                (1728, 1117), // 3456x2234 HiDPI (MBP 16")
+                (1512, 982),  // 3024x1964 HiDPI (MBP 14")
+                (1440, 900),  // 2880x1800 HiDPI (16:10)
+                (960, 600),   // 1920x1200 HiDPI (16:10)
+                (960, 540),   // 1920x1080 HiDPI (16:9)
+                (3840, 2400), // 4K 16:10
+                (3840, 2160), // 4K 16:9
+                (3456, 2234), // MacBook Pro 16" native
+                (3024, 1964), // MacBook Pro 14" native
+                (2880, 1800), // Retina 16:10
+                (2560, 1600), // 2.5K 16:10
+                (2560, 1440), // 2K 16:9
+                // Ultrawide (21:9 / 32:9) + HiDPI logical counterparts
+                (2560, 1080),
+                (1280, 540),
+                (3440, 1440),
+                (1720, 720),
+                (3840, 1600),
+                (1920, 800),
+                (5120, 1440),
+                (2560, 720),
+            ]);
+        }
         let mut seen = Vec::with_capacity(preset_modes.len());
         for &(w, h) in &preset_modes {
             if w == 0 || h == 0 || w > max_w || h > max_h || seen.contains(&(w, h)) {
@@ -243,7 +301,16 @@ pub fn create_virtual_display(
         ACTIVE_VIRTUAL_DISPLAYS
             .lock()
             .unwrap()
-            .push((initial_id, SendableObj(display)));
+            .push(VirtualDisplayEntry {
+                id: initial_id,
+                obj: SendableObj(display),
+                base_name: name.to_string(),
+                width,
+                height,
+                refresh_rate,
+                hidpi,
+                serial,
+            });
 
         let applied: BOOL = msg_send![display, applySettings: settings];
         let () = msg_send![settings, release];
@@ -251,7 +318,7 @@ pub fn create_virtual_display(
             ACTIVE_VIRTUAL_DISPLAYS
                 .lock()
                 .unwrap()
-                .retain(|(_, obj)| obj.0 != display);
+                .retain(|e| e.obj.0 != display);
             let () = msg_send![display, release];
             bail!("CGVirtualDisplay applySettings returned NO");
         }
@@ -259,36 +326,125 @@ pub fn create_virtual_display(
         let display_id: u32 = msg_send![display, displayID];
         if display_id != initial_id {
             let mut guard = ACTIVE_VIRTUAL_DISPLAYS.lock().unwrap();
-            if let Some(entry) = guard.iter_mut().find(|(_, obj)| obj.0 == display) {
-                entry.0 = display_id;
+            if let Some(entry) = guard.iter_mut().find(|e| e.obj.0 == display) {
+                entry.id = display_id;
             }
         }
         log::info!(
-            "Created macOS CGVirtualDisplay id={} serial={} ({}x{} @ {}Hz, hidpi={}, gamut=Display-P3, edr_props={})",
+            "Created macOS CGVirtualDisplay id={} serial={} ({}x{} @ {}Hz, portrait={}, hidpi={}, gamut=Display-P3, edr_props={})",
             display_id,
             serial,
             width,
             height,
             refresh_rate,
+            is_portrait,
             hidpi,
             edr_configured
         );
         Ok(display_id)
-    })
+    })?;
+
+    // Explicitly lock the newly created virtual display to the requested target
+    // mode so WindowServer doesn't default to maxPixelsWide x maxPixelsHigh.
+    let id_str = display_id.to_string();
+    if let Err(e) = crate::platform::change_resolution(&id_str, width as usize, height as usize) {
+        log::debug!(
+            "Initial MacSetMode on virtual display id={} ({}x{}) skipped/deferred: {e:#}",
+            display_id,
+            width,
+            height
+        );
+    }
+
+    Ok(display_id)
+}
+
+/// Changes the resolution (and orientation, including landscape <-> portrait) of
+/// a SolunarDesk-managed macOS virtual display.
+///
+/// Returns `None` if `name` is not an active SolunarDesk virtual display so the
+/// caller falls through to standard physical-display `change_resolution`.
+pub fn change_virtual_display_resolution(
+    name: &str,
+    width: u32,
+    height: u32,
+) -> Option<ResultType<()>> {
+    let display_id: u32 = name.parse().ok()?;
+    let (cur_w, cur_h) = {
+        let guard = ACTIVE_VIRTUAL_DISPLAYS.lock().unwrap();
+        let entry = guard.iter().find(|e| e.id == display_id)?;
+        (entry.width, entry.height)
+    };
+
+    let same_orientation = (height > width) == (cur_h > cur_w);
+    if same_orientation {
+        if crate::platform::change_resolution(name, width as usize, height as usize).is_ok() {
+            let mut guard = ACTIVE_VIRTUAL_DISPLAYS.lock().unwrap();
+            if let Some(entry) = guard.iter_mut().find(|e| e.id == display_id) {
+                entry.width = width;
+                entry.height = height;
+            }
+            return Some(Ok(()));
+        }
+    }
+
+    // Switching orientation (landscape <-> portrait) or selecting a custom mode
+    // not in the current descriptor's mode list requires recreating the
+    // CGVirtualDisplay with orientation-matched descriptor geometry.
+    let removed = {
+        let mut guard = ACTIVE_VIRTUAL_DISPLAYS.lock().unwrap();
+        let pos = guard.iter().position(|e| e.id == display_id)?;
+        guard.remove(pos)
+    };
+    let base_name = removed.base_name.clone();
+    let refresh_rate = removed.refresh_rate;
+    let hidpi = removed.hidpi;
+    let serial = removed.serial;
+
+    autoreleasepool(|| unsafe {
+        if !removed.obj.0.is_null() {
+            let () = msg_send![removed.obj.0, release];
+        }
+    });
+    log::info!(
+        "Recreating macOS CGVirtualDisplay id={} serial={} for {}x{} (was {}x{})",
+        display_id,
+        serial,
+        width,
+        height,
+        cur_w,
+        cur_h
+    );
+
+    // Give WindowServer a brief window to tear down the old virtual display
+    // cleanly before registering the replacement with the same serial.
+    std::thread::sleep(std::time::Duration::from_millis(60));
+
+    match create_virtual_display_with_serial(
+        &base_name,
+        width,
+        height,
+        refresh_rate,
+        hidpi,
+        serial,
+    ) {
+        Ok(_new_id) => Some(Ok(())),
+        Err(e) => Some(Err(e)),
+    }
 }
 
 /// Destroys all SolunarDesk-created macOS virtual displays.
 pub fn destroy_all_virtual_displays() {
-    let items: Vec<(u32, SendableObj)> = {
+    let items: Vec<VirtualDisplayEntry> = {
         let mut guard = ACTIVE_VIRTUAL_DISPLAYS.lock().unwrap();
         std::mem::take(&mut *guard)
     };
     autoreleasepool(|| unsafe {
-        for (id, obj) in items {
-            if !obj.0.is_null() {
-                let () = msg_send![obj.0, release];
+        for entry in items {
+            if !entry.obj.0.is_null() {
+                let () = msg_send![entry.obj.0, release];
             }
-            log::info!("Destroyed macOS CGVirtualDisplay id={}", id);
+            log::info!("Destroyed macOS CGVirtualDisplay id={}", entry.id);
         }
     });
 }
@@ -302,5 +458,5 @@ pub fn is_virtual_display_id(display_id: u32) -> bool {
         .lock()
         .unwrap()
         .iter()
-        .any(|(id, _)| *id == display_id)
+        .any(|e| e.id == display_id)
 }

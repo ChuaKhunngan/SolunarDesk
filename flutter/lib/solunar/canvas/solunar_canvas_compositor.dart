@@ -490,6 +490,7 @@ class SolunarCanvasCompositor {
     required List<Display> remoteDisplays,
     bool clampNearest = false,
     int? lockedDisplayIndex,
+    bool useLogicalScale = false,
   }) {
     if (pieces.isEmpty) return null;
 
@@ -513,19 +514,21 @@ class SolunarCanvasCompositor {
       }
       if (refPiece != null) {
         final d = remoteDisplays[lockedDisplayIndex];
+        final scale = (useLogicalScale && d.scale > 1.0) ? d.scale : 1.0;
+        final logicalW = d.width / scale;
+        final logicalH = d.height / scale;
         final fullW = refPiece.dstNorm.width / refPiece.srcUv.width;
         final fullH = refPiece.dstNorm.height / refPiece.srcUv.height;
         final fullLeft = refPiece.dstNorm.left - refPiece.srcUv.left * fullW;
         final fullTop = refPiece.dstNorm.top - refPiece.srcUv.top * fullH;
         final u = ((normPos.dx - fullLeft) / fullW).clamp(0.0, 1.0);
         final v = ((normPos.dy - fullTop) / fullH).clamp(0.0, 1.0);
-        final rx = d.x + u * d.width;
-        final ry = d.y + v * d.height;
+        final rx = d.x + u * logicalW;
+        final ry = d.y + v * logicalH;
         return (
           displayIndex: lockedDisplayIndex,
           point: Offset(rx, ry),
-          displayRect:
-              Rect.fromLTWH(d.x, d.y, d.width.toDouble(), d.height.toDouble()),
+          displayRect: Rect.fromLTWH(d.x, d.y, logicalW, logicalH),
         );
       }
     }
@@ -560,6 +563,9 @@ class SolunarCanvasCompositor {
       return null;
     }
     final d = remoteDisplays[matched.displayIndex];
+    final scale = (useLogicalScale && d.scale > 1.0) ? d.scale : 1.0;
+    final logicalW = d.width / scale;
+    final logicalH = d.height / scale;
     final localU = matched.dstNorm.width > 0
         ? ((normPos.dx - matched.dstNorm.left) / matched.dstNorm.width)
             .clamp(0.0, 1.0)
@@ -570,12 +576,12 @@ class SolunarCanvasCompositor {
         : 0.0;
     final u = (matched.srcUv.left + localU * matched.srcUv.width).clamp(0.0, 1.0);
     final v = (matched.srcUv.top + localV * matched.srcUv.height).clamp(0.0, 1.0);
-    final rx = d.x + u * d.width;
-    final ry = d.y + v * d.height;
+    final rx = d.x + u * logicalW;
+    final ry = d.y + v * logicalH;
     return (
       displayIndex: matched.displayIndex,
       point: Offset(rx, ry),
-      displayRect: Rect.fromLTWH(d.x, d.y, d.width.toDouble(), d.height.toDouble()),
+      displayRect: Rect.fromLTWH(d.x, d.y, logicalW, logicalH),
     );
   }
 
@@ -586,6 +592,7 @@ class SolunarCanvasCompositor {
     required double ry,
     required List<SolunarVisiblePiece> pieces,
     required List<Display> remoteDisplays,
+    bool useLogicalScale = false,
   }) {
     for (final p in pieces) {
       if (p.displayIndex < 0 || p.displayIndex >= remoteDisplays.length) {
@@ -593,11 +600,14 @@ class SolunarCanvasCompositor {
       }
       final d = remoteDisplays[p.displayIndex];
       if (d.width <= 0 || d.height <= 0) continue;
-      if (rx < d.x || rx > d.x + d.width || ry < d.y || ry > d.y + d.height) {
+      final scale = (useLogicalScale && d.scale > 1.0) ? d.scale : 1.0;
+      final logicalW = d.width / scale;
+      final logicalH = d.height / scale;
+      if (rx < d.x || rx > d.x + logicalW || ry < d.y || ry > d.y + logicalH) {
         continue;
       }
-      final u = (rx - d.x) / d.width;
-      final v = (ry - d.y) / d.height;
+      final u = (rx - d.x) / logicalW;
+      final v = (ry - d.y) / logicalH;
       if (u >= p.srcUv.left &&
           u <= p.srcUv.right &&
           v >= p.srcUv.top &&

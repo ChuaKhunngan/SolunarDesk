@@ -2374,6 +2374,8 @@ class InputModel {
         remoteDisplays: freePi.displays,
         clampNearest: onExit,
         lockedDisplayIndex: lockedDisplay,
+        useLogicalScale: peerPlatform == kPeerPlatformMacOS &&
+            freePi.currentDisplay == kAllDisplayValue,
       );
       if (evtType == kMouseEventTypeDown) {
         _freeCanvasDragDisplayIndex = hit?.displayIndex;
