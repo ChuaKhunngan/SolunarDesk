@@ -12,7 +12,10 @@ use objc::{
     runtime::{Class, Object, BOOL, YES},
     sel, sel_impl, Encode, Encoding,
 };
-use std::sync::Mutex;
+use std::sync::{
+    atomic::{AtomicU32, Ordering},
+    Mutex,
+};
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -44,6 +47,7 @@ struct SendableObj(*mut Object);
 unsafe impl Send for SendableObj {}
 
 static ACTIVE_VIRTUAL_DISPLAYS: Mutex<Vec<(u32, SendableObj)>> = Mutex::new(Vec::new());
+static NEXT_SERIAL_NUM: AtomicU32 = AtomicU32::new(1);
 
 /// Returns true if the macOS CoreGraphics runtime exposes `CGVirtualDisplay`.
 pub fn is_virtual_display_supported() -> bool {
@@ -83,7 +87,13 @@ pub fn create_virtual_display(
             bail!("Failed to allocate CGVirtualDisplayDescriptor");
         }
 
-        let c_name = std::ffi::CString::new(name).unwrap_or_else(|_| {
+        let serial = NEXT_SERIAL_NUM.fetch_add(1, Ordering::Relaxed);
+        let unique_name = if serial == 1 {
+            name.to_string()
+        } else {
+            format!("{} {}", name, serial)
+        };
+        let c_name = std::ffi::CString::new(unique_name).unwrap_or_else(|_| {
             std::ffi::CString::new("SolunarDesk Virtual Display").unwrap()
         });
         let ns_name: *mut Object =
@@ -110,7 +120,7 @@ pub fn create_virtual_display(
         let () = msg_send![descriptor, setSizeInMillimeters: size_mm];
         let () = msg_send![descriptor, setProductID: 0x534Cu32];
         let () = msg_send![descriptor, setVendorID: 0x534Cu32];
-        let () = msg_send![descriptor, setSerialNum: 0x0001u32];
+        let () = msg_send![descriptor, setSerialNum: serial];
         // Advertise wide-gamut Display P3 primaries (D65 white point) so headless
         // Mac Mini / Mac Studio hosts expose a native Display P3 ColorSync profile
         // matching Apple Silicon Retina / ProMotion displays.
@@ -226,21 +236,37 @@ pub fn create_virtual_display(
         let () = msg_send![settings, setHiDPI: if hidpi { 1u32 } else { 0u32 }];
         let () = msg_send![settings, setModes: modes];
 
+        // Register the virtual display before `applySettings:` so any CoreGraphics
+        // display-change callback or display_service poll triggered synchronously
+        // by `applySettings:` already sees the updated count and display ID.
+        let initial_id: u32 = msg_send![display, displayID];
+        ACTIVE_VIRTUAL_DISPLAYS
+            .lock()
+            .unwrap()
+            .push((initial_id, SendableObj(display)));
+
         let applied: BOOL = msg_send![display, applySettings: settings];
         let () = msg_send![settings, release];
         if applied != YES {
+            ACTIVE_VIRTUAL_DISPLAYS
+                .lock()
+                .unwrap()
+                .retain(|(_, obj)| obj.0 != display);
             let () = msg_send![display, release];
             bail!("CGVirtualDisplay applySettings returned NO");
         }
 
         let display_id: u32 = msg_send![display, displayID];
-        ACTIVE_VIRTUAL_DISPLAYS
-            .lock()
-            .unwrap()
-            .push((display_id, SendableObj(display)));
+        if display_id != initial_id {
+            let mut guard = ACTIVE_VIRTUAL_DISPLAYS.lock().unwrap();
+            if let Some(entry) = guard.iter_mut().find(|(_, obj)| obj.0 == display) {
+                entry.0 = display_id;
+            }
+        }
         log::info!(
-            "Created macOS CGVirtualDisplay id={} ({}x{} @ {}Hz, hidpi={}, gamut=Display-P3, edr_props={})",
+            "Created macOS CGVirtualDisplay id={} serial={} ({}x{} @ {}Hz, hidpi={}, gamut=Display-P3, edr_props={})",
             display_id,
+            serial,
             width,
             height,
             refresh_rate,
@@ -269,4 +295,12 @@ pub fn destroy_all_virtual_displays() {
 
 pub fn active_virtual_display_count() -> usize {
     ACTIVE_VIRTUAL_DISPLAYS.lock().unwrap().len()
+}
+
+pub fn is_virtual_display_id(display_id: u32) -> bool {
+    ACTIVE_VIRTUAL_DISPLAYS
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|(id, _)| *id == display_id)
 }

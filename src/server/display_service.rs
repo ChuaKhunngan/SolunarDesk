@@ -744,6 +744,10 @@ fn run(sp: EmptyExtraFieldService) -> ResultType<()> {
     Ok(())
 }
 
+pub fn force_resync_displays() {
+    SYNC_DISPLAYS.lock().unwrap().is_synced = false;
+}
+
 #[inline]
 pub(super) fn get_original_resolution(
     display_name: &str,
@@ -753,7 +757,12 @@ pub(super) fn get_original_resolution(
     #[cfg(windows)]
     let is_rustdesk_virtual_display =
         crate::virtual_display_manager::rustdesk_idd::is_virtual_display(&display_name);
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    let is_rustdesk_virtual_display = display_name
+        .parse::<u32>()
+        .ok()
+        .map_or(false, crate::platform::macos_virtual_display::is_virtual_display_id);
+    #[cfg(not(any(windows, target_os = "macos")))]
     let is_rustdesk_virtual_display = false;
     Some(if is_rustdesk_virtual_display {
         Resolution {

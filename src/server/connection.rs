@@ -4382,9 +4382,12 @@ impl Connection<'_> {
                                 );
                                 if let Err(e) = res {
                                     log::warn!("macOS CGVirtualDisplay create failed: {e:#}");
+                                } else {
+                                    display_service::force_resync_displays();
                                 }
                             } else {
                                 crate::platform::macos_virtual_display::destroy_all_virtual_displays();
+                                display_service::force_resync_displays();
                             }
                         }
                     }
