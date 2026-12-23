@@ -37,6 +37,7 @@ Future<SolunarArrangementResult?> showSolunarDisplayArrangementDialog({
   List<SolunarCanvasLayer>? initialLayers,
   Map<int, Rect>? initialPhysicalViewportsMm,
   RxList<Display>? liveRemoteDisplays,
+  RxInt? livePlatformAdditionsVersion,
   bool canManageVirtualDisplay = false,
   int Function()? getVirtualDisplayCount,
   bool Function(int displayIndex)? isVirtualDisplay,
@@ -52,6 +53,7 @@ Future<SolunarArrangementResult?> showSolunarDisplayArrangementDialog({
       localScreens: localScreens,
       remoteDisplays: remoteDisplays,
       liveRemoteDisplays: liveRemoteDisplays,
+      livePlatformAdditionsVersion: livePlatformAdditionsVersion,
       initialAssignments: initialAssignments,
       initialLayers: initialLayers,
       initialPhysicalViewportsMm: initialPhysicalViewportsMm,
@@ -88,6 +90,7 @@ class _SolunarFreeLayerCanvasDialog extends StatefulWidget {
     this.initialLayers,
     this.initialPhysicalViewportsMm,
     this.liveRemoteDisplays,
+    this.livePlatformAdditionsVersion,
     this.canManageVirtualDisplay = false,
     this.getVirtualDisplayCount,
     this.isVirtualDisplay,
@@ -99,6 +102,7 @@ class _SolunarFreeLayerCanvasDialog extends StatefulWidget {
   final List<SolunarLocalScreen> localScreens;
   final List<Display> remoteDisplays;
   final RxList<Display>? liveRemoteDisplays;
+  final RxInt? livePlatformAdditionsVersion;
   final Map<int, List<int>> initialAssignments;
   final List<SolunarCanvasLayer>? initialLayers;
   final Map<int, Rect>? initialPhysicalViewportsMm;
@@ -194,6 +198,7 @@ class _SolunarFreeLayerCanvasDialogState
 
   late List<Display> _remoteDisplays;
   StreamSubscription<List<Display>>? _liveDisplaysSub;
+  StreamSubscription<int>? _livePlatformAdditionsSub;
   bool _vddOpBusy = false;
   int? _pendingDriverResDisplay;
   Timer? _pendingDriverResTimer;
@@ -259,6 +264,12 @@ class _SolunarFreeLayerCanvasDialogState
       _liveDisplaysSub =
           widget.liveRemoteDisplays!.listen(_onLiveRemoteDisplaysUpdated);
     }
+    if (widget.livePlatformAdditionsVersion != null) {
+      _livePlatformAdditionsSub =
+          widget.livePlatformAdditionsVersion!.listen((_) {
+        if (mounted) setState(() {});
+      });
+    }
 
     _syncAllInputs(force: true);
   }
@@ -266,6 +277,7 @@ class _SolunarFreeLayerCanvasDialogState
   @override
   void dispose() {
     _liveDisplaysSub?.cancel();
+    _livePlatformAdditionsSub?.cancel();
     _pendingDriverResTimer?.cancel();
     _recentlyUpdatedResTimer?.cancel();
     _inchCtrl.dispose();

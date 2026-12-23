@@ -476,6 +476,7 @@ class _SolunarDisplayPanelState extends State<SolunarDisplayPanel> {
         localScreens: localScreens,
         remoteDisplays: displays,
         liveRemoteDisplays: pi.displays,
+        livePlatformAdditionsVersion: pi.platformAdditionsVersion,
         initialAssignments: initialAssignments,
         initialLayers: initialLayers,
         initialPhysicalViewportsMm: initialPhysicalViewportsMm,
@@ -812,9 +813,10 @@ class _SolunarDisplayPanelState extends State<SolunarDisplayPanel> {
         ? _pi.amyuniVirtualDisplayCount
         : (_pi.isRustDeskIdd
             ? _pi.RustDeskVirtualDisplays.length
-            : (_pi.platform == kPeerPlatformMacOS &&
-                    (_macVirtualDisplayRequested || displays.length > 1)
-                ? 1
+            : (_pi.platform == kPeerPlatformMacOS
+                ? (_pi.macosVirtualDisplayCount > 0
+                    ? _pi.macosVirtualDisplayCount
+                    : (_macVirtualDisplayRequested ? 1 : 0))
                 : 0));
 
     final addVirtualTile = _displayTile(

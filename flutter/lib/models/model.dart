@@ -1588,6 +1588,7 @@ class FfiModel with ChangeNotifier {
       if (platformAdditions != null && platformAdditions != '') {
         try {
           _pi.platformAdditions = json.decode(platformAdditions);
+          _pi.platformAdditionsVersion.value++;
         } catch (e) {
           debugPrint('Failed to decode platformAdditions $e');
         }
@@ -1908,6 +1909,8 @@ class FfiModel with ChangeNotifier {
 
     cachedPeerData.peerInfo['platform_additions'] =
         json.encode(_pi.platformAdditions);
+    _pi.platformAdditionsVersion.value++;
+    notifyListeners();
   }
 
   handleFollowCurrentDisplay(
@@ -5119,6 +5122,7 @@ class PeerInfo with ChangeNotifier {
   Map<String, dynamic> platformAdditions = {};
 
   RxInt displaysCount = 0.obs;
+  RxInt platformAdditionsVersion = 0.obs;
   RxBool isSet = false.obs;
 
   bool get isWayland => platformAdditions[kPlatformAdditionsIsWayland] == true;
