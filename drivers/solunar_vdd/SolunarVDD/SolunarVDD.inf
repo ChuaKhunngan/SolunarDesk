@@ -10,7 +10,7 @@ Class = Display
 ClassVer = 2.0
 Provider=%ManufacturerName%
 CatalogFile=solunarvdd.cat
-DriverVer=12/21/2026,0.6.10.1
+DriverVer=12/23/2026,0.6.11.0
 
 [Manufacturer]
 %ManufacturerName%=Standard,NT$ARCH$

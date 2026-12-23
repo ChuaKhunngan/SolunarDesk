@@ -2,7 +2,7 @@ param(
     [ValidateSet("x64", "ARM64")]
     [string]$Arch = "x64",
     [string]$WdkVersion = "10.0.26100.0",
-    [string]$Version = "0.6.10.1",
+    [string]$Version = "0.6.11.0",
     [string]$KitRoot = "${env:ProgramFiles(x86)}\Windows Kits\10",
     [string]$NuGetPackagesDir = "",
     [switch]$SelfSign,
