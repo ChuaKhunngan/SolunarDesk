@@ -3388,22 +3388,124 @@ pub(super) fn change_resolution_directly(
 ) -> ResultType<()> {
     let device_name = str_to_device_name(name);
     unsafe {
-        let mut dm: DEVMODEW = std::mem::zeroed();
-        dm.dmSize = std::mem::size_of::<DEVMODEW>() as _;
-        dm.dmPelsWidth = width as _;
-        dm.dmPelsHeight = height as _;
-        dm.dmFields = DM_PELSHEIGHT | DM_PELSWIDTH;
-        let res = ChangeDisplaySettingsExW(
+        let mut cur_dm: DEVMODEW = std::mem::zeroed();
+        cur_dm.dmSize = std::mem::size_of::<DEVMODEW>() as _;
+        let has_cur =
+            EnumDisplaySettingsW(device_name.as_ptr(), ENUM_CURRENT_SETTINGS, &mut cur_dm) != 0;
+        let cur_freq = if has_cur { cur_dm.dmDisplayFrequency } else { 0 };
+        let cur_bpp = if has_cur && cur_dm.dmBitsPerPel > 0 {
+            cur_dm.dmBitsPerPel
+        } else {
+            32
+        };
+
+        // Find the best driver-advertised (bpp, freq) for a target (w, h) so
+        // switching from e.g. 240Hz to a 120Hz-max mode never fails with
+        // DISP_CHANGE_BADMODE due to refresh-rate mismatch.
+        let find_best_mode = |tw: u32, th: u32| -> Option<(u32, u32)> {
+            let mut probe: DEVMODEW = std::mem::zeroed();
+            probe.dmSize = std::mem::size_of::<DEVMODEW>() as _;
+            let mut num = 0u32;
+            let mut best: Option<(u32, u32)> = None;
+            loop {
+                if EnumDisplaySettingsW(device_name.as_ptr(), num, &mut probe) == 0 {
+                    break;
+                }
+                num += 1;
+                if probe.dmPelsWidth == tw && probe.dmPelsHeight == th {
+                    let bpp = probe.dmBitsPerPel;
+                    let freq = probe.dmDisplayFrequency;
+                    let better = match best {
+                        None => true,
+                        Some((best_bpp, best_freq)) => {
+                            let bpp_match = bpp == cur_bpp;
+                            let best_bpp_match = best_bpp == cur_bpp;
+                            if bpp_match != best_bpp_match {
+                                bpp_match
+                            } else if freq == cur_freq && best_freq != cur_freq {
+                                true
+                            } else if best_freq == cur_freq && freq != cur_freq {
+                                false
+                            } else {
+                                freq > best_freq
+                            }
+                        }
+                    };
+                    if better {
+                        best = Some((bpp, freq));
+                    }
+                }
+            }
+            best
+        };
+
+        let apply_dm = |tw: usize, th: usize, orient: u32, mode_hint: Option<(u32, u32)>| -> i32 {
+            let mut dm: DEVMODEW = if has_cur { cur_dm } else { std::mem::zeroed() };
+            dm.dmSize = std::mem::size_of::<DEVMODEW>() as _;
+            dm.dmPelsWidth = tw as _;
+            dm.dmPelsHeight = th as _;
+            dm.u1.s2_mut().dmDisplayOrientation = orient;
+            dm.dmFields = DM_PELSWIDTH | DM_PELSHEIGHT | DM_DISPLAYORIENTATION;
+            if let Some((bpp, freq)) = mode_hint {
+                if bpp > 0 {
+                    dm.dmBitsPerPel = bpp;
+                    dm.dmFields |= DM_BITSPERPEL;
+                }
+                if freq > 0 {
+                    dm.dmDisplayFrequency = freq;
+                    dm.dmFields |= DM_DISPLAYFREQUENCY;
+                }
+            }
+            ChangeDisplaySettingsExW(
+                device_name.as_ptr(),
+                &mut dm,
+                NULL as _,
+                CDS_UPDATEREGISTRY | CDS_GLOBAL | CDS_RESET,
+                NULL,
+            )
+        };
+
+        // Attempt 1: Native mode (DMDO_DEFAULT) with exact driver-advertised bpp/freq.
+        let native_hint = find_best_mode(width as u32, height as u32);
+        let res = apply_dm(width, height, DMDO_DEFAULT, native_hint);
+        if res == DISP_CHANGE_SUCCESSFUL {
+            return Ok(());
+        }
+
+        // Attempt 2: Portrait rotation via DMDO_90 using the swapped landscape mode's bpp/freq
+        // (supports drivers that only advertise landscape modes), or landscape reset without
+        // explicit frequency lock.
+        let rot_orient = if height > width { DMDO_90 } else { DMDO_DEFAULT };
+        let rot_hint = if height > width {
+            find_best_mode(height as u32, width as u32)
+        } else {
+            None
+        };
+        let res_rot = apply_dm(width, height, rot_orient, rot_hint);
+        if res_rot == DISP_CHANGE_SUCCESSFUL {
+            return Ok(());
+        }
+
+        // Attempt 3: Minimal fallback without cur_dm fields or frequency lock.
+        let mut dm_min: DEVMODEW = std::mem::zeroed();
+        dm_min.dmSize = std::mem::size_of::<DEVMODEW>() as _;
+        dm_min.dmPelsWidth = width as _;
+        dm_min.dmPelsHeight = height as _;
+        dm_min.u1.s2_mut().dmDisplayOrientation = rot_orient;
+        dm_min.dmFields = DM_PELSWIDTH | DM_PELSHEIGHT | DM_DISPLAYORIENTATION;
+        let res_min = ChangeDisplaySettingsExW(
             device_name.as_ptr(),
-            &mut dm,
+            &mut dm_min,
             NULL as _,
             CDS_UPDATEREGISTRY | CDS_GLOBAL | CDS_RESET,
             NULL,
         );
-        if res != DISP_CHANGE_SUCCESSFUL {
+        if res_min != DISP_CHANGE_SUCCESSFUL {
             bail!(
-                "ChangeDisplaySettingsExW failed, res={}, error {}",
+                "ChangeDisplaySettingsExW failed, res={}, rot_res={}, min_res={}, error {}",
                 res,
+                res_rot,
+                res_min,
                 io::Error::last_os_error()
             );
         }

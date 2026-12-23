@@ -453,19 +453,112 @@ class _SolunarDisplayPanelState extends State<SolunarDisplayPanel> {
           }
         } catch (_) {}
       }
+      final pi = ffi.ffiModel.pi;
+      final viewOnly = ffi.ffiModel.viewOnly;
+      final privacyModeState = PrivacyModeState.find(peerId);
+      final privacyBlocksVirtualDisplay = privacyModeState.isNotEmpty &&
+          !allowVirtualDisplayInPrivacyMode(pi, privacyModeState.value);
+      final canVirtualDisplay = showVirtualDisplayMenu(ffi) &&
+          ffi.connType == ConnType.defaultConn &&
+          !viewOnly &&
+          !privacyBlocksVirtualDisplay;
+
+      int getVirtualCount() => pi.isAmyuniIdd
+          ? pi.amyuniVirtualDisplayCount
+          : (pi.isRustDeskIdd
+              ? pi.RustDeskVirtualDisplays.length
+              : (pi.platform == kPeerPlatformMacOS && pi.displays.length > 1
+                  ? 1
+                  : 0));
+
       result = await showSolunarDisplayArrangementDialog(
         context: navContext,
         localScreens: localScreens,
         remoteDisplays: displays,
+        liveRemoteDisplays: pi.displays,
         initialAssignments: initialAssignments,
         initialLayers: initialLayers,
         initialPhysicalViewportsMm: initialPhysicalViewportsMm,
+        canManageVirtualDisplay: canVirtualDisplay,
+        getVirtualDisplayCount: getVirtualCount,
+        isVirtualDisplay: (idx) {
+          final list = pi.displays;
+          if (idx < 0 || idx >= list.length) return false;
+          if (list[idx].isVirtualDisplayResolution) return true;
+          final vCount = getVirtualCount();
+          return vCount > 0 && idx >= list.length - vCount;
+        },
+        onAddVirtualDisplay: canVirtualDisplay
+            ? () async {
+                if (pi.isAmyuniIdd) {
+                  if (pi.amyuniVirtualDisplayCount >= 4) return;
+                  await bind.sessionToggleVirtualDisplay(
+                    sessionId: sessionId,
+                    index: 0,
+                    on: true,
+                  );
+                } else if (pi.isRustDeskIdd) {
+                  final used = pi.RustDeskVirtualDisplays;
+                  for (var i = 1; i <= kMaxVirtualDisplayCount; i++) {
+                    if (!used.contains(i)) {
+                      await bind.sessionToggleVirtualDisplay(
+                        sessionId: sessionId,
+                        index: i,
+                        on: true,
+                      );
+                      break;
+                    }
+                  }
+                } else if (pi.platform == kPeerPlatformMacOS) {
+                  await bind.sessionToggleVirtualDisplay(
+                    sessionId: sessionId,
+                    index: 0,
+                    on: true,
+                  );
+                }
+              }
+            : null,
+        onRemoveVirtualDisplay: canVirtualDisplay
+            ? () async {
+                if (pi.isAmyuniIdd) {
+                  if (pi.amyuniVirtualDisplayCount <= 0) return;
+                  await bind.sessionToggleVirtualDisplay(
+                    sessionId: sessionId,
+                    index: 0,
+                    on: false,
+                  );
+                } else if (pi.isRustDeskIdd) {
+                  await bind.sessionToggleVirtualDisplay(
+                    sessionId: sessionId,
+                    index: kAllVirtualDisplay,
+                    on: false,
+                  );
+                } else if (pi.platform == kPeerPlatformMacOS) {
+                  await bind.sessionToggleVirtualDisplay(
+                    sessionId: sessionId,
+                    index: 0,
+                    on: false,
+                  );
+                }
+              }
+            : null,
+        onChangeRemoteResolution: !viewOnly
+            ? (displayIdx, w, h) async {
+                await bind.sessionChangeResolution(
+                  sessionId: sessionId,
+                  display: displayIdx,
+                  width: w,
+                  height: h,
+                );
+              }
+            : null,
       );
     } finally {
       RemoteToolbar.onToolbarMenuClosed();
     }
     if (result == null) return;
-    if (!wasUseAll && displays.length > 1) {
+    final liveDisplayCount = ffi.ffiModel.pi.displays.length;
+    if (!wasUseAll && (liveDisplayCount > 1 || displays.length > 1)) {
       if (mounted) {
         setState(() => _useAllMyDisplays = true);
       }

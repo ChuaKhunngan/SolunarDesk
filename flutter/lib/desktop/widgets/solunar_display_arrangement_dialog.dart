@@ -1,6 +1,8 @@
+import 'dart:async';
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:get/get.dart';
 import 'package:flutter_hbb/models/model.dart';
 import 'package:flutter_hbb/solunar/canvas/solunar_canvas_compositor.dart';
 import 'package:flutter_hbb/solunar/services/solunar_display_layout_manager.dart';
@@ -34,6 +36,14 @@ Future<SolunarArrangementResult?> showSolunarDisplayArrangementDialog({
   required Map<int, List<int>> initialAssignments,
   List<SolunarCanvasLayer>? initialLayers,
   Map<int, Rect>? initialPhysicalViewportsMm,
+  RxList<Display>? liveRemoteDisplays,
+  bool canManageVirtualDisplay = false,
+  int Function()? getVirtualDisplayCount,
+  bool Function(int displayIndex)? isVirtualDisplay,
+  Future<void> Function()? onAddVirtualDisplay,
+  Future<void> Function()? onRemoveVirtualDisplay,
+  Future<void> Function(int displayIndex, int width, int height)?
+      onChangeRemoteResolution,
 }) {
   return showDialog<SolunarArrangementResult>(
     context: context,
@@ -41,9 +51,16 @@ Future<SolunarArrangementResult?> showSolunarDisplayArrangementDialog({
     builder: (ctx) => _SolunarFreeLayerCanvasDialog(
       localScreens: localScreens,
       remoteDisplays: remoteDisplays,
+      liveRemoteDisplays: liveRemoteDisplays,
       initialAssignments: initialAssignments,
       initialLayers: initialLayers,
       initialPhysicalViewportsMm: initialPhysicalViewportsMm,
+      canManageVirtualDisplay: canManageVirtualDisplay,
+      getVirtualDisplayCount: getVirtualDisplayCount,
+      isVirtualDisplay: isVirtualDisplay,
+      onAddVirtualDisplay: onAddVirtualDisplay,
+      onRemoveVirtualDisplay: onRemoveVirtualDisplay,
+      onChangeRemoteResolution: onChangeRemoteResolution,
     ),
   );
 }
@@ -70,13 +87,28 @@ class _SolunarFreeLayerCanvasDialog extends StatefulWidget {
     required this.initialAssignments,
     this.initialLayers,
     this.initialPhysicalViewportsMm,
+    this.liveRemoteDisplays,
+    this.canManageVirtualDisplay = false,
+    this.getVirtualDisplayCount,
+    this.isVirtualDisplay,
+    this.onAddVirtualDisplay,
+    this.onRemoveVirtualDisplay,
+    this.onChangeRemoteResolution,
   });
 
   final List<SolunarLocalScreen> localScreens;
   final List<Display> remoteDisplays;
+  final RxList<Display>? liveRemoteDisplays;
   final Map<int, List<int>> initialAssignments;
   final List<SolunarCanvasLayer>? initialLayers;
   final Map<int, Rect>? initialPhysicalViewportsMm;
+  final bool canManageVirtualDisplay;
+  final int Function()? getVirtualDisplayCount;
+  final bool Function(int displayIndex)? isVirtualDisplay;
+  final Future<void> Function()? onAddVirtualDisplay;
+  final Future<void> Function()? onRemoveVirtualDisplay;
+  final Future<void> Function(int displayIndex, int width, int height)?
+      onChangeRemoteResolution;
 
   @override
   State<_SolunarFreeLayerCanvasDialog> createState() =>
@@ -160,9 +192,20 @@ class _SolunarFreeLayerCanvasDialogState
   late final FocusNode _remoteWFocus;
   late final FocusNode _remoteHFocus;
 
+  late List<Display> _remoteDisplays;
+  StreamSubscription<List<Display>>? _liveDisplaysSub;
+  bool _vddOpBusy = false;
+  int? _pendingDriverResDisplay;
+  Timer? _pendingDriverResTimer;
+  int? _recentlyUpdatedResDisplay;
+  Timer? _recentlyUpdatedResTimer;
+
   @override
   void initState() {
     super.initState();
+    _remoteDisplays = List<Display>.from(
+      widget.liveRemoteDisplays ?? widget.remoteDisplays,
+    );
     _nativeViewportMap =
         SolunarCanvasCompositor.computePhysicalViewports(widget.localScreens);
     _viewportMap = {
@@ -176,7 +219,7 @@ class _SolunarFreeLayerCanvasDialogState
       final valid = widget.initialLayers!
           .where((l) =>
               l.displayIndex >= 0 &&
-              l.displayIndex < widget.remoteDisplays.length)
+              l.displayIndex < _remoteDisplays.length)
           .toList()
         ..sort((a, b) => a.zIndex.compareTo(b.zIndex));
       _layers = _renumberZ(valid);
@@ -212,11 +255,19 @@ class _SolunarFreeLayerCanvasDialogState
       if (!_remoteHFocus.hasFocus) _commitRemotePxInput(fromWidth: false);
     });
 
+    if (widget.liveRemoteDisplays != null) {
+      _liveDisplaysSub =
+          widget.liveRemoteDisplays!.listen(_onLiveRemoteDisplaysUpdated);
+    }
+
     _syncAllInputs(force: true);
   }
 
   @override
   void dispose() {
+    _liveDisplaysSub?.cancel();
+    _pendingDriverResTimer?.cancel();
+    _recentlyUpdatedResTimer?.cancel();
     _inchCtrl.dispose();
     _localWCtrl.dispose();
     _localHCtrl.dispose();
@@ -228,6 +279,136 @@ class _SolunarFreeLayerCanvasDialogState
     _remoteWFocus.dispose();
     _remoteHFocus.dispose();
     super.dispose();
+  }
+
+  void _onLiveRemoteDisplaysUpdated(List<Display> updated) {
+    if (!mounted) return;
+    final prev = _remoteDisplays;
+    final next = List<Display>.from(updated);
+    final nextLayers = List<SolunarCanvasLayer>.from(_layers);
+    int? nextSelected = _selectedDisplay;
+
+    nextLayers.removeWhere((l) => l.displayIndex >= next.length);
+
+    if (next.length > prev.length) {
+      for (int i = prev.length; i < next.length; i++) {
+        if (nextLayers.indexWhere((l) => l.displayIndex == i) < 0) {
+          final targetVp = _orderedViewports.isNotEmpty
+              ? _orderedViewports[i % _orderedViewports.length]
+              : const Rect.fromLTWH(0, 0, 520, 292);
+          final d = next[i];
+          final aspect = (d.width > 0 && d.height > 0)
+              ? d.width / d.height
+              : 16.0 / 9.0;
+          final fitted = SolunarCanvasCompositor.fitAspectInside(
+            targetVp.deflate(math.min(targetVp.width, targetVp.height) * 0.08),
+            aspect,
+          );
+          nextLayers.add(SolunarCanvasLayer(
+            displayIndex: i,
+            canvasRect: fitted,
+            zIndex: nextLayers.length,
+          ));
+          nextSelected = i;
+        }
+      }
+    }
+
+    for (int i = 0; i < nextLayers.length; i++) {
+      final layer = nextLayers[i];
+      final dIdx = layer.displayIndex;
+      if (dIdx < prev.length && dIdx < next.length) {
+        final oldD = prev[dIdx];
+        final newD = next[dIdx];
+        if (oldD.width != newD.width || oldD.height != newD.height) {
+          if (newD.width > 0 && newD.height > 0) {
+            final newAspect = newD.width / newD.height;
+            final r = layer.canvasRect;
+            final area = r.width * r.height;
+            final newW = math.sqrt(area * newAspect).clamp(50.0, 2400.0);
+            final newH = (newW / newAspect).clamp(40.0, 1800.0);
+            nextLayers[i] = layer.copyWith(
+              canvasRect:
+                  Rect.fromCenter(center: r.center, width: newW, height: newH),
+            );
+          }
+          if (_pendingDriverResDisplay == dIdx) {
+            _pendingDriverResDisplay = null;
+            _pendingDriverResTimer?.cancel();
+          }
+          _recentlyUpdatedResDisplay = dIdx;
+          _recentlyUpdatedResTimer?.cancel();
+          _recentlyUpdatedResTimer = Timer(const Duration(milliseconds: 1400), () {
+            if (mounted && _recentlyUpdatedResDisplay == dIdx) {
+              setState(() => _recentlyUpdatedResDisplay = null);
+            }
+          });
+        }
+      }
+    }
+
+    if (nextSelected != null &&
+        nextLayers.indexWhere((l) => l.displayIndex == nextSelected) < 0) {
+      nextSelected = nextLayers.isNotEmpty ? nextLayers.last.displayIndex : null;
+    }
+
+    setState(() {
+      _remoteDisplays = next;
+      _layers = _renumberZ(nextLayers);
+      _selectedDisplay = nextSelected;
+      _vddOpBusy = false;
+    });
+    _syncAllInputs(force: true);
+  }
+
+  bool _isDisplayVirtual(int idx) {
+    if (idx < 0 || idx >= _remoteDisplays.length) return false;
+    if (_remoteDisplays[idx].isVirtualDisplayResolution) return true;
+    return widget.isVirtualDisplay?.call(idx) ?? false;
+  }
+
+  Future<void> _handleAddVirtualDisplay() async {
+    if (_vddOpBusy || widget.onAddVirtualDisplay == null) return;
+    setState(() => _vddOpBusy = true);
+    try {
+      await widget.onAddVirtualDisplay!();
+    } finally {
+      Future.delayed(const Duration(seconds: 2), () {
+        if (mounted && _vddOpBusy) {
+          setState(() => _vddOpBusy = false);
+        }
+      });
+    }
+  }
+
+  Future<void> _handleRemoveVirtualDisplay() async {
+    if (_vddOpBusy || widget.onRemoveVirtualDisplay == null) return;
+    setState(() => _vddOpBusy = true);
+    try {
+      await widget.onRemoveVirtualDisplay!();
+    } finally {
+      Future.delayed(const Duration(seconds: 2), () {
+        if (mounted && _vddOpBusy) {
+          setState(() => _vddOpBusy = false);
+        }
+      });
+    }
+  }
+
+  Future<void> _applyVirtualDriverResolution(
+    int displayIndex,
+    int width,
+    int height,
+  ) async {
+    if (widget.onChangeRemoteResolution == null) return;
+    setState(() => _pendingDriverResDisplay = displayIndex);
+    _pendingDriverResTimer?.cancel();
+    _pendingDriverResTimer = Timer(const Duration(seconds: 3), () {
+      if (mounted && _pendingDriverResDisplay == displayIndex) {
+        setState(() => _pendingDriverResDisplay = null);
+      }
+    });
+    await widget.onChangeRemoteResolution!(displayIndex, width, height);
   }
 
   SolunarLocalScreen? get _selectedLocalScreen {
@@ -417,9 +598,9 @@ class _SolunarFreeLayerCanvasDialogState
     }
     if (effective.isEmpty &&
         widget.localScreens.isNotEmpty &&
-        widget.remoteDisplays.isNotEmpty) {
+        _remoteDisplays.isNotEmpty) {
       final pairCount =
-          math.min(widget.localScreens.length, widget.remoteDisplays.length);
+          math.min(widget.localScreens.length, _remoteDisplays.length);
       for (int i = 0; i < pairCount; i++) {
         effective[widget.localScreens[i].index] = [i];
       }
@@ -427,7 +608,7 @@ class _SolunarFreeLayerCanvasDialogState
     return SolunarCanvasCompositor.layersFromAssignments(
       assignments: effective,
       viewports: _viewportMap,
-      remoteDisplays: widget.remoteDisplays,
+      remoteDisplays: _remoteDisplays,
     );
   }
 
@@ -440,21 +621,23 @@ class _SolunarFreeLayerCanvasDialogState
   Color _colorForDisplay(int displayIndex) =>
       _layerPalette[displayIndex % _layerPalette.length];
 
-  String _remoteName(int idx) =>
-      idx == 0 ? st('被控屏 1 (主)') : '${st('被控屏')} ${idx + 1}';
+  String _remoteName(int idx) {
+    final base = idx == 0 ? st('被控屏 1 (主)') : '${st('被控屏')} ${idx + 1}';
+    return _isDisplayVirtual(idx) ? '$base · ${st('虚拟')}' : base;
+  }
 
   String _localName(SolunarLocalScreen s, int orderIdx) =>
       s.isPrimary ? st('本机主屏') : '${st('本机拓展屏')} ${orderIdx + 1}';
 
   String _remoteRes(int idx) {
-    if (idx < 0 || idx >= widget.remoteDisplays.length) return '';
-    final d = widget.remoteDisplays[idx];
+    if (idx < 0 || idx >= _remoteDisplays.length) return '';
+    final d = _remoteDisplays[idx];
     return '${d.width}×${d.height}';
   }
 
   double _remoteAspect(int idx) {
-    if (idx < 0 || idx >= widget.remoteDisplays.length) return 16.0 / 9.0;
-    final d = widget.remoteDisplays[idx];
+    if (idx < 0 || idx >= _remoteDisplays.length) return 16.0 / 9.0;
+    final d = _remoteDisplays[idx];
     if (d.width > 0 && d.height > 0) return d.width / d.height;
     return 16.0 / 9.0;
   }
@@ -620,7 +803,7 @@ class _SolunarFreeLayerCanvasDialogState
   void _resetOneToOne() {
     final map = <int, List<int>>{};
     final count =
-        math.min(widget.localScreens.length, widget.remoteDisplays.length);
+        math.min(widget.localScreens.length, _remoteDisplays.length);
     for (int i = 0; i < count; i++) {
       map[widget.localScreens[i].index] = [i];
     }
@@ -628,7 +811,7 @@ class _SolunarFreeLayerCanvasDialogState
       _layers = _renumberZ(SolunarCanvasCompositor.layersFromAssignments(
         assignments: map,
         viewports: _viewportMap,
-        remoteDisplays: widget.remoteDisplays,
+        remoteDisplays: _remoteDisplays,
       ));
       _selectedDisplay = _layers.isNotEmpty ? _layers.last.displayIndex : null;
       _activeSnap = null;
@@ -727,14 +910,15 @@ class _SolunarFreeLayerCanvasDialogState
     if (idx < 0) return;
     final current = _layers[idx].canvasRect;
     final mmPerPx = _mmPerPxFor(current);
-    final boxW = (targetPxW * mmPerPx).clamp(40.0, 2600.0);
-    final boxH = (targetPxH * mmPerPx).clamp(25.0, 1800.0);
+    final aspect = _remoteAspect(displayIndex);
+    final isPortrait = aspect < 1.0;
+    final effW = isPortrait && targetPxW > targetPxH ? targetPxH : targetPxW;
+    final effH = isPortrait && targetPxW > targetPxH ? targetPxW : targetPxH;
+    final boxW = (effW * mmPerPx).clamp(40.0, 2600.0);
+    final boxH = (effH * mmPerPx).clamp(25.0, 1800.0);
     final box =
         Rect.fromCenter(center: current.center, width: boxW, height: boxH);
-    final fitted = SolunarCanvasCompositor.fitAspectInside(
-      box,
-      _remoteAspect(displayIndex),
-    );
+    final fitted = SolunarCanvasCompositor.fitAspectInside(box, aspect);
     _updateLayerRect(displayIndex, fitted, syncInputs: true);
   }
 
@@ -1048,7 +1232,7 @@ class _SolunarFreeLayerCanvasDialogState
     } else {
       text = st('{n} 块本机屏 · {m} 个远端画面', {
         'n': '${widget.localScreens.length}',
-        'm': '${widget.remoteDisplays.length}',
+        'm': '${_remoteDisplays.length}',
       });
       bg = Colors.white.withValues(alpha: 0.05);
       border = Colors.white.withValues(alpha: 0.07);
@@ -1252,12 +1436,14 @@ class _SolunarFreeLayerCanvasDialogState
                             ],
                           ]
                         : [
-                            for (int i = 0;
-                                i < widget.remoteDisplays.length;
-                                i++) ...[
+                            for (int i = 0; i < _remoteDisplays.length; i++) ...[
                               _buildRemoteDockPill(i),
-                              if (i < widget.remoteDisplays.length - 1)
+                              if (i < _remoteDisplays.length - 1)
                                 const SizedBox(width: 7),
+                            ],
+                            if (widget.canManageVirtualDisplay) ...[
+                              const SizedBox(width: 8),
+                              _buildVirtualDisplayDockActions(),
                             ],
                           ],
                   ),
@@ -1267,7 +1453,7 @@ class _SolunarFreeLayerCanvasDialogState
                 const SizedBox(width: 10),
                 ConstrainedBox(
                   constraints: BoxConstraints(
-                    maxWidth: (constraints.maxWidth * 0.30).clamp(120.0, 210.0),
+                    maxWidth: (constraints.maxWidth * 0.28).clamp(110.0, 200.0),
                   ),
                   child: _buildCompactStatusPill(hasOverlap: hasOverlap),
                 ),
@@ -1937,6 +2123,19 @@ class _SolunarFreeLayerCanvasDialogState
     final mmPerPx = _mmPerPxFor(layer.canvasRect);
     final equivW = (layer.canvasRect.width / mmPerPx).round();
     final equivH = (layer.canvasRect.height / mmPerPx).round();
+    final remoteDisp = layer.displayIndex < _remoteDisplays.length
+        ? _remoteDisplays[layer.displayIndex]
+        : null;
+    final nativeW = (remoteDisp != null && remoteDisp.width > 0)
+        ? remoteDisp.width
+        : 0;
+    final nativeH = (remoteDisp != null && remoteDisp.height > 0)
+        ? remoteDisp.height
+        : 0;
+    final isVirtual = _isDisplayVirtual(layer.displayIndex);
+    final isPendingRes = _pendingDriverResDisplay == layer.displayIndex;
+    final isJustUpdatedRes = _recentlyUpdatedResDisplay == layer.displayIndex;
+    final isNativePortrait = nativeH > nativeW && nativeW > 0;
 
     final card = Container(
       decoration: BoxDecoration(
@@ -2006,29 +2205,112 @@ class _SolunarFreeLayerCanvasDialogState
                     ),
                   ),
                 ),
+                if (isVirtual && uiRect.width >= 145) ...[
+                  const SizedBox(width: 4),
+                  Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 5, vertical: 1.5),
+                    decoration: BoxDecoration(
+                      color: _emerald.withValues(alpha: dimmed ? 0.08 : 0.18),
+                      borderRadius: BorderRadius.circular(4),
+                      border: Border.all(
+                        color: _emerald.withValues(alpha: dimmed ? 0.2 : 0.45),
+                        width: 0.7,
+                      ),
+                    ),
+                    child: Text(
+                      st('虚拟'),
+                      style: TextStyle(
+                        color: const Color(0xFF6EE7B7)
+                            .withValues(alpha: dimmed ? 0.45 : 0.95),
+                        fontSize: 8.8,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+                ],
               ],
             ),
           ),
           Center(
             child: Padding(
-              padding: const EdgeInsets.only(top: 10),
-              child: Container(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 7.5, vertical: 2.5),
-                decoration: BoxDecoration(
-                  color: _bgStage.withValues(alpha: dimmed ? 0.25 : 0.55),
-                  borderRadius: BorderRadius.circular(5.5),
-                ),
-                child: Text(
-                  '$equivW×$equivH · ${layer.canvasRect.width.round()}×${layer.canvasRect.height.round()}mm',
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    color: _textPrimary.withValues(alpha: dimmed ? 0.35 : 0.82),
-                    fontSize: 10.2,
-                    fontWeight: FontWeight.w600,
-                    fontFamily: 'monospace',
-                  ),
-                ),
+              padding: const EdgeInsets.only(top: 12, left: 6, right: 6),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (nativeW > 0 && nativeH > 0)
+                    AnimatedContainer(
+                      duration: const Duration(milliseconds: 220),
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 8, vertical: 3),
+                      decoration: BoxDecoration(
+                        color: isJustUpdatedRes
+                            ? _emerald.withValues(alpha: 0.30)
+                            : (isPendingRes
+                                ? _amber.withValues(alpha: 0.22)
+                                : _bgStage.withValues(
+                                    alpha: dimmed ? 0.28 : 0.72)),
+                        borderRadius: BorderRadius.circular(6),
+                        border: Border.all(
+                          color: isJustUpdatedRes
+                              ? _emerald.withValues(alpha: 0.90)
+                              : (isPendingRes
+                                  ? _amber.withValues(alpha: 0.75)
+                                  : (isVirtual
+                                      ? _emerald.withValues(
+                                          alpha: dimmed ? 0.18 : 0.45)
+                                      : Colors.white.withValues(
+                                          alpha: dimmed ? 0.06 : 0.14))),
+                          width: isJustUpdatedRes ? 1.3 : 0.9,
+                        ),
+                      ),
+                      child: Text(
+                        isPendingRes
+                            ? '${st('原生')} ${st('切换中...')}'
+                            : '${st('原生')} $nativeW×$nativeH${isNativePortrait ? ' · ${st('竖屏')}' : ''}',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: isJustUpdatedRes
+                              ? const Color(0xFFA7F3D0)
+                              : (isPendingRes
+                                  ? const Color(0xFFFDE68A)
+                                  : (isVirtual
+                                      ? const Color(0xFF6EE7B7).withValues(
+                                          alpha: dimmed ? 0.40 : 0.98)
+                                      : _textPrimary.withValues(
+                                          alpha: dimmed ? 0.38 : 0.94))),
+                          fontSize: 10.8,
+                          fontWeight: FontWeight.w700,
+                          fontFamily: 'monospace',
+                        ),
+                      ),
+                    ),
+                  if (uiRect.height >= 72) ...[
+                    const SizedBox(height: 3),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 6.5, vertical: 1.8),
+                      decoration: BoxDecoration(
+                        color:
+                            _bgStage.withValues(alpha: dimmed ? 0.18 : 0.44),
+                        borderRadius: BorderRadius.circular(4.5),
+                      ),
+                      child: Text(
+                        '${st('渲染')} $equivW×$equivH · ${layer.canvasRect.width.round()}×${layer.canvasRect.height.round()}mm',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: _textMuted.withValues(
+                              alpha: dimmed ? 0.32 : 0.85),
+                          fontSize: 9.2,
+                          fontWeight: FontWeight.w600,
+                          fontFamily: 'monospace',
+                        ),
+                      ),
+                    ),
+                  ],
+                ],
               ),
             ),
           ),
@@ -2396,27 +2678,38 @@ class _SolunarFreeLayerCanvasDialogState
         (_selectedDisplay != null && _indexOfDisplay(_selectedDisplay!) >= 0)
             ? _layers[_indexOfDisplay(_selectedDisplay!)]
             : null;
+    final selectedIsVirtual = selectedLayer != null &&
+        _isDisplayVirtual(selectedLayer.displayIndex) &&
+        widget.onChangeRemoteResolution != null;
 
     return Padding(
       padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          // Layer stack (flexible top area)
-          Expanded(
-            child: topDown.isEmpty
-                ? Center(
-                    child: Text(
-                      st('点击下方远端画面添加到画布'),
-                      textAlign: TextAlign.center,
-                      style: const TextStyle(
-                        color: _textMuted,
-                        fontSize: 11.8,
-                      ),
-                    ),
-                  )
-                : ReorderableListView.builder(
-                    buildDefaultDragHandles: false,
+          if (topDown.isEmpty)
+            Expanded(
+              child: Center(
+                child: Text(
+                  st('点击下方远端画面添加到画布'),
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(
+                    color: _textMuted,
+                    fontSize: 11.8,
+                  ),
+                ),
+              ),
+            )
+          else
+            ConstrainedBox(
+              constraints: BoxConstraints(
+                maxHeight: selectedLayer != null
+                    ? (selectedIsVirtual ? 124.0 : 176.0)
+                    : 420.0,
+              ),
+              child: ReorderableListView.builder(
+                shrinkWrap: true,
+                buildDefaultDragHandles: false,
                     itemCount: topDown.length,
                     onReorder: _reorderFromTopList,
                     itemBuilder: (context, topIdx) {
@@ -2536,19 +2829,302 @@ class _SolunarFreeLayerCanvasDialogState
                       );
                     },
                   ),
-          ),
+            ),
           if (selectedLayer != null) ...[
             const SizedBox(height: 8),
-            _buildRemotePrecisionSizeCard(selectedLayer),
+            Expanded(
+              child: SingleChildScrollView(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    if (selectedIsVirtual) ...[
+                      _buildVirtualDriverModeCard(selectedLayer),
+                      const SizedBox(height: 8),
+                    ],
+                    _buildRemotePrecisionSizeCard(
+                      selectedLayer,
+                      isVirtual: selectedIsVirtual,
+                    ),
+                  ],
+                ),
+              ),
+            ),
           ],
         ],
       ),
     );
   }
 
-  Widget _buildRemotePrecisionSizeCard(SolunarCanvasLayer layer) {
-    final d = layer.displayIndex < widget.remoteDisplays.length
-        ? widget.remoteDisplays[layer.displayIndex]
+  Widget _buildVirtualDisplayDockActions() {
+    final vCount = widget.getVirtualDisplayCount?.call() ?? 0;
+    final canAdd = !_vddOpBusy && vCount < 4 && widget.onAddVirtualDisplay != null;
+    final canRemove =
+        !_vddOpBusy && vCount > 0 && widget.onRemoveVirtualDisplay != null;
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        InkWell(
+          onTap: canAdd ? _handleAddVirtualDisplay : null,
+          borderRadius: BorderRadius.circular(8),
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+            decoration: BoxDecoration(
+              color: canAdd
+                  ? _emerald.withValues(alpha: 0.14)
+                  : Colors.white.withValues(alpha: 0.03),
+              borderRadius: BorderRadius.circular(8),
+              border: Border.all(
+                color: canAdd
+                    ? _emerald.withValues(alpha: 0.45)
+                    : Colors.white.withValues(alpha: 0.08),
+              ),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (_vddOpBusy)
+                  const SizedBox(
+                    width: 11,
+                    height: 11,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 1.6,
+                      color: _emerald,
+                    ),
+                  )
+                else
+                  Icon(
+                    Icons.add_to_queue_rounded,
+                    size: 13,
+                    color: canAdd ? _emerald : _textMuted.withValues(alpha: 0.5),
+                  ),
+                const SizedBox(width: 4),
+                Text(
+                  st('+ 虚拟屏'),
+                  style: TextStyle(
+                    color: canAdd
+                        ? const Color(0xFF6EE7B7)
+                        : _textMuted.withValues(alpha: 0.5),
+                    fontSize: 10.8,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+        if (vCount > 0 && widget.onRemoveVirtualDisplay != null) ...[
+          const SizedBox(width: 5),
+          InkWell(
+            onTap: canRemove ? _handleRemoveVirtualDisplay : null,
+            borderRadius: BorderRadius.circular(8),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+              decoration: BoxDecoration(
+                color: const Color(0xFFF87171).withValues(alpha: 0.10),
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(
+                  color: const Color(0xFFF87171).withValues(alpha: 0.35),
+                ),
+              ),
+              child: Text(
+                st('- 虚拟屏'),
+                style: const TextStyle(
+                  color: Color(0xFFFCA5A5),
+                  fontSize: 10.8,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+          ),
+        ],
+      ],
+    );
+  }
+
+  Widget _buildVirtualDriverModeCard(SolunarCanvasLayer layer) {
+    final d = layer.displayIndex < _remoteDisplays.length
+        ? _remoteDisplays[layer.displayIndex]
+        : null;
+    final curW = (d != null && d.width > 0) ? d.width : 1920;
+    final curH = (d != null && d.height > 0) ? d.height : 1080;
+    final isPending = _pendingDriverResDisplay == layer.displayIndex;
+    final aspect = curW / math.max(1, curH);
+    final String orientTag;
+    if (curH > curW) {
+      orientTag = st('竖屏');
+    } else if (aspect >= 2.05) {
+      orientTag = st('带鱼屏');
+    } else {
+      orientTag = st('横屏');
+    }
+
+    final isPortrait = curH > curW;
+    bool matchesNative(int w, int h) =>
+        (curW == w && curH == h) || (curW == h && curH == w);
+
+    Widget modeRow(String label, List<(String, int, int)> presets) {
+      return Padding(
+        padding: const EdgeInsets.only(top: 5),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            SizedBox(
+              width: 34,
+              child: Padding(
+                padding: const EdgeInsets.only(top: 4),
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    color: _textMuted,
+                    fontSize: 9.2,
+                    fontWeight: FontWeight.w700,
+                    fontFamily: 'monospace',
+                  ),
+                ),
+              ),
+            ),
+            Expanded(
+              child: Wrap(
+                spacing: 4,
+                runSpacing: 4,
+                children: [
+                  for (final p in presets)
+                    _presetChip(
+                      p.$1,
+                      () => _applyVirtualDriverResolution(
+                        layer.displayIndex,
+                        isPortrait ? p.$3 : p.$2,
+                        isPortrait ? p.$2 : p.$3,
+                      ),
+                      active: matchesNative(p.$2, p.$3),
+                      accent: _emerald,
+                    ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
+    return Container(
+      padding: const EdgeInsets.all(10),
+      decoration: BoxDecoration(
+        color: _bgCard,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: _emerald.withValues(alpha: 0.32)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Icon(Icons.monitor_rounded, size: 13, color: _emerald),
+              const SizedBox(width: 5),
+              Expanded(
+                child: Text(
+                  st('虚拟屏原生输出'),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    color: _textPrimary,
+                    fontSize: 11.4,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 4),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 5.5, vertical: 2),
+                decoration: BoxDecoration(
+                  color: _emerald.withValues(alpha: 0.14),
+                  borderRadius: BorderRadius.circular(5),
+                ),
+                child: Text(
+                  isPending ? st('切换中...') : '$curW×$curH · $orientTag',
+                  style: const TextStyle(
+                    color: Color(0xFF6EE7B7),
+                    fontSize: 9.4,
+                    fontWeight: FontWeight.w700,
+                    fontFamily: 'monospace',
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 7),
+          InkWell(
+            onTap: isPending
+                ? null
+                : () => _applyVirtualDriverResolution(
+                      layer.displayIndex,
+                      curH,
+                      curW,
+                    ),
+            borderRadius: BorderRadius.circular(7),
+            child: Container(
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5.5),
+              decoration: BoxDecoration(
+                color: _emerald.withValues(alpha: 0.11),
+                borderRadius: BorderRadius.circular(7),
+                border: Border.all(color: _emerald.withValues(alpha: 0.35)),
+              ),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  const Icon(
+                    Icons.screen_rotation_rounded,
+                    size: 13,
+                    color: Color(0xFF6EE7B7),
+                  ),
+                  const SizedBox(width: 5),
+                  Flexible(
+                    child: Text(
+                      '${st('横竖屏切换')} ($curH×$curW)',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        color: Color(0xFF6EE7B7),
+                        fontSize: 10.6,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 3),
+          modeRow('16:9', const [
+            ('1080p', 1920, 1080),
+            ('1440p', 2560, 1440),
+            ('4K', 3840, 2160),
+          ]),
+          modeRow('16:10', const [
+            ('1920×1200', 1920, 1200),
+            ('2560×1600', 2560, 1600),
+            ('3840×2400', 3840, 2400),
+          ]),
+          modeRow(st('带鱼'), const [
+            ('2560×1080', 2560, 1080),
+            ('3440×1440', 3440, 1440),
+            ('3840×1600', 3840, 1600),
+            ('5120×1440', 5120, 1440),
+          ]),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildRemotePrecisionSizeCard(
+    SolunarCanvasLayer layer, {
+    bool isVirtual = false,
+  }) {
+    final d = layer.displayIndex < _remoteDisplays.length
+        ? _remoteDisplays[layer.displayIndex]
         : null;
     final nativeW = (d != null && d.width > 0) ? d.width.toDouble() : 1920.0;
     final nativeH = (d != null && d.height > 0) ? d.height.toDouble() : 1080.0;
@@ -2576,7 +3152,7 @@ class _SolunarFreeLayerCanvasDialogState
             children: [
               Expanded(
                 child: Text(
-                  st('精确尺寸'),
+                  isVirtual ? st('画布渲染缩放') : st('精确尺寸'),
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: const TextStyle(
