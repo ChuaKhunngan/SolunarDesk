@@ -9,6 +9,7 @@ const PIXFMT_XF20: u32 = 0x7866_3230;
 
 pub struct Frame {
     surface: IOSurfaceRef,
+    locked: bool,
     inner: &'static [u8],
     /// Zero-copy slice directly backed by the locked read-only IOSurface plane 0
     /// (or spanning plane 0 + plane 1 when capturing 10-bit bi-planar P010).
@@ -24,19 +25,19 @@ impl Frame {
         CFRetain(surface);
         IOSurfaceIncrementUseCount(surface);
 
-        IOSurfaceLock(surface, SURFACE_LOCK_READ_ONLY, ptr::null_mut());
-
-        let base = IOSurfaceGetBaseAddress(surface) as *const u8;
-        let alloc_size = IOSurfaceGetAllocSize(surface);
-        let inner = slice::from_raw_parts(base, alloc_size);
         let fourcc = IOSurfaceGetPixelFormat(surface);
         let plane_count = IOSurfaceGetPlaneCount(surface);
         let is_p010 = (fourcc == PIXFMT_X420 || fourcc == PIXFMT_XF20) && plane_count >= 2;
 
+        // Do NOT call IOSurfaceLock here: when encoding via macOS VideoToolbox
+        // zero-copy IOSurface -> CVPixelBuffer -> VTCompressionSession, keeping
+        // the IOSurface unlocked avoids GPU->CPU cache coherency stalls.
+        // CPU pixel-buffer paths lazily lock inside `surface_to_bgra()`.
         Frame {
             surface,
-            inner,
-            plane0: inner,
+            locked: false,
+            inner: &[],
+            plane0: &[],
             bgra_stride: IOSurfaceGetBytesPerRowOfPlane(surface, 0),
             uv_stride: if is_p010 {
                 IOSurfaceGetBytesPerRowOfPlane(surface, 1)
@@ -46,6 +47,11 @@ impl Frame {
             uv_offset: 0,
             is_p010,
         }
+    }
+
+    #[inline]
+    pub fn raw_iosurface(&self) -> IOSurfaceRef {
+        self.surface
     }
 
     #[inline]
@@ -72,9 +78,19 @@ impl Frame {
         self.uv_offset
     }
 
-    /// Zero-copy binding to plane 0 of the locked IOSurface (no heap alloc, no memcpy).
+    /// Lazily locks the IOSurface for CPU read-only access and binds `plane0`
+    /// without heap allocation or memcpy (used only on CPU/HWRAM fallback paths).
     pub fn surface_to_bgra<'a>(&'a mut self, h: usize) {
         unsafe {
+            if !self.locked {
+                IOSurfaceLock(self.surface, SURFACE_LOCK_READ_ONLY, ptr::null_mut());
+                self.locked = true;
+                let base = IOSurfaceGetBaseAddress(self.surface) as *const u8;
+                let alloc_size = IOSurfaceGetAllocSize(self.surface);
+                if !base.is_null() && alloc_size > 0 {
+                    self.inner = slice::from_raw_parts(base, alloc_size);
+                }
+            }
             let plane0 = IOSurfaceGetBaseAddressOfPlane(self.surface, 0) as *const u8;
             let stride = IOSurfaceGetBytesPerRowOfPlane(self.surface, 0);
             let alloc_size = IOSurfaceGetAllocSize(self.surface);
@@ -112,8 +128,9 @@ impl ops::Deref for Frame {
 impl Drop for Frame {
     fn drop(&mut self) {
         unsafe {
-            IOSurfaceUnlock(self.surface, SURFACE_LOCK_READ_ONLY, ptr::null_mut());
-
+            if self.locked {
+                IOSurfaceUnlock(self.surface, SURFACE_LOCK_READ_ONLY, ptr::null_mut());
+            }
             IOSurfaceDecrementUseCount(self.surface);
             CFRelease(self.surface);
         }

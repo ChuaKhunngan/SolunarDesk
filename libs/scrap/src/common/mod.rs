@@ -148,8 +148,8 @@ pub trait TraitCapturer {
     #[cfg(feature = "vram")]
     fn device(&self) -> AdapterDevice;
 
-    #[cfg(feature = "vram")]
-    fn set_output_texture(&mut self, texture: bool);
+    #[cfg(any(feature = "vram", target_os = "macos"))]
+    fn set_output_texture(&mut self, _texture: bool) {}
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -215,7 +215,7 @@ impl Frame<'_> {
 pub enum EncodeInput<'a> {
     YUV(&'a [u8]),
     Texture((*mut c_void, usize)),
-    #[cfg(all(windows, feature = "vram"))]
+    #[cfg(any(all(windows, feature = "vram"), target_os = "macos"))]
     Repeat,
 }
 

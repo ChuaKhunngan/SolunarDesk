@@ -66,8 +66,10 @@ pub trait EncoderApi {
 
     fn yuvfmt(&self) -> EncodeYuvFormat;
 
-    #[cfg(feature = "vram")]
-    fn input_texture(&self) -> bool;
+    #[cfg(any(feature = "vram", target_os = "macos"))]
+    fn input_texture(&self) -> bool {
+        false
+    }
 
     fn set_quality(&mut self, ratio: f32) -> ResultType<()>;
 

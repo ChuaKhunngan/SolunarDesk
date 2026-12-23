@@ -214,8 +214,158 @@ pub struct HwRamEncoderConfig {
     pub fps: Option<u32>,
 }
 
+#[cfg(target_os = "macos")]
+mod mac_vt_zc {
+    use super::EncodeFrame;
+    use std::ffi::c_void;
+    use std::os::raw::c_int;
+    use std::slice;
+
+    extern "C" {
+        fn solunar_vt_zc_create(
+            is_hevc: c_int,
+            width: c_int,
+            height: c_int,
+            fps: c_int,
+            gop: c_int,
+            kbs: c_int,
+            is_10bit: c_int,
+            is_hdr10: c_int,
+            is_p3: c_int,
+        ) -> *mut c_void;
+        fn solunar_vt_zc_encode_iosurface(
+            handle: *mut c_void,
+            iosurface: *mut c_void,
+            pts_ms: i64,
+            force_keyframe: c_int,
+            cb: extern "C" fn(*const u8, c_int, i64, c_int, *mut c_void),
+            user_data: *mut c_void,
+        ) -> c_int;
+        fn solunar_vt_zc_set_bitrate(handle: *mut c_void, kbs: c_int) -> c_int;
+        fn solunar_vt_zc_destroy(handle: *mut c_void);
+    }
+
+    pub struct VtZeroCopyEncoder {
+        handle: *mut c_void,
+        frames: Box<Vec<EncodeFrame>>,
+        width: usize,
+        height: usize,
+    }
+
+    unsafe impl Send for VtZeroCopyEncoder {}
+
+    impl VtZeroCopyEncoder {
+        pub fn new(
+            is_hevc: bool,
+            width: usize,
+            height: usize,
+            fps: i32,
+            gop: i32,
+            kbs: u32,
+            is_10bit: bool,
+            is_hdr10: bool,
+            is_p3: bool,
+        ) -> Result<Self, ()> {
+            let handle = unsafe {
+                solunar_vt_zc_create(
+                    if is_hevc { 1 } else { 0 },
+                    width as c_int,
+                    height as c_int,
+                    fps as c_int,
+                    gop as c_int,
+                    kbs as c_int,
+                    if is_10bit { 1 } else { 0 },
+                    if is_hdr10 { 1 } else { 0 },
+                    if is_p3 { 1 } else { 0 },
+                )
+            };
+            if handle.is_null() {
+                return Err(());
+            }
+            Ok(Self {
+                handle,
+                frames: Box::new(Vec::with_capacity(2)),
+                width,
+                height,
+            })
+        }
+
+        extern "C" fn callback(
+            data: *const u8,
+            len: c_int,
+            pts: i64,
+            key: c_int,
+            user_data: *mut c_void,
+        ) {
+            if data.is_null() || len <= 0 || user_data.is_null() {
+                return;
+            }
+            unsafe {
+                let out = &mut *(user_data as *mut Vec<EncodeFrame>);
+                out.push(EncodeFrame {
+                    data: slice::from_raw_parts(data, len as usize).to_vec(),
+                    pts,
+                    key,
+                });
+            }
+        }
+
+        pub fn encode_iosurface(
+            &mut self,
+            iosurface: *mut c_void,
+            ms: i64,
+        ) -> Result<Vec<EncodeFrame>, i32> {
+            self.frames.clear();
+            let ret = unsafe {
+                solunar_vt_zc_encode_iosurface(
+                    self.handle,
+                    iosurface,
+                    ms,
+                    0,
+                    Self::callback,
+                    (&mut *self.frames) as *mut Vec<EncodeFrame> as *mut c_void,
+                )
+            };
+            if ret != 0 {
+                return Err(ret);
+            }
+            Ok(std::mem::take(&mut *self.frames))
+        }
+
+        pub fn set_bitrate(&mut self, kbs: i32) -> Result<(), ()> {
+            let ret = unsafe { solunar_vt_zc_set_bitrate(self.handle, kbs as c_int) };
+            if ret == 0 {
+                Ok(())
+            } else {
+                Err(())
+            }
+        }
+
+        pub fn width(&self) -> usize {
+            self.width
+        }
+
+        pub fn height(&self) -> usize {
+            self.height
+        }
+    }
+
+    impl Drop for VtZeroCopyEncoder {
+        fn drop(&mut self) {
+            if !self.handle.is_null() {
+                unsafe {
+                    solunar_vt_zc_destroy(self.handle);
+                }
+                self.handle = std::ptr::null_mut();
+            }
+        }
+    }
+}
+
 pub struct HwRamEncoder {
-    encoder: Encoder,
+    encoder: Option<Encoder>,
+    #[cfg(target_os = "macos")]
+    vt_zc: Option<mac_vt_zc::VtZeroCopyEncoder>,
     pub format: DataFormat,
     pub pixfmt: AVPixelFormat,
     bitrate: u32, //kbs
@@ -267,21 +417,10 @@ impl EncoderApi for HwRamEncoder {
                 } else {
                     DEFAULT_PIXFMT
                 };
-                let mut ctx = EncodeContext {
-                    name: config.name.clone(),
-                    mc_name: config.mc_name.clone(),
-                    width: config.width as _,
-                    height: config.height as _,
-                    pixfmt,
-                    align: HW_STRIDE_ALIGN as _,
-                    kbs: bitrate as i32,
-                    fps: config.fps.map(|f| f.clamp(1, 480) as i32).unwrap_or(DEFAULT_FPS),
-                    gop,
-                    quality: DEFAULT_HW_QUALITY,
-                    rc,
-                    q: -1,
-                    thread_count: codec_thread_num(16) as _, // ffmpeg's thread_count is used for cpu
-                };
+                let fps_val = config
+                    .fps
+                    .map(|f| f.clamp(1, 480) as i32)
+                    .unwrap_or(DEFAULT_FPS);
                 let format = match Encoder::format_from_name(config.name.clone()) {
                     Ok(format) => format,
                     Err(_) => {
@@ -291,6 +430,80 @@ impl EncoderApi for HwRamEncoder {
                         )))
                     }
                 };
+
+                // macOS Gold-Standard Zero-Copy Path: IOSurface -> CVPixelBuffer -> VTCompressionSession
+                // Bypasses CPU IOSurfaceLock, libyuv BGRA->NV12, Vec<u8> RAM copy, and FFmpeg RAM upload.
+                // Automatically falls back to FFmpeg HWRAM if hardware session creation fails.
+                #[cfg(target_os = "macos")]
+                if config.name.contains("videotoolbox")
+                    && matches!(format, DataFormat::H265 | DataFormat::H264)
+                    && !i444
+                {
+                    let is_hevc = format == DataFormat::H265;
+                    let is_10bit = is_hevc && (prefer_macos_hdr10 || prefer_macos_sdr10);
+                    let is_p3 = !prefer_macos_hdr10
+                        && crate::quartz::WIDE_GAMUT_P3_ACTIVE
+                            .load(std::sync::atomic::Ordering::Relaxed);
+                    if let Ok((vt, actual_bitrate)) =
+                        open_with_bitrate_stepdown(&ceiling_key, bitrate, |kbps| {
+                            mac_vt_zc::VtZeroCopyEncoder::new(
+                                is_hevc,
+                                config.width,
+                                config.height,
+                                fps_val,
+                                gop,
+                                kbps,
+                                is_10bit,
+                                prefer_macos_hdr10,
+                                is_p3,
+                            )
+                        })
+                    {
+                        log::info!(
+                            "macOS VideoToolbox zero-copy IOSurface encoder active ({}, {}x{} @{}fps, 10bit={}, hdr10={}, p3={}, {}kbps)",
+                            config.name,
+                            config.width,
+                            config.height,
+                            fps_val,
+                            is_10bit,
+                            prefer_macos_hdr10,
+                            is_p3,
+                            actual_bitrate
+                        );
+                        return Ok(HwRamEncoder {
+                            encoder: None,
+                            vt_zc: Some(vt),
+                            format,
+                            pixfmt: if is_10bit {
+                                AVPixelFormat::AV_PIX_FMT_P010LE
+                            } else {
+                                DEFAULT_PIXFMT
+                            },
+                            bitrate: actual_bitrate,
+                            config,
+                        });
+                    }
+                    log::warn!(
+                        "macOS VideoToolbox zero-copy init failed for {}; falling back to HWRAM",
+                        config.name
+                    );
+                }
+
+                let mut ctx = EncodeContext {
+                    name: config.name.clone(),
+                    mc_name: config.mc_name.clone(),
+                    width: config.width as _,
+                    height: config.height as _,
+                    pixfmt,
+                    align: HW_STRIDE_ALIGN as _,
+                    kbs: bitrate as i32,
+                    fps: fps_val,
+                    gop,
+                    quality: DEFAULT_HW_QUALITY,
+                    rc,
+                    q: -1,
+                    thread_count: codec_thread_num(16) as _, // ffmpeg's thread_count is used for cpu
+                };
                 let primary = open_with_bitrate_stepdown(&ceiling_key, bitrate, |kbps| {
                     let mut attempt = ctx.clone();
                     attempt.kbs = kbps as i32;
@@ -298,7 +511,9 @@ impl EncoderApi for HwRamEncoder {
                 });
                 match primary {
                     Ok((encoder, actual_bitrate)) => Ok(HwRamEncoder {
-                        encoder,
+                        encoder: Some(encoder),
+                        #[cfg(target_os = "macos")]
+                        vt_zc: None,
                         format,
                         pixfmt: ctx.pixfmt,
                         bitrate: actual_bitrate,
@@ -342,7 +557,9 @@ impl EncoderApi for HwRamEncoder {
                             Encoder::new(attempt)
                         }) {
                             Ok((encoder, actual_bitrate)) => Ok(HwRamEncoder {
-                                encoder,
+                                encoder: Some(encoder),
+                                #[cfg(target_os = "macos")]
+                                vt_zc: None,
                                 format,
                                 pixfmt: ctx.pixfmt,
                                 bitrate: actual_bitrate,
@@ -361,10 +578,25 @@ impl EncoderApi for HwRamEncoder {
     fn encode_to_message(&mut self, input: EncodeInput, ms: i64) -> ResultType<VideoFrame> {
         let mut vf = VideoFrame::new();
         let mut frames = Vec::new();
-        for frame in self
+        #[cfg(target_os = "macos")]
+        let encoded_frames = if let Some(vt) = self.vt_zc.as_mut() {
+            let iosurface = match input {
+                EncodeInput::Texture((surf, _)) => surf,
+                EncodeInput::Repeat => std::ptr::null_mut(),
+                EncodeInput::YUV(_) => bail!("zero-copy VideoToolbox expects IOSurface texture"),
+            };
+            vt.encode_iosurface(iosurface, ms)
+                .map_err(|code| anyhow!("VideoToolbox zero-copy encode failed: {}", code))?
+        } else {
+            self.encode(input.yuv()?, ms)
+                .with_context(|| "Failed to encode")?
+        };
+        #[cfg(not(target_os = "macos"))]
+        let encoded_frames = self
             .encode(input.yuv()?, ms)
-            .with_context(|| "Failed to encode")?
-        {
+            .with_context(|| "Failed to encode")?;
+
+        for frame in encoded_frames {
             frames.push(EncodedVideoFrame {
                 data: Bytes::from(frame.data),
                 pts: frame.pts,
@@ -396,30 +628,55 @@ impl EncoderApi for HwRamEncoder {
             AVPixelFormat::AV_PIX_FMT_YUV444P => Pixfmt::I444,
             _ => Pixfmt::I420,
         };
-        let stride = self
-            .encoder
-            .linesize
-            .clone()
-            .drain(..)
-            .map(|i| i as usize)
-            .collect();
-        crate::EncodeYuvFormat {
-            pixfmt,
-            w: self.encoder.ctx.width as _,
-            h: self.encoder.ctx.height as _,
-            stride,
-            u: self.encoder.offset[0] as _,
-            v: if matches!(pixfmt, Pixfmt::NV12 | Pixfmt::P010) {
-                0
-            } else {
-                self.encoder.offset[1] as _
-            },
+        if let Some(enc) = self.encoder.as_ref() {
+            let stride = enc
+                .linesize
+                .clone()
+                .drain(..)
+                .map(|i| i as usize)
+                .collect();
+            crate::EncodeYuvFormat {
+                pixfmt,
+                w: enc.ctx.width as _,
+                h: enc.ctx.height as _,
+                stride,
+                u: enc.offset[0] as _,
+                v: if matches!(pixfmt, Pixfmt::NV12 | Pixfmt::P010) {
+                    0
+                } else {
+                    enc.offset[1] as _
+                },
+            }
+        } else {
+            #[cfg(target_os = "macos")]
+            let (w, h) = self
+                .vt_zc
+                .as_ref()
+                .map(|v| (v.width(), v.height()))
+                .unwrap_or((self.config.width, self.config.height));
+            #[cfg(not(target_os = "macos"))]
+            let (w, h) = (self.config.width, self.config.height);
+            crate::EncodeYuvFormat {
+                pixfmt,
+                w,
+                h,
+                stride: vec![w, w],
+                u: w * h,
+                v: 0,
+            }
         }
     }
 
-    #[cfg(feature = "vram")]
+    #[cfg(any(feature = "vram", target_os = "macos"))]
     fn input_texture(&self) -> bool {
-        false
+        #[cfg(target_os = "macos")]
+        {
+            self.vt_zc.is_some()
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            false
+        }
     }
 
     fn set_quality(&mut self, ratio: f32) -> ResultType<()> {
@@ -436,7 +693,21 @@ impl EncoderApi for HwRamEncoder {
             bitrate = Self::check_bitrate_range(&self.config, bitrate);
             let threshold = (self.bitrate / 20).clamp(150, 1_500);
             if self.bitrate == 0 || self.bitrate.abs_diff(bitrate) >= threshold {
-                if self.encoder.set_bitrate(bitrate as _).is_ok() {
+                #[cfg(target_os = "macos")]
+                let ok = if let Some(vt) = self.vt_zc.as_mut() {
+                    vt.set_bitrate(bitrate as _).is_ok()
+                } else if let Some(enc) = self.encoder.as_mut() {
+                    enc.set_bitrate(bitrate as _).is_ok()
+                } else {
+                    false
+                };
+                #[cfg(not(target_os = "macos"))]
+                let ok = self
+                    .encoder
+                    .as_mut()
+                    .map(|enc| enc.set_bitrate(bitrate as _).is_ok())
+                    .unwrap_or(false);
+                if ok {
                     self.bitrate = bitrate;
                 } else if bitrate > self.bitrate && self.bitrate >= 50_000 {
                     record_learned_bitrate_ceiling(&ceiling_key, self.bitrate);
@@ -456,6 +727,10 @@ impl EncoderApi for HwRamEncoder {
     }
 
     fn latency_free(&self) -> bool {
+        #[cfg(target_os = "macos")]
+        if self.vt_zc.is_some() {
+            return true;
+        }
         ["mediacodec", "videotoolbox"]
             .iter()
             .all(|&x| !self.config.name.contains(x))
@@ -496,7 +771,11 @@ impl HwRamEncoder {
     }
 
     pub fn encode(&mut self, yuv: &[u8], ms: i64) -> ResultType<Vec<EncodeFrame>> {
-        match self.encoder.encode(yuv, ms) {
+        let encoder = self
+            .encoder
+            .as_mut()
+            .ok_or_else(|| anyhow!("RAM encoder not initialized"))?;
+        match encoder.encode(yuv, ms) {
             Ok(v) => {
                 let mut data = Vec::<EncodeFrame>::new();
                 data.append(v);

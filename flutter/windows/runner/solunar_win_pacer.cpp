@@ -206,6 +206,7 @@ double Percentile(std::vector<double>& vals, double p) {
 struct QueuedFrame {
   ComPtr<ID3D11Texture2D> texture;
   double arrival_time = 0.0;
+  bool cas_applied = false;
 };
 
 constexpr size_t kCadenceWindowSize = 24;
@@ -357,14 +358,20 @@ class SolunarWinFramePacer {
   void SetEnabled(bool enabled) {
     enabled_.store(enabled, std::memory_order_release);
     if (!enabled) {
-      std::vector<std::pair<void*, std::pair<SolunarWinDeliverTextureFn, ComPtr<ID3D11Texture2D>>>>
-          flushed;
+      struct FlushItem {
+        void* output_ptr;
+        SolunarWinDeliverTextureFn deliver_fn;
+        ComPtr<ID3D11Texture2D> texture;
+        bool cas_applied;
+      };
+      std::vector<FlushItem> flushed;
       {
         std::lock_guard<std::mutex> lock(queue_mutex_);
         for (auto& kv : streams_) {
           auto& st = kv.second;
           if (!st.queue.empty() && st.deliver_fn) {
-            flushed.push_back({kv.first, {st.deliver_fn, st.queue.back().texture}});
+            flushed.push_back({kv.first, st.deliver_fn, st.queue.back().texture,
+                               st.queue.back().cas_applied});
           }
           st.queue.clear();
           st.next_deliver_time = 0.0;
@@ -376,16 +383,16 @@ class SolunarWinFramePacer {
         const float sharp = last_sharpness_.load(std::memory_order_relaxed);
         std::lock_guard<std::mutex> dlock(deliver_mutex_);
         for (auto& item : flushed) {
-          if (IsOutputRegisteredLocked(item.first) && item.second.first &&
-              item.second.second) {
-            if (SolunarWinDirectSubmitFrame(item.first,
-                                            item.second.second.Get(),
-                                            sharp) == 0) {
-              void* out_tex = item.second.second.Get();
-              if (sharp > 0.001f) {
+          if (IsOutputRegisteredLocked(item.output_ptr) && item.deliver_fn &&
+              item.texture) {
+            if (item.cas_applied ||
+                SolunarWinDirectSubmitFrame(item.output_ptr,
+                                            item.texture.Get(), sharp) == 0) {
+              void* out_tex = item.texture.Get();
+              if (!item.cas_applied && sharp > 0.001f) {
                 out_tex = SolunarWinProcessCasTexture(out_tex, sharp);
               }
-              item.second.first(item.first, out_tex);
+              item.deliver_fn(item.output_ptr, out_tex);
             }
           }
         }
@@ -449,10 +456,16 @@ class SolunarWinFramePacer {
       return;
     }
 
-    // Produce an owned raw VRAM frame inside this stream's dedicated copy ring
-    // so multi-display streams with different resolutions/devices never thrash
-    // each other's D3D11 textures, and decoder reuse never corrupts queued frames.
+    // Zero-overhead frame preparation on the decode thread (never stalling VSync):
+    // - When DirectComposition direct scanout is NOT active for this output and
+    //   CAS sharpening is enabled, run CAS directly into CAS's 8-slot shared
+    //   VRAM output ring (eliminating both the GpuCopyRing copy AND any shader
+    //   work/Flush on the VSync worker thread).
+    // - When DirectComposition IS active (fullscreen direct scanout) or CAS is
+    //   off, copy the raw texture into this stream's dedicated copy ring so
+    //   DirectComposition can run 1-pass CAS + YUV/HDR straight to hardware.
     std::shared_ptr<StreamCopyRing> copy_ring;
+    bool is_first_frame_for_stream = false;
     {
       std::lock_guard<std::mutex> lock(queue_mutex_);
       if (shutdown_) {
@@ -461,13 +474,24 @@ class SolunarWinFramePacer {
       }
       auto& st = streams_[output_ptr];
       active_stream_count_.store(streams_.size(), std::memory_order_release);
+      is_first_frame_for_stream = !st.delivered_first_frame;
       if (!st.copy_ring) {
         st.copy_ring = std::make_shared<StreamCopyRing>();
       }
       copy_ring = st.copy_ring;
     }
+    const bool direct_active =
+        SolunarWinDirectHasActiveTargetForOutput(output_ptr) != 0;
     ComPtr<ID3D11Texture2D> owned_tex;
-    {
+    bool cas_applied = false;
+    if (!direct_active && !is_first_frame_for_stream && sharpness > 0.001f) {
+      void* cas_tex = SolunarWinProcessCasTexture(d3d11_tex, sharpness);
+      if (cas_tex && cas_tex != d3d11_tex) {
+        owned_tex = static_cast<ID3D11Texture2D*>(cas_tex);
+        cas_applied = true;
+      }
+    }
+    if (!owned_tex) {
       std::lock_guard<std::mutex> clock(copy_ring->mutex);
       owned_tex = copy_ring->ring.CopyFrom(static_cast<ID3D11Texture2D*>(d3d11_tex));
     }
@@ -582,6 +606,7 @@ class SolunarWinFramePacer {
             QueuedFrame qf{};
             qf.texture = owned_tex;
             qf.arrival_time = now;
+            qf.cas_applied = cas_applied;
             st.queue.push_back(std::move(qf));
             if (st.queue.size() > st.stats_max_q) {
               st.stats_max_q = st.queue.size();
@@ -774,6 +799,7 @@ class SolunarWinFramePacer {
       void* output_ptr;
       SolunarWinDeliverTextureFn deliver_fn;
       ComPtr<ID3D11Texture2D> texture;
+      bool cas_applied;
     };
     std::vector<DeliveryItem> batch;
     batch.reserve(4);
@@ -830,6 +856,7 @@ class SolunarWinFramePacer {
               any_queued = true;
 
               ComPtr<ID3D11Texture2D> chosen;
+              bool chosen_cas_applied = false;
               const double head_age = now - st.queue.front().arrival_time;
               const size_t keep_frames = (std::min)(
                   static_cast<size_t>(5),
@@ -847,6 +874,7 @@ class SolunarWinFramePacer {
                   st.stats_drops += 1;
                 }
                 chosen = st.queue.front().texture;
+                chosen_cas_applied = st.queue.front().cas_applied;
                 st.queue.pop_front();
                 const double paced = ComputePacedInterval(
                     base_cadence, period, st.queue.size(), target_cushion);
@@ -876,6 +904,7 @@ class SolunarWinFramePacer {
                     st.consecutive_two_count = 0;
                   }
                   chosen = st.queue.front().texture;
+                  chosen_cas_applied = st.queue.front().cas_applied;
                   st.queue.pop_front();
                   const double paced = ComputePacedInterval(
                       base_cadence, period, st.queue.size(), target_cushion);
@@ -892,7 +921,8 @@ class SolunarWinFramePacer {
                 }
                 st.stats_last_del_time = now;
                 st.stats_out_count += 1;
-                batch.push_back({kv.first, st.deliver_fn, std::move(chosen)});
+                batch.push_back({kv.first, st.deliver_fn, std::move(chosen),
+                                 chosen_cas_applied});
               }
               std::string line = MaybeFlushStats(st, now, period, true);
               if (!line.empty()) log_lines.push_back(std::move(line));
@@ -910,10 +940,11 @@ class SolunarWinFramePacer {
           std::lock_guard<std::mutex> dlock(deliver_mutex_);
           for (auto& item : batch) {
             if (IsOutputRegisteredLocked(item.output_ptr)) {
-              if (SolunarWinDirectSubmitFrame(item.output_ptr,
+              if (item.cas_applied ||
+                  SolunarWinDirectSubmitFrame(item.output_ptr,
                                               item.texture.Get(), sharp) == 0) {
                 void* out_tex = item.texture.Get();
-                if (sharp > 0.001f) {
+                if (!item.cas_applied && sharp > 0.001f) {
                   out_tex = SolunarWinProcessCasTexture(out_tex, sharp);
                 }
                 item.deliver_fn(item.output_ptr, out_tex);

@@ -479,13 +479,133 @@ bool HandleWinDirectMethod(HWND hwnd,
     result->Success(true);
     return true;
   }
-  if (method == "setDirectMetalOverlay" || method == "setDirectMetalPieces") {
-    // Windows fullscreen renders video through Flutter's zero-copy GPU texture
-    // widget (fed by SolunarWinFramePacer + SolunarWinProcessCasTexture) so
-    // RemoteToolbar and menus always composite cleanly above video instead of
-    // being occluded by an opaque parent-HWND DirectComposition target.
-    if (hwnd) SolunarWinDirectClearHwnd(hwnd);
-    result->Success(false);
+  if (method == "setDirectMetalOverlay") {
+    if (!hwnd || !call.arguments() ||
+        !std::holds_alternative<flutter::EncodableMap>(*call.arguments())) {
+      if (hwnd) SolunarWinDirectClearHwnd(hwnd);
+      result->Success(false);
+      return true;
+    }
+    const auto& m = std::get<flutter::EncodableMap>(*call.arguments());
+    auto actIt = m.find(flutter::EncodableValue("active"));
+    const bool active = actIt != m.end() &&
+                        std::holds_alternative<bool>(actIt->second) &&
+                        std::get<bool>(actIt->second);
+    if (!active) {
+      SolunarWinDirectClearHwnd(hwnd);
+      result->Success(true);
+      return true;
+    }
+    auto getD = [&](const char* k, double def) {
+      auto it = m.find(flutter::EncodableValue(k));
+      return it != m.end() ? EncodableToDouble(it->second, def) : def;
+    };
+    auto tidIt = m.find(flutter::EncodableValue("textureId"));
+    const int64_t tid = tidIt != m.end() ? EncodableToInt64(tidIt->second, -1) : -1;
+    if (tid < 0) {
+      SolunarWinDirectClearHwnd(hwnd);
+      result->Success(false);
+      return true;
+    }
+    RECT client{};
+    GetClientRect(hwnd, &client);
+    const double cw = static_cast<double>((std::max)(1L, client.right - client.left));
+    const double ch = static_cast<double>((std::max)(1L, client.bottom - client.top));
+    HMONITOR mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+    const UINT dpi = GetEffectiveDpi(hwnd, mon);
+    const double scale = dpi > 0 ? static_cast<double>(dpi) / 96.0 : 1.0;
+
+    const double px = getD("x", 0.0) * scale;
+    const double py = getD("y", 0.0) * scale;
+    const double pw = getD("width", cw / scale) * scale;
+    const double ph = getD("height", ch / scale) * scale;
+
+    SolunarWinDirectPiece piece{};
+    piece.texture_id = tid;
+    piece.dst_x = static_cast<float>((std::clamp)(px / cw, 0.0, 1.0));
+    piece.dst_y = static_cast<float>((std::clamp)(py / ch, 0.0, 1.0));
+    piece.dst_w = static_cast<float>((std::clamp)(pw / cw, 0.0, 1.0));
+    piece.dst_h = static_cast<float>((std::clamp)(ph / ch, 0.0, 1.0));
+    piece.uv_x = static_cast<float>(getD("uvX", 0.0));
+    piece.uv_y = static_cast<float>(getD("uvY", 0.0));
+    piece.uv_w = static_cast<float>(getD("uvW", 1.0));
+    piece.uv_h = static_cast<float>(getD("uvH", 1.0));
+    const float sharp = static_cast<float>(getD("sharpness", 0.35));
+    const int ok = SolunarWinDirectSetPieces(hwnd, &piece, 1, sharp);
+    result->Success(ok != 0);
+    return true;
+  }
+  if (method == "setDirectMetalPieces") {
+    if (!hwnd || !call.arguments() ||
+        !std::holds_alternative<flutter::EncodableMap>(*call.arguments())) {
+      if (hwnd) SolunarWinDirectClearHwnd(hwnd);
+      result->Success(false);
+      return true;
+    }
+    const auto& m = std::get<flutter::EncodableMap>(*call.arguments());
+    auto actIt = m.find(flutter::EncodableValue("active"));
+    const bool active = actIt != m.end() &&
+                        std::holds_alternative<bool>(actIt->second) &&
+                        std::get<bool>(actIt->second);
+    if (!active) {
+      SolunarWinDirectClearHwnd(hwnd);
+      result->Success(true);
+      return true;
+    }
+    auto getD = [&](const char* k, double def) {
+      auto it = m.find(flutter::EncodableValue(k));
+      return it != m.end() ? EncodableToDouble(it->second, def) : def;
+    };
+    RECT client{};
+    GetClientRect(hwnd, &client);
+    const double cw = static_cast<double>((std::max)(1L, client.right - client.left));
+    const double ch = static_cast<double>((std::max)(1L, client.bottom - client.top));
+    HMONITOR mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+    const UINT dpi = GetEffectiveDpi(hwnd, mon);
+    const double scale = dpi > 0 ? static_cast<double>(dpi) / 96.0 : 1.0;
+
+    const double bx = getD("x", 0.0) * scale;
+    const double by = getD("y", 0.0) * scale;
+    const double bw = getD("width", cw / scale) * scale;
+    const double bh = getD("height", ch / scale) * scale;
+    const float sharp = static_cast<float>(getD("sharpness", 0.35));
+
+    std::vector<SolunarWinDirectPiece> pieces;
+    auto pIt = m.find(flutter::EncodableValue("pieces"));
+    if (pIt != m.end() && std::holds_alternative<flutter::EncodableList>(pIt->second)) {
+      const auto& plist = std::get<flutter::EncodableList>(pIt->second);
+      pieces.reserve(plist.size());
+      for (const auto& item : plist) {
+        if (!std::holds_alternative<flutter::EncodableMap>(item)) continue;
+        const auto& pm = std::get<flutter::EncodableMap>(item);
+        auto pGetD = [&](const char* k, double def) {
+          auto it = pm.find(flutter::EncodableValue(k));
+          return it != pm.end() ? EncodableToDouble(it->second, def) : def;
+        };
+        auto tidIt = pm.find(flutter::EncodableValue("textureId"));
+        const int64_t tid = tidIt != pm.end() ? EncodableToInt64(tidIt->second, -1) : -1;
+        if (tid < 0) continue;
+        SolunarWinDirectPiece p{};
+        p.texture_id = tid;
+        p.dst_x = static_cast<float>((std::clamp)((bx + pGetD("dstX", 0.0) * bw) / cw, 0.0, 1.0));
+        p.dst_y = static_cast<float>((std::clamp)((by + pGetD("dstY", 0.0) * bh) / ch, 0.0, 1.0));
+        p.dst_w = static_cast<float>((std::clamp)((pGetD("dstW", 1.0) * bw) / cw, 0.0, 1.0));
+        p.dst_h = static_cast<float>((std::clamp)((pGetD("dstH", 1.0) * bh) / ch, 0.0, 1.0));
+        p.uv_x = static_cast<float>(pGetD("uvX", 0.0));
+        p.uv_y = static_cast<float>(pGetD("uvY", 0.0));
+        p.uv_w = static_cast<float>(pGetD("uvW", 1.0));
+        p.uv_h = static_cast<float>(pGetD("uvH", 1.0));
+        pieces.push_back(p);
+      }
+    }
+    if (pieces.empty()) {
+      SolunarWinDirectClearHwnd(hwnd);
+      result->Success(false);
+      return true;
+    }
+    const int ok = SolunarWinDirectSetPieces(
+        hwnd, pieces.data(), static_cast<int>(pieces.size()), sharp);
+    result->Success(ok != 0);
     return true;
   }
   return false;
@@ -1252,7 +1372,14 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
         return 0;
       }
       break;
+    case WM_WINDOWPOSCHANGED:
+    case WM_SIZE:
+    case WM_MOVE:
+    case WM_ACTIVATE:
+      SolunarWinDirectSyncWindowPos(hwnd);
+      break;
     case WM_SHOWWINDOW:
+      SolunarWinDirectSyncWindowPos(hwnd);
       // A window created hidden (e.g. the connection manager) may be shown
       // long after the creation-time force-redraw timer has given up, and
       // FancyZones moves windows exactly when they are shown. Re-arm the

@@ -22,6 +22,69 @@ namespace {
 
 using Microsoft::WRL::ComPtr;
 
+constexpr wchar_t kUnderlayClassName[] = L"SolunarWinDirectUnderlay";
+
+#ifndef DWMWA_TRANSITIONS_FORCEDISABLED
+#define DWMWA_TRANSITIONS_FORCEDISABLED 3
+#endif
+
+struct SolunarDirectAccentPolicy {
+  int AccentState;
+  int AccentFlags;
+  int GradientColor;
+  int AnimationId;
+};
+
+struct SolunarDirectWcaData {
+  int Attrib;
+  void* pvData;
+  size_t cbData;
+};
+
+using SetWindowCompositionAttributeFn =
+    BOOL(WINAPI*)(HWND, SolunarDirectWcaData*);
+
+void ApplyHwndDirectTransparency(HWND hwnd, bool enabled) {
+  if (!hwnd || !IsWindow(hwnd)) return;
+  MARGINS margins = enabled ? MARGINS{-1, -1, -1, -1} : MARGINS{0, 0, 0, 0};
+  DwmExtendFrameIntoClientArea(hwnd, &margins);
+
+  static SetWindowCompositionAttributeFn set_wca =
+      reinterpret_cast<SetWindowCompositionAttributeFn>(
+          GetProcAddress(GetModuleHandleW(L"user32.dll"),
+                         "SetWindowCompositionAttribute"));
+  if (!set_wca) return;
+  SolunarDirectAccentPolicy policy{};
+  // 2 = ACCENT_ENABLE_TRANSPARENTGRADIENT, 0 = ACCENT_DISABLED.
+  // AccentFlags = 2 forces DWM to use GradientColor (0x00000000 = pure alpha)
+  // instead of tinting with the Windows accent color.
+  policy.AccentState = enabled ? 2 : 0;
+  policy.AccentFlags = enabled ? 2 : 0;
+  policy.GradientColor = 0x00000000;
+  policy.AnimationId = 0;
+  SolunarDirectWcaData data{};
+  data.Attrib = 19;  // WCA_ACCENT_POLICY
+  data.pvData = &policy;
+  data.cbData = sizeof(policy);
+  set_wca(hwnd, &data);
+}
+
+bool RegisterUnderlayWindowClass() {
+  static std::once_flag once;
+  static bool ok = false;
+  std::call_once(once, []() {
+    WNDCLASSEXW wc{};
+    wc.cbSize = sizeof(wc);
+    wc.lpfnWndProc = DefWindowProcW;
+    wc.hInstance = GetModuleHandleW(nullptr);
+    wc.lpszClassName = kUnderlayClassName;
+    wc.hbrBackground = nullptr;
+    ATOM atom = RegisterClassExW(&wc);
+    ok = (atom != 0) || (GetLastError() == ERROR_CLASS_ALREADY_EXISTS);
+  });
+  return ok;
+}
+
 // Fullscreen triangle vertex shader (SV_VertexID, no vertex buffer needed).
 constexpr const char* kHdrVsSource = R"(
 struct VSOut {
@@ -174,6 +237,46 @@ struct HdrShaderParams {
 static_assert(sizeof(HdrShaderParams) == 48,
               "HdrShaderParams must be 16-byte aligned");
 
+struct CompiledDirectShaders {
+  std::mutex mutex;
+  ComPtr<ID3DBlob> vs_blob;
+  ComPtr<ID3DBlob> ps_blob;
+  bool attempted = false;
+  bool ok = false;
+
+  bool Get(ComPtr<ID3DBlob>& out_vs, ComPtr<ID3DBlob>& out_ps) {
+    std::lock_guard<std::mutex> lock(mutex);
+    if (!attempted) {
+      attempted = true;
+      ComPtr<ID3DBlob> err_blob;
+      if (SUCCEEDED(D3DCompile(kHdrVsSource, std::strlen(kHdrVsSource), nullptr,
+                               nullptr, nullptr, "main", "vs_5_0",
+                               D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &vs_blob,
+                               &err_blob)) &&
+          SUCCEEDED(D3DCompile(kHdrPsSource, std::strlen(kHdrPsSource), nullptr,
+                               nullptr, nullptr, "main", "ps_5_0",
+                               D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &ps_blob,
+                               &err_blob))) {
+        ok = true;
+      } else {
+        vs_blob.Reset();
+        ps_blob.Reset();
+        ok = false;
+      }
+    }
+    if (ok) {
+      out_vs = vs_blob;
+      out_ps = ps_blob;
+    }
+    return ok;
+  }
+};
+
+CompiledDirectShaders& GlobalDirectShaders() {
+  static CompiledDirectShaders instance;
+  return instance;
+}
+
 bool QueryMonitorHdrForHwnd(HWND hwnd, IDXGIDevice* dxgi_dev) {
   if (!hwnd || !dxgi_dev) return false;
   HMONITOR mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
@@ -254,29 +357,77 @@ float QueryMonitorSdrWhiteNitsForHwnd(HWND hwnd) {
   return kDefaultSdrWhiteNits;
 }
 
-// Per-HWND DirectComposition swap-chain presenter supporting 1..N non-overlapping
-// pieces with independent dstRect, uvRect, CAS sharpening, and SDR/HDR10 output.
+// Per-HWND DirectComposition swap-chain presenter using an unowned borderless
+// underlay HWND placed strictly behind the Flutter HWND. Flutter paints a
+// per-pixel transparent cutout for video while keeping floating toolbars,
+// dropdown menus, telemetry, and dialogs cleanly composited on top.
 class HwndDirectPresenter {
  public:
   explicit HwndDirectPresenter(HWND hwnd) : hwnd_(hwnd) {}
-  ~HwndDirectPresenter() { ResetSwapChain(); }
+  ~HwndDirectPresenter() {
+    ResetSwapChain();
+    DestroyUnderlayWindow();
+  }
 
   HWND hwnd() const { return hwnd_; }
   bool active() const { return active_; }
   bool visual_attached() const { return visual_attached_; }
+  bool has_underlay() const {
+    return underlay_hwnd_ != nullptr && IsWindow(underlay_hwnd_);
+  }
   const std::vector<SolunarWinDirectPiece>& pieces() const { return pieces_; }
 
-  void SetPieces(const SolunarWinDirectPiece* pieces,
+  // Must be called on the UI thread (from SetPieces).
+  bool EnsureUnderlayWindow() {
+    if (underlay_hwnd_ && IsWindow(underlay_hwnd_)) {
+      return true;
+    }
+    underlay_hwnd_ = nullptr;
+    if (!hwnd_ || !IsWindow(hwnd_) || !RegisterUnderlayWindowClass()) {
+      return false;
+    }
+    RECT rc{};
+    if (!GetClientScreenRect(&rc)) {
+      return false;
+    }
+    const int w = (std::max)(1, static_cast<int>(rc.right - rc.left));
+    const int h = (std::max)(1, static_cast<int>(rc.bottom - rc.top));
+    // Unowned popup (hwndParent = nullptr) so Win32 allows placing it strictly
+    // behind hwnd_ via SetWindowPos(underlay, hwnd_, ...). Owned popups are
+    // forced above their owner in Win32 Z-order.
+    underlay_hwnd_ = CreateWindowExW(
+        WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW |
+            WS_EX_NOREDIRECTIONBITMAP,
+        kUnderlayClassName, L"", WS_POPUP | WS_DISABLED, rc.left, rc.top, w, h,
+        nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+    if (!underlay_hwnd_) {
+      return false;
+    }
+    BOOL disable_transitions = TRUE;
+    DwmSetWindowAttribute(underlay_hwnd_, DWMWA_TRANSITIONS_FORCEDISABLED,
+                          &disable_transitions, sizeof(disable_transitions));
+    last_screen_rect_ = rc;
+    return true;
+  }
+
+  bool SetPieces(const SolunarWinDirectPiece* pieces,
                  int count,
                  float sharpness) {
     pieces_.clear();
     if (pieces && count > 0) {
+      if (!EnsureUnderlayWindow()) {
+        active_ = false;
+        DetachVisual(false);
+        return false;
+      }
       pieces_.assign(pieces, pieces + count);
       sharpness_ = (std::clamp)(sharpness, 0.0f, 1.0f);
       active_ = true;
+      return true;
     } else {
       active_ = false;
-      DetachVisual();
+      DetachVisual(false);
+      return false;
     }
   }
 
@@ -287,7 +438,28 @@ class HwndDirectPresenter {
   void Clear() {
     pieces_.clear();
     active_ = false;
-    DetachVisual();
+    DetachVisual(false);
+  }
+
+  void SyncUnderlayPos(bool async) {
+    if (!underlay_hwnd_ || !IsWindow(underlay_hwnd_)) return;
+    if (!active_ || !visual_attached_ || !hwnd_ || !IsWindow(hwnd_) ||
+        !IsWindowVisible(hwnd_) || IsIconic(hwnd_)) {
+      if (async) {
+        ShowWindowAsync(underlay_hwnd_, SW_HIDE);
+      } else {
+        ShowWindow(underlay_hwnd_, SW_HIDE);
+      }
+      return;
+    }
+    RECT rc{};
+    if (!GetClientScreenRect(&rc)) return;
+    const int w = (std::max)(1, static_cast<int>(rc.right - rc.left));
+    const int h = (std::max)(1, static_cast<int>(rc.bottom - rc.top));
+    UINT flags = SWP_NOACTIVATE | SWP_SHOWWINDOW;
+    if (async) flags |= SWP_ASYNCWINDOWPOS;
+    SetWindowPos(underlay_hwnd_, hwnd_, rc.left, rc.top, w, h, flags);
+    last_screen_rect_ = rc;
   }
 
   void ApplyHdrMetaData(uint32_t max_cll, uint32_t max_fall) {
@@ -317,10 +489,12 @@ class HwndDirectPresenter {
       bool hdr_stream_active,
       uint32_t max_cll,
       uint32_t max_fall,
-      float fallback_sharpness) {
+      float fallback_sharpness,
+      bool from_worker_thread) {
     if (!active_ || pieces_.empty() || !hwnd_ || !IsWindow(hwnd_) ||
-        !IsWindowVisible(hwnd_)) {
-      DetachVisual();
+        !IsWindowVisible(hwnd_) || IsIconic(hwnd_) || !underlay_hwnd_ ||
+        !IsWindow(underlay_hwnd_)) {
+      DetachVisual(from_worker_thread);
       return false;
     }
 
@@ -339,14 +513,14 @@ class HwndDirectPresenter {
       return false;
     }
 
-    RECT client{};
-    if (!GetClientRect(hwnd_, &client)) {
+    RECT screen_rc{};
+    if (!GetClientScreenRect(&screen_rc)) {
       return false;
     }
-    const UINT target_w =
-        static_cast<UINT>((std::max)(1L, client.right - client.left));
-    const UINT target_h =
-        static_cast<UINT>((std::max)(1L, client.bottom - client.top));
+    const UINT target_w = static_cast<UINT>(
+        (std::max)(1L, screen_rc.right - screen_rc.left));
+    const UINT target_h = static_cast<UINT>(
+        (std::max)(1L, screen_rc.bottom - screen_rc.top));
 
     ComPtr<ID3D11Device> dev;
     first_tex->GetDevice(&dev);
@@ -354,7 +528,7 @@ class HwndDirectPresenter {
 
     if (!EnsurePipeline(dev.Get(), target_w, target_h, hdr_stream_active,
                         max_cll, max_fall)) {
-      DetachVisual();
+      DetachVisual(from_worker_thread);
       return false;
     }
 
@@ -400,9 +574,27 @@ class HwndDirectPresenter {
       if (tit == output_textures.end() || !tit->second) continue;
 
       ID3D11Texture2D* src_tex = tit->second.Get();
+      ComPtr<ID3D11Texture2D> opened_shared;
       ComPtr<ID3D11Device> piece_dev;
       src_tex->GetDevice(&piece_dev);
-      if (piece_dev.Get() != dev.Get()) continue;
+      if (piece_dev.Get() != dev.Get()) {
+        // Cross-device multi-display support: open via DXGI shared handle.
+        ComPtr<IDXGIResource> dxgi_res;
+        HANDLE shared_handle = nullptr;
+        if (SUCCEEDED(src_tex->QueryInterface(IID_PPV_ARGS(&dxgi_res))) &&
+            dxgi_res && SUCCEEDED(dxgi_res->GetSharedHandle(&shared_handle)) &&
+            shared_handle) {
+          if (SUCCEEDED(dev->OpenSharedResource(
+                  shared_handle, IID_PPV_ARGS(&opened_shared))) &&
+              opened_shared) {
+            src_tex = opened_shared.Get();
+          } else {
+            continue;
+          }
+        } else {
+          continue;
+        }
+      }
 
       D3D11_TEXTURE2D_DESC src_desc{};
       src_tex->GetDesc(&src_desc);
@@ -498,8 +690,6 @@ class HwndDirectPresenter {
       return false;
     }
 
-    AttachVisual();
-
     const UINT sync_interval = allow_tearing_ ? 0u : 1u;
     const UINT present_flags = allow_tearing_ ? DXGI_PRESENT_ALLOW_TEARING : 0u;
     HRESULT hr = swap_chain_->Present(sync_interval, present_flags);
@@ -507,11 +697,19 @@ class HwndDirectPresenter {
       ResetSwapChain();
       return false;
     }
+
+    AttachVisual(from_worker_thread);
+    if (screen_rc.left != last_screen_rect_.left ||
+        screen_rc.top != last_screen_rect_.top ||
+        screen_rc.right != last_screen_rect_.right ||
+        screen_rc.bottom != last_screen_rect_.bottom) {
+      SyncUnderlayPos(from_worker_thread);
+    }
     return true;
   }
 
   void ResetSwapChain() {
-    DetachVisual();
+    DetachVisual(false);
     dcomp_visual_.Reset();
     dcomp_target_.Reset();
     dcomp_device_.Reset();
@@ -529,22 +727,53 @@ class HwndDirectPresenter {
   }
 
  private:
+  bool GetClientScreenRect(RECT* out_rc) const {
+    if (!hwnd_ || !IsWindow(hwnd_) || !out_rc) return false;
+    RECT client{};
+    if (!GetClientRect(hwnd_, &client)) return false;
+    POINT tl{client.left, client.top};
+    POINT br{client.right, client.bottom};
+    if (!ClientToScreen(hwnd_, &tl) || !ClientToScreen(hwnd_, &br)) {
+      return false;
+    }
+    out_rc->left = tl.x;
+    out_rc->top = tl.y;
+    out_rc->right = br.x;
+    out_rc->bottom = br.y;
+    return true;
+  }
+
+  void DestroyUnderlayWindow() {
+    if (underlay_hwnd_ && IsWindow(underlay_hwnd_)) {
+      if (GetWindowThreadProcessId(underlay_hwnd_, nullptr) ==
+          GetCurrentThreadId()) {
+        DestroyWindow(underlay_hwnd_);
+      } else {
+        ShowWindowAsync(underlay_hwnd_, SW_HIDE);
+        PostMessageW(underlay_hwnd_, WM_CLOSE, 0, 0);
+      }
+    }
+    underlay_hwnd_ = nullptr;
+  }
+
+  void RefreshMonitorPropsCached(IDXGIDevice* dxgi_dev) {
+    HMONITOR mon = MonitorFromWindow(hwnd_, MONITOR_DEFAULTTONEAREST);
+    const ULONGLONG now_ms = GetTickCount64();
+    if (mon == cached_monitor_ && (now_ms - last_monitor_query_ms_) < 2000ULL) {
+      return;
+    }
+    cached_monitor_ = mon;
+    last_monitor_query_ms_ = now_ms;
+    cached_monitor_hdr_ = QueryMonitorHdrForHwnd(hwnd_, dxgi_dev);
+    sdr_white_nits_ = QueryMonitorSdrWhiteNitsForHwnd(hwnd_);
+  }
+
   bool EnsureShaders(ID3D11Device* dev) {
     if (vs_ && ps_ && cbuffer_ && sampler_) return true;
 
     ComPtr<ID3DBlob> vs_blob;
     ComPtr<ID3DBlob> ps_blob;
-    ComPtr<ID3DBlob> err_blob;
-    if (FAILED(D3DCompile(kHdrVsSource, std::strlen(kHdrVsSource), nullptr,
-                          nullptr, nullptr, "main", "vs_5_0",
-                          D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &vs_blob,
-                          &err_blob))) {
-      return false;
-    }
-    if (FAILED(D3DCompile(kHdrPsSource, std::strlen(kHdrPsSource), nullptr,
-                          nullptr, nullptr, "main", "ps_5_0",
-                          D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &ps_blob,
-                          &err_blob))) {
+    if (!GlobalDirectShaders().Get(vs_blob, ps_blob)) {
       return false;
     }
     if (FAILED(dev->CreateVertexShader(vs_blob->GetBufferPointer(),
@@ -584,14 +813,16 @@ class HwndDirectPresenter {
                       bool hdr_stream_active,
                       uint32_t max_cll,
                       uint32_t max_fall) {
+    if (!underlay_hwnd_ || !IsWindow(underlay_hwnd_)) {
+      return false;
+    }
     ComPtr<IDXGIDevice> dxgi_dev;
     if (FAILED(dev->QueryInterface(IID_PPV_ARGS(&dxgi_dev))) || !dxgi_dev) {
       return false;
     }
 
-    const bool monitor_hdr = QueryMonitorHdrForHwnd(hwnd_, dxgi_dev.Get());
-    const bool hdr_out = monitor_hdr && hdr_stream_active;
-    sdr_white_nits_ = QueryMonitorSdrWhiteNitsForHwnd(hwnd_);
+    RefreshMonitorPropsCached(dxgi_dev.Get());
+    const bool hdr_out = cached_monitor_hdr_ && hdr_stream_active;
     if (device_.Get() == dev && swap_chain_ && sc_width_ == width &&
         sc_height_ == height && output_is_hdr_ == hdr_out) {
       return true;
@@ -665,10 +896,10 @@ class HwndDirectPresenter {
       ResetSwapChain();
       return false;
     }
-    // topmost = FALSE places the DirectComposition video surface strictly behind
-    // the child FlutterView HWND so Flutter's transparent cutout reveals video
-    // while floating toolbars, menus, telemetry, and SolunarCanvas paint on top.
-    if (FAILED(dcomp_device_->CreateTargetForHwnd(hwnd_, FALSE,
+    // Bind DirectComposition strictly to the dedicated unowned underlay HWND so
+    // it never collides with Flutter's ANGLE child HWND and never occludes
+    // floating toolbars, dropdown menus, or dialogs.
+    if (FAILED(dcomp_device_->CreateTargetForHwnd(underlay_hwnd_, FALSE,
                                                   &dcomp_target_)) ||
         !dcomp_target_) {
       ResetSwapChain();
@@ -689,38 +920,50 @@ class HwndDirectPresenter {
     return true;
   }
 
-  void AttachVisual() {
+  void AttachVisual(bool async) {
     if (!visual_attached_ && dcomp_target_ && dcomp_visual_ && dcomp_device_) {
-      if (hwnd_ && IsWindow(hwnd_)) {
-        MARGINS margins = {-1, -1, -1, -1};
-        DwmExtendFrameIntoClientArea(hwnd_, &margins);
-        dwm_extended_ = true;
-      }
       dcomp_target_->SetRoot(dcomp_visual_.Get());
       dcomp_device_->Commit();
       visual_attached_ = true;
+      if (hwnd_ && IsWindow(hwnd_)) {
+        ApplyHwndDirectTransparency(hwnd_, true);
+        hwnd_transparent_ = true;
+      }
+      SyncUnderlayPos(async);
     }
   }
 
-  void DetachVisual() {
+  void DetachVisual(bool async) {
     if (visual_attached_ && dcomp_target_ && dcomp_device_) {
       dcomp_target_->SetRoot(nullptr);
       dcomp_device_->Commit();
       visual_attached_ = false;
     }
-    if (dwm_extended_ && hwnd_ && IsWindow(hwnd_)) {
-      MARGINS margins = {0, 0, 0, 0};
-      DwmExtendFrameIntoClientArea(hwnd_, &margins);
-      dwm_extended_ = false;
+    if (underlay_hwnd_ && IsWindow(underlay_hwnd_)) {
+      if (async) {
+        ShowWindowAsync(underlay_hwnd_, SW_HIDE);
+      } else {
+        ShowWindow(underlay_hwnd_, SW_HIDE);
+      }
+    }
+    if (hwnd_transparent_ && hwnd_ && IsWindow(hwnd_)) {
+      ApplyHwndDirectTransparency(hwnd_, false);
+      hwnd_transparent_ = false;
     }
   }
 
   HWND hwnd_ = nullptr;
+  HWND underlay_hwnd_ = nullptr;
+  RECT last_screen_rect_{};
   bool active_ = false;
   float sharpness_ = 0.35f;
   std::vector<SolunarWinDirectPiece> pieces_;
 
+  HMONITOR cached_monitor_ = nullptr;
+  ULONGLONG last_monitor_query_ms_ = 0;
+  bool cached_monitor_hdr_ = false;
   float sdr_white_nits_ = 203.0f;
+
   ComPtr<ID3D11Device> device_;
   ComPtr<ID3D11DeviceContext> context_;
   ComPtr<ID3D11VertexShader> vs_;
@@ -736,7 +979,7 @@ class HwndDirectPresenter {
   bool output_is_hdr_ = false;
   bool allow_tearing_ = false;
   bool visual_attached_ = false;
-  bool dwm_extended_ = false;
+  bool hwnd_transparent_ = false;
 };
 
 class SolunarWinDirectManager {
@@ -805,11 +1048,14 @@ class SolunarWinDirectManager {
     if (!presenter) {
       presenter = std::make_unique<HwndDirectPresenter>(hwnd);
     }
-    presenter->SetPieces(pieces, count, sharpness);
+    if (!presenter->SetPieces(pieces, count, sharpness)) {
+      return 0;
+    }
     // Attempt an immediate present using cached VRAM textures so entering
     // fullscreen or moving SolunarCanvas pieces updates on frame 0.
     presenter->RenderAndPresent(tex_to_output_, output_textures_, hdr_active_,
-                                max_cll_, max_fall_, global_sharpness_);
+                                max_cll_, max_fall_, global_sharpness_,
+                                /*from_worker_thread=*/false);
     return 1;
   }
 
@@ -825,6 +1071,15 @@ class SolunarWinDirectManager {
     }
   }
 
+  void SyncWindowPos(HWND hwnd) {
+    if (!hwnd) return;
+    std::lock_guard<std::mutex> lock(mutex_);
+    auto it = presenters_.find(hwnd);
+    if (it != presenters_.end() && it->second && it->second->active()) {
+      it->second->SyncUnderlayPos(/*async=*/false);
+    }
+  }
+
   void SetSharpness(float sharpness) {
     std::lock_guard<std::mutex> lock(mutex_);
     global_sharpness_ = (std::clamp)(sharpness, 0.0f, 1.0f);
@@ -833,9 +1088,27 @@ class SolunarWinDirectManager {
         kv.second->SetSharpness(global_sharpness_);
         kv.second->RenderAndPresent(tex_to_output_, output_textures_,
                                     hdr_active_, max_cll_, max_fall_,
-                                    global_sharpness_);
+                                    global_sharpness_,
+                                    /*from_worker_thread=*/false);
       }
     }
+  }
+
+  bool HasActiveTargetForOutput(void* output_ptr) {
+    if (!output_ptr) return false;
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (presenters_.empty()) return false;
+    for (const auto& kv : presenters_) {
+      HwndDirectPresenter* p = kv.second.get();
+      if (!p || !p->active() || !p->has_underlay()) continue;
+      for (const auto& piece : p->pieces()) {
+        auto oit = tex_to_output_.find(piece.texture_id);
+        if (oit != tex_to_output_.end() && oit->second == output_ptr) {
+          return true;
+        }
+      }
+    }
+    return false;
   }
 
   int SubmitFrame(void* output_ptr, ID3D11Texture2D* src_tex, float sharpness) {
@@ -862,7 +1135,8 @@ class SolunarWinDirectManager {
       if (!uses_output) continue;
       any_active_match = true;
       if (p->RenderAndPresent(tex_to_output_, output_textures_, hdr_active_,
-                              max_cll_, max_fall_, sharpness)) {
+                              max_cll_, max_fall_, sharpness,
+                              /*from_worker_thread=*/true)) {
         any_presented = true;
       }
     }
@@ -966,9 +1240,22 @@ extern "C" __declspec(dllexport) void SolunarWinDirectClearHwnd(void* hwnd) {
   SolunarWinDirectManager::Instance().ClearHwnd(static_cast<HWND>(hwnd));
 }
 
+extern "C" __declspec(dllexport) void SolunarWinDirectSyncWindowPos(
+    void* hwnd) {
+  SolunarWinDirectManager::Instance().SyncWindowPos(static_cast<HWND>(hwnd));
+}
+
 extern "C" __declspec(dllexport) void SolunarWinDirectSetSharpness(
     float sharpness) {
   SolunarWinDirectManager::Instance().SetSharpness(sharpness);
+}
+
+extern "C" __declspec(dllexport) int SolunarWinDirectHasActiveTargetForOutput(
+    void* output_ptr) {
+  return SolunarWinDirectManager::Instance().HasActiveTargetForOutput(
+             output_ptr)
+             ? 1
+             : 0;
 }
 
 extern "C" __declspec(dllexport) int SolunarWinDirectSubmitFrame(

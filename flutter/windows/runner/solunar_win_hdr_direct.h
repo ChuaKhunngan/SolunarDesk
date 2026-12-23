@@ -71,6 +71,15 @@ __declspec(dllexport) int SolunarWinHdrTryPresent(void* d3d11_tex,
 // Returns 1 if the DirectComposition visual is currently attached to hwnd.
 __declspec(dllexport) int SolunarWinHdrIsActiveForHwnd(void* hwnd);
 
+// Returns 1 if any active DirectComposition presenter is currently bound to
+// output_ptr (used by the Frame Pacer to skip pre-CAS before direct scanout).
+__declspec(dllexport) int SolunarWinDirectHasActiveTargetForOutput(
+    void* output_ptr);
+
+// Synchronizes the dedicated DirectComposition underlay HWND's screen rect,
+// Z-order (strictly behind hwnd), and visibility when hwnd moves/resizes/hides.
+__declspec(dllexport) void SolunarWinDirectSyncWindowPos(void* hwnd);
+
 // Returns 1 if the remote host stream is currently signaling HDR10 metadata.
 __declspec(dllexport) int SolunarWinHdrIsStreamActive();
 

@@ -5,6 +5,8 @@ use std::{io, mem};
 pub struct Capturer {
     inner: quartz::Capturer,
     frame_slot: Arc<(Mutex<Option<quartz::Frame>>, Condvar)>,
+    output_texture: bool,
+    current_texture_frame: Option<quartz::Frame>,
 }
 
 impl Capturer {
@@ -34,7 +36,12 @@ impl Capturer {
         )
         .map_err(|_| io::Error::from(io::ErrorKind::Other))?;
 
-        Ok(Capturer { inner, frame_slot })
+        Ok(Capturer {
+            inner,
+            frame_slot,
+            output_texture: false,
+            current_texture_frame: None,
+        })
     }
 
     pub fn width(&self) -> usize {
@@ -62,9 +69,14 @@ impl crate::TraitCapturer for Capturer {
 
         match frame {
             Some(mut frame) => {
-                // CGDisplayStream only delivers FrameComplete callbacks when
-                // display content actually changed, so skip the redundant
-                // full-framebuffer CPU memcmp+memcpy to cut 4K/120Hz latency.
+                if self.output_texture {
+                    // True zero-copy GPU path: keep IOSurface retained without
+                    // locking CPU memory and hand raw IOSurfaceRef to VideoToolbox.
+                    let surf = frame.raw_iosurface();
+                    self.current_texture_frame = Some(frame);
+                    return Ok(Frame::Texture((surf, 0)));
+                }
+                // Fallback CPU path (VP9/AV1/I444/HWRAM): lazily lock IOSurface.
                 frame.surface_to_bgra(self.height());
                 Ok(Frame::PixelBuffer(PixelBuffer {
                     source: PixelSource::Screen(frame),
@@ -73,6 +85,14 @@ impl crate::TraitCapturer for Capturer {
                 }))
             }
             None => Err(io::ErrorKind::WouldBlock.into()),
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn set_output_texture(&mut self, texture: bool) {
+        self.output_texture = texture;
+        if !texture {
+            self.current_texture_frame = None;
         }
     }
 }

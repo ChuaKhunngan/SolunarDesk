@@ -71,15 +71,19 @@ fn build_common(builder: &mut Build) {
         let macos_path = _platform_path.join("mac");
         builder.include(&macos_path);
         builder.file(macos_path.join("mac.mm"));
-        // Compile ScreenCaptureKit zero-copy capturer separately with ARC + C++17.
+        // Compile ScreenCaptureKit zero-copy capturer + VideoToolbox zero-copy encoder with ARC + C++17.
         Build::new()
             .file(macos_path.join("sck_capture.mm"))
+            .file(macos_path.join("vt_zero_copy_encode.mm"))
             .flag("-std=c++17")
             .flag("-fobjc-arc")
             .compile("solunar_sck");
         println!("cargo:rustc-link-lib=framework=ScreenCaptureKit");
         println!("cargo:rustc-link-lib=framework=IOSurface");
         println!("cargo:rustc-link-lib=framework=AppKit");
+        println!("cargo:rustc-link-lib=framework=VideoToolbox");
+        println!("cargo:rustc-link-lib=framework=CoreMedia");
+        println!("cargo:rustc-link-lib=framework=CoreVideo");
     }
 
     // tool

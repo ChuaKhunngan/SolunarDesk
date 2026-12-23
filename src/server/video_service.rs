@@ -754,7 +754,7 @@ fn run(vs: VideoService) -> ResultType<()> {
             )?
         }
     };
-    #[cfg(feature = "vram")]
+    #[cfg(any(feature = "vram", target_os = "macos"))]
     c.set_output_texture(encoder.input_texture());
     #[cfg(all(windows, feature = "vram"))]
     c.set_hdr10_passthrough(encoder.is_hdr10());
@@ -1165,7 +1165,7 @@ fn run(vs: VideoService) -> ResultType<()> {
                         send_counter += 1;
                         cfr_sent = true;
                     } else {
-                        #[cfg(all(windows, feature = "vram"))]
+                        #[cfg(any(all(windows, feature = "vram"), target_os = "macos"))]
                         if encoder.input_texture() {
                             let send_conn_ids = handle_one_frame(
                                 display_idx,
