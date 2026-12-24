@@ -141,7 +141,8 @@ class SolunarDirectMetalBridge {
   static bool framePacingEnabled = true;
   static bool framePacingInitialized = false;
   static bool rawFullscreenInputEnabled = true;
-  static bool _rawInputSuspended = false;
+  static final Set<String> _rawInputSuspendSources = <String>{};
+  static bool get _rawInputSuspended => _rawInputSuspendSources.isNotEmpty;
   static bool _desiredRawActive = false;
   static bool _lastRawActive = false;
   static Rect _lastRawRect = Rect.zero;
@@ -151,11 +152,20 @@ class SolunarDirectMetalBridge {
   static int _lastRawH = 0;
   static bool _lastRawRelative = false;
 
-  static Future<void> setRawInputSuspended(bool suspended) async {
-    if (_rawInputSuspended == suspended) return;
-    _rawInputSuspended = suspended;
+  static Future<void> setRawInputSuspendedFor(
+      String source, bool suspended) async {
+    final prev = _rawInputSuspended;
+    if (suspended) {
+      _rawInputSuspendSources.add(source);
+    } else {
+      _rawInputSuspendSources.remove(source);
+    }
+    if (prev == _rawInputSuspended) return;
     await _pushRawInputConfig();
   }
+
+  static Future<void> setRawInputSuspended(bool suspended) =>
+      setRawInputSuspendedFor('toolbar', suspended);
 
   static Future<void> setRawInputConfig({
     required bool active,

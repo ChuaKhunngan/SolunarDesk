@@ -4535,14 +4535,7 @@ class _ScreenshotQuickButtonState extends State<_ScreenshotQuickButton> {
     final pi = ffi.ffiModel.pi;
     if (ffi.ffiModel.timerScreenshot != null || _coolingDown) return;
     if (pi.currentDisplay == kAllDisplayValue) {
-      msgBox(
-        ffi.sessionId,
-        'custom-nook-nocancel-hasclose-info',
-        'Take screenshot',
-        'screenshot-merged-screen-not-supported-tip',
-        '',
-        ffi.dialogManager,
-      );
+      showToast(translate('screenshot-merged-screen-not-supported-tip'));
       return;
     }
     bind.sessionTakeScreenshot(

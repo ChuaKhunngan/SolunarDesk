@@ -609,8 +609,7 @@ void registerSessionShortcutActions(
             !bind.sessionIsMultiUiSession(sessionId: sessionId))) {
       return true;
     }
-    msgBox(sessionId, 'custom-nook-nocancel-hasclose', 'info',
-        'Please switch to Display 1 first', '', ffi.dialogManager);
+    showToast(translate('Please switch to Display 1 first'));
     return false;
   }
 

@@ -1001,10 +1001,19 @@ class FfiModel with ChangeNotifier {
       showRelayHintDialog(sessionId, type, title, text, dialogManager, peerId);
     } else if (text == kMsgboxTextWaitingForImage) {
       showConnectedWaitingForImage(dialogManager, sessionId, type, title, text);
+    } else if (type == 'custom-nocancel-success' &&
+        text == 'Elevate successfully') {
+      showToast(translate(text));
     } else if (title == 'Privacy mode') {
-      final hasRetry = evt['hasRetry'] == 'true';
-      showPrivacyFailedDialog(
-          sessionId, type, title, text, link, hasRetry, dialogManager);
+      if (text == 'Enter privacy mode' || text == 'Exit privacy mode') {
+        showToast(translate(text));
+      } else if (text == 'Peer exit') {
+        showToast('${translate(title)}: ${translate(text)}');
+      } else {
+        final hasRetry = evt['hasRetry'] == 'true';
+        showPrivacyFailedDialog(
+            sessionId, type, title, text, link, hasRetry, dialogManager);
+      }
     } else {
       var hasRetry = evt['hasRetry'] == 'true';
       if (!hasRetry) {
@@ -1842,8 +1851,7 @@ class FfiModel with ChangeNotifier {
               return;
             }
             // Notify to switch display
-            msgBox(sessionId, 'custom-nook-nocancel-hasclose-info', 'Prompt',
-                'display_is_plugged_out_msg', '', parent.target!.dialogManager);
+            showToast(translate('display_is_plugged_out_msg'));
             final isPeerPrimaryDisplayValid =
                 pi.primaryDisplay == kInvalidDisplayIndex ||
                     pi.primaryDisplay >= pi.displays.length;
@@ -4965,6 +4973,7 @@ class FFI {
   /// Close the remote session.
   Future<void> close({bool closeSession = true}) async {
     closed = true;
+    dialogManager.dismissAll();
     if (isWeb) {
       platformFFI.clearVideoFrameCallback();
     }

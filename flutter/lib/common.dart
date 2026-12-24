@@ -35,6 +35,7 @@ import 'desktop/pages/file_manager_page.dart' as desktop_file_manager;
 import 'desktop/pages/view_camera_page.dart' as desktop_view_camera;
 import 'package:flutter_hbb/desktop/widgets/remote_toolbar.dart';
 import 'package:flutter_hbb/theme/solunar_theme.dart';
+import 'models/desktop_render_texture.dart';
 import 'models/model.dart';
 import 'models/platform_model.dart';
 
@@ -826,17 +827,29 @@ class OverlayDialogManager {
     _overlayKeyState = overlayKeyState;
   }
 
+  String get _rawInputSuspendKey => 'dialog_${identityHashCode(this)}';
+
+  void _syncRawInputSuspension() {
+    if (isWeb || (!isMacOS && !isWindows)) return;
+    unawaited(SolunarDirectMetalBridge.setRawInputSuspendedFor(
+      _rawInputSuspendKey,
+      _dialogs.isNotEmpty,
+    ));
+  }
+
   void dismissAll() {
     _dialogs.forEach((key, value) {
       value.complete(null);
       BackButtonInterceptor.removeByName(key);
     });
     _dialogs.clear();
+    _syncRawInputSuspension();
   }
 
   void dismissByTag(String tag) {
     _dialogs[tag]?.complete(null);
     _dialogs.remove(tag);
+    _syncRawInputSuspension();
     BackButtonInterceptor.removeByName(tag);
   }
 
@@ -864,9 +877,11 @@ class OverlayDialogManager {
 
     final dialog = Dialog<T>();
     _dialogs[dialogTag] = dialog;
+    _syncRawInputSuspension();
 
     close([res]) {
       _dialogs.remove(dialogTag);
+      _syncRawInputSuspension();
       try {
         dialog.complete(res);
       } catch (e) {
@@ -1067,7 +1082,9 @@ void showToast(String text,
   });
   overlayState.insert(entry);
   Future.delayed(timeout, () {
-    entry.remove();
+    try {
+      entry.remove();
+    } catch (_) {}
   });
 }
 
@@ -1322,7 +1339,9 @@ void msgBox(SessionID sessionId, String type, String title, String text,
       content: SelectionArea(child: msgboxContent(type, title, text)),
       actions: buttons,
       onSubmit: hasOk ? submit : null,
-      onCancel: hasCancel == true ? cancel : null,
+      onCancel: hasCancel == true
+          ? cancel
+          : (type.contains('custom') ? (hasOk ? submit : cancel) : null),
     ),
     tag: '$sessionId-$type-$title-$text-$link',
   );

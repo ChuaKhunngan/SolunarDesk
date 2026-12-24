@@ -783,13 +783,8 @@ List<TTextMenu> toolbarControls(BuildContext context, String id, FFI ffi) {
                 // cooldown still fires sessionTakeScreenshot.
                 if (ffi.ffiModel.timerScreenshot != null) return;
                 if (pi.currentDisplay == kAllDisplayValue) {
-                  msgBox(
-                      sessionId,
-                      'custom-nook-nocancel-hasclose-info',
-                      'Take screenshot',
-                      'screenshot-merged-screen-not-supported-tip',
-                      '',
-                      ffi.dialogManager);
+                  showToast(
+                      translate('screenshot-merged-screen-not-supported-tip'));
                 } else {
                   bind.sessionTakeScreenshot(
                       sessionId: sessionId, display: pi.currentDisplay);
@@ -1274,8 +1269,7 @@ List<TToggleMenu> toolbarPrivacyMode(
             !bind.sessionIsMultiUiSession(sessionId: sessionId))) {
       return true;
     }
-    msgBox(sessionId, 'custom-nook-nocancel-hasclose', 'info',
-        'Please switch to Display 1 first', '', ffi.dialogManager);
+    showToast(translate('Please switch to Display 1 first'));
     return false;
   }
 
