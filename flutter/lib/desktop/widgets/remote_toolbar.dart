@@ -2355,19 +2355,39 @@ class _SolunarControlPanelState extends State<_SolunarControlPanel> {
             final privacyItems = privacySupported
                 ? toolbarPrivacyMode(
                     privacyModeState, context, widget.id, ffi)
-                : const [];
-            final firstPrivacy =
-                privacyItems.isNotEmpty ? privacyItems.first : null;
+                : const <TToggleMenu>[];
+            final isOn = privacyModeState.isNotEmpty;
+            TToggleMenu? activePrivacy;
+            for (final item in privacyItems) {
+              if (item.value) {
+                activePrivacy = item;
+                break;
+              }
+            }
+            final targetPrivacy = activePrivacy ??
+                (privacyItems.isNotEmpty ? privacyItems.first : null);
+            final canToggle = (targetPrivacy != null &&
+                    targetPrivacy.onChanged != null) ||
+                (isOn && !viewOnly);
             return switchRow(
               label: st('隐私模式（对方黑屏）'),
-              value: firstPrivacy?.value ?? false,
-              onChanged: (firstPrivacy != null && firstPrivacy.onChanged != null)
+              value: isOn,
+              onChanged: canToggle
                   ? (v) {
-                      firstPrivacy.onChanged!(v);
-                      bind.mainSetUserDefaultOption(
-                        key: 'privacy_mode',
-                        value: v ? 'Y' : '',
-                      );
+                      if (!v && activePrivacy == null && isOn) {
+                        togglePrivacyModeTime = DateTime.now();
+                        bind.sessionTogglePrivacyMode(
+                          sessionId: sessionId,
+                          implKey: privacyModeState.value,
+                          on: false,
+                        );
+                        bind.mainSetUserDefaultOption(
+                          key: 'privacy_mode',
+                          value: '',
+                        );
+                      } else if (targetPrivacy?.onChanged != null) {
+                        targetPrivacy!.onChanged!(v);
+                      }
                     }
                   : null,
             );
@@ -4410,18 +4430,23 @@ class _RemoteSpeakerToggleButton extends StatefulWidget {
 
 class _RemoteSpeakerToggleButtonState
     extends State<_RemoteSpeakerToggleButton> {
-  bool _muted = false;
+  late RxBool _mutedState;
 
   @override
   void initState() {
     super.initState();
+    _mutedState =
+        PeerBoolOption.find(widget.ffi.id, 'solunar-mute-remote-speakers');
     _load();
   }
 
   @override
   void didUpdateWidget(covariant _RemoteSpeakerToggleButton oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.ffi.sessionId != widget.ffi.sessionId) {
+    if (oldWidget.ffi.sessionId != widget.ffi.sessionId ||
+        oldWidget.ffi.id != widget.ffi.id) {
+      _mutedState =
+          PeerBoolOption.find(widget.ffi.id, 'solunar-mute-remote-speakers');
       _load();
     }
   }
@@ -4433,14 +4458,14 @@ class _RemoteSpeakerToggleButtonState
         arg: 'solunar-mute-remote-speakers',
       );
       if (mounted) {
-        setState(() => _muted = raw == 'Y');
+        _mutedState.value = raw == 'Y';
       }
     } catch (_) {}
   }
 
   Future<void> _toggle() async {
-    final next = !_muted;
-    setState(() => _muted = next);
+    final next = !_mutedState.value;
+    _mutedState.value = next;
     await bind.sessionPeerOption(
       sessionId: widget.ffi.sessionId,
       name: 'solunar-mute-remote-speakers',
@@ -4450,16 +4475,19 @@ class _RemoteSpeakerToggleButtonState
 
   @override
   Widget build(BuildContext context) {
-    return _IconMenuButton(
-      iconData: _muted ? Icons.volume_off_outlined : Icons.volume_up_outlined,
-      iconColor: _muted ? const Color(0xFFF87171) : null,
-      tooltip: _muted
-          ? st('开启远程声音（取消被控端静音）')
-          : st('关闭远程声音（被控端静音）'),
-      onPressed: widget.ffi.ffiModel.viewOnly ? null : _toggle,
-      color: Colors.transparent,
-      hoverColor: Colors.white.withOpacity(0.10),
-    );
+    return Obx(() {
+      final muted = _mutedState.value;
+      return _IconMenuButton(
+        iconData: muted ? Icons.volume_off_outlined : Icons.volume_up_outlined,
+        iconColor: muted ? const Color(0xFFF87171) : null,
+        tooltip: muted
+            ? st('开启远程声音（取消被控端静音）')
+            : st('关闭远程声音（被控端静音）'),
+        onPressed: widget.ffi.ffiModel.viewOnly ? null : _toggle,
+        color: Colors.transparent,
+        hoverColor: Colors.white.withOpacity(0.10),
+      );
+    });
   }
 }
 
@@ -4473,49 +4501,59 @@ class _LocalAudioToggleButton extends StatefulWidget {
 }
 
 class _LocalAudioToggleButtonState extends State<_LocalAudioToggleButton> {
-  late bool _muted;
+  late RxBool _mutedState;
 
   @override
   void initState() {
     super.initState();
-    _muted = bind.sessionGetToggleOptionSync(
-      sessionId: widget.ffi.sessionId,
-      arg: 'disable-audio',
-    );
+    _mutedState = PeerBoolOption.find(widget.ffi.id, 'disable-audio');
+    _syncFromSession();
   }
 
   @override
   void didUpdateWidget(covariant _LocalAudioToggleButton oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.ffi.sessionId != widget.ffi.sessionId) {
-      _muted = bind.sessionGetToggleOptionSync(
-        sessionId: widget.ffi.sessionId,
-        arg: 'disable-audio',
-      );
+    if (oldWidget.ffi.sessionId != widget.ffi.sessionId ||
+        oldWidget.ffi.id != widget.ffi.id) {
+      _mutedState = PeerBoolOption.find(widget.ffi.id, 'disable-audio');
+      _syncFromSession();
     }
   }
 
+  void _syncFromSession() {
+    _mutedState.value = bind.sessionGetToggleOptionSync(
+      sessionId: widget.ffi.sessionId,
+      arg: 'disable-audio',
+    );
+  }
+
   Future<void> _toggle() async {
-    setState(() => _muted = !_muted);
+    _mutedState.value = !_mutedState.value;
     await bind.sessionToggleOption(
       sessionId: widget.ffi.sessionId,
       value: 'disable-audio',
     );
+    if (mounted) {
+      _syncFromSession();
+    }
   }
 
   @override
   Widget build(BuildContext context) {
-    return _IconMenuButton(
-      iconData:
-          _muted ? Icons.headset_off_outlined : Icons.headphones_outlined,
-      iconColor: _muted ? const Color(0xFFF87171) : null,
-      tooltip: _muted
-          ? st('开启本地声音（取消主控端静音）')
-          : st('关闭本地声音（主控端静音）'),
-      onPressed: _toggle,
-      color: Colors.transparent,
-      hoverColor: Colors.white.withOpacity(0.10),
-    );
+    return Obx(() {
+      final muted = _mutedState.value;
+      return _IconMenuButton(
+        iconData:
+            muted ? Icons.headset_off_outlined : Icons.headphones_outlined,
+        iconColor: muted ? const Color(0xFFF87171) : null,
+        tooltip: muted
+            ? st('开启本地声音（取消主控端静音）')
+            : st('关闭本地声音（主控端静音）'),
+        onPressed: _toggle,
+        color: Colors.transparent,
+        hoverColor: Colors.white.withOpacity(0.10),
+      );
+    });
   }
 }
 

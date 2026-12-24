@@ -1099,9 +1099,14 @@ Future<List<TToggleMenu>> toolbarDisplayToggle(
     v.add(TToggleMenu(
         value: value,
         actionId: kShortcutActionToggleMute,
-        onChanged: (value) {
+        onChanged: (value) async {
           if (value == null) return;
-          bind.sessionToggleOption(sessionId: sessionId, value: option);
+          await bind.sessionToggleOption(sessionId: sessionId, value: option);
+          try {
+            PeerBoolOption.find(id, option).value =
+                bind.sessionGetToggleOptionSync(
+                    sessionId: sessionId, arg: option);
+          } catch (_) {}
         },
         child: Text(translate('Mute'))));
   }
@@ -1287,6 +1292,10 @@ List<TToggleMenu> toolbarPrivacyMode(
                 }
                 final option = 'privacy-mode';
                 toggleFunc(sessionId, option);
+                bind.mainSetUserDefaultOption(
+                  key: 'privacy_mode',
+                  value: value ? 'Y' : '',
+                );
               }
             : null,
         child: Text(translate('Privacy mode')));
@@ -1341,6 +1350,10 @@ List<TToggleMenu> toolbarPrivacyMode(
                   togglePrivacyModeTime = DateTime.now();
                   bind.sessionTogglePrivacyMode(
                       sessionId: sessionId, implKey: implKey, on: value);
+                  bind.mainSetUserDefaultOption(
+                    key: 'privacy_mode',
+                    value: value ? 'Y' : '',
+                  );
                 }
               : null);
     }).toList();
@@ -1514,24 +1527,83 @@ List<Widget> getVirtualDisplayMenuChildren(
     final virtualDisplays = ffi.ffiModel.pi.RustDeskVirtualDisplays;
     final children = <Widget>[];
     for (var i = 0; i < kMaxVirtualDisplayCount; i++) {
-      children.add(Obx(() => CkbMenuButton(
-            value: virtualDisplays.contains(i + 1),
-            onChanged: privacyModeState.isNotEmpty
-                ? null
-                : (bool? value) async {
-                    if (value != null) {
-                      bind.sessionToggleVirtualDisplay(
-                          sessionId: ffi.sessionId, index: i + 1, on: value);
-                      clickCallBack?.call();
-                    }
-                  },
-            child: Text('${translate('Virtual display')} ${i + 1}'),
-            ffi: ffi,
-          )));
+      children.add(Obx(() {
+        final privacyBlocksVirtualDisplay = privacyModeState.isNotEmpty &&
+            !allowVirtualDisplayInPrivacyMode(pi, privacyModeState.value);
+        return CkbMenuButton(
+          value: virtualDisplays.contains(i + 1),
+          onChanged: privacyBlocksVirtualDisplay
+              ? null
+              : (bool? value) async {
+                  if (value != null) {
+                    bind.sessionToggleVirtualDisplay(
+                        sessionId: ffi.sessionId, index: i + 1, on: value);
+                    clickCallBack?.call();
+                  }
+                },
+          child: Text('${translate('Virtual display')} ${i + 1}'),
+          ffi: ffi,
+        );
+      }));
     }
     children.add(Divider());
-    children.add(Obx(() => MenuButton(
-          onPressed: privacyModeState.isNotEmpty
+    children.add(Obx(() {
+      final privacyBlocksVirtualDisplay = privacyModeState.isNotEmpty &&
+          !allowVirtualDisplayInPrivacyMode(pi, privacyModeState.value);
+      return MenuButton(
+        onPressed: privacyBlocksVirtualDisplay
+            ? null
+            : () {
+                bind.sessionToggleVirtualDisplay(
+                    sessionId: ffi.sessionId,
+                    index: kAllVirtualDisplay,
+                    on: false);
+                clickCallBack?.call();
+              },
+        ffi: ffi,
+        child: Text(translate('Plug out all')),
+      );
+    }));
+    return children;
+  }
+  if (pi.isAmyuniIdd) {
+    final count = ffi.ffiModel.pi.amyuniVirtualDisplayCount;
+    final children = <Widget>[
+      Obx(() {
+        final privacyBlocksVirtualDisplay = privacyModeState.isNotEmpty &&
+            !allowVirtualDisplayInPrivacyMode(pi, privacyModeState.value);
+        return Row(
+          children: [
+            TextButton(
+              onPressed: privacyBlocksVirtualDisplay || count == 0
+                  ? null
+                  : () {
+                      bind.sessionToggleVirtualDisplay(
+                          sessionId: ffi.sessionId, index: 0, on: false);
+                      clickCallBack?.call();
+                    },
+              child: Icon(Icons.remove),
+            ),
+            Text(count.toString()),
+            TextButton(
+              onPressed: privacyBlocksVirtualDisplay || count == 4
+                  ? null
+                  : () {
+                      bind.sessionToggleVirtualDisplay(
+                          sessionId: ffi.sessionId, index: 0, on: true);
+                      clickCallBack?.call();
+                    },
+              child: Icon(Icons.add),
+            ),
+          ],
+        );
+      }),
+      Divider(),
+      Obx(() {
+        final privacyBlocksVirtualDisplay = privacyModeState.isNotEmpty &&
+            !allowVirtualDisplayInPrivacyMode(pi, privacyModeState.value);
+        return MenuButton(
+          onPressed: privacyBlocksVirtualDisplay || count == 0
               ? null
               : () {
                   bind.sessionToggleVirtualDisplay(
@@ -1542,51 +1614,8 @@ List<Widget> getVirtualDisplayMenuChildren(
                 },
           ffi: ffi,
           child: Text(translate('Plug out all')),
-        )));
-    return children;
-  }
-  if (pi.isAmyuniIdd) {
-    final count = ffi.ffiModel.pi.amyuniVirtualDisplayCount;
-    final children = <Widget>[
-      Obx(() => Row(
-            children: [
-              TextButton(
-                onPressed: privacyModeState.isNotEmpty || count == 0
-                    ? null
-                    : () {
-                        bind.sessionToggleVirtualDisplay(
-                            sessionId: ffi.sessionId, index: 0, on: false);
-                        clickCallBack?.call();
-                      },
-                child: Icon(Icons.remove),
-              ),
-              Text(count.toString()),
-              TextButton(
-                onPressed: privacyModeState.isNotEmpty || count == 4
-                    ? null
-                    : () {
-                        bind.sessionToggleVirtualDisplay(
-                            sessionId: ffi.sessionId, index: 0, on: true);
-                        clickCallBack?.call();
-                      },
-                child: Icon(Icons.add),
-              ),
-            ],
-          )),
-      Divider(),
-      Obx(() => MenuButton(
-            onPressed: privacyModeState.isNotEmpty || count == 0
-                ? null
-                : () {
-                    bind.sessionToggleVirtualDisplay(
-                        sessionId: ffi.sessionId,
-                        index: kAllVirtualDisplay,
-                        on: false);
-                    clickCallBack?.call();
-                  },
-            ffi: ffi,
-            child: Text(translate('Plug out all')),
-          )),
+        );
+      }),
     ];
     return children;
   }

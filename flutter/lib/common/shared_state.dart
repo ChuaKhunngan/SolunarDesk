@@ -355,6 +355,8 @@ initSharedStates(String id) {
   RemoteCursorMovedState.init(id);
   FingerprintState.init(id);
   PeerBoolOption.init(id, kOptionZoomCursor, () => false);
+  PeerBoolOption.init(id, 'disable-audio', () => false);
+  PeerBoolOption.init(id, 'solunar-mute-remote-speakers', () => false);
   UnreadChatCountState.init(id);
   if (isMobile) ConnectionTypeState.init(id); // desktop in other places
 }
@@ -369,6 +371,8 @@ removeSharedStates(String id) {
   RemoteCursorMovedState.delete(id);
   FingerprintState.delete(id);
   PeerBoolOption.delete(id, kOptionZoomCursor);
+  PeerBoolOption.delete(id, 'disable-audio');
+  PeerBoolOption.delete(id, 'solunar-mute-remote-speakers');
   UnreadChatCountState.delete(id);
   if (isMobile) ConnectionTypeState.delete(id);
 }

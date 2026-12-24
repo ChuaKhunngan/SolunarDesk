@@ -197,19 +197,15 @@ class _RemotePageState extends State<RemotePage>
             tabController: widget.tabController,
             toolbarState: widget.toolbarState);
         registerToolbarShortcuts(context, widget.id, _ffi);
-        // Auto-enable Privacy Mode on connect/reconnect if enabled for this peer
-        // (persisted per-peer `privacy-mode` option) or in Settings -> Security -> Privacy Mode.
+        // Auto-enable Privacy Mode on connect/reconnect if enabled in
+        // Settings -> Security -> Privacy Mode (controller-side global default).
         // Wait briefly after the first decoded frame is bound so Flutter paints
-        // the live desktop before privacy mode activates (and before the "Enter
-        // privacy mode" dialog is shown).
+        // the live desktop before privacy mode activates.
         Future<void>(() async {
           if (_ffi.ffiModel.isRefreshing || !mounted) return;
-          final peerWantPrivacy = bind.sessionGetToggleOptionSync(
-              sessionId: _ffi.sessionId, arg: 'privacy-mode');
           final globalWantPrivacy =
-              await bind.mainGetUserDefaultOption(key: 'privacy_mode') == 'Y';
-          if (!mounted) return;
-          if (!peerWantPrivacy && !globalWantPrivacy) return;
+              bind.mainGetUserDefaultOption(key: 'privacy_mode') == 'Y';
+          if (!globalWantPrivacy) return;
 
           final privacyState = PrivacyModeState.find(widget.id);
           if (!_ffi.ffiModel.pi.features.privacyMode ||
@@ -237,18 +233,21 @@ class _RemotePageState extends State<RemotePage>
                 sessionId: _ffi.sessionId, value: 'privacy-mode');
             return;
           }
-          if (supportedImpls.isEmpty) return;
+          final implKeys = supportedImpls
+              .map((e) =>
+                  e is List && e.isNotEmpty ? e[0].toString() : e.toString())
+              .where((k) => k.isNotEmpty)
+              .toList();
+          if (implKeys.isEmpty) return;
 
-          String targetImplKey = supportedImpls.first.toString();
-          if (peerWantPrivacy) {
-            final savedImpl = await bind.sessionGetOption(
-                sessionId: _ffi.sessionId, arg: 'privacy-mode-impl-key');
-            if (!mounted) return;
-            if (savedImpl != null &&
-                savedImpl.isNotEmpty &&
-                supportedImpls.contains(savedImpl)) {
-              targetImplKey = savedImpl;
-            }
+          String targetImplKey = implKeys.first;
+          final savedImpl = await bind.sessionGetOption(
+              sessionId: _ffi.sessionId, arg: 'privacy-mode-impl-key');
+          if (!mounted) return;
+          if (savedImpl != null &&
+              savedImpl.isNotEmpty &&
+              implKeys.contains(savedImpl)) {
+            targetImplKey = savedImpl;
           }
 
           togglePrivacyModeTime = DateTime.now();
@@ -263,7 +262,12 @@ class _RemotePageState extends State<RemotePage>
             sessionId: _ffi.sessionId,
             arg: 'solunar-mute-remote-speakers',
           );
-          if (savedMute == 'Y' && mounted) {
+          if (!mounted) return;
+          try {
+            PeerBoolOption.find(widget.id, 'solunar-mute-remote-speakers')
+                .value = savedMute == 'Y';
+          } catch (_) {}
+          if (savedMute == 'Y') {
             await bind.sessionPeerOption(
               sessionId: _ffi.sessionId,
               name: 'solunar-mute-remote-speakers',

@@ -10,7 +10,10 @@ import '../common/widgets/dialog.dart'
 import '../common/widgets/keyboard_shortcuts/shortcut_utils.dart';
 import '../common/widgets/keyboard_shortcuts/shortcut_actions.dart';
 import '../common/widgets/toolbar.dart'
-    show allowDisplaySwitchInPrivacyMode, showVirtualDisplayMenu;
+    show
+        allowDisplaySwitchInPrivacyMode,
+        allowVirtualDisplayInPrivacyMode,
+        showVirtualDisplayMenu;
 import '../consts.dart';
 import '../desktop/widgets/remote_toolbar.dart' show ToolbarState;
 import 'chat_model.dart' show ChatModel, MessageKey, VoiceCallStatus;
@@ -559,9 +562,11 @@ void registerSessionShortcutActions(
   // "Plug out all" button — present in both IDD modes (RustDesk + Amyuni),
   // built as a MenuButton inside `getVirtualDisplayMenuChildren`.
   ffi.shortcutModel.register(kShortcutActionPlugOutAllVirtualDisplays, () {
+    final privacyMode = PrivacyModeState.find(ffi.id).value;
     if (ffi.connType != ConnType.defaultConn ||
         !showVirtualDisplayMenu(ffi) ||
-        PrivacyModeState.find(ffi.id).value.isNotEmpty ||
+        (privacyMode.isNotEmpty &&
+            !allowVirtualDisplayInPrivacyMode(ffi.ffiModel.pi, privacyMode)) ||
         (ffi.ffiModel.pi.isAmyuniIdd &&
             ffi.ffiModel.pi.amyuniVirtualDisplayCount == 0)) {
       return;
@@ -624,26 +629,41 @@ void registerSessionShortcutActions(
         null) {
       // Older peers use the legacy option instead of a named implementation.
       if (!checkPrivacyModeAllowed(kPrivacyModeImplMag)) return;
+      final turnOn = PrivacyModeState.find(ffi.id).value.isEmpty;
       bind.sessionToggleOption(sessionId: sessionId, value: 'privacy-mode');
+      bind.mainSetUserDefaultOption(
+        key: 'privacy_mode',
+        value: turnOn ? 'Y' : '',
+      );
       return;
     }
     final implKey = findPrivacyImpl('privacy_mode_impl_mag_tip');
     if (implKey == null) return;
     if (!checkPrivacyModeAllowed(implKey)) return;
+    final turnOn = PrivacyModeState.find(ffi.id).value != implKey;
     bind.sessionTogglePrivacyMode(
       sessionId: sessionId,
       implKey: implKey,
-      on: PrivacyModeState.find(ffi.id).value != implKey,
+      on: turnOn,
+    );
+    bind.mainSetUserDefaultOption(
+      key: 'privacy_mode',
+      value: turnOn ? 'Y' : '',
     );
   });
   ffi.shortcutModel.register(kShortcutActionPrivacyMode2, () {
     final implKey = findPrivacyImpl('privacy_mode_impl_virtual_display_tip');
     if (implKey == null) return;
     if (!checkPrivacyModeAllowed(implKey)) return;
+    final turnOn = PrivacyModeState.find(ffi.id).value != implKey;
     bind.sessionTogglePrivacyMode(
       sessionId: sessionId,
       implKey: implKey,
-      on: PrivacyModeState.find(ffi.id).value != implKey,
+      on: turnOn,
+    );
+    bind.mainSetUserDefaultOption(
+      key: 'privacy_mode',
+      value: turnOn ? 'Y' : '',
     );
   });
 
