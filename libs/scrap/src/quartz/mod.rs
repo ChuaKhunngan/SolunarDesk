@@ -102,14 +102,18 @@ pub fn set_sdr10_active(enabled: bool) {
     SDR10_ACTIVE.store(enabled, Ordering::Relaxed);
 }
 
-/// Returns the target ScreenCaptureKit `queueDepth` (`4` when Adaptive Frame
-/// Pacing is ON for smooth cadence; `2` when OFF for minimal drag latency).
+/// Returns the target ScreenCaptureKit `queueDepth`.
+/// With zero-copy IOSurface -> VideoToolbox async pipelining, SCK must keep
+/// enough IOSurface buffers in its pool (6-8) for `last_surface` + capturer +
+/// 3-5 in-flight VideoToolbox frames; `queueDepth = 2` starves SCK to ~60fps.
+/// Note: `sck_capture` always drops stale frames immediately, so a larger pool
+/// does NOT add capture latency.
 #[inline]
 pub fn sck_queue_depth() -> i32 {
     if ADAPTIVE_PACING_ACTIVE.load(Ordering::Relaxed) {
-        4
+        8
     } else {
-        2
+        6
     }
 }
 
@@ -119,7 +123,7 @@ pub fn set_adaptive_pacing_active(enabled: bool) {
     ADAPTIVE_PACING_ACTIVE.store(enabled, Ordering::Relaxed);
     #[cfg(feature = "hwcodec")]
     unsafe {
-        solunar_sck_set_queue_depth(if enabled { 4 } else { 2 });
+        solunar_sck_set_queue_depth(if enabled { 8 } else { 6 });
     }
 }
 

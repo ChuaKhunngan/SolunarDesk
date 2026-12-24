@@ -33,8 +33,11 @@ void solunar_vt_zc_destroy(void *handle);
 namespace {
 
 static const uint8_t kAnnexBStartCode[4] = {0x00, 0x00, 0x00, 0x01};
-static constexpr int kMaxInFlightFrames = 3;
-static constexpr size_t kMaxReadyQueueFrames = 8;
+// Allow up to 6 frames in flight so Apple Media Engine's multi-stage pipeline
+// runs at full 120-240 fps without per-frame blocking stalls (matching FFmpeg
+// hevc_videotoolbox async throughput while staying zero-copy).
+static constexpr int kMaxInFlightFrames = 6;
+static constexpr size_t kMaxReadyQueueFrames = 12;
 
 struct VtZcEncodedFrame {
   std::vector<uint8_t> data;
@@ -257,39 +260,29 @@ extern "C" void *solunar_vt_zc_create(int is_hevc, int width, int height,
   CMVideoCodecType codec_type =
       enc->is_hevc ? kCMVideoCodecType_HEVC : kCMVideoCodecType_H264;
 
-  auto create_session = [&](bool enable_low_latency_rc) -> OSStatus {
-    CFMutableDictionaryRef spec = CFDictionaryCreateMutable(
-        kCFAllocatorDefault, 0, &kCFTypeDictionaryKeyCallBacks,
-        &kCFTypeDictionaryValueCallBacks);
-    if (!spec) return kVTAllocationFailedErr;
-    CFDictionarySetValue(
-        spec,
-        kVTVideoEncoderSpecification_EnableHardwareAcceleratedVideoEncoder,
-        kCFBooleanTrue);
-    CFDictionarySetValue(
-        spec,
-        kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder,
-        kCFBooleanTrue);
-    if (enable_low_latency_rc) {
-      if (@available(macOS 11.3, *)) {
-        CFDictionarySetValue(
-            spec, kVTVideoEncoderSpecification_EnableLowLatencyRateControl,
-            kCFBooleanTrue);
-      }
-    }
-    OSStatus res = VTCompressionSessionCreate(
-        kCFAllocatorDefault, width, height, codec_type, spec,
-        nullptr,  // Accept native IOSurface pixel formats directly (zero-copy)
-        kCFAllocatorDefault, VtZcOutputCallback, enc, &enc->session);
-    CFRelease(spec);
-    return res;
-  };
-
-  OSStatus st = create_session(true);
-  if (st != noErr || !enc->session) {
-    enc->session = nullptr;
-    st = create_session(false);
+  // Match FFmpeg hevc_videotoolbox's hardware session specification (without
+  // EnableLowLatencyRateControl, which serializes rate control on Apple
+  // Silicon and caps 3024x1964 10-bit HEVC to ~60fps / 16ms per frame).
+  CFMutableDictionaryRef spec = CFDictionaryCreateMutable(
+      kCFAllocatorDefault, 0, &kCFTypeDictionaryKeyCallBacks,
+      &kCFTypeDictionaryValueCallBacks);
+  if (!spec) {
+    delete enc;
+    return nullptr;
   }
+  CFDictionarySetValue(
+      spec,
+      kVTVideoEncoderSpecification_EnableHardwareAcceleratedVideoEncoder,
+      kCFBooleanTrue);
+  CFDictionarySetValue(
+      spec,
+      kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder,
+      kCFBooleanTrue);
+  OSStatus st = VTCompressionSessionCreate(
+      kCFAllocatorDefault, width, height, codec_type, spec,
+      nullptr,  // Accept native IOSurface pixel formats directly (zero-copy)
+      kCFAllocatorDefault, VtZcOutputCallback, enc, &enc->session);
+  CFRelease(spec);
   if (st != noErr || !enc->session) {
     delete enc;
     return nullptr;

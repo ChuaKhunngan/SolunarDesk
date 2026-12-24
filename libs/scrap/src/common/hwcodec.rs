@@ -251,6 +251,12 @@ mod mac_vt_zc {
         frames: Box<Vec<EncodeFrame>>,
         width: usize,
         height: usize,
+        stat_window_start: std::time::Instant,
+        stat_calls: u32,
+        stat_emitted: u32,
+        stat_eagain: u32,
+        stat_total_us: u64,
+        stat_max_us: u64,
     }
 
     unsafe impl Send for VtZeroCopyEncoder {}
@@ -285,9 +291,15 @@ mod mac_vt_zc {
             }
             Ok(Self {
                 handle,
-                frames: Box::new(Vec::with_capacity(2)),
+                frames: Box::new(Vec::with_capacity(4)),
                 width,
                 height,
+                stat_window_start: std::time::Instant::now(),
+                stat_calls: 0,
+                stat_emitted: 0,
+                stat_eagain: 0,
+                stat_total_us: 0,
+                stat_max_us: 0,
             })
         }
 
@@ -317,6 +329,7 @@ mod mac_vt_zc {
             ms: i64,
         ) -> Result<Vec<EncodeFrame>, i32> {
             self.frames.clear();
+            let t0 = std::time::Instant::now();
             let ret = unsafe {
                 solunar_vt_zc_encode_iosurface(
                     self.handle,
@@ -327,6 +340,39 @@ mod mac_vt_zc {
                     (&mut *self.frames) as *mut Vec<EncodeFrame> as *mut c_void,
                 )
             };
+            let elapsed_us = t0.elapsed().as_micros() as u64;
+            self.stat_calls += 1;
+            self.stat_total_us += elapsed_us;
+            if elapsed_us > self.stat_max_us {
+                self.stat_max_us = elapsed_us;
+            }
+            if ret == 1 {
+                self.stat_eagain += 1;
+            } else if ret == 0 {
+                self.stat_emitted += self.frames.len() as u32;
+            }
+            let window_ms = self.stat_window_start.elapsed().as_millis();
+            if window_ms >= 5000 && self.stat_calls > 0 {
+                let avg_us = self.stat_total_us / (self.stat_calls as u64);
+                let fps = (self.stat_emitted as f64) * 1000.0 / (window_ms as f64);
+                hbb_common::log::info!(
+                    "VT_ZC stats ({}x{}): fps={:.1}, calls={}, emitted={}, eagain={}, avg_us={}, max_us={}",
+                    self.width,
+                    self.height,
+                    fps,
+                    self.stat_calls,
+                    self.stat_emitted,
+                    self.stat_eagain,
+                    avg_us,
+                    self.stat_max_us
+                );
+                self.stat_window_start = std::time::Instant::now();
+                self.stat_calls = 0;
+                self.stat_emitted = 0;
+                self.stat_eagain = 0;
+                self.stat_total_us = 0;
+                self.stat_max_us = 0;
+            }
             if ret == 1 {
                 // Async pipeline warmup / EAGAIN: frame submitted, no packet ready yet.
                 return Ok(Vec::new());
