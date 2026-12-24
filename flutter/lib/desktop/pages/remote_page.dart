@@ -23,6 +23,7 @@ import '../../models/platform_model.dart';
 import '../../models/shortcut_model.dart';
 import '../../common/shared_state.dart';
 import '../../utils/image.dart';
+import '../../solunar/services/solunar_display_layout_manager.dart';
 import '../widgets/remote_toolbar.dart';
 import '../widgets/kb_layout_type_chooser.dart';
 import '../widgets/tabbar_widget.dart';
@@ -270,10 +271,9 @@ class _RemotePageState extends State<RemotePage>
             );
           }
         });
-        // Auto-apply Adaptive Remote Resolution on connect/reconnect ONLY on the
-        // main window when already in fullscreen (never on auxiliary windows or
-        // small windowed sessions, which would shrink the remote host to 800x600
-        // or a cropped windowed size).
+        // Auto-apply Adaptive Remote Resolution on connect/reconnect using the
+        // local physical monitor resolution (never the small windowed size), so
+        // it takes effect immediately on connect in both windowed and fullscreen.
         Future<void>(() async {
           if (_adaptiveResolutionApplied ||
               !_isMainWindow ||
@@ -289,16 +289,40 @@ class _RemotePageState extends State<RemotePage>
               (peerAdaptiveResRaw != null && peerAdaptiveResRaw.isNotEmpty)
                   ? peerAdaptiveResRaw
                   : await bind.mainGetOption(key: 'solunar-adaptive-resolution');
-          if (adaptiveResRaw != 'Y' || !mounted) return;
+          final adaptiveResEnabled =
+              (adaptiveResRaw == null || adaptiveResRaw.isEmpty)
+                  ? true
+                  : (adaptiveResRaw == 'Y' ||
+                      adaptiveResRaw.toLowerCase() == 'true');
+          if (!adaptiveResEnabled || !mounted) return;
           await Future.delayed(const Duration(milliseconds: 300));
           if (!mounted || _adaptiveResolutionApplied) return;
-          final isFullscreenNow = stateGlobal.fullscreen.isTrue;
-          if (!isFullscreenNow) return;
           final pi = _ffi.ffiModel.pi;
           if (pi.currentDisplay == kAllDisplayValue) return;
-          final mq = MediaQuery.of(context);
-          final targetW = (mq.size.width * mq.devicePixelRatio).round();
-          final targetH = (mq.size.height * mq.devicePixelRatio).round();
+          int targetW = 0;
+          int targetH = 0;
+          try {
+            final manager = SolunarDisplayLayoutManager.instance;
+            final screens = await manager.fetchLocalScreens();
+            if (screens.isNotEmpty) {
+              final localIdx = await manager.detectWindowLocalScreenIndex(
+                screens,
+                windowId: stateGlobal.windowId,
+              );
+              final screen = screens.firstWhere(
+                (s) => s.index == localIdx,
+                orElse: () => screens.first,
+              );
+              targetW = screen.widthPx;
+              targetH = screen.heightPx;
+            }
+          } catch (_) {}
+          if (!mounted || _adaptiveResolutionApplied) return;
+          if ((targetW < 1280 || targetH < 720) && stateGlobal.fullscreen.isTrue) {
+            final mq = MediaQuery.of(context);
+            targetW = (mq.size.width * mq.devicePixelRatio).round();
+            targetH = (mq.size.height * mq.devicePixelRatio).round();
+          }
           if (targetW < 1280 || targetH < 720) return;
           final resolutions = pi.resolutions;
           final currentDisplayObj = pi.tryGetDisplayIfNotAllDisplay();

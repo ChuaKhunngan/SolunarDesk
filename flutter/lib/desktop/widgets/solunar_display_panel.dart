@@ -111,7 +111,9 @@ class _SolunarDisplayPanelState extends State<SolunarDisplayPanel> {
           (peerAdaptiveResRaw != null && peerAdaptiveResRaw.isNotEmpty)
               ? peerAdaptiveResRaw
               : await bind.mainGetOption(key: 'solunar-adaptive-resolution');
-      final adaptiveRes = adaptiveResRaw == 'Y';
+      final adaptiveRes = (adaptiveResRaw == null || adaptiveResRaw.isEmpty)
+          ? true
+          : (adaptiveResRaw == 'Y' || adaptiveResRaw.toLowerCase() == 'true');
 
       String viewMode = 'adaptive';
       if (viewStyleRaw == kRemoteViewStyleOriginal) {
