@@ -56,6 +56,7 @@ class SettingsRegistry {
     SettingSpec(key: 'solunar-fps-mode', layer: SettingStorageLayer.serviceL1, autoManaged: true),
     SettingSpec(key: 'solunar-max-bitrate-kbps', layer: SettingStorageLayer.serviceL1, autoManaged: true),
     SettingSpec(key: 'solunar-hdr10', layer: SettingStorageLayer.serviceL1, defaultTrue: true, autoManaged: true),
+    SettingSpec(key: 'solunar-allow-8bit-fallback', layer: SettingStorageLayer.serviceL1, defaultTrue: false, autoManaged: false),
     SettingSpec(key: 'solunar-adaptive-resolution', layer: SettingStorageLayer.serviceL1, defaultTrue: true, autoManaged: true),
     SettingSpec(key: 'solunar-debug-mode', layer: SettingStorageLayer.serviceL1, defaultTrue: false),
     SettingSpec(key: 'solunar-privacy-wallpaper', layer: SettingStorageLayer.serviceL1),

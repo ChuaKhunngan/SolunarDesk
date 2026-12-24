@@ -47,6 +47,42 @@ lazy_static::lazy_static! {
 
 pub const ENCODE_NEED_SWITCH: &'static str = "ENCODE_NEED_SWITCH";
 
+/// Viewer-requested opt-in (`OPTION_ALLOW_8BIT_FALLBACK_FIELD == 2`) allowing the host
+/// to automatically step down from 10-bit SDR (`P010`) to 8-bit SDR (`NV12`) when
+/// multi-display hardware encoding cannot sustain the target frame rate.
+/// Default `false` preserves normal 10-bit SDR / HDR10 auto-negotiation.
+pub static ALLOW_8BIT_FALLBACK: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// Active host-side state: true while 10-bit SDR has been temporarily stepped down to
+/// 8-bit `NV12` due to sustained multi-display hardware encoder pressure.
+/// Automatically cleared when `ALLOW_8BIT_FALLBACK` is turned off or when returning to 1 display.
+pub static SDR10_PERF_DOWNGRADED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+#[inline]
+pub fn allow_8bit_fallback() -> bool {
+    ALLOW_8BIT_FALLBACK.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+#[inline]
+pub fn set_allow_8bit_fallback(enabled: bool) {
+    ALLOW_8BIT_FALLBACK.store(enabled, std::sync::atomic::Ordering::Relaxed);
+    if !enabled {
+        SDR10_PERF_DOWNGRADED.store(false, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+#[inline]
+pub fn sdr10_perf_downgraded() -> bool {
+    SDR10_PERF_DOWNGRADED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+#[inline]
+pub fn set_sdr10_perf_downgraded(downgraded: bool) {
+    SDR10_PERF_DOWNGRADED.store(downgraded, std::sync::atomic::Ordering::Relaxed);
+}
+
 #[derive(Debug, Clone)]
 pub enum EncoderCfg {
     VPX(VpxEncoderConfig),

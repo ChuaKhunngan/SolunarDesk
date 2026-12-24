@@ -138,7 +138,8 @@ impl EncoderApi for VRamEncoder {
                         DataFormat::H265 | DataFormat::AV1
                     )
                     && !crate::dxgi::hdr::SDR10_ENCODE_UNSUPPORTED
-                        .load(std::sync::atomic::Ordering::Relaxed);
+                        .load(std::sync::atomic::Ordering::Relaxed)
+                    && !crate::codec::sdr10_perf_downgraded();
                 #[cfg(not(windows))]
                 let want_sdr10 = false;
 

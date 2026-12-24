@@ -5562,6 +5562,7 @@ impl Connection<'_> {
             let mut scene_policy_opt = None;
             let mut mute_speakers_opt = None;
             let mut hdr10_opt = None;
+            let mut allow_8bit_fallback_opt = None;
             for (field_num, value) in o.special_fields.unknown_fields().iter() {
                 if let UnknownValueRef::Varint(v) = value {
                     if field_num == solunar_transport::OPTION_FPS_MODE_FIELD {
@@ -5576,6 +5577,8 @@ impl Connection<'_> {
                         mute_speakers_opt = Some(v == 2);
                     } else if field_num == solunar_transport::OPTION_HDR10_FIELD {
                         hdr10_opt = Some(v == 2);
+                    } else if field_num == solunar_transport::OPTION_ALLOW_8BIT_FALLBACK_FIELD {
+                        allow_8bit_fallback_opt = Some(v == 2);
                     } else if field_num == solunar_transport::OPTION_SCENE_POLICY_FIELD {
                         scene_policy_opt = Some(video_qos::ScenePolicy::from_varint(v));
                     } else if field_num == solunar_transport::OPTION_WIDE_GAMUT_P3_FIELD {
@@ -5619,6 +5622,14 @@ impl Connection<'_> {
                         super::audio_service::set_audio_channel_mode(mode);
                     }
                 }
+            }
+            if let Some(allow_8bit) = allow_8bit_fallback_opt {
+                scrap::codec::set_allow_8bit_fallback(allow_8bit);
+                log::info!(
+                    "Solunar allow 8-bit SDR fallback set to {} (conn {})",
+                    allow_8bit,
+                    self.inner.id()
+                );
             }
             #[cfg(windows)]
             if let Some(hdr_rolloff) = hdr10_opt {

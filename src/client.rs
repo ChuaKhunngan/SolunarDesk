@@ -4153,6 +4153,23 @@ impl LoginConfigHandler {
         msg.special_fields
             .mut_unknown_fields()
             .add_varint(solunar_transport::OPTION_HDR10_FIELD, hdr10_val);
+        let allow_8bit_opt = self
+            .options
+            .get("solunar-allow-8bit-fallback")
+            .filter(|v| !v.is_empty())
+            .cloned()
+            .or_else(|| {
+                let g = Config::get_option("solunar-allow-8bit-fallback");
+                (!g.is_empty()).then_some(g)
+            });
+        let allow_8bit_val: u64 = match allow_8bit_opt {
+            Some(v) if v == "Y" || v.eq_ignore_ascii_case("true") => 2,
+            _ => 1,
+        };
+        msg.special_fields.mut_unknown_fields().add_varint(
+            solunar_transport::OPTION_ALLOW_8BIT_FALLBACK_FIELD,
+            allow_8bit_val,
+        );
         // Automatically advertise viewer display HDR/EDR capability and peak luminance
         // so the host can auto-negotiate true 10-bit PQ HDR10 passthrough vs SDR tonemap.
         let (viewer_hdr_cap, viewer_hdr_max_nits): (bool, u32) = {

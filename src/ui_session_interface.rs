@@ -735,6 +735,22 @@ impl<T: InvokeUiSession> Session<T> {
             let mut msg_out = Message::new();
             msg_out.set_misc(misc);
             self.send(Data::Message(msg_out));
+        } else if k == "solunar-allow-8bit-fallback" {
+            let fallback_val: u64 = if v == "Y" || v.eq_ignore_ascii_case("true") {
+                2
+            } else {
+                1
+            };
+            let mut option = OptionMessage::new();
+            option.special_fields.mut_unknown_fields().add_varint(
+                solunar_transport::OPTION_ALLOW_8BIT_FALLBACK_FIELD,
+                fallback_val,
+            );
+            let mut misc = Misc::new();
+            misc.set_option(option);
+            let mut msg_out = Message::new();
+            msg_out.set_misc(misc);
+            self.send(Data::Message(msg_out));
         } else if k == "solunar-file-transfer-speed-mode" {
             let mode_val: u64 = match v.trim().to_ascii_lowercase().as_str() {
                 "eco" | "relay" | "1" => 1,

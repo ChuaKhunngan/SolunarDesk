@@ -824,6 +824,9 @@ fn run(vs: VideoService) -> ResultType<()> {
         capture_height,
     );
     let (mut second_instant, mut send_counter) = (Instant::now(), 0);
+    let mut low_fps_streak: u8 = 0;
+    #[cfg(all(windows, feature = "vram"))]
+    let mut last_sdr10_downgraded = scrap::codec::sdr10_perf_downgraded();
     let (split_per_display_cap, mut last_max_bitrate_kbps) = match &encoder_cfg {
         #[cfg(feature = "hwcodec")]
         EncoderCfg::HWRAM(cfg) => (true, cfg.max_bitrate_kbps),
@@ -835,6 +838,28 @@ fn run(vs: VideoService) -> ResultType<()> {
     while sp.ok() {
         #[cfg(windows)]
         check_uac_switch(c.privacy_mode_id, c._capturer_privacy_mode_id)?;
+        let is_sdr10_active = {
+            #[cfg(all(target_os = "macos", feature = "hwcodec"))]
+            {
+                scrap::quartz::SDR10_ACTIVE.load(std::sync::atomic::Ordering::Relaxed)
+            }
+            #[cfg(all(windows, feature = "vram"))]
+            {
+                encoder.input_texture()
+                    && !encoder.is_hdr10()
+                    && matches!(codec_format, CodecFormat::H265 | CodecFormat::AV1)
+                    && !scrap::dxgi::hdr::SDR10_ENCODE_UNSUPPORTED
+                        .load(std::sync::atomic::Ordering::Relaxed)
+                    && !scrap::codec::sdr10_perf_downgraded()
+            }
+            #[cfg(not(any(
+                all(target_os = "macos", feature = "hwcodec"),
+                all(windows, feature = "vram")
+            )))]
+            {
+                false
+            }
+        };
         check_qos(
             &mut encoder,
             &mut quality,
@@ -842,6 +867,8 @@ fn run(vs: VideoService) -> ResultType<()> {
             &mut last_max_bitrate_kbps,
             split_per_display_cap,
             client_record,
+            is_sdr10_active,
+            &mut low_fps_streak,
             &mut send_counter,
             &mut second_instant,
             &sp.name(),
@@ -924,6 +951,17 @@ fn run(vs: VideoService) -> ResultType<()> {
                 );
                 bail!("SWITCH");
             }
+            let cur_sdr10_downgraded = scrap::codec::sdr10_perf_downgraded();
+            if cur_sdr10_downgraded != last_sdr10_downgraded {
+                last_sdr10_downgraded = cur_sdr10_downgraded;
+                if !want_hdr10 {
+                    log::info!(
+                        "switch due to 10-bit SDR perf downgrade state changed (-> {})",
+                        cur_sdr10_downgraded
+                    );
+                    bail!("SWITCH");
+                }
+            }
         }
         #[cfg(all(target_os = "macos", feature = "hwcodec"))]
         {
@@ -953,6 +991,7 @@ fn run(vs: VideoService) -> ResultType<()> {
             let want_sdr10 = !want_hdr
                 && !scrap::quartz::SDR10_ENCODE_UNSUPPORTED
                     .load(std::sync::atomic::Ordering::Relaxed)
+                && !scrap::codec::sdr10_perf_downgraded()
                 && matches!(codec_format, CodecFormat::H265);
             let is_sdr10 = scrap::quartz::SDR10_ACTIVE
                 .load(std::sync::atomic::Ordering::Relaxed);
@@ -1930,6 +1969,8 @@ fn check_qos(
     last_max_bitrate_kbps: &mut Option<u32>,
     split_per_display_cap: bool,
     client_record: bool,
+    is_sdr10_active: bool,
+    low_fps_streak: &mut u8,
     send_counter: &mut usize,
     second_instant: &mut Instant,
     name: &str,
@@ -1974,6 +2015,48 @@ fn check_qos(
     }
     if second_instant.elapsed() > Duration::from_secs(1) {
         *second_instant = Instant::now();
+        let active_displays = video_qos.active_display_count();
+        let target_fps = video_qos.fps();
+        if !scrap::codec::allow_8bit_fallback() || active_displays <= 1 {
+            *low_fps_streak = 0;
+            if scrap::codec::sdr10_perf_downgraded() {
+                scrap::codec::set_sdr10_perf_downgraded(false);
+                log::info!(
+                    "Restoring 10-bit SDR negotiation ({name}): allow_8bit={}, active_displays={}",
+                    scrap::codec::allow_8bit_fallback(),
+                    active_displays
+                );
+            }
+        } else if is_sdr10_active
+            && !scrap::codec::sdr10_perf_downgraded()
+            && target_fps >= 60
+            && *send_counter > 0
+        {
+            let frame_budget_us = 1_000_000u32 / target_fps.max(1);
+            let enc_us = last_encode_us();
+            let is_cfr = video_qos.effective_fps_mode() == video_qos::FpsMode::Cfr;
+            let active_motion = is_cfr || *send_counter >= 20;
+            let fps_short = active_motion && (*send_counter as u32) < (target_fps * 85 / 100);
+            let enc_overloaded = *send_counter >= 10 && enc_us > (frame_budget_us * 80 / 100);
+            if fps_short || enc_overloaded {
+                *low_fps_streak = low_fps_streak.saturating_add(1);
+                if *low_fps_streak >= 3 {
+                    *low_fps_streak = 0;
+                    scrap::codec::set_sdr10_perf_downgraded(true);
+                    log::info!(
+                        "Multi-display 10-bit SDR encoder pressure ({name}): fps={}/{}, enc={}us, displays={} -> downgrading to 8-bit NV12 SDR",
+                        *send_counter,
+                        target_fps,
+                        enc_us,
+                        active_displays
+                    );
+                }
+            } else {
+                *low_fps_streak = 0;
+            }
+        } else {
+            *low_fps_streak = 0;
+        }
         video_qos.update_display_data(&name, *send_counter);
         *send_counter = 0;
     }

@@ -80,6 +80,7 @@ class _SolunarStreamQualityPanelState extends State<SolunarStreamQualityPanel> {
   };
   bool _i444 = false;
   bool _hdr10 = true;
+  bool _allow8bitFallback = false;
   bool _framePacing = SolunarDirectMetalBridge.framePacingEnabled;
 
   SessionID get _sessionId => widget.ffi.sessionId;
@@ -118,6 +119,13 @@ class _SolunarStreamQualityPanelState extends State<SolunarStreamQualityPanel> {
       final hdr10 = hdr10Raw == null || hdr10Raw.isEmpty
           ? true
           : (hdr10Raw == 'Y' || hdr10Raw.toLowerCase() == 'true');
+      final peerAllow8bit = await bind.sessionGetOption(
+          sessionId: _sessionId, arg: 'solunar-allow-8bit-fallback');
+      final allow8bitRaw = (peerAllow8bit != null && peerAllow8bit.isNotEmpty)
+          ? peerAllow8bit
+          : await bind.mainGetOption(key: 'solunar-allow-8bit-fallback');
+      final allow8bitFallback =
+          allow8bitRaw == 'Y' || allow8bitRaw.toLowerCase() == 'true';
       if (!SolunarDirectMetalBridge.framePacingInitialized) {
         final pacingRaw = await bind.mainGetOption(key: 'solunar-frame-pacing');
         final pacing = pacingRaw == null || pacingRaw.isEmpty
@@ -162,6 +170,7 @@ class _SolunarStreamQualityPanelState extends State<SolunarStreamQualityPanel> {
         _codecSupport = support;
         _i444 = i444;
         _hdr10 = hdr10;
+        _allow8bitFallback = allow8bitFallback;
         _framePacing = framePacing;
         _loaded = true;
       });
@@ -278,6 +287,15 @@ class _SolunarStreamQualityPanelState extends State<SolunarStreamQualityPanel> {
     await bind.sessionPeerOption(
       sessionId: _sessionId,
       name: 'solunar-hdr10',
+      value: value ? 'Y' : 'N',
+    );
+  }
+
+  Future<void> _toggleAllow8bitFallback(bool value) async {
+    setState(() => _allow8bitFallback = value);
+    await bind.sessionPeerOption(
+      sessionId: _sessionId,
+      name: 'solunar-allow-8bit-fallback',
       value: value ? 'Y' : 'N',
     );
   }
@@ -513,6 +531,13 @@ class _SolunarStreamQualityPanelState extends State<SolunarStreamQualityPanel> {
                   value: _hdr10,
                   enabled: true,
                   onChanged: _toggleHdr10,
+                  accent: accent,
+                ),
+                _toggleRow(
+                  label: st('允许性能不足时降级 8-bit (SDR)'),
+                  value: _allow8bitFallback,
+                  enabled: true,
+                  onChanged: _toggleAllow8bitFallback,
                   accent: accent,
                 ),
                 _toggleRow(

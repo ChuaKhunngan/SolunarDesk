@@ -2277,6 +2277,15 @@ class _StreamPaneState extends State<_StreamPane> {
                     ),
                   ),
                   _SettingRow(
+                    title: '允许性能不足时降级 8-bit (SDR)',
+                    hint: '默认保持 10-bit 自动协商；开启后多屏高刷编码吃紧时自动降级 8-bit 稳帧，切回单屏后自动恢复',
+                    autoManaged: false,
+                    trailing: SolunarSwitch(
+                      value: state.allow8bitFallback,
+                      onChanged: state.setAllow8bitFallback,
+                    ),
+                  ),
+                  _SettingRow(
                     title: '自适应码率',
                     hint: '弱网波动时动态调节码率以优先保持画面流畅',
                     autoManaged: autoOn,
