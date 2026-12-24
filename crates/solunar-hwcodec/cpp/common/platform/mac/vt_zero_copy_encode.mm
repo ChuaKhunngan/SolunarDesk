@@ -9,7 +9,7 @@
 #include <condition_variable>
 #include <cstdint>
 #include <cstring>
-#include <memory>
+#include <deque>
 #include <mutex>
 #include <vector>
 
@@ -19,6 +19,10 @@ typedef void (*SolunarVtZcCallback)(const uint8_t *data, int len, int64_t pts,
 
 void *solunar_vt_zc_create(int is_hevc, int width, int height, int fps, int gop,
                            int kbs, int is_10bit, int is_hdr10, int is_p3);
+// Returns:
+//   0  -> one or more encoded frames emitted via cb
+//   1  -> frame submitted to async pipeline, no completed packet ready yet (warmup / EAGAIN)
+//  <0  -> error (local error code or OSStatus)
 int solunar_vt_zc_encode_iosurface(void *handle, void *iosurface,
                                    int64_t pts_ms, int force_keyframe,
                                    SolunarVtZcCallback cb, void *user_data);
@@ -29,17 +33,13 @@ void solunar_vt_zc_destroy(void *handle);
 namespace {
 
 static const uint8_t kAnnexBStartCode[4] = {0x00, 0x00, 0x00, 0x01};
+static constexpr int kMaxInFlightFrames = 3;
+static constexpr size_t kMaxReadyQueueFrames = 8;
 
-struct VtZcFrameSink {
+struct VtZcEncodedFrame {
+  std::vector<uint8_t> data;
   int64_t pts_ms = 0;
-  std::mutex mu;
-  std::condition_variable cv;
-  std::vector<uint8_t> out_buf;
   bool is_keyframe = false;
-  bool encoded = false;
-  bool done = false;
-  bool abandoned = false;
-  OSStatus status = noErr;
 };
 
 struct SolunarVtZcEncoder {
@@ -49,12 +49,15 @@ struct SolunarVtZcEncoder {
   int height = 0;
   int fps = 60;
   int kbs = 8000;
-  bool force_complete_frames = false;
-  int consecutive_timeouts = 0;
   IOSurfaceRef last_surface = nullptr;
-  std::mutex cb_mu;
-  std::vector<uint8_t> raw_buf;
+
   std::mutex encode_mu;
+  std::mutex ready_mu;
+  std::condition_variable ready_cv;
+  std::deque<VtZcEncodedFrame> ready_frames;
+  int in_flight = 0;
+  OSStatus last_error = noErr;
+  bool destroyed = false;
 };
 
 static bool SetCfIntProperty(VTCompressionSessionRef session, CFStringRef key,
@@ -65,30 +68,6 @@ static bool SetCfIntProperty(VTCompressionSessionRef session, CFStringRef key,
   OSStatus st = VTSessionSetProperty(session, key, num);
   CFRelease(num);
   return st == noErr;
-}
-
-static void SetDataRateLimits(VTCompressionSessionRef session, int kbs) {
-  if (kbs <= 0) return;
-  // Allow 1.5x burst headroom over average bitrate per 1-second window.
-  int64_t bytes_per_sec =
-      (std::max)(static_cast<int64_t>(kbs) * 1000LL * 3LL / 16LL, 50000LL);
-  double window_sec = 1.0;
-  CFNumberRef bytes_num =
-      CFNumberCreate(kCFAllocatorDefault, kCFNumberSInt64Type, &bytes_per_sec);
-  CFNumberRef sec_num =
-      CFNumberCreate(kCFAllocatorDefault, kCFNumberDoubleType, &window_sec);
-  if (bytes_num && sec_num) {
-    const void *values[2] = {bytes_num, sec_num};
-    CFArrayRef limits = CFArrayCreate(kCFAllocatorDefault, values, 2,
-                                      &kCFTypeArrayCallBacks);
-    if (limits) {
-      VTSessionSetProperty(session, kVTCompressionPropertyKey_DataRateLimits,
-                           limits);
-      CFRelease(limits);
-    }
-  }
-  if (bytes_num) CFRelease(bytes_num);
-  if (sec_num) CFRelease(sec_num);
 }
 
 static void AppendParamSets(CMFormatDescriptionRef fmt, bool is_hevc,
@@ -133,29 +112,28 @@ static void VtZcOutputCallback(void *outputCallbackRefCon,
                                void *sourceFrameRefCon, OSStatus status,
                                VTEncodeInfoFlags infoFlags,
                                CMSampleBufferRef sampleBuffer) {
-  (void)infoFlags;
-  std::unique_ptr<std::shared_ptr<VtZcFrameSink>> holder(
-      static_cast<std::shared_ptr<VtZcFrameSink> *>(sourceFrameRefCon));
   auto *enc = static_cast<SolunarVtZcEncoder *>(outputCallbackRefCon);
-  if (!holder || !(*holder)) return;
-  auto sink = *holder;
+  if (!enc) return;
 
-  std::lock_guard<std::mutex> lk(sink->mu);
-  if (sink->abandoned || !enc) {
-    sink->done = true;
-    sink->cv.notify_one();
-    return;
-  }
+  const int64_t pts_ms =
+      static_cast<int64_t>(reinterpret_cast<intptr_t>(sourceFrameRefCon));
+
+  auto finish_no_output = [&](OSStatus err) {
+    std::lock_guard<std::mutex> lk(enc->ready_mu);
+    if (enc->in_flight > 0) enc->in_flight--;
+    if (!enc->destroyed && err != noErr) {
+      enc->last_error = err;
+    }
+    enc->ready_cv.notify_all();
+  };
 
   if (status != noErr) {
-    sink->status = status;
-    sink->done = true;
-    sink->cv.notify_one();
+    finish_no_output(status);
     return;
   }
-  if (!sampleBuffer || !CMSampleBufferDataIsReady(sampleBuffer)) {
-    sink->done = true;
-    sink->cv.notify_one();
+  if ((infoFlags & kVTEncodeInfo_FrameDropped) != 0 || !sampleBuffer ||
+      !CMSampleBufferDataIsReady(sampleBuffer)) {
+    finish_no_output(noErr);
     return;
   }
 
@@ -176,19 +154,17 @@ static void VtZcOutputCallback(void *outputCallbackRefCon,
 
   CMBlockBufferRef block_buf = CMSampleBufferGetDataBuffer(sampleBuffer);
   if (!block_buf) {
-    sink->done = true;
-    sink->cv.notify_one();
+    finish_no_output(noErr);
     return;
   }
 
   size_t total_len = CMBlockBufferGetDataLength(block_buf);
   if (total_len == 0) {
-    sink->done = true;
-    sink->cv.notify_one();
+    finish_no_output(noErr);
     return;
   }
 
-  std::lock_guard<std::mutex> cb_lk(enc->cb_mu);
+  std::vector<uint8_t> scratch;
   const uint8_t *src = nullptr;
   if (CMBlockBufferIsRangeContiguous(block_buf, 0, total_len)) {
     char *data_ptr = nullptr;
@@ -196,24 +172,20 @@ static void VtZcOutputCallback(void *outputCallbackRefCon,
     if (CMBlockBufferGetDataPointer(block_buf, 0, &length_at_offset, nullptr,
                                     &data_ptr) != kCMBlockBufferNoErr ||
         !data_ptr || length_at_offset < total_len) {
-      sink->done = true;
-      sink->cv.notify_one();
+      finish_no_output(noErr);
       return;
     }
     src = reinterpret_cast<const uint8_t *>(data_ptr);
   } else {
-    enc->raw_buf.resize(total_len);
-    if (CMBlockBufferCopyDataBytes(block_buf, 0, total_len,
-                                   enc->raw_buf.data()) !=
+    scratch.resize(total_len);
+    if (CMBlockBufferCopyDataBytes(block_buf, 0, total_len, scratch.data()) !=
         kCMBlockBufferNoErr) {
-      sink->done = true;
-      sink->cv.notify_one();
+      finish_no_output(noErr);
       return;
     }
-    src = enc->raw_buf.data();
+    src = scratch.data();
   }
 
-  // Determine NALU length header size (typically 4 bytes for AVCC/HVCC).
   int nalu_len_bytes = 4;
   CMFormatDescriptionRef fmt = CMSampleBufferGetFormatDescription(sampleBuffer);
   if (fmt) {
@@ -233,8 +205,7 @@ static void VtZcOutputCallback(void *outputCallbackRefCon,
     }
   }
 
-  auto &out = sink->out_buf;
-  out.clear();
+  std::vector<uint8_t> out;
   out.reserve(total_len + 256);
 
   if (is_keyframe && fmt) {
@@ -256,10 +227,16 @@ static void VtZcOutputCallback(void *outputCallbackRefCon,
     offset += nalu_len;
   }
 
-  sink->is_keyframe = is_keyframe;
-  sink->encoded = !out.empty();
-  sink->done = true;
-  sink->cv.notify_one();
+  std::lock_guard<std::mutex> lk(enc->ready_mu);
+  if (enc->in_flight > 0) enc->in_flight--;
+  if (!enc->destroyed && !out.empty()) {
+    if (enc->ready_frames.size() >= kMaxReadyQueueFrames) {
+      enc->ready_frames.pop_front();
+    }
+    enc->ready_frames.push_back(
+        VtZcEncodedFrame{std::move(out), pts_ms, is_keyframe});
+  }
+  enc->ready_cv.notify_all();
 }
 
 }  // namespace
@@ -302,8 +279,7 @@ extern "C" void *solunar_vt_zc_create(int is_hevc, int width, int height,
     }
     OSStatus res = VTCompressionSessionCreate(
         kCFAllocatorDefault, width, height, codec_type, spec,
-        nullptr,  // sourceImageBufferAttributes: accept native IOSurface pixel
-                  // formats directly
+        nullptr,  // Accept native IOSurface pixel formats directly (zero-copy)
         kCFAllocatorDefault, VtZcOutputCallback, enc, &enc->session);
     CFRelease(spec);
     return res;
@@ -319,18 +295,17 @@ extern "C" void *solunar_vt_zc_create(int is_hevc, int width, int height,
     return nullptr;
   }
 
-  // Ultra-low-latency real-time streaming settings per Apple VideoToolbox spec:
-  // EnableLowLatencyRateControl + RealTime + AllowFrameReordering=false +
-  // MaxFrameDelayCount=0 ensures frame N is emitted immediately without holding
-  // it in a compression window (MaxFrameDelayCount=1 allows VT to hold frame N
-  // until frame N+1 arrives, which causes per-frame timeout stalls).
+  // Pipelined real-time encoding matching FFmpeg hevc_videotoolbox throughput:
+  // - RealTime=true + AllowFrameReordering=false + PrioritizeEncodingSpeedOverQuality=true
+  // - Leave MaxFrameDelayCount unset so Apple Media Engine pipelines 2-3 frames
+  //   concurrently (120-240 fps throughput) instead of draining per frame (~20ms).
+  // - Use AverageBitRate without hard DataRateLimits so keyframe bursts at low
+  //   initial bitrates never trigger kVTEncodeInfo_FrameDropped.
   VTSessionSetProperty(enc->session, kVTCompressionPropertyKey_RealTime,
                        kCFBooleanTrue);
   VTSessionSetProperty(enc->session,
                        kVTCompressionPropertyKey_AllowFrameReordering,
                        kCFBooleanFalse);
-  SetCfIntProperty(enc->session, kVTCompressionPropertyKey_MaxFrameDelayCount,
-                   0);
   if (@available(macOS 11.0, *)) {
     VTSessionSetProperty(
         enc->session,
@@ -345,9 +320,7 @@ extern "C" void *solunar_vt_zc_create(int is_hevc, int width, int height,
   }
   SetCfIntProperty(enc->session, kVTCompressionPropertyKey_AverageBitRate,
                    enc->kbs * 1000);
-  SetDataRateLimits(enc->session, enc->kbs);
 
-  // Profile level: Main10 for 10-bit HEVC, Main for 8-bit HEVC, High for H.264.
   if (enc->is_hevc) {
     VTSessionSetProperty(
         enc->session, kVTCompressionPropertyKey_ProfileLevel,
@@ -358,7 +331,6 @@ extern "C" void *solunar_vt_zc_create(int is_hevc, int width, int height,
                          kVTProfileLevel_H264_High_AutoLevel);
   }
 
-  // Colorimetry VUI tags matching SCK capture color space.
   if (is_hdr10) {
     VTSessionSetProperty(enc->session, kVTCompressionPropertyKey_ColorPrimaries,
                          kCVImageBufferColorPrimaries_ITU_R_2020);
@@ -422,6 +394,20 @@ extern "C" int solunar_vt_zc_encode_iosurface(void *handle, void *iosurface,
   }
   if (!surf) return -2;
 
+  // Bounded async pipeline backpressure: keep up to kMaxInFlightFrames (3)
+  // frames in Apple Media Engine simultaneously for full 120-240 fps throughput
+  // without letting queue latency grow unbounded.
+  {
+    std::unique_lock<std::mutex> lk(enc->ready_mu);
+    if (enc->in_flight >= kMaxInFlightFrames && enc->ready_frames.empty() &&
+        enc->last_error == noErr) {
+      enc->ready_cv.wait_for(lk, std::chrono::milliseconds(25), [&]() {
+        return enc->in_flight < kMaxInFlightFrames ||
+               !enc->ready_frames.empty() || enc->last_error != noErr;
+      });
+    }
+  }
+
   CVPixelBufferRef pixel_buf = nullptr;
   CVReturn cv_ret = CVPixelBufferCreateWithIOSurface(kCFAllocatorDefault, surf,
                                                      nullptr, &pixel_buf);
@@ -438,70 +424,51 @@ extern "C" int solunar_vt_zc_encode_iosurface(void *handle, void *iosurface,
                                      &kCFTypeDictionaryValueCallBacks);
   }
 
-  auto sink = std::make_shared<VtZcFrameSink>();
-  sink->pts_ms = pts_ms;
-  auto *holder = new std::shared_ptr<VtZcFrameSink>(sink);
+  {
+    std::lock_guard<std::mutex> lk(enc->ready_mu);
+    enc->in_flight++;
+  }
 
   CMTime pts = CMTimeMake(pts_ms, 1000);
   VTEncodeInfoFlags info_flags = 0;
   OSStatus st = VTCompressionSessionEncodeFrame(
-      enc->session, pixel_buf, pts, kCMTimeInvalid, frame_props, holder,
-      &info_flags);
+      enc->session, pixel_buf, pts, kCMTimeInvalid, frame_props,
+      reinterpret_cast<void *>(static_cast<intptr_t>(pts_ms)), &info_flags);
 
   if (frame_props) CFRelease(frame_props);
   CFRelease(pixel_buf);
 
   if (st != noErr) {
-    delete holder;
+    std::lock_guard<std::mutex> lk(enc->ready_mu);
+    if (enc->in_flight > 0) enc->in_flight--;
     return static_cast<int>(st);
   }
 
-  // With EnableLowLatencyRateControl + MaxFrameDelayCount=0, Apple Media Engine
-  // emits frame N immediately (typically 2-5ms) without needing CompleteFrames.
-  // If an encoder ignores MaxFrameDelayCount=0 and buffers, fall back after
-  // 12ms and latch force_complete_frames after 3 consecutive timeouts so we
-  // never stall in a timeout loop.
-  std::unique_lock<std::mutex> lk(sink->mu);
-  if (!sink->done) {
-    if (enc->force_complete_frames) {
-      lk.unlock();
-      OSStatus flush_st = VTCompressionSessionCompleteFrames(enc->session, pts);
-      lk.lock();
-      if (!sink->done) {
-        sink->abandoned = true;
-        return (flush_st != noErr) ? static_cast<int>(flush_st) : -4;
-      }
-    } else {
-      sink->cv.wait_for(lk, std::chrono::milliseconds(12),
-                        [&]() { return sink->done; });
-      if (sink->done) {
-        enc->consecutive_timeouts = 0;
-      } else {
-        enc->consecutive_timeouts++;
-        if (enc->consecutive_timeouts >= 3) {
-          enc->force_complete_frames = true;
-        }
-        lk.unlock();
-        OSStatus flush_st =
-            VTCompressionSessionCompleteFrames(enc->session, pts);
-        lk.lock();
-        if (!sink->done) {
-          sink->abandoned = true;
-          return (flush_st != noErr) ? static_cast<int>(flush_st) : -4;
-        }
-      }
-    }
-  }
-  if (sink->status != noErr) {
-    return static_cast<int>(sink->status);
-  }
-  if (!sink->encoded || sink->out_buf.empty()) {
-    return -4;
+  // Non-blocking drain: immediately emit any already-completed frames from the
+  // async Media Engine pipeline without stalling on the frame just submitted.
+  std::deque<VtZcEncodedFrame> to_emit;
+  OSStatus err = noErr;
+  {
+    std::lock_guard<std::mutex> lk(enc->ready_mu);
+    to_emit.swap(enc->ready_frames);
+    err = enc->last_error;
+    enc->last_error = noErr;
   }
 
-  cb(sink->out_buf.data(), static_cast<int>(sink->out_buf.size()), sink->pts_ms,
-     sink->is_keyframe ? 1 : 0, user_data);
-  return 0;
+  if (!to_emit.empty()) {
+    for (const auto &f : to_emit) {
+      cb(f.data.data(), static_cast<int>(f.data.size()), f.pts_ms,
+         f.is_keyframe ? 1 : 0, user_data);
+    }
+    return 0;
+  }
+
+  if (err != noErr) {
+    return static_cast<int>(err);
+  }
+
+  // Pipeline warmup / no completed packet ready yet (non-fatal EAGAIN).
+  return 1;
 }
 
 extern "C" int solunar_vt_zc_set_bitrate(void *handle, int kbs) {
@@ -513,7 +480,6 @@ extern "C" int solunar_vt_zc_set_bitrate(void *handle, int kbs) {
   bool ok = SetCfIntProperty(enc->session,
                              kVTCompressionPropertyKey_AverageBitRate,
                              kbs * 1000);
-  SetDataRateLimits(enc->session, kbs);
   return ok ? 0 : -1;
 }
 
@@ -522,6 +488,11 @@ extern "C" void solunar_vt_zc_destroy(void *handle) {
   auto *enc = static_cast<SolunarVtZcEncoder *>(handle);
   {
     std::lock_guard<std::mutex> lock(enc->encode_mu);
+    {
+      std::lock_guard<std::mutex> rlk(enc->ready_mu);
+      enc->destroyed = true;
+      enc->ready_cv.notify_all();
+    }
     if (enc->session) {
       VTCompressionSessionInvalidate(enc->session);
       CFRelease(enc->session);

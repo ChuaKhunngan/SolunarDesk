@@ -1188,27 +1188,54 @@ fn run(vs: VideoService) -> ResultType<()> {
                         }
                     }
                 }
-                if !cfr_sent && !encoder.latency_free() && yuv.len() > 0 {
-                    // yun.len() > 0 means the frame is not texture.
-                    if repeat_encode_counter < repeat_encode_max {
-                        repeat_encode_counter += 1;
-                        let send_conn_ids = handle_one_frame(
-                            display_idx,
-                            &sp,
-                            EncodeInput::YUV(&yuv),
-                            ms,
-                            &mut encoder,
-                            recorder.clone(),
-                            &mut encode_fail_counter,
-                            &mut first_frame,
-                            &mut encoder_warmed_up,
-                            capture_width,
-                            capture_height,
-                        )?
-                        .send_conn_ids;
-                        static_refresh.on_encoded(!send_conn_ids.is_empty());
-                        frame_controller.set_send(now, send_conn_ids);
-                        send_counter += 1;
+                if !cfr_sent && !encoder.latency_free() {
+                    if yuv.len() > 0 {
+                        // yuv.len() > 0 means the frame is not texture.
+                        if repeat_encode_counter < repeat_encode_max {
+                            repeat_encode_counter += 1;
+                            let send_conn_ids = handle_one_frame(
+                                display_idx,
+                                &sp,
+                                EncodeInput::YUV(&yuv),
+                                ms,
+                                &mut encoder,
+                                recorder.clone(),
+                                &mut encode_fail_counter,
+                                &mut first_frame,
+                                &mut encoder_warmed_up,
+                                capture_width,
+                                capture_height,
+                            )?
+                            .send_conn_ids;
+                            static_refresh.on_encoded(!send_conn_ids.is_empty());
+                            frame_controller.set_send(now, send_conn_ids);
+                            send_counter += 1;
+                        }
+                    } else {
+                        #[cfg(any(all(windows, feature = "vram"), target_os = "macos"))]
+                        if !first_frame
+                            && encoder.input_texture()
+                            && repeat_encode_counter < repeat_encode_max
+                        {
+                            repeat_encode_counter += 1;
+                            let send_conn_ids = handle_one_frame(
+                                display_idx,
+                                &sp,
+                                EncodeInput::Repeat,
+                                ms,
+                                &mut encoder,
+                                recorder.clone(),
+                                &mut encode_fail_counter,
+                                &mut first_frame,
+                                &mut encoder_warmed_up,
+                                capture_width,
+                                capture_height,
+                            )?
+                            .send_conn_ids;
+                            static_refresh.on_encoded(!send_conn_ids.is_empty());
+                            frame_controller.set_send(now, send_conn_ids);
+                            send_counter += 1;
+                        }
                     }
                 }
                 static_refresh.try_encode(
@@ -1723,9 +1750,14 @@ fn handle_one_frame(
         Err(e) => {
             vpx_no_output = e.is::<scrap::VpxNoOutput>();
             *encode_fail_counter += 1;
-            // Encoding errors are not frequent except on Android
+            // Encoding errors are not frequent except on Android.
+            // VpxNoOutput during async pipeline warmup is normal, so log at debug.
             if !cfg!(target_os = "android") {
-                log::error!("encode fail: {e:?}, times: {}", *encode_fail_counter,);
+                if vpx_no_output {
+                    log::debug!("encode warmup/no-output: {e:?}, times: {}", *encode_fail_counter);
+                } else {
+                    log::error!("encode fail: {e:?}, times: {}", *encode_fail_counter,);
+                }
             }
             let max_fail_times =
                 if (cfg!(target_os = "android") || cfg!(target_os = "macos"))

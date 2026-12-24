@@ -327,6 +327,10 @@ mod mac_vt_zc {
                     (&mut *self.frames) as *mut Vec<EncodeFrame> as *mut c_void,
                 )
             };
+            if ret == 1 {
+                // Async pipeline warmup / EAGAIN: frame submitted, no packet ready yet.
+                return Ok(Vec::new());
+            }
             if ret != 0 {
                 return Err(ret);
             }
@@ -623,6 +627,10 @@ impl EncoderApi for HwRamEncoder {
             }
             Ok(vf)
         } else {
+            #[cfg(target_os = "macos")]
+            if self.vt_zc.is_some() {
+                return Err(anyhow!(crate::VpxNoOutput));
+            }
             Err(anyhow!("no valid frame"))
         }
     }
@@ -739,10 +747,6 @@ impl EncoderApi for HwRamEncoder {
     }
 
     fn latency_free(&self) -> bool {
-        #[cfg(target_os = "macos")]
-        if self.vt_zc.is_some() {
-            return true;
-        }
         ["mediacodec", "videotoolbox"]
             .iter()
             .all(|&x| !self.config.name.contains(x))
