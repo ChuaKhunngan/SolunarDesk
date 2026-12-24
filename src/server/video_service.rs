@@ -831,6 +831,53 @@ fn run(vs: VideoService) -> ResultType<()> {
     let mut encoder_warmed_up = false;
     let capture_width = c.width;
     let capture_height = c.height;
+    #[cfg(all(target_os = "macos", feature = "hwcodec"))]
+    struct AsyncTxActiveGuard(Arc<std::sync::atomic::AtomicBool>);
+    #[cfg(all(target_os = "macos", feature = "hwcodec"))]
+    impl Drop for AsyncTxActiveGuard {
+        fn drop(&mut self) {
+            self.0.store(false, std::sync::atomic::Ordering::Release);
+        }
+    }
+    #[cfg(all(target_os = "macos", feature = "hwcodec"))]
+    let (async_emitted_frames, async_warmed_up, _async_tx_guard) = {
+        let emitted = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let warmed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let active = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let emitted_cb = emitted.clone();
+        let warmed_cb = warmed.clone();
+        let active_cb = active.clone();
+        let sp_cb = sp.clone();
+        let recorder_cb = recorder.clone();
+        let disp = display_idx;
+        let cap_w = capture_width;
+        let cap_h = capture_height;
+        let _ = encoder.set_async_frame_sink(Box::new(move |mut vf, encode_us| {
+            if !active_cb.load(std::sync::atomic::Ordering::Acquire) {
+                return;
+            }
+            vf.display = disp as _;
+            let mut msg = Message::new();
+            msg.set_video_frame(vf);
+            recorder_cb
+                .lock()
+                .unwrap()
+                .as_mut()
+                .map(|r| r.write_message(&msg, cap_w, cap_h));
+            let send_conn_ids = sp_cb.send_video_frame(msg);
+            if !send_conn_ids.is_empty() {
+                emitted_cb.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                warmed_cb.store(true, std::sync::atomic::Ordering::Relaxed);
+                if encode_us > 0 {
+                    // Record Media Engine pipeline latency for telemetry / 10-bit pressure check,
+                    // without feeding multi-frame pipeline latency into VIDEO_QOS.record_encode_time_ms
+                    // (which expects synchronous per-frame blocking time and would falsely clamp FPS).
+                    update_ema_us(&HOST_ENCODE_US, encode_us);
+                }
+            }
+        }));
+        (emitted, warmed, AsyncTxActiveGuard(active))
+    };
     let mut static_refresh = static_refresh::StaticRefresh::new(
         vs.source,
         codec_format,
@@ -878,6 +925,14 @@ fn run(vs: VideoService) -> ResultType<()> {
                 false
             }
         };
+        #[cfg(all(target_os = "macos", feature = "hwcodec"))]
+        if encoder.is_async_push() {
+            let emitted = async_emitted_frames.swap(0, std::sync::atomic::Ordering::Relaxed);
+            send_counter += emitted;
+            if !encoder_warmed_up && async_warmed_up.load(std::sync::atomic::Ordering::Relaxed) {
+                encoder_warmed_up = true;
+            }
+        }
         check_qos(
             &mut encoder,
             &mut quality,
@@ -1152,14 +1207,23 @@ fn run(vs: VideoService) -> ResultType<()> {
                     let enc_elapsed = enc_begin.elapsed();
                     let enc_us = enc_elapsed.as_micros().min(u32::MAX as u128) as u32;
                     let enc_ms = enc_elapsed.as_millis() as u32;
+                    #[cfg(target_os = "macos")]
+                    let async_push = encoder.is_async_push();
+                    #[cfg(not(target_os = "macos"))]
+                    let async_push = false;
                     if !result.send_conn_ids.is_empty() {
                         update_ema_us(&HOST_CAPTURE_US, effective_cap_us);
                         update_ema_us(&HOST_ENCODE_US, enc_us);
                         VIDEO_QOS.lock().unwrap().record_encode_time_ms(enc_ms);
+                    } else if async_push {
+                        update_ema_us(&HOST_CAPTURE_US, effective_cap_us);
+                        VIDEO_QOS.lock().unwrap().record_encode_time_ms(enc_ms);
                     }
                     static_refresh.on_frame_encoded(&result);
                     frame_controller.set_send(now, result.send_conn_ids);
-                    send_counter += 1;
+                    if !async_push {
+                        send_counter += 1;
+                    }
                 }
                 #[cfg(windows)]
                 {
@@ -1246,12 +1310,22 @@ fn run(vs: VideoService) -> ResultType<()> {
                             .send_conn_ids;
                             static_refresh.on_encoded(!send_conn_ids.is_empty());
                             frame_controller.set_send(now, send_conn_ids);
-                            send_counter += 1;
+                            #[cfg(target_os = "macos")]
+                            let async_push = encoder.is_async_push();
+                            #[cfg(not(target_os = "macos"))]
+                            let async_push = false;
+                            if !async_push {
+                                send_counter += 1;
+                            }
                             cfr_sent = true;
                         }
                     }
                 }
-                if !cfr_sent && !encoder.latency_free() {
+                #[cfg(target_os = "macos")]
+                let skip_repeat_pump = encoder.is_async_push();
+                #[cfg(not(target_os = "macos"))]
+                let skip_repeat_pump = false;
+                if !cfr_sent && !encoder.latency_free() && !skip_repeat_pump {
                     if yuv.len() > 0 {
                         // yuv.len() > 0 means the frame is not texture.
                         if repeat_encode_counter < repeat_encode_max {
@@ -1812,6 +1886,14 @@ fn handle_one_frame(
         }
         Err(e) => {
             vpx_no_output = e.is::<scrap::VpxNoOutput>();
+            #[cfg(target_os = "macos")]
+            if encoder.is_async_push() && vpx_no_output {
+                *encode_fail_counter = 0;
+                return Ok(static_refresh::FrameEncodeResult {
+                    send_conn_ids,
+                    vpx_no_output: false,
+                });
+            }
             *encode_fail_counter += 1;
             // Encoding errors are not frequent except on Android.
             // VpxNoOutput during async pipeline warmup is normal, so log at debug.

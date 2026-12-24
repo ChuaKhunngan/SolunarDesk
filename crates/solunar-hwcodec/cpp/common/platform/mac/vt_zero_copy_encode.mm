@@ -19,9 +19,15 @@ typedef void (*SolunarVtZcCallback)(const uint8_t *data, int len, int64_t pts,
 
 void *solunar_vt_zc_create(int is_hevc, int width, int height, int fps, int gop,
                            int kbs, int is_10bit, int is_hdr10, int is_p3);
+// Optional callback-driven push sink: when set, VtZcOutputCallback delivers
+// each encoded frame immediately on completion instead of buffering in
+// ready_frames for the next capture tick to drain.
+void solunar_vt_zc_set_async_sink(void *handle, SolunarVtZcCallback cb,
+                                  void *user_data);
 // Returns:
-//   0  -> one or more encoded frames emitted via cb
-//   1  -> frame submitted to async pipeline, no completed packet ready yet (warmup / EAGAIN)
+//   0  -> one or more encoded frames emitted via cb (pull mode)
+//   1  -> frame submitted to async pipeline, no completed packet ready yet (pull mode warmup / EAGAIN)
+//   2  -> frame submitted to async push sink (completed packets delivered via async_cb)
 //  <0  -> error (local error code or OSStatus)
 int solunar_vt_zc_encode_iosurface(void *handle, void *iosurface,
                                    int64_t pts_ms, int force_keyframe,
@@ -58,6 +64,8 @@ struct SolunarVtZcEncoder {
   std::mutex ready_mu;
   std::condition_variable ready_cv;
   std::deque<VtZcEncodedFrame> ready_frames;
+  SolunarVtZcCallback async_cb = nullptr;
+  void *async_user_data = nullptr;
   int in_flight = 0;
   OSStatus last_error = noErr;
   bool destroyed = false;
@@ -230,16 +238,31 @@ static void VtZcOutputCallback(void *outputCallbackRefCon,
     offset += nalu_len;
   }
 
-  std::lock_guard<std::mutex> lk(enc->ready_mu);
-  if (enc->in_flight > 0) enc->in_flight--;
-  if (!enc->destroyed && !out.empty()) {
-    if (enc->ready_frames.size() >= kMaxReadyQueueFrames) {
-      enc->ready_frames.pop_front();
+  SolunarVtZcCallback push_cb = nullptr;
+  void *push_user_data = nullptr;
+  {
+    std::lock_guard<std::mutex> lk(enc->ready_mu);
+    if (enc->in_flight > 0) enc->in_flight--;
+    if (!enc->destroyed && !out.empty()) {
+      if (enc->async_cb) {
+        push_cb = enc->async_cb;
+        push_user_data = enc->async_user_data;
+      } else {
+        if (enc->ready_frames.size() >= kMaxReadyQueueFrames) {
+          enc->ready_frames.pop_front();
+        }
+        enc->ready_frames.push_back(
+            VtZcEncodedFrame{std::move(out), pts_ms, is_keyframe});
+      }
     }
-    enc->ready_frames.push_back(
-        VtZcEncodedFrame{std::move(out), pts_ms, is_keyframe});
+    enc->ready_cv.notify_all();
   }
-  enc->ready_cv.notify_all();
+  // Callback-driven push: emit outside ready_mu immediately when Media Engine
+  // finishes encoding, eliminating capture-tick pull clumping.
+  if (push_cb && !out.empty()) {
+    push_cb(out.data(), static_cast<int>(out.size()), pts_ms,
+            is_keyframe ? 1 : 0, push_user_data);
+  }
 }
 
 }  // namespace
@@ -361,6 +384,16 @@ extern "C" void *solunar_vt_zc_create(int is_hevc, int width, int height,
   return enc;
 }
 
+extern "C" void solunar_vt_zc_set_async_sink(void *handle,
+                                             SolunarVtZcCallback cb,
+                                             void *user_data) {
+  if (!handle) return;
+  auto *enc = static_cast<SolunarVtZcEncoder *>(handle);
+  std::lock_guard<std::mutex> lk(enc->ready_mu);
+  enc->async_cb = cb;
+  enc->async_user_data = user_data;
+}
+
 extern "C" int solunar_vt_zc_encode_iosurface(void *handle, void *iosurface,
                                               int64_t pts_ms,
                                               int force_keyframe,
@@ -437,24 +470,33 @@ extern "C" int solunar_vt_zc_encode_iosurface(void *handle, void *iosurface,
     return static_cast<int>(st);
   }
 
-  // Non-blocking drain with a tiny bounded catch-up wait (up to 1.5ms) when
-  // the pipeline already has >=2 frames in flight and no packet is ready yet:
-  // catches frames that are sub-millisecond away from completing instead of
-  // returning EAGAIN and clumping 2 frames together on the next tick.
-  std::deque<VtZcEncodedFrame> to_emit;
+  // Callback-driven push mode: completed packets are delivered directly from
+  // VtZcOutputCallback without waiting for the next capture tick.
+  bool push_mode = false;
   OSStatus err = noErr;
+  std::deque<VtZcEncodedFrame> to_emit;
   {
     std::unique_lock<std::mutex> lk(enc->ready_mu);
-    if (enc->ready_frames.empty() && enc->in_flight >= 2 &&
-        enc->last_error == noErr && !enc->destroyed) {
-      enc->ready_cv.wait_for(lk, std::chrono::microseconds(1500), [&]() {
-        return !enc->ready_frames.empty() || enc->last_error != noErr ||
-               enc->destroyed;
-      });
+    push_mode = (enc->async_cb != nullptr);
+    if (!push_mode) {
+      if (enc->ready_frames.empty() && enc->in_flight >= 2 &&
+          enc->last_error == noErr && !enc->destroyed) {
+        enc->ready_cv.wait_for(lk, std::chrono::microseconds(1500), [&]() {
+          return !enc->ready_frames.empty() || enc->last_error != noErr ||
+                 enc->destroyed;
+        });
+      }
+      to_emit.swap(enc->ready_frames);
     }
-    to_emit.swap(enc->ready_frames);
     err = enc->last_error;
     enc->last_error = noErr;
+  }
+
+  if (push_mode) {
+    if (err != noErr) {
+      return static_cast<int>(err);
+    }
+    return 2;
   }
 
   if (!to_emit.empty()) {
@@ -496,9 +538,17 @@ extern "C" void solunar_vt_zc_destroy(void *handle) {
       enc->ready_cv.notify_all();
     }
     if (enc->session) {
+      // VTCompressionSessionInvalidate blocks until all in-flight
+      // VtZcOutputCallback invocations return, guaranteeing async_user_data
+      // is never touched after solunar_vt_zc_destroy completes.
       VTCompressionSessionInvalidate(enc->session);
       CFRelease(enc->session);
       enc->session = nullptr;
+    }
+    {
+      std::lock_guard<std::mutex> rlk(enc->ready_mu);
+      enc->async_cb = nullptr;
+      enc->async_user_data = nullptr;
     }
     if (enc->last_surface) {
       IOSurfaceDecrementUseCount(enc->last_surface);

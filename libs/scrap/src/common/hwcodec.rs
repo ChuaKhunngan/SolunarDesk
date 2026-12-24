@@ -218,9 +218,24 @@ pub struct HwRamEncoderConfig {
 #[cfg(target_os = "macos")]
 mod mac_vt_zc {
     use super::EncodeFrame;
+    use crate::codec::AsyncVideoFrameSink;
+    use base::message_proto::{EncodedVideoFrame, EncodedVideoFrames, VideoFrame};
+    use hbb_common::bytes::Bytes;
+    use hwcodec::common::DataFormat;
+    use std::collections::VecDeque;
     use std::ffi::c_void;
     use std::os::raw::c_int;
     use std::slice;
+    use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+    use std::sync::mpsc::{channel, Sender};
+    use std::sync::{Arc, Condvar, Mutex};
+    use std::thread::JoinHandle;
+    use std::time::{Duration, Instant};
+
+    /// Cap in-flight frames submitted to VideoToolbox before waiting for the TX
+    /// thread to drain, preventing multi-display Media Engine queue saturation
+    /// and ensuring no encoded P-frame is ever dropped.
+    const MAX_IN_FLIGHT: usize = 3;
 
     extern "C" {
         fn solunar_vt_zc_create(
@@ -234,6 +249,11 @@ mod mac_vt_zc {
             is_hdr10: c_int,
             is_p3: c_int,
         ) -> *mut c_void;
+        fn solunar_vt_zc_set_async_sink(
+            handle: *mut c_void,
+            cb: Option<extern "C" fn(*const u8, c_int, i64, c_int, *mut c_void)>,
+            user_data: *mut c_void,
+        );
         fn solunar_vt_zc_encode_iosurface(
             handle: *mut c_void,
             iosurface: *mut c_void,
@@ -246,12 +266,31 @@ mod mac_vt_zc {
         fn solunar_vt_zc_destroy(handle: *mut c_void);
     }
 
+    struct AsyncEncodedPacket {
+        data: Vec<u8>,
+        pts: i64,
+        key: i32,
+        ready_at: Instant,
+    }
+
+    struct AsyncPushContext {
+        tx: Sender<AsyncEncodedPacket>,
+        pending: Arc<AtomicUsize>,
+    }
+
     pub struct VtZeroCopyEncoder {
         handle: *mut c_void,
         frames: Box<Vec<EncodeFrame>>,
         width: usize,
         height: usize,
-        stat_window_start: std::time::Instant,
+        fps_hint: Arc<AtomicU32>,
+        submit_times: Arc<Mutex<VecDeque<(i64, Instant)>>>,
+        in_flight: Arc<(Mutex<usize>, Condvar)>,
+        async_ctx: Option<*mut AsyncPushContext>,
+        async_tx_thread: Option<JoinHandle<()>>,
+        async_emitted: Arc<AtomicU32>,
+        async_micro_paced: Arc<AtomicU32>,
+        stat_window_start: Instant,
         stat_calls: u32,
         stat_emitted: u32,
         stat_eagain: u32,
@@ -294,7 +333,14 @@ mod mac_vt_zc {
                 frames: Box::new(Vec::with_capacity(4)),
                 width,
                 height,
-                stat_window_start: std::time::Instant::now(),
+                fps_hint: Arc::new(AtomicU32::new(fps.clamp(15, 240) as u32)),
+                submit_times: Arc::new(Mutex::new(VecDeque::with_capacity(16))),
+                in_flight: Arc::new((Mutex::new(0), Condvar::new())),
+                async_ctx: None,
+                async_tx_thread: None,
+                async_emitted: Arc::new(AtomicU32::new(0)),
+                async_micro_paced: Arc::new(AtomicU32::new(0)),
+                stat_window_start: Instant::now(),
                 stat_calls: 0,
                 stat_emitted: 0,
                 stat_eagain: 0,
@@ -323,13 +369,191 @@ mod mac_vt_zc {
             }
         }
 
+        extern "C" fn async_callback(
+            data: *const u8,
+            len: c_int,
+            pts: i64,
+            key: c_int,
+            user_data: *mut c_void,
+        ) {
+            if data.is_null() || len <= 0 || user_data.is_null() {
+                return;
+            }
+            let ready_at = Instant::now();
+            unsafe {
+                let ctx = &*(user_data as *const AsyncPushContext);
+                let pkt = AsyncEncodedPacket {
+                    data: slice::from_raw_parts(data, len as usize).to_vec(),
+                    pts,
+                    key,
+                    ready_at,
+                };
+                ctx.pending.fetch_add(1, Ordering::AcqRel);
+                if ctx.tx.send(pkt).is_err() {
+                    ctx.pending.fetch_sub(1, Ordering::AcqRel);
+                }
+            }
+        }
+
+        pub fn set_async_sink(&mut self, format: DataFormat, sink: AsyncVideoFrameSink) -> bool {
+            if self.handle.is_null() || self.async_ctx.is_some() {
+                return false;
+            }
+            // Unbounded channel ensures no encoded HEVC P-frame is ever dropped;
+            // backpressure is enforced upstream via MAX_IN_FLIGHT before VT submit.
+            let (tx, rx) = channel::<AsyncEncodedPacket>();
+            let pending = Arc::new(AtomicUsize::new(0));
+            let ctx = Box::new(AsyncPushContext {
+                tx,
+                pending: pending.clone(),
+            });
+            let ctx_ptr = Box::into_raw(ctx);
+
+            let fps_hint = self.fps_hint.clone();
+            let submit_times = self.submit_times.clone();
+            let in_flight = self.in_flight.clone();
+            let async_emitted = self.async_emitted.clone();
+            let async_micro_paced = self.async_micro_paced.clone();
+
+            let thread = match std::thread::Builder::new()
+                .name("solunar-vt-zc-tx".to_string())
+                .spawn(move || {
+                    let mut last_send_at: Option<Instant> = None;
+                    while let Ok(pkt) = rx.recv() {
+                        let remaining = pending
+                            .fetch_sub(1, Ordering::AcqRel)
+                            .saturating_sub(1);
+                        let encode_us = {
+                            let mut q = submit_times.lock().unwrap();
+                            let mut found = None;
+                            while let Some(&(p, t)) = q.front() {
+                                if p < pkt.pts {
+                                    q.pop_front();
+                                } else if p == pkt.pts {
+                                    q.pop_front();
+                                    found = Some(t);
+                                    break;
+                                } else {
+                                    break;
+                                }
+                            }
+                            found
+                                .map(|t| {
+                                    pkt.ready_at
+                                        .saturating_duration_since(t)
+                                        .as_micros()
+                                        .min(u32::MAX as u128) as u32
+                                })
+                                .unwrap_or(0)
+                        };
+
+                        // Anti-clump micro-pacer: only smooth back-to-back packets when
+                        // there is no backlog queued behind this frame, capped at 3.5ms.
+                        if remaining == 0 {
+                            if let Some(prev) = last_send_at {
+                                let fps = fps_hint.load(Ordering::Relaxed).clamp(15, 240);
+                                let frame_us = 1_000_000u64 / (fps as u64);
+                                let min_gap_us = (frame_us * 55 / 100).min(5_500);
+                                let elapsed_us = Instant::now()
+                                    .saturating_duration_since(prev)
+                                    .as_micros() as u64;
+                                if elapsed_us < min_gap_us {
+                                    let wait_us = (min_gap_us - elapsed_us).min(3_500);
+                                    if wait_us >= 300 {
+                                        std::thread::sleep(Duration::from_micros(wait_us));
+                                        async_micro_paced.fetch_add(1, Ordering::Relaxed);
+                                    }
+                                }
+                            }
+                        }
+                        last_send_at = Some(Instant::now());
+
+                        let mut vf = VideoFrame::new();
+                        let frames = EncodedVideoFrames {
+                            frames: vec![EncodedVideoFrame {
+                                data: Bytes::from(pkt.data),
+                                pts: pkt.pts,
+                                key: pkt.key == 1,
+                                ..Default::default()
+                            }]
+                            .into(),
+                            ..Default::default()
+                        };
+                        match format {
+                            DataFormat::H264 => vf.set_h264s(frames),
+                            DataFormat::H265 => vf.set_h265s(frames),
+                            DataFormat::AV1 => vf.set_av1s(frames),
+                            _ => continue,
+                        }
+                        async_emitted.fetch_add(1, Ordering::Relaxed);
+                        sink(vf, encode_us);
+                        let (lock, cvar) = &*in_flight;
+                        let mut cnt = lock.lock().unwrap();
+                        *cnt = cnt.saturating_sub(1);
+                        cvar.notify_one();
+                    }
+                }) {
+                Ok(handle) => handle,
+                Err(e) => {
+                    hbb_common::log::warn!("Failed to spawn solunar-vt-zc-tx thread: {e:?}");
+                    unsafe {
+                        drop(Box::from_raw(ctx_ptr));
+                    }
+                    return false;
+                }
+            };
+
+            unsafe {
+                solunar_vt_zc_set_async_sink(
+                    self.handle,
+                    Some(Self::async_callback),
+                    ctx_ptr as *mut c_void,
+                );
+            }
+            self.async_ctx = Some(ctx_ptr);
+            self.async_tx_thread = Some(thread);
+            hbb_common::log::info!(
+                "VT_ZC callback-driven async push + micro-pacer enabled ({}x{}, fps_hint={})",
+                self.width,
+                self.height,
+                self.fps_hint.load(Ordering::Relaxed)
+            );
+            true
+        }
+
+        pub fn is_async_push(&self) -> bool {
+            self.async_ctx.is_some()
+        }
+
+        pub fn set_fps_hint(&self, fps: u32) {
+            self.fps_hint.store(fps.clamp(15, 240), Ordering::Relaxed);
+        }
+
         pub fn encode_iosurface(
             &mut self,
             iosurface: *mut c_void,
             ms: i64,
         ) -> Result<Vec<EncodeFrame>, i32> {
             self.frames.clear();
-            let t0 = std::time::Instant::now();
+            if self.async_ctx.is_some() {
+                let (lock, cvar) = &*self.in_flight;
+                let mut cnt = lock.lock().unwrap();
+                if *cnt >= MAX_IN_FLIGHT {
+                    let (guard, _) = cvar
+                        .wait_timeout(cnt, Duration::from_millis(16))
+                        .unwrap();
+                    cnt = guard;
+                }
+                *cnt = cnt.saturating_add(1);
+            }
+            let t0 = Instant::now();
+            if self.async_ctx.is_some() {
+                let mut q = self.submit_times.lock().unwrap();
+                if q.len() >= 16 {
+                    q.pop_front();
+                }
+                q.push_back((ms, t0));
+            }
             let ret = unsafe {
                 solunar_vt_zc_encode_iosurface(
                     self.handle,
@@ -354,27 +578,32 @@ mod mac_vt_zc {
             let window_ms = self.stat_window_start.elapsed().as_millis();
             if window_ms >= 5000 && self.stat_calls > 0 {
                 let avg_us = self.stat_total_us / (self.stat_calls as u64);
-                let fps = (self.stat_emitted as f64) * 1000.0 / (window_ms as f64);
+                let emitted_async = self.async_emitted.swap(0, Ordering::Relaxed);
+                let paced = self.async_micro_paced.swap(0, Ordering::Relaxed);
+                let total_emitted = self.stat_emitted + emitted_async;
+                let fps = (total_emitted as f64) * 1000.0 / (window_ms as f64);
                 hbb_common::log::info!(
-                    "VT_ZC stats ({}x{}): fps={:.1}, calls={}, emitted={}, eagain={}, avg_us={}, max_us={}",
+                    "VT_ZC stats ({}x{}): fps={:.1}, calls={}, emitted={}, eagain={}, avg_us={}, max_us={}, push={}, micro_paced={}",
                     self.width,
                     self.height,
                     fps,
                     self.stat_calls,
-                    self.stat_emitted,
+                    total_emitted,
                     self.stat_eagain,
                     avg_us,
-                    self.stat_max_us
+                    self.stat_max_us,
+                    self.async_ctx.is_some(),
+                    paced
                 );
-                self.stat_window_start = std::time::Instant::now();
+                self.stat_window_start = Instant::now();
                 self.stat_calls = 0;
                 self.stat_emitted = 0;
                 self.stat_eagain = 0;
                 self.stat_total_us = 0;
                 self.stat_max_us = 0;
             }
-            if ret == 1 {
-                // Async pipeline warmup / EAGAIN: frame submitted, no packet ready yet.
+            if ret == 1 || ret == 2 {
+                // Async pipeline warmup / EAGAIN (1) or callback-driven async push (2).
                 return Ok(Vec::new());
             }
             if ret != 0 {
@@ -403,11 +632,23 @@ mod mac_vt_zc {
 
     impl Drop for VtZeroCopyEncoder {
         fn drop(&mut self) {
+            // 1. Synchronously invalidate VTCompressionSession first so no in-flight
+            //    callback can access async_ctx after this returns.
             if !self.handle.is_null() {
                 unsafe {
                     solunar_vt_zc_destroy(self.handle);
                 }
                 self.handle = std::ptr::null_mut();
+            }
+            // 2. Drop AsyncPushContext to close SyncSender and wake tx thread.
+            if let Some(ctx) = self.async_ctx.take() {
+                unsafe {
+                    drop(Box::from_raw(ctx));
+                }
+            }
+            // 3. Join tx thread cleanly before returning.
+            if let Some(thread) = self.async_tx_thread.take() {
+                let _ = thread.join();
             }
         }
     }
@@ -782,6 +1023,29 @@ impl EncoderApi for HwRamEncoder {
         }
         self.config.quality = ratio;
         Ok(())
+    }
+
+    fn set_framerate(&mut self, fps: u32) -> ResultType<()> {
+        #[cfg(target_os = "macos")]
+        if let Some(vt) = self.vt_zc.as_ref() {
+            vt.set_fps_hint(fps);
+        }
+        let _ = fps;
+        Ok(())
+    }
+
+    #[cfg(target_os = "macos")]
+    fn set_async_frame_sink(&mut self, sink: crate::codec::AsyncVideoFrameSink) -> bool {
+        if let Some(vt) = self.vt_zc.as_mut() {
+            vt.set_async_sink(self.format, sink)
+        } else {
+            false
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn is_async_push(&self) -> bool {
+        self.vt_zc.as_ref().map(|v| v.is_async_push()).unwrap_or(false)
     }
 
     fn set_max_bitrate_kbps(&mut self, cap: Option<u32>) {

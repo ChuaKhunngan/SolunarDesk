@@ -93,6 +93,9 @@ pub enum EncoderCfg {
     VRAM(VRamEncoderConfig),
 }
 
+#[cfg(target_os = "macos")]
+pub type AsyncVideoFrameSink = Box<dyn Fn(VideoFrame, u32) + Send + Sync>;
+
 pub trait EncoderApi {
     fn new(cfg: EncoderCfg, i444: bool) -> ResultType<Self>
     where
@@ -124,6 +127,16 @@ pub trait EncoderApi {
     fn is_hardware(&self) -> bool;
 
     fn is_hdr10(&self) -> bool {
+        false
+    }
+
+    #[cfg(target_os = "macos")]
+    fn set_async_frame_sink(&mut self, _sink: AsyncVideoFrameSink) -> bool {
+        false
+    }
+
+    #[cfg(target_os = "macos")]
+    fn is_async_push(&self) -> bool {
         false
     }
 
