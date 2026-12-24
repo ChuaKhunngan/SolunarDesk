@@ -28,8 +28,8 @@ namespace {
 
 using Microsoft::WRL::ComPtr;
 
-constexpr size_t kMaxQueueCapacity = 8;
-constexpr size_t kCopyRingSize = 10;
+constexpr size_t kMaxQueueCapacity = 12;
+constexpr size_t kCopyRingSize = 14;
 constexpr double kIdleSleepTimeoutSec = 1.5;
 
 double NowSeconds() {
@@ -288,7 +288,7 @@ struct QueuedFrame {
   bool cas_applied = false;
 };
 
-constexpr size_t kCadenceWindowSize = 24;
+constexpr size_t kCadenceWindowSize = 72;
 
 struct StreamCopyRing {
   std::mutex mutex;
@@ -306,6 +306,8 @@ struct OutputStreamState {
   double ema_interval = 1.0 / 60.0;
   double jitter_envelope = 0.001;
   double last_base_cadence = 1.0 / 60.0;
+  double locked_divisor = 0.0;
+  double ema_queue_depth = 0.0;
   double next_deliver_time = 0.0;
   double oversample_phase = 1.0;
   int consecutive_two_count = 0;
@@ -322,25 +324,39 @@ struct OutputStreamState {
   std::vector<double> stats_del_ms;
 };
 
-double ComputeBaseCadence(const OutputStreamState& st, double period) {
+// Sticky integer-divisor cadence lock with hysteresis: prevents transient
+// Wi-Fi / AWDL arrival bursts from pulling a locked 120fps (2xVSync) or
+// 80fps (3xVSync) stream into non-integer beat-frequency judder.
+double ComputeBaseCadence(OutputStreamState& st, double period) {
   if (period <= 0.0) return 1.0 / 60.0;
   const double raw_interval =
       (st.recent_dts.size() >= 4) ? st.ema_interval : period;
   const double source_interval = (std::max)(period, raw_interval);
   const double ratio = source_interval / period;
-  if (ratio <= 1.07) {
+  if (ratio <= 1.08) {
+    st.locked_divisor = 1.0;
     return period;
+  }
+  if (st.locked_divisor >= 2.0 && st.locked_divisor <= 8.0) {
+    if (std::fabs(ratio - st.locked_divisor) <= 0.14 * st.locked_divisor) {
+      return st.locked_divisor * period;
+    }
+    st.locked_divisor = 0.0;
   }
   const double nearest_k = std::round(ratio);
   if (nearest_k >= 2.0 && nearest_k <= 8.0 &&
-      std::fabs(ratio - nearest_k) <= 0.06 * nearest_k) {
+      std::fabs(ratio - nearest_k) <= 0.08 * nearest_k) {
+    st.locked_divisor = nearest_k;
     return nearest_k * period;
   }
   return source_interval;
 }
 
 double ComputeTargetCushion(double jitter_envelope, double base_cadence) {
-  if (jitter_envelope >= 0.012 || jitter_envelope >= base_cadence * 1.3) {
+  if (jitter_envelope >= 0.018 || jitter_envelope >= base_cadence * 1.8) {
+    return 3.5;
+  }
+  if (jitter_envelope >= 0.012 || jitter_envelope >= base_cadence * 1.25) {
     return 2.5;
   }
   if (jitter_envelope >= 0.008 || jitter_envelope >= base_cadence * 0.85) {
@@ -352,17 +368,19 @@ double ComputeTargetCushion(double jitter_envelope, double base_cadence) {
   return 0.5;
 }
 
+// Gentle drift correction based on smoothed queue depth so transient Wi-Fi
+// arrival clumps never trigger aggressive drain/starve oscillations.
 double ComputePacedInterval(double base_cadence,
                             double period,
-                            size_t queue_after_pop,
+                            double smoothed_queue_depth,
                             double target_cushion) {
-  const double error = static_cast<double>(queue_after_pop) - target_cushion;
+  const double error = smoothed_queue_depth - target_cushion;
   double paced = base_cadence;
-  if (error > 0.5) {
-    const double nudge = (std::min)(0.18, error * 0.08);
+  if (error > 0.75) {
+    const double nudge = (std::min)(0.05, (error - 0.75) * 0.025);
     paced = base_cadence * (1.0 - nudge);
-  } else if (error < -0.5) {
-    const double nudge = (std::min)(0.15, (-error) * 0.08);
+  } else if (error < -0.75) {
+    const double nudge = (std::min)(0.05, (-error - 0.75) * 0.025);
     paced = base_cadence * (1.0 + nudge);
   }
   return (std::max)(period, paced);
@@ -460,6 +478,8 @@ class SolunarWinFramePacer {
           st.queue.clear();
           st.next_deliver_time = 0.0;
           st.oversample_phase = 1.0;
+          st.locked_divisor = 0.0;
+          st.ema_queue_depth = 0.0;
           st.consecutive_two_count = 0;
         }
       }
@@ -670,17 +690,23 @@ class SolunarWinFramePacer {
           const double dt =
               (st.last_arrival_time > 0.0) ? (now - st.last_arrival_time) : 0.0;
           const double vfr_idle_threshold = (std::max)(period * 4.0, 0.065);
+          const double hard_idle_threshold = (std::max)(period * 6.0, 0.160);
 
-          if (st.last_arrival_time == 0.0 || dt > vfr_idle_threshold) {
-            // Zone 0: VFR Idle Instant Wakeup -- flush stale queue and anchor next
-            // frame for 0ms hold while preserving learned cadence across short pauses.
+          if (st.last_arrival_time == 0.0 ||
+              (st.queue.empty() && dt > vfr_idle_threshold) ||
+              dt > hard_idle_threshold) {
+            // Zone 0: VFR Idle Instant Wakeup -- only reset when truly idle
+            // (>160ms hard idle, or queue already drained >65ms) so 45-70ms
+            // Wi-Fi/AWDL radio stalls never wipe queued frames or reset jitter.
             st.queue.clear();
             st.next_deliver_time = 0.0;
             st.oversample_phase = 1.0;
+            st.ema_queue_depth = 0.0;
             if (dt > 3.0) {
               st.recent_dts.clear();
               st.recent_dt_sum = 0.0;
               st.ema_interval = period;
+              st.locked_divisor = 0.0;
             }
             st.jitter_envelope = (std::max)(0.0005, st.jitter_envelope * 0.5);
             st.consecutive_two_count = 0;
@@ -1000,13 +1026,13 @@ class SolunarWinFramePacer {
               bool chosen_cas_applied = false;
               const double head_age = now - st.queue.front().arrival_time;
               const size_t keep_frames = (std::min)(
-                  static_cast<size_t>(5),
+                  static_cast<size_t>(6),
                   (std::max)(static_cast<size_t>(2),
                              static_cast<size_t>(std::ceil(target_cushion)) + 1));
-              const double severe_age = (std::max)(base_cadence * 6.0, 0.090);
+              const double severe_age = (std::max)(base_cadence * 8.0, 0.130);
               const bool severe_overflow =
                   (st.queue.size() >= kMaxQueueCapacity) ||
-                  (st.queue.size() > keep_frames + 1 && head_age > severe_age);
+                  (st.queue.size() > keep_frames + 2 && head_age > severe_age);
 
               if (severe_overflow) {
                 // Hard latency guard: trim backlog down to 1 frame to deliver + cushion.
@@ -1020,15 +1046,16 @@ class SolunarWinFramePacer {
                 chosen_fence_value = st.queue.front().fence_value;
                 chosen_cas_applied = st.queue.front().cas_applied;
                 st.queue.pop_front();
+                st.ema_queue_depth = static_cast<double>(st.queue.size());
                 const double paced = ComputePacedInterval(
-                    base_cadence, period, st.queue.size(), target_cushion);
+                    base_cadence, period, st.ema_queue_depth, target_cushion);
                 st.next_deliver_time = now + paced;
                 st.consecutive_two_count = 0;
               } else {
                 const bool is_due = (st.next_deliver_time <= 0.0) ||
                                     (now + period * 0.45 >= st.next_deliver_time);
                 if (is_due) {
-                  const double gentle_age = (std::max)(base_cadence * 3.5, 0.055);
+                  const double gentle_age = (std::max)(base_cadence * 5.0, 0.085);
                   if (st.queue.size() > keep_frames && head_age > gentle_age) {
                     // Gentle 1-frame-per-VSync trim preserves burst cushion without jumps.
                     st.queue.pop_front();
@@ -1053,8 +1080,10 @@ class SolunarWinFramePacer {
                   chosen_fence_value = st.queue.front().fence_value;
                   chosen_cas_applied = st.queue.front().cas_applied;
                   st.queue.pop_front();
+                  st.ema_queue_depth = st.ema_queue_depth * 0.90 +
+                                       static_cast<double>(st.queue.size()) * 0.10;
                   const double paced = ComputePacedInterval(
-                      base_cadence, period, st.queue.size(), target_cushion);
+                      base_cadence, period, st.ema_queue_depth, target_cushion);
                   AdvanceNextDeliverTime(st, now, period, paced);
                 }
               }

@@ -12,14 +12,30 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <cwchar>
 #include <memory>
 #include <mutex>
+#include <string>
 #include <unordered_map>
 #include <vector>
 
 namespace {
+
+void EmitDirectLog(const std::string& line) {
+  using LogStatsFn = void (*)(const char*);
+  static LogStatsFn fn = []() -> LogStatsFn {
+    HMODULE mod = GetModuleHandleW(L"libsolunardesk.dll");
+    if (!mod) mod = GetModuleHandleW(nullptr);
+    if (!mod) return nullptr;
+    return reinterpret_cast<LogStatsFn>(
+        GetProcAddress(mod, "solunar_log_pacer_stats"));
+  }();
+  if (fn) {
+    fn(line.c_str());
+  }
+}
 
 using Microsoft::WRL::ComPtr;
 
@@ -1143,6 +1159,13 @@ class HwndDirectPresenter {
       dcomp_target_->SetRoot(dcomp_visual_.Get());
       dcomp_device_->Commit();
       visual_attached_ = true;
+      char buf[192];
+      std::snprintf(
+          buf, sizeof(buf),
+          "[SolunarDirectDComp] active=1 hwnd=%p pieces=%zu size=%ux%u hdr=%d",
+          static_cast<void*>(hwnd_), pieces_.size(), sc_width_, sc_height_,
+          output_is_hdr_ ? 1 : 0);
+      EmitDirectLog(buf);
       return true;
     }
     return false;
@@ -1153,6 +1176,11 @@ class HwndDirectPresenter {
       dcomp_target_->SetRoot(nullptr);
       dcomp_device_->Commit();
       visual_attached_ = false;
+      char buf[128];
+      std::snprintf(buf, sizeof(buf),
+                    "[SolunarDirectDComp] active=0 hwnd=%p",
+                    static_cast<void*>(hwnd_));
+      EmitDirectLog(buf);
       return true;
     }
     return false;

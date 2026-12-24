@@ -437,12 +437,21 @@ extern "C" int solunar_vt_zc_encode_iosurface(void *handle, void *iosurface,
     return static_cast<int>(st);
   }
 
-  // Non-blocking drain: immediately emit any already-completed frames from the
-  // async Media Engine pipeline without stalling on the frame just submitted.
+  // Non-blocking drain with a tiny bounded catch-up wait (up to 1.5ms) when
+  // the pipeline already has >=2 frames in flight and no packet is ready yet:
+  // catches frames that are sub-millisecond away from completing instead of
+  // returning EAGAIN and clumping 2 frames together on the next tick.
   std::deque<VtZcEncodedFrame> to_emit;
   OSStatus err = noErr;
   {
-    std::lock_guard<std::mutex> lk(enc->ready_mu);
+    std::unique_lock<std::mutex> lk(enc->ready_mu);
+    if (enc->ready_frames.empty() && enc->in_flight >= 2 &&
+        enc->last_error == noErr && !enc->destroyed) {
+      enc->ready_cv.wait_for(lk, std::chrono::microseconds(1500), [&]() {
+        return !enc->ready_frames.empty() || enc->last_error != noErr ||
+               enc->destroyed;
+      });
+    }
     to_emit.swap(enc->ready_frames);
     err = enc->last_error;
     enc->last_error = noErr;
