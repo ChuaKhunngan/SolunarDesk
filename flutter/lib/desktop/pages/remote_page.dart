@@ -326,6 +326,14 @@ class _RemotePageState extends State<RemotePage>
           if (targetW < 1280 || targetH < 720) return;
           final resolutions = pi.resolutions;
           final currentDisplayObj = pi.tryGetDisplayIfNotAllDisplay();
+          final isMacVirtualDisplay = pi.platform == kPeerPlatformMacOS &&
+              pi.macosVirtualDisplayCount > 0 &&
+              pi.currentDisplay >= pi.displays.length - pi.macosVirtualDisplayCount;
+          if ((currentDisplayObj?.isVirtualDisplayResolution ?? false) ||
+              isMacVirtualDisplay) {
+            _adaptiveResolutionApplied = true;
+            return;
+          }
           double macScale = 1.0;
           if (pi.platform == kPeerPlatformMacOS && currentDisplayObj != null) {
             final scale = currentDisplayObj.scale;

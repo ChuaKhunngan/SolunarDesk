@@ -457,20 +457,26 @@ impl<T: InvokeUiSession> Session<T> {
     }
 
     pub fn toggle_virtual_display(&self, index: i32, on: bool) {
-        if !on {
-            // Clear persisted virtual-display entry so reconnecting never
-            // resurrects or duplicates a removed/disabled virtual display.
+        {
             let mut lc = self.lc.write().unwrap();
-            let cur = lc.get_option("virtual-display");
-            if !cur.is_empty() {
-                let remaining: Vec<&str> = if index < 0 {
-                    Vec::new()
-                } else {
-                    cur.split(',')
-                        .filter(|s| !s.is_empty() && s.parse::<i32>().ok() != Some(index))
-                        .collect()
-                };
-                lc.set_option("virtual-display".to_owned(), remaining.join(","));
+            // Always clear stale persisted secondary/virtual display resolutions
+            // when creating or removing a virtual display so a freshly created
+            // virtual display never reverts to a previous session's orientation.
+            lc.clear_non_primary_custom_resolutions();
+            if !on {
+                // Clear persisted virtual-display entry so reconnecting never
+                // resurrects or duplicates a removed/disabled virtual display.
+                let cur = lc.get_option("virtual-display");
+                if !cur.is_empty() {
+                    let remaining: Vec<&str> = if index < 0 {
+                        Vec::new()
+                    } else {
+                        cur.split(',')
+                            .filter(|s| !s.is_empty() && s.parse::<i32>().ok() != Some(index))
+                            .collect()
+                    };
+                    lc.set_option("virtual-display".to_owned(), remaining.join(","));
+                }
             }
         }
         let mut misc = Misc::new();
@@ -993,7 +999,7 @@ impl<T: InvokeUiSession> Session<T> {
     }
 
     pub fn switch_display(&self, display: i32) {
-        let (w, h) = match self.lc.read().unwrap().get_custom_resolution(display) {
+        let (w, h) = match self.lc.read().unwrap().get_fresh_custom_resolution(display) {
             Some((w, h)) => (w, h),
             None => (0, 0),
         };
@@ -1719,6 +1725,15 @@ impl<T: InvokeUiSession> Session<T> {
     pub fn change_resolution(&self, display: i32, width: i32, height: i32) {
         *self.last_change_display.lock().unwrap() =
             ChangeDisplayRecord::new(display, width, height);
+        // Persist immediately so an auxiliary window switching to `display`
+        // right after (e.g. rotating a virtual display in Screen Arrangement
+        // before clicking Confirm) never reads a stale pre-rotation resolution.
+        if width > 0 && height > 0 {
+            self.lc
+                .write()
+                .unwrap()
+                .set_custom_resolution(display, Some((width, height)));
+        }
         self.do_change_resolution(display, width, height);
     }
 

@@ -4435,6 +4435,17 @@ impl LoginConfigHandler {
             .map(|r| (r.w, r.h))
     }
 
+    /// Reads the latest persisted custom resolution from disk so multi-window
+    /// sessions (e.g. main window rotating a virtual display before an auxiliary
+    /// window switches to it) never send a stale cached resolution.
+    #[inline]
+    pub fn get_fresh_custom_resolution(&self, display: i32) -> Option<(i32, i32)> {
+        self.load_config()
+            .custom_resolutions
+            .get(&display.to_string())
+            .map(|r| (r.w, r.h))
+    }
+
     #[inline]
     pub fn set_custom_resolution(&mut self, display: i32, wh: Option<(i32, i32)>) {
         let display = display.to_string();
@@ -4450,6 +4461,20 @@ impl LoginConfigHandler {
             }
         }
         self.save_config(config);
+    }
+
+    /// Clears persisted custom resolutions for secondary/virtual display indices
+    /// (`display > 0`) so a newly created or removed virtual display never
+    /// inherits a stale orientation/resolution from a previous session.
+    pub fn clear_non_primary_custom_resolutions(&mut self) {
+        let mut config = self.load_config();
+        let before = config.custom_resolutions.len();
+        config
+            .custom_resolutions
+            .retain(|k, _| k.parse::<i32>().map(|idx| idx <= 0).unwrap_or(true));
+        if config.custom_resolutions.len() != before {
+            self.save_config(config);
+        }
     }
 
     /// Get user name.

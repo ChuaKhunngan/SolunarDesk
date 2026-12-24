@@ -349,7 +349,9 @@ final class SolunarMetalDirectView: NSView {
         // directly into Display P3 / XDR primaries.
         metalLayer.colorspace = CGColorSpace(name: CGColorSpace.sRGB)
         metalLayer.framebufferOnly = true
-        metalLayer.displaySyncEnabled = SolunarFramePacer.globalEnabled
+        // Always latch Direct Metal presents to display VSync even when
+        // adaptive frame pacing is OFF, preventing unaligned mid-VBlank clumping.
+        metalLayer.displaySyncEnabled = true
         metalLayer.allowsNextDrawableTimeout = false
         metalLayer.wantsExtendedDynamicRangeContent = true
         metalLayer.isOpaque = true
@@ -614,14 +616,6 @@ final class SolunarMetalDirectRenderer {
     func setFramePacing(_ enabled: Bool) {
         SolunarFramePacer.setGlobalEnabled(enabled)
         SolunarCvTextureRegistryStore.shared.setFramePacingEnabled(enabled)
-        os_unfair_lock_lock(&lock)
-        let views = surfaces.values.compactMap { $0.metalView }
-        os_unfair_lock_unlock(&lock)
-        DispatchQueue.main.async {
-            for view in views {
-                view.metalLayer.displaySyncEnabled = enabled
-            }
-        }
     }
 
     /// Returns live per-window render telemetry (HDR capability, active native HDR10 output,
@@ -1798,6 +1792,8 @@ final class SolunarFramePacer {
 
     // Adaptive cadence & timing state
     private var refreshPeriodSec: CFTimeInterval = 1.0 / 60.0
+    private var measuredPeriodSec: CFTimeInterval = 1.0 / 60.0
+    private var lastVsyncTime: CFTimeInterval = 0
     private var lastArrivalTime: CFTimeInterval = 0
     private var recentDts: [Double] = []
     private var recentDtSum: Double = 0
@@ -1806,7 +1802,9 @@ final class SolunarFramePacer {
     private var lastBaseCadence: CFTimeInterval = 1.0 / 60.0
     private var lockedDivisor: Double = 0
     private var emaQueueDepth: Double = 0
-    private var nextDeliverTime: CFTimeInterval = 0
+    private var vsyncTicksRemaining: Int = 0
+    private var driftCooldownFrames: Int = 0
+    private var fracVsyncPhase: Double = 1.0
     private var oversamplePhase: Double = 1.0
     private var consecutiveTwoCount: Int = 0
 
@@ -1821,14 +1819,14 @@ final class SolunarFramePacer {
     private var statsArrIntervalsMs: [Double] = []
     private var statsDelIntervalsMs: [Double] = []
 
-    private let maxQueueCapacity = 8
+    private let maxQueueCapacity = 14
     private let cadenceWindowSize = 72
     private let idleSleepTimeoutSec: CFTimeInterval = 1.5
     private let statsReportIntervalSec: CFTimeInterval = 2.0
 
     init(onDeliver: @escaping (CVPixelBuffer) -> Void) {
         self.onDeliver = onDeliver
-        self.queue.reserveCapacity(9)
+        self.queue.reserveCapacity(15)
         self.recentDts.reserveCapacity(72)
         self.statsArrIntervalsMs.reserveCapacity(512)
         self.statsDelIntervalsMs.reserveCapacity(512)
@@ -1858,15 +1856,22 @@ final class SolunarFramePacer {
             lockedDivisor = nearestK
             return nearestK * period
         }
+        lockedDivisor = 0
         return sourceInterval
     }
 
     private func computeTargetCushionLocked(baseCadence: CFTimeInterval) -> Double {
-        if jitterEnvelope >= 0.015 || jitterEnvelope >= baseCadence * 1.5 {
-            return 2.5
+        if jitterEnvelope >= 0.022 || jitterEnvelope >= baseCadence * 2.2 {
+            return 4.0
         }
-        if jitterEnvelope >= 0.008 || jitterEnvelope >= baseCadence * 0.85 {
-            return 1.75
+        if jitterEnvelope >= 0.015 || jitterEnvelope >= baseCadence * 1.5 {
+            return 3.0
+        }
+        if jitterEnvelope >= 0.010 || jitterEnvelope >= baseCadence * 1.0 {
+            return 2.25
+        }
+        if jitterEnvelope >= 0.006 || jitterEnvelope >= baseCadence * 0.65 {
+            return 1.5
         }
         if jitterEnvelope >= 0.003 || jitterEnvelope >= baseCadence * 0.30 {
             return 1.0
@@ -1882,28 +1887,42 @@ final class SolunarFramePacer {
     ) -> CFTimeInterval {
         let error = smoothedQueueDepth - targetCushion
         var paced = baseCadence
-        if error > 0.75 {
-            let nudge = min(0.05, (error - 0.75) * 0.025)
+        if error > 1.0 {
+            let nudge = min(0.04, (error - 1.0) * 0.02)
             paced = baseCadence * (1.0 - nudge)
-        } else if error < -0.75 {
-            let nudge = min(0.05, (-error - 0.75) * 0.025)
+        } else if error < -1.0 {
+            let nudge = min(0.04, (-error - 1.0) * 0.02)
             paced = baseCadence * (1.0 + nudge)
         }
         return max(period, paced)
     }
 
-    private func advanceNextDeliverTimeLocked(
-        now: CFTimeInterval,
-        period: CFTimeInterval,
-        pacedInterval: CFTimeInterval
-    ) {
-        if nextDeliverTime <= 0 {
-            nextDeliverTime = now + pacedInterval
-            return
+    private func scheduleNextDeliveryLocked(targetCushion: Double) {
+        if driftCooldownFrames > 0 {
+            driftCooldownFrames -= 1
         }
-        nextDeliverTime += pacedInterval
-        if nextDeliverTime < now + period * 0.5 || nextDeliverTime > now + pacedInterval * 1.5 {
-            nextDeliverTime = now + pacedInterval
+        if lockedDivisor >= 1.0 {
+            var k = max(1, Int(lockedDivisor.rounded()))
+            let err = emaQueueDepth - targetCushion
+            if driftCooldownFrames == 0 {
+                if err > 1.5 && k > 1 {
+                    k -= 1
+                    driftCooldownFrames = 24
+                } else if err < -1.5 {
+                    k += 1
+                    driftCooldownFrames = 24
+                }
+            }
+            vsyncTicksRemaining = k
+            fracVsyncPhase = 0.0
+        } else {
+            vsyncTicksRemaining = 0
+            if fracVsyncPhase >= 1.0 {
+                fracVsyncPhase -= 1.0
+                if fracVsyncPhase >= 1.0 {
+                    fracVsyncPhase = 0.0
+                }
+            }
         }
     }
 
@@ -2024,16 +2043,18 @@ final class SolunarFramePacer {
             return
         }
 
-        let period = refreshPeriodSec
+        let period = measuredPeriodSec > 0 ? measuredPeriodSec : refreshPeriodSec
         let dt = lastArrivalTime > 0 ? (now - lastArrivalTime) : 0
-        let vfrIdleThreshold = max(period * 4.0, 0.065)
-        let hardIdleThreshold = max(period * 6.0, 0.160)
+        let vfrIdleThreshold = max(period * 4.0, 0.075)
+        let hardIdleThreshold = max(period * 6.0, 0.180)
 
         if lastArrivalTime == 0 || (queue.isEmpty && dt > vfrIdleThreshold) || dt > hardIdleThreshold {
-            // Zone 0: VFR Idle Instant Wakeup — preserve queue across 45-70ms
+            // Zone 0: VFR Idle Instant Wakeup — preserve queue across 45-75ms
             // Wi-Fi/AWDL radio stalls while still waking instantly after real idle.
             queue.removeAll(keepingCapacity: true)
-            nextDeliverTime = 0
+            vsyncTicksRemaining = 0
+            driftCooldownFrames = 0
+            fracVsyncPhase = 1.0
             oversamplePhase = 1.0
             emaQueueDepth = 0
             if dt > 3.0 {
@@ -2132,7 +2153,9 @@ final class SolunarFramePacer {
             latestFrame = last.buffer
         }
         queue.removeAll(keepingCapacity: true)
-        nextDeliverTime = 0
+        vsyncTicksRemaining = 0
+        driftCooldownFrames = 0
+        fracVsyncPhase = 1.0
         oversamplePhase = 1.0
         lockedDivisor = 0
         emaQueueDepth = 0
@@ -2230,16 +2253,50 @@ final class SolunarFramePacer {
             return
         }
 
-        let period = refreshPeriodSec
-        let vfrIdleThreshold = max(period * 4.0, 0.065)
+        let nominalPeriod = refreshPeriodSec
+        if lastVsyncTime > 0 && nominalPeriod > 0 {
+            let tickDt = now - lastVsyncTime
+            if tickDt >= nominalPeriod * 0.85 && tickDt <= nominalPeriod * 1.15 {
+                if measuredPeriodSec < nominalPeriod * 0.80 || measuredPeriodSec > nominalPeriod * 1.20 {
+                    measuredPeriodSec = tickDt
+                } else {
+                    measuredPeriodSec = measuredPeriodSec * 0.92 + tickDt * 0.08
+                }
+            }
+        } else if nominalPeriod > 0 {
+            measuredPeriodSec = nominalPeriod
+        }
+        lastVsyncTime = now
+        let period = measuredPeriodSec > 0 ? measuredPeriodSec : nominalPeriod
+        let vfrIdleThreshold = max(period * 4.0, 0.075)
         let baseCadence = computeBaseCadenceLocked(period: period)
         lastBaseCadence = baseCadence
         let targetCushion = computeTargetCushionLocked(baseCadence: baseCadence)
 
+        var isDue = false
+        if lockedDivisor >= 1.0 {
+            if vsyncTicksRemaining > 0 {
+                vsyncTicksRemaining -= 1
+            }
+            isDue = (vsyncTicksRemaining <= 0)
+        } else {
+            let paced = computePacedInterval(
+                baseCadence: baseCadence,
+                period: period,
+                smoothedQueueDepth: emaQueueDepth,
+                targetCushion: targetCushion
+            )
+            fracVsyncPhase += (paced > 0) ? (period / paced) : 1.0
+            isDue = (fracVsyncPhase >= 1.0)
+        }
+
         if queue.isEmpty {
-            let isDue = (nextDeliverTime <= 0) || (now + period * 0.45 >= nextDeliverTime)
-            if isDue && lastArrivalTime > 0 && (now - lastArrivalTime) <= vfrIdleThreshold {
-                statsRepeats += 1
+            if isDue {
+                if lastArrivalTime > 0 && (now - lastArrivalTime) <= vfrIdleThreshold {
+                    statsRepeats += 1
+                }
+                vsyncTicksRemaining = 0
+                if fracVsyncPhase > 1.0 { fracVsyncPhase = 1.0 }
             }
             if lastArrivalTime > 0 && (now - lastArrivalTime) > idleSleepTimeoutSec {
                 if isRunning, let link = displayLink {
@@ -2271,10 +2328,10 @@ final class SolunarFramePacer {
         }
 
         let headAge = now - queue[0].arrivalTime
-        let keepFrames = min(5, max(2, Int(ceil(targetCushion)) + 1))
-        let severeAge = max(baseCadence * 7.0, 0.115)
+        let keepFrames = min(7, max(2, Int(ceil(targetCushion)) + 1))
+        let severeAge = max(baseCadence * 10.0, 0.155)
         let severeOverflow = (queue.count >= maxQueueCapacity)
-            || (queue.count > keepFrames + 2 && headAge > severeAge)
+            || (queue.count > keepFrames + 3 && headAge > severeAge)
 
         if severeOverflow {
             // Hard latency guard: trim backlog down to 1 frame to deliver + cushion.
@@ -2284,44 +2341,29 @@ final class SolunarFramePacer {
             }
             frameToDeliver = queue.removeFirst().buffer
             emaQueueDepth = Double(queue.count)
-            let paced = computePacedInterval(
-                baseCadence: baseCadence,
-                period: period,
-                smoothedQueueDepth: emaQueueDepth,
-                targetCushion: targetCushion
-            )
-            nextDeliverTime = now + paced
+            scheduleNextDeliveryLocked(targetCushion: targetCushion)
             consecutiveTwoCount = 0
-        } else {
-            let isDue = (nextDeliverTime <= 0) || (now + period * 0.45 >= nextDeliverTime)
-            if isDue {
-                let gentleAge = max(baseCadence * 5.0, 0.085)
-                if queue.count > keepFrames && headAge > gentleAge {
-                    // Gentle 1-frame-per-VSync trim preserves burst cushion without jumps.
+        } else if isDue {
+            let gentleAge = max(baseCadence * 7.0, 0.105)
+            if queue.count > keepFrames && headAge > gentleAge {
+                // Gentle 1-frame-per-VSync trim preserves burst cushion without jumps.
+                queue.removeFirst()
+                statsDrops += 1
+                consecutiveTwoCount = 0
+            } else if baseCadence <= period * 1.05 && queue.count == 2 {
+                // 1:1 matched low-jitter clock-drift trim (only when running at native display Hz).
+                consecutiveTwoCount += 1
+                if consecutiveTwoCount >= 60 && jitterEnvelope < period * 0.15 && headAge > period * 1.6 {
                     queue.removeFirst()
                     statsDrops += 1
                     consecutiveTwoCount = 0
-                } else if baseCadence <= period * 1.05 && queue.count == 2 {
-                    // 1:1 matched low-jitter clock-drift trim (only when running at native display Hz).
-                    consecutiveTwoCount += 1
-                    if consecutiveTwoCount >= 60 && jitterEnvelope < period * 0.15 && headAge > period * 1.6 {
-                        queue.removeFirst()
-                        statsDrops += 1
-                        consecutiveTwoCount = 0
-                    }
-                } else {
-                    consecutiveTwoCount = 0
                 }
-                frameToDeliver = queue.removeFirst().buffer
-                emaQueueDepth = emaQueueDepth * 0.90 + Double(queue.count) * 0.10
-                let paced = computePacedInterval(
-                    baseCadence: baseCadence,
-                    period: period,
-                    smoothedQueueDepth: emaQueueDepth,
-                    targetCushion: targetCushion
-                )
-                advanceNextDeliverTimeLocked(now: now, period: period, pacedInterval: paced)
+            } else {
+                consecutiveTwoCount = 0
             }
+            frameToDeliver = queue.removeFirst().buffer
+            emaQueueDepth = emaQueueDepth * 0.90 + Double(queue.count) * 0.10
+            scheduleNextDeliveryLocked(targetCushion: targetCushion)
         }
 
         if frameToDeliver != nil {

@@ -5154,14 +5154,30 @@ impl Connection<'_> {
 
                 #[cfg(not(any(target_os = "android", target_os = "ios")))]
                 if !self.view_camera && s.width != 0 && s.height != 0 {
-                    self.change_resolution(
-                        None,
-                        &Resolution {
-                            width: s.width,
-                            height: s.height,
-                            ..Default::default()
-                        },
-                    );
+                    // Never implicitly override a macOS virtual display's active
+                    // orientation/resolution during SwitchDisplay (e.g. when an
+                    // auxiliary multi-monitor window attaches); explicit
+                    // ChangeDisplayResolution/ChangeResolution requests handle it.
+                    #[cfg(target_os = "macos")]
+                    let is_macos_virtual = display_service::try_get_displays()
+                        .ok()
+                        .and_then(|ds| ds.get(display_idx).map(|d| d.name()))
+                        .and_then(|name| name.parse::<u32>().ok())
+                        .map(crate::platform::macos_virtual_display::is_virtual_display_id)
+                        .unwrap_or(false);
+                    #[cfg(not(target_os = "macos"))]
+                    let is_macos_virtual = false;
+
+                    if !is_macos_virtual {
+                        self.change_resolution(
+                            None,
+                            &Resolution {
+                                width: s.width,
+                                height: s.height,
+                                ..Default::default()
+                            },
+                        );
+                    }
                 }
             }
 
