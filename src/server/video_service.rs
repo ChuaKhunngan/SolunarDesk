@@ -690,6 +690,14 @@ fn run(vs: VideoService) -> ResultType<()> {
     #[cfg(windows)]
     let dxgi_recovery_state = vs.dxgi_recovery_state.clone();
     let sp = vs.sp;
+    #[cfg(all(target_os = "macos", feature = "hwcodec"))]
+    if Encoder::negotiated_codec() != CodecFormat::H265 {
+        // Non-H265 encoders (e.g. H264 / VP9 / AV1) cannot consume macOS P010
+        // IOSurfaces; clear any stale 10-bit capture flags before opening the
+        // capturer so we never enter a cap_p010=true / enc_p010=false SWITCH loop.
+        scrap::quartz::set_hdr10_active(false);
+        scrap::quartz::set_sdr10_active(false);
+    }
     let mut c = get_capturer(vs.source, display_idx, last_portable_service_running)?;
     #[cfg(windows)]
     // ACCESS_LOST marks the next successful capturer creation as a recovery. This timestamp is
@@ -762,6 +770,10 @@ fn run(vs: VideoService) -> ResultType<()> {
     let (local_hdr10, local_sdr10, local_p3) = {
         let enc_is_p010 = encoder.yuvfmt().pixfmt == scrap::Pixfmt::P010;
         if cap_was_p010 != enc_is_p010 {
+            if !enc_is_p010 {
+                scrap::quartz::set_hdr10_active(false);
+                scrap::quartz::set_sdr10_active(false);
+            }
             log::info!(
                 "switch due to macOS P010 capturer/encoder pixel format sync (cap_p010={}, enc_p010={})",
                 cap_was_p010,

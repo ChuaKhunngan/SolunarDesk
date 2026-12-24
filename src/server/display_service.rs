@@ -592,6 +592,19 @@ pub fn restore_resolutions() {
     for (name, res) in CHANGED_RESOLUTIONS.read().unwrap().iter() {
         let (w, h) = res.original;
         log::info!("Restore resolution of display '{}' to ({}, {})", name, w, h);
+        #[cfg(target_os = "macos")]
+        {
+            match crate::platform::restore_resolution_directly(name) {
+                Ok(true) => {
+                    log::info!("Restored exact saved CGDisplayMode for display '{}'", name);
+                    continue;
+                }
+                Ok(false) => {}
+                Err(e) => {
+                    log::warn!("restore_resolution_directly failed for '{}': {}", name, e);
+                }
+            }
+        }
         if let Err(e) = crate::platform::change_resolution(name, w as _, h as _) {
             log::error!(
                 "Failed to restore resolution of display '{}' to ({},{}): {}",

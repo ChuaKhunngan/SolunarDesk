@@ -8145,8 +8145,6 @@ mod raii {
                 {
                     *WALLPAPER_REMOVER.lock().unwrap() = None;
                 }
-                #[cfg(not(any(target_os = "android", target_os = "ios")))]
-                display_service::restore_resolutions();
                 #[cfg(windows)]
                 let _ = virtual_display_manager::reset_all();
                 #[cfg(target_os = "macos")]
@@ -8154,7 +8152,10 @@ mod raii {
                     log::info!("Last remote session ended; destroying macOS virtual displays");
                     crate::platform::macos_virtual_display::destroy_all_virtual_displays();
                     display_service::force_resync_displays();
+                    std::thread::sleep(std::time::Duration::from_millis(150));
                 }
+                #[cfg(not(any(target_os = "android", target_os = "ios")))]
+                display_service::restore_resolutions();
                 #[cfg(target_os = "linux")]
                 if self.1 == AuthConnType::Remote || self.1 == AuthConnType::ViewCamera {
                     wayland::try_close_portal_session();

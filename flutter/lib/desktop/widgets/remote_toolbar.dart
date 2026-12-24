@@ -4698,6 +4698,15 @@ class _CloseMenu extends StatelessWidget {
         if (await showConnEndAuditDialogCloseCanceled(ffi: ffi)) {
           return;
         }
+        if (!isMainDesktopWindow) {
+          try {
+            await DesktopMultiWindow.invokeMethod(
+              kMainWindowId,
+              kWindowEventSolunarDisconnectPeer,
+              jsonEncode({'id': id}),
+            );
+          } catch (_) {}
+        }
         closeConnection(id: id);
       },
       color: Colors.transparent,

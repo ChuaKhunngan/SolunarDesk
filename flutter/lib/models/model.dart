@@ -1834,6 +1834,13 @@ class FfiModel with ChangeNotifier {
           updateCurDisplay(sessionId);
         } else {
           if (_pi.displays.isNotEmpty) {
+            if (isDesktop && !isMainDesktopWindow && _pi.displays.length <= 1) {
+              // Auxiliary fullscreen window whose assigned virtual/secondary
+              // display was just removed: avoid switching to display 0 (which
+              // would mirror the main window) or popping a modal dialog while
+              // the main window closes this auxiliary window.
+              return;
+            }
             // Notify to switch display
             msgBox(sessionId, 'custom-nook-nocancel-hasclose-info', 'Prompt',
                 'display_is_plugged_out_msg', '', parent.target!.dialogManager);

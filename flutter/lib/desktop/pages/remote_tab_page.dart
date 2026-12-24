@@ -493,6 +493,24 @@ class _ConnectionTabPageState extends State<ConnectionTabPage> {
       // ???
     } else if (call.method == "onDestroy") {
       tabController.clear();
+      Future.microtask(() async {
+        final wc = WindowController.fromWindowId(windowId());
+        try {
+          await wc.setPreventClose(false);
+        } catch (_) {}
+        try {
+          await wc.setFullscreen(false);
+        } catch (_) {}
+        for (int c = 0; c < 10; c++) {
+          try {
+            if (await wc.isHidden()) break;
+            await wc.close();
+          } catch (_) {
+            break;
+          }
+          await Future.delayed(const Duration(milliseconds: 80));
+        }
+      });
     } else if (call.method == kWindowActionRebuild) {
       reloadCurrentWindow();
     } else if (call.method == kWindowEventActiveSession) {

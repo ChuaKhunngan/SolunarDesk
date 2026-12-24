@@ -352,6 +352,16 @@ class _SolunarDeskShellHostState extends State<SolunarDeskShellHost>
           return true;
         }
         return false;
+      case kWindowEventSolunarDisconnectPeer:
+        final params =
+            jsonDecode(call.arguments as String) as Map<String, dynamic>;
+        final String peerId =
+            (params['id'] ?? params['peer_id']) as String? ?? '';
+        if (peerId.isNotEmpty) {
+          _state.closeAllControlTabsForPeer(peerId);
+          return true;
+        }
+        return false;
       default:
         return null;
     }

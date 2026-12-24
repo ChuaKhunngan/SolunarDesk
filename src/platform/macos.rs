@@ -132,6 +132,8 @@ extern "C" {
     fn majorVersion() -> u32;
     fn MacGetMode(display: u32, width: *mut u32, height: *mut u32) -> BOOL;
     fn MacSetMode(display: u32, width: u32, height: u32, tryHiDPI: bool) -> BOOL;
+    fn MacSaveOriginalModeIfNeeded(display: u32) -> BOOL;
+    fn MacRestoreOriginalMode(display: u32) -> BOOL;
     fn CGWarpMouseCursorPosition(newCursorPosition: CGPoint) -> CGError;
     fn CGAssociateMouseAndMouseCursorPosition(connected: BooleanT) -> CGError;
 }
@@ -2156,11 +2158,19 @@ pub fn current_resolution(name: &str) -> ResultType<Resolution> {
 pub fn change_resolution_directly(name: &str, width: usize, height: usize) -> ResultType<()> {
     let display = name.parse::<u32>().map_err(|e| anyhow!(e))?;
     unsafe {
+        if !super::macos_virtual_display::is_virtual_display_id(display) {
+            MacSaveOriginalModeIfNeeded(display);
+        }
         if NO == MacSetMode(display, width as _, height as _, true) {
             bail!("MacSetMode failed");
         }
     }
     Ok(())
+}
+
+pub fn restore_resolution_directly(name: &str) -> ResultType<bool> {
+    let display = name.parse::<u32>().map_err(|e| anyhow!(e))?;
+    unsafe { Ok(YES == MacRestoreOriginalMode(display)) }
 }
 
 pub fn check_super_user_permission() -> ResultType<bool> {

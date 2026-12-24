@@ -125,17 +125,13 @@ fn create_virtual_display_with_serial(
         // Match descriptor physical orientation and pixel bounds to the target
         // orientation: macOS WindowServer filters out portrait modes when a
         // CGVirtualDisplayDescriptor is configured with landscape geometry.
+        // maxPixelsWide/High are in physical backing pixels. Do not inflate them
+        // to 2x of the requested physical dimensions when hidpi is enabled, or
+        // WindowServer may select a 2x-oversized backing mode (e.g. 3200x5120 for
+        // a 1600x2560 portrait virtual display), slashing dual-display FPS.
         let (max_w, max_h, size_mm) = if is_portrait {
-            let mw = if hidpi {
-                width.saturating_mul(2).max(4320).min(7680)
-            } else {
-                width.max(2400).min(7680)
-            };
-            let mh = if hidpi {
-                height.saturating_mul(2).max(7680).min(7680)
-            } else {
-                height.max(3840).min(7680)
-            };
+            let mw = width.max(2400).min(5120);
+            let mh = height.max(3840).min(5120);
             (
                 mw,
                 mh,
@@ -145,16 +141,8 @@ fn create_virtual_display_with_serial(
                 },
             )
         } else {
-            let mw = if hidpi {
-                width.saturating_mul(2).max(7680).min(7680)
-            } else {
-                width.max(3840).min(7680)
-            };
-            let mh = if hidpi {
-                height.saturating_mul(2).max(4320).min(7680)
-            } else {
-                height.max(2400).min(7680)
-            };
+            let mw = width.max(3840).min(5120);
+            let mh = height.max(2400).min(3840);
             (
                 mw,
                 mh,
@@ -210,11 +198,15 @@ fn create_virtual_display_with_serial(
         let ns_mut_array_cls = Class::get("NSMutableArray").unwrap();
         let modes: *mut Object = msg_send![ns_mut_array_cls, array];
         let mut preset_modes: Vec<(u32, u32)> = Vec::new();
-        // Register the requested target mode first (HiDPI logical 1/2x and native 1x).
+        // Register the requested target mode first.
+        // In HiDPI mode, CGVirtualDisplayMode dimensions are logical points (2x
+        // backing pixels), so only push (width/2, height/2) for HiDPI targets and
+        // avoid registering (width, height) as a 2x logical mode.
         if hidpi && width >= 1000 && height >= 1000 {
             preset_modes.push((width / 2, height / 2));
+        } else {
+            preset_modes.push((width, height));
         }
-        preset_modes.push((width, height));
 
         // In HiDPI mode, CGVirtualDisplayMode dimensions are logical points (2x backing pixels).
         // Register orientation-matched presets so MacSetMode can switch cleanly without
@@ -267,7 +259,12 @@ fn create_virtual_display_with_serial(
         }
         let mut seen = Vec::with_capacity(preset_modes.len());
         for &(w, h) in &preset_modes {
-            if w == 0 || h == 0 || w > max_w || h > max_h || seen.contains(&(w, h)) {
+            let (eff_w, eff_h) = if hidpi {
+                (w.saturating_mul(2), h.saturating_mul(2))
+            } else {
+                (w, h)
+            };
+            if w == 0 || h == 0 || eff_w > max_w || eff_h > max_h || seen.contains(&(w, h)) {
                 continue;
             }
             seen.push((w, h));
@@ -346,10 +343,26 @@ fn create_virtual_display_with_serial(
 
     // Explicitly lock the newly created virtual display to the requested target
     // mode so WindowServer doesn't default to maxPixelsWide x maxPixelsHigh.
+    // WindowServer registers new CGVirtualDisplays asynchronously, so retry briefly.
     let id_str = display_id.to_string();
-    if let Err(e) = crate::platform::change_resolution(&id_str, width as usize, height as usize) {
+    let mut last_err = None;
+    for attempt in 0..10 {
+        match crate::platform::change_resolution(&id_str, width as usize, height as usize) {
+            Ok(()) => {
+                last_err = None;
+                break;
+            }
+            Err(e) => {
+                last_err = Some(e);
+                if attempt < 9 {
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                }
+            }
+        }
+    }
+    if let Some(e) = last_err {
         log::debug!(
-            "Initial MacSetMode on virtual display id={} ({}x{}) skipped/deferred: {e:#}",
+            "Initial MacSetMode on virtual display id={} ({}x{}) skipped/deferred after retries: {e:#}",
             display_id,
             width,
             height

@@ -39,6 +39,10 @@ const String kWindowEventSolunarGetLayers = 'solunar_get_layers';
 /// free-layer list through the main window's unified zero-overdraw compositor.
 const String kWindowEventSolunarApplyLayers = 'solunar_apply_layers';
 
+/// Method name sent from an auxiliary fullscreen window to disconnect the entire
+/// peer session (main + all auxiliary windows) when the user clicks Disconnect.
+const String kWindowEventSolunarDisconnectPeer = 'solunar_disconnect_peer';
+
 class SolunarLocalScreen {
   const SolunarLocalScreen({
     required this.index,
@@ -325,13 +329,17 @@ class SolunarDisplayLayoutManager {
         customArrangement!.values.any((list) => list.any((d) => d >= remoteCount || d < 0))) {
       return true;
     }
+    if (activeAssignments.values
+        .any((list) => list.any((d) => d >= remoteCount || d < 0))) {
+      return true;
+    }
     return false;
   }
 
-  /// Reconciles an active custom canvas layout when remote display count shrinks
-  /// (for example after deleting a SolunarVDD virtual display), pruning removed
-  /// indices and cleanly resetting the surviving single display fullscreen so
-  /// the main screen is never stuck on stale cropped pieces.
+  /// Reconciles an active custom canvas layout or multi-monitor assignment when
+  /// remote display count shrinks (for example after deleting a virtual display),
+  /// pruning removed indices and closing auxiliary windows that no longer have a
+  /// remote display so the local extended monitor cleanly returns to its desktop.
   Future<void> reconcileRemoteDisplayCount({
     required String peerId,
     required FFI ffi,
@@ -341,13 +349,15 @@ class SolunarDisplayLayoutManager {
     if (customLayers != null) {
       final hadStale = customLayers!
           .any((l) => l.displayIndex < 0 || l.displayIndex >= remoteCount);
-      if (!hadStale) return;
+      final hadStaleActive = activeAssignments.values
+          .any((list) => list.any((d) => d < 0 || d >= remoteCount));
+      if (!hadStale && !hadStaleActive) return;
       final surviving = customLayers!
           .where((l) => l.displayIndex >= 0 && l.displayIndex < remoteCount)
           .toList();
       if (remoteCount <= 1 || surviving.isEmpty) {
-        // Reset to clean fullscreen on the surviving primary display so the
-        // user is never stranded on a cropped multi-display region.
+        // Reset to clean fullscreen on the surviving primary display and close
+        // all auxiliary windows so the extended monitor returns to local desktop.
         customLayers = null;
         customArrangement = null;
         await applyFullscreenDistribution(
@@ -369,7 +379,9 @@ class SolunarDisplayLayoutManager {
     if (customArrangement != null) {
       final hadStale = customArrangement!.values
           .any((list) => list.any((d) => d < 0 || d >= remoteCount));
-      if (!hadStale) return;
+      final hadStaleActive = activeAssignments.values
+          .any((list) => list.any((d) => d < 0 || d >= remoteCount));
+      if (!hadStale && !hadStaleActive) return;
       final cleaned = <int, List<int>>{};
       for (final e in customArrangement!.entries) {
         final kept = e.value.where((d) => d >= 0 && d < remoteCount).toList();
@@ -389,6 +401,16 @@ class SolunarDisplayLayoutManager {
         peerId: peerId,
         ffi: ffi,
         arrangement: cleaned,
+      );
+      return;
+    }
+    if (activeAssignments.values
+        .any((list) => list.any((d) => d < 0 || d >= remoteCount))) {
+      await applyFullscreenDistribution(
+        peerId: peerId,
+        ffi: ffi,
+        selectedRemoteDisplay: 0,
+        allowMultiDisplay: remoteCount > 1,
       );
     }
   }
@@ -1114,11 +1136,18 @@ class SolunarDisplayLayoutManager {
   Future<void> _closeAuxWindowForLocalScreen(int localIdx) async {
     final winId = _auxWindowByLocalScreen.remove(localIdx);
     if (winId == null) return;
+    final wc = WindowController.fromWindowId(winId);
     try {
       await DesktopMultiWindow.invokeMethod(winId, 'onDestroy', '');
     } catch (_) {}
     try {
-      await WindowController.fromWindowId(winId).close();
+      await wc.setPreventClose(false);
+    } catch (_) {}
+    try {
+      await wc.setFullscreen(false);
+    } catch (_) {}
+    try {
+      await wc.close();
     } catch (_) {}
   }
 
@@ -1131,7 +1160,8 @@ class SolunarDisplayLayoutManager {
   }
 
   void clearForPeer(String peerId) {
-    if (_activePeerId == peerId) {
+    if (_activePeerId == peerId ||
+        (_activePeerId == null && _auxWindowByLocalScreen.isNotEmpty)) {
       _activePeerId = null;
       customArrangement = null;
       customLayers = null;

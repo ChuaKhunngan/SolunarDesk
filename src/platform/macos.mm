@@ -335,6 +335,43 @@ extern "C" bool MacSetMode(CGDirectDisplayID display, uint32_t width, uint32_t h
     return ret;
 }
 
+static std::mutex g_savedOriginalDisplayModesMutex;
+static std::map<CGDirectDisplayID, CGDisplayModeRef> g_savedOriginalDisplayModes;
+
+extern "C" bool MacSaveOriginalModeIfNeeded(CGDirectDisplayID display)
+{
+    std::lock_guard<std::mutex> lock(g_savedOriginalDisplayModesMutex);
+    if (g_savedOriginalDisplayModes.find(display) != g_savedOriginalDisplayModes.end()) {
+        return true;
+    }
+    CGDisplayModeRef currentMode = CGDisplayCopyDisplayMode(display);
+    if (currentMode == NULL) {
+        return false;
+    }
+    g_savedOriginalDisplayModes[display] = currentMode;
+    return true;
+}
+
+extern "C" bool MacRestoreOriginalMode(CGDirectDisplayID display)
+{
+    CGDisplayModeRef savedMode = NULL;
+    {
+        std::lock_guard<std::mutex> lock(g_savedOriginalDisplayModesMutex);
+        auto it = g_savedOriginalDisplayModes.find(display);
+        if (it == g_savedOriginalDisplayModes.end()) {
+            return false;
+        }
+        savedMode = it->second;
+        g_savedOriginalDisplayModes.erase(it);
+    }
+    if (savedMode == NULL) {
+        return false;
+    }
+    bool ret = setDisplayToMode(display, savedMode);
+    CGDisplayModeRelease(savedMode);
+    return ret;
+}
+
 static CFMachPortRef g_eventTap = NULL;
 static CFRunLoopSourceRef g_runLoopSource = NULL;
 static std::mutex g_privacyModeMutex;
