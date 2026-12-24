@@ -87,7 +87,7 @@ fn pending_output_keeps_playing_and_transfers_decoder_history_on_commit() {
     let frame = audio_frame();
     let (mut reference, mut expected) = decoder(INPUT_RATE);
     reference
-        .decode_float(&frame.data, &mut expected, false)
+        .decode_float(&frame.data, &mut expected)
         .unwrap();
     handler.handle_frame(frame.clone());
     assert!(Arc::ptr_eq(&old_buffer, &handler.audio_buffer.0));
@@ -97,7 +97,7 @@ fn pending_output_keeps_playing_and_transfers_decoder_history_on_commit() {
     assert!(old_dropped.load(Ordering::SeqCst));
     assert!(Arc::ptr_eq(&status, &handler.playback_status));
     let samples = reference
-        .decode_float(&frame.data, &mut expected, false)
+        .decode_float(&frame.data, &mut expected)
         .unwrap()
         * CHANNELS as usize;
     handler.handle_frame(frame);
@@ -116,12 +116,12 @@ fn rollback_keeps_the_restarted_decoders_accumulated_history() {
     let (mut reference, mut expected) = decoder(INPUT_RATE);
     handler.handle_frame(frame.clone());
     reference
-        .decode_float(&frame.data, &mut expected, false)
+        .decode_float(&frame.data, &mut expected)
         .unwrap();
     errors.push(StreamError::DeviceNotAvailable);
     handler.recover_playback_with(Instant::now(), |_, _| panic!("Old output still works"));
     let samples = reference
-        .decode_float(&frame.data, &mut expected, false)
+        .decode_float(&frame.data, &mut expected)
         .unwrap()
         * CHANNELS as usize;
     handler.handle_frame(frame);

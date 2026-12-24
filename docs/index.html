@@ -3059,6 +3059,304 @@
     grid-template-columns: repeat(3, 1fr);
   }
 
+  /* 05 · Built Different — Redesigned 3-Card Hardware Showcase */
+  .bd-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 22px;
+  }
+  .bd-card {
+    position: relative;
+    border-radius: 22px;
+    padding: 26px 26px 24px;
+    background: linear-gradient(180deg, rgba(18, 24, 40, 0.92) 0%, rgba(11, 15, 26, 0.96) 100%);
+    border: 1px solid rgba(255, 255, 255, 0.09);
+    box-shadow: 0 22px 54px rgba(0, 0, 0, 0.44);
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    gap: 20px;
+    overflow: hidden;
+    transition: transform 0.22s ease, border-color 0.22s ease, box-shadow 0.22s ease;
+  }
+  .bd-card::before {
+    content: "";
+    position: absolute;
+    inset: 0 0 auto 0;
+    height: 2px;
+    opacity: 0.9;
+  }
+  .bd-card::after {
+    content: "";
+    position: absolute;
+    top: -40px;
+    right: -40px;
+    width: 180px;
+    height: 180px;
+    border-radius: 50%;
+    filter: blur(48px);
+    opacity: 0.16;
+    pointer-events: none;
+  }
+  .bd-card:hover {
+    transform: translateY(-3px);
+    border-color: rgba(255, 255, 255, 0.18);
+    box-shadow: 0 28px 64px rgba(0, 0, 0, 0.56);
+  }
+  .bd-card.audio::before { background: linear-gradient(90deg, #34D399, #2DD4BF, transparent 85%); }
+  .bd-card.audio::after { background: #34D399; }
+  .bd-card.privacy::before { background: linear-gradient(90deg, #F5B963, #818CF8, transparent 85%); }
+  .bd-card.privacy::after { background: #F5B963; }
+  .bd-card.input::before { background: linear-gradient(90deg, #38BDF8, #A78BFA, transparent 85%); }
+  .bd-card.input::after { background: #38BDF8; }
+
+  .bd-head { position: relative; z-index: 1; }
+  .bd-kicker {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    font-family: var(--font-mono);
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    margin-bottom: 10px;
+  }
+  .bd-kicker .bd-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    box-shadow: 0 0 10px currentColor;
+  }
+  .bd-card.audio .bd-kicker { color: #5EEAD4; }
+  .bd-card.privacy .bd-kicker { color: #F7C77C; }
+  .bd-card.input .bd-kicker { color: #7DD3FC; }
+  .bd-title {
+    font-size: 20px;
+    font-weight: 800;
+    letter-spacing: -0.02em;
+    color: #F8FAFC;
+    line-height: 1.25;
+    margin-bottom: 10px;
+  }
+  .bd-desc {
+    font-size: 13.8px;
+    color: #9BA6BF;
+    line-height: 1.56;
+  }
+
+  .bd-stage {
+    position: relative;
+    z-index: 1;
+    border-radius: 15px;
+    padding: 15px 16px;
+    background: rgba(7, 10, 18, 0.92);
+    border: 1px solid rgba(255, 255, 255, 0.075);
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+
+  /* Card 1: Audio Surround Channels + Isolation */
+  .bd-ch-bars {
+    display: grid;
+    grid-template-columns: repeat(6, 1fr);
+    gap: 8px;
+    align-items: end;
+    height: 66px;
+    padding: 8px 10px 6px;
+    border-radius: 11px;
+    background: rgba(255, 255, 255, 0.025);
+    border: 1px solid rgba(255, 255, 255, 0.05);
+  }
+  .bd-ch {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 5px;
+    height: 100%;
+  }
+  .bd-ch-bar {
+    width: 100%;
+    max-width: 18px;
+    border-radius: 5px 5px 3px 3px;
+    background: linear-gradient(180deg, #5EEAD4 0%, #10B981 100%);
+    box-shadow: 0 0 12px rgba(52, 211, 153, 0.25);
+  }
+  .bd-ch-bar.lfe {
+    background: linear-gradient(180deg, #818CF8 0%, #6366F1 100%);
+    box-shadow: 0 0 12px rgba(129, 140, 248, 0.28);
+  }
+  .bd-ch-lbl {
+    font-family: var(--font-mono);
+    font-size: 9.5px;
+    font-weight: 700;
+    color: #94A3B8;
+  }
+  .bd-route-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 9px 11px;
+    border-radius: 10px;
+    background: rgba(255, 255, 255, 0.03);
+    border: 1px solid rgba(255, 255, 255, 0.06);
+    font-size: 11.8px;
+    color: #CBD5E1;
+  }
+  .bd-route-row .muted { color: #F87171; font-weight: 700; }
+  .bd-route-row .live { color: #34D399; font-weight: 700; }
+
+  /* Card 2: Dual Monitor Hardware Frames */
+  .bd-mons {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 10px;
+  }
+  .bd-mon {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 0;
+  }
+  .bd-mon-bezel {
+    width: 100%;
+    min-height: 76px;
+    border-radius: 10px;
+    padding: 10px 10px 9px;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    gap: 6px;
+  }
+  .bd-mon-bezel.phys {
+    background: radial-gradient(circle at 50% 25%, rgba(124, 140, 255, 0.28), #0C1020 78%);
+    border: 1px solid rgba(124, 140, 255, 0.34);
+  }
+  .bd-mon-bezel.virt {
+    background: radial-gradient(circle at 50% 25%, rgba(52, 211, 153, 0.22), #091418 78%);
+    border: 1px dashed rgba(52, 211, 153, 0.48);
+  }
+  .bd-mon-tag {
+    font-family: var(--font-mono);
+    font-size: 10px;
+    font-weight: 750;
+    letter-spacing: 0.03em;
+  }
+  .bd-mon-bezel.phys .bd-mon-tag { color: #C7D0FF; }
+  .bd-mon-bezel.virt .bd-mon-tag { color: #6EE7B7; }
+  .bd-mon-sub {
+    font-size: 11px;
+    color: #94A3B8;
+    line-height: 1.35;
+  }
+  .bd-mon-stand {
+    width: 24px;
+    height: 6px;
+    background: rgba(148, 163, 184, 0.25);
+    border-radius: 0 0 3px 3px;
+  }
+  .bd-mon-base {
+    width: 44px;
+    height: 2px;
+    background: rgba(148, 163, 184, 0.35);
+    border-radius: 2px;
+  }
+
+  /* Card 3: Direct Raw Input Pipeline + Keycap Bridge */
+  .bd-pipe {
+    display: grid;
+    grid-template-columns: 1fr auto 1fr;
+    align-items: center;
+    gap: 8px;
+    padding: 10px 11px;
+    border-radius: 11px;
+    background: rgba(56, 189, 248, 0.05);
+    border: 1px solid rgba(56, 189, 248, 0.2);
+  }
+  .bd-pipe-node {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .bd-pipe-node strong {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    color: #E2E8F0;
+  }
+  .bd-pipe-node span {
+    font-size: 10.5px;
+    color: #94A3B8;
+  }
+  .bd-pipe-arrow {
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    font-weight: 700;
+    color: #7DD3FC;
+    padding: 3px 7px;
+    border-radius: 6px;
+    background: rgba(56, 189, 248, 0.14);
+    border: 1px solid rgba(56, 189, 248, 0.3);
+    white-space: nowrap;
+  }
+  .bd-keymap-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 8px 11px;
+    border-radius: 10px;
+    background: rgba(255, 255, 255, 0.03);
+    border: 1px solid rgba(255, 255, 255, 0.06);
+  }
+  .bd-keys {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-family: var(--font-mono);
+    font-size: 11px;
+    color: #94A3B8;
+  }
+  .bd-keycap {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 34px;
+    padding: 3px 7px;
+    border-radius: 6px;
+    background: linear-gradient(180deg, #1E293B 0%, #0F172A 100%);
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    box-shadow: 0 2px 0 rgba(0, 0, 0, 0.65);
+    color: #F8FAFC;
+    font-weight: 700;
+    font-size: 11px;
+  }
+
+  .bd-specs {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .bd-spec {
+    padding: 4px 9px;
+    border-radius: 7px;
+    background: rgba(255, 255, 255, 0.04);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    font-family: var(--font-mono);
+    font-size: 11px;
+    font-weight: 600;
+    color: #CBD5E1;
+  }
+  .bd-spec.em { background: rgba(52, 211, 153, 0.12); border-color: rgba(52, 211, 153, 0.3); color: #6EE7B7; }
+  .bd-spec.am { background: rgba(245, 185, 99, 0.13); border-color: rgba(245, 185, 99, 0.32); color: #FBD38D; }
+  .bd-spec.cy { background: rgba(56, 189, 248, 0.12); border-color: rgba(56, 189, 248, 0.3); color: #7DD3FC; }
+
+  @media (max-width: 1040px) {
+    .bd-grid { grid-template-columns: 1fr; }
+  }
+
   @media (max-width: 960px) {
     .pillar-grid, .pulse-grid, .spotlight-duo, .bento-grid.three-col { grid-template-columns: 1fr; }
     .pulse-proof-bar { grid-template-columns: repeat(2, 1fr); }
@@ -4375,7 +4673,7 @@
       <a class="pillar-card cy featured-canvas" href="#canvas">
         <div class="pillar-num">01 · New Flagship</div>
         <div class="pillar-title">Multi-Display Canvas</div>
-        <div class="pillar-desc">Completely free-form canvas with viewer-side direct GPU rendering and near-zero overhead—built for ultrawide &amp; triple-monitor desks.</div>
+        <div class="pillar-desc">Completely free-form canvas with viewer-side direct GPU rendering and near-zero overhead—built for ultrawide &amp; multi-monitor desks.</div>
         <div class="pillar-meta" style="color:#38BDF8;">Try live canvas below →</div>
       </a>
       <a class="pillar-card em" href="#pulse">
@@ -4405,12 +4703,12 @@
       <div>
         <div class="sec-kicker" style="color:#38BDF8;">01 · Multi-Display Canvas</div>
         <h2 class="sec-title">Completely free-form canvas. Direct GPU output.</h2>
-        <p class="sec-desc">Arrange, resize, layer, or hide any remote screen freely—rendered directly on the viewer GPU with near-zero overhead, built for ultrawide and triple-monitor setups.</p>
+        <p class="sec-desc">Arrange, resize, layer, or hide any remote screen freely—rendered directly on the viewer GPU with near-zero overhead, built for ultrawide and multi-monitor setups.</p>
       </div>
       <div class="sec-pills">
         <span class="s-pill online">Free-Form Canvas</span>
         <span class="s-pill accent">Direct GPU · Near-Zero Overhead</span>
-        <span class="s-pill solar">Ultrawide &amp; Triple-Monitor</span>
+        <span class="s-pill solar">Ultrawide &amp; Multi-Monitor</span>
       </div>
     </div>
 
@@ -6096,76 +6394,99 @@ drwxr-xr-x 2 root root 4096 Dec 18 11:04 <span class="t-ind">.</span>
   <section class="showcase-section" id="features">
     <div class="sec-head">
       <div>
-        <div class="sec-kicker">Built Different</div>
-        <h2 class="sec-title">Gaming peripherals, privacy, and self-hosting—native to the stack.</h2>
+        <div class="sec-kicker">05 · Built Different</div>
+        <h2 class="sec-title">Surround audio, host privacy, and raw hardware input—native to the stack.</h2>
       </div>
     </div>
-    <div class="bento-grid three-col">
-      <div class="bento-tile">
-        <div>
-          <div class="bento-kicker" style="color:#5EEAD4;">Gaming &amp; Audio</div>
-          <div class="bento-title">5.1/7.1 Surround &amp; DualSense Haptics</div>
-          <div class="bento-desc">Mute host speakers without losing remote audio. Stream 5 ms Gaming Opus, discrete 5.1/7.1 surround, and 125 Hz XInput/DualSense rumble over dedicated lanes.</div>
+    <div class="bd-grid">
+      <div class="bd-card audio">
+        <div class="bd-head">
+          <div class="bd-kicker"><span class="bd-dot"></span>Audio &amp; Haptics</div>
+          <div class="bd-title">5.1/7.1 Surround &amp; DualSense Haptics</div>
+          <div class="bd-desc">Mute host speakers without losing remote sound. Stream 5 ms Gaming Opus, discrete 5.1/7.1 surround, and 125 Hz XInput/DualSense rumble &amp; gyro over dedicated lanes.</div>
         </div>
-        <div class="bento-visual">
-          <div class="mini-pills">
-            <span class="m-pill em">5 ms Gaming Opus</span>
-            <span class="m-pill hi">5.1 / 7.1 Surround</span>
-            <span class="m-pill">125 Hz Gamepad + Rumble</span>
-            <span class="m-pill am">Voice Call AGC</span>
+        <div class="bd-stage">
+          <div class="bd-ch-bars" aria-hidden="true">
+            <div class="bd-ch"><div class="bd-ch-bar" style="height:78%;"></div><span class="bd-ch-lbl">L</span></div>
+            <div class="bd-ch"><div class="bd-ch-bar" style="height:84%;"></div><span class="bd-ch-lbl">R</span></div>
+            <div class="bd-ch"><div class="bd-ch-bar" style="height:62%;"></div><span class="bd-ch-lbl">C</span></div>
+            <div class="bd-ch"><div class="bd-ch-bar lfe" style="height:92%;"></div><span class="bd-ch-lbl">LFE</span></div>
+            <div class="bd-ch"><div class="bd-ch-bar" style="height:56%;"></div><span class="bd-ch-lbl">Ls</span></div>
+            <div class="bd-ch"><div class="bd-ch-bar" style="height:64%;"></div><span class="bd-ch-lbl">Rs</span></div>
           </div>
-          <div style="display:flex;justify-content:space-between;align-items:center;padding-top:4px;font-size:12.5px;color:#CBD5E1;">
-            <span>Host Speakers: <strong style="color:#F87171;">Muted</strong></span>
+          <div class="bd-route-row">
+            <span>Host: <span class="muted">Muted</span></span>
             <span style="color:#475569;">→</span>
-            <span>Remote Stream: <strong style="color:#34D399;">48 kHz · 5.1/7.1 Ready</strong></span>
+            <span>Remote: <span class="live">48 kHz · 5.1/7.1</span></span>
+          </div>
+          <div class="bd-specs">
+            <span class="bd-spec em">5 ms Gaming Opus</span>
+            <span class="bd-spec">125 Hz Gamepad + Gyro</span>
           </div>
         </div>
       </div>
 
-      
-      <div class="bento-tile">
-        <div>
-          <div class="bento-kicker" style="color:#F7C77C;">Host Privacy</div>
-          <div class="bento-title">Privacy Screen + Virtual Displays</div>
-          <div class="bento-desc">Shield physical monitors with ambient or custom wallpaper while adding or switching virtual displays mid-session with zero screen flash.</div>
+      <div class="bd-card privacy">
+        <div class="bd-head">
+          <div class="bd-kicker"><span class="bd-dot"></span>Host Privacy</div>
+          <div class="bd-title">Privacy Screen + Virtual Displays</div>
+          <div class="bd-desc">Shield physical monitors with ambient or custom wallpaper while adding or switching virtual displays anytime mid-session.</div>
         </div>
-        <div class="bento-visual">
-          <div class="privacy-dual">
-            <div class="mon-preview shield">
-              <span style="font-size:11px;font-weight:750;color:#C7D0FF;">Physical Monitor</span>
-              <span style="font-size:12px;color:#94A3B8;">Covered by Solunar Ambient Wallpaper</span>
+        <div class="bd-stage">
+          <div class="bd-mons">
+            <div class="bd-mon">
+              <div class="bd-mon-bezel phys">
+                <span class="bd-mon-tag">Physical · Shielded</span>
+                <span class="bd-mon-sub">Ambient or custom wallpaper cover</span>
+              </div>
+              <div class="bd-mon-stand"></div>
+              <div class="bd-mon-base"></div>
             </div>
-            <div class="mon-preview virt">
-              <span style="font-size:11px;font-weight:750;color:#6EE7B7;">Virtual Display (16:10)</span>
-              <span style="font-size:12px;color:#94A3B8;">Streaming 2560×1600 @ 120 Hz</span>
+            <div class="bd-mon">
+              <div class="bd-mon-bezel virt">
+                <span class="bd-mon-tag">Virtual · 16:10</span>
+                <span class="bd-mon-sub">2560×1600 @ 120 Hz HDR10</span>
+              </div>
+              <div class="bd-mon-stand"></div>
+              <div class="bd-mon-base"></div>
             </div>
           </div>
-          <div class="mini-pills">
-            <span class="m-pill am">Atomic Overlay Refresh</span>
-            <span class="m-pill">Lock on Disconnect</span>
-            <span class="m-pill">Custom Wallpaper</span>
+          <div class="bd-specs">
+            <span class="bd-spec am">Custom Wallpaper</span>
+            <span class="bd-spec">Lock on Disconnect</span>
           </div>
         </div>
       </div>
 
-      
-      <div class="bento-tile">
-        <div>
-          <div class="bento-kicker">Cross-Platform</div>
-          <div class="bento-title">Windows, macOS &amp; Linux Server</div>
-          <div class="bento-desc">Native Windows x64 (.exe), macOS Apple Silicon (.dmg), and Microsoft Store builds with in-place auto-updates, 6 languages, and one-click Linux self-hosting.</div>
+      <div class="bd-card input">
+        <div class="bd-head">
+          <div class="bd-kicker"><span class="bd-dot"></span>Zero-Latency Input</div>
+          <div class="bd-title">Direct-to-Rust Raw Mouse &amp; Mic</div>
+          <div class="bd-desc">Bypass UI event loops with native WM_INPUT and NSEvent raw mouse capture, automatic Win ↔ macOS Ctrl/⌘ + scroll linkage, and unattended local mic redirection.</div>
         </div>
-        <div class="bento-visual">
-          <div class="mini-pills">
-            <span class="m-pill hi">Windows 10/11 x64</span>
-            <span class="m-pill hi">macOS Apple Silicon</span>
-            <span class="m-pill em">Linux Signal / Relay</span>
-            <span class="m-pill">In-Place Auto-Updater</span>
-            <span class="m-pill am">6 Languages</span>
-            <span class="m-pill">Ctrl ↔ ⌘ Auto Keymap</span>
+        <div class="bd-stage">
+          <div class="bd-pipe">
+            <div class="bd-pipe-node">
+              <strong>WM_INPUT / NSEvent</strong>
+              <span>Raw 1:1 Pointer</span>
+            </div>
+            <span class="bd-pipe-arrow">P0 Lane →</span>
+            <div class="bd-pipe-node" style="text-align:right;">
+              <strong>AES-256-GCM</strong>
+              <span>No HoL Queue</span>
+            </div>
           </div>
-          <div style="font-family:var(--font-mono);font-size:12px;color:#94A3B8;">
-            Pure-Rust P2P Core · Flutter Desktop · Solunar Pulse v1.7.7 (SLNP)
+          <div class="bd-keymap-row">
+            <div class="bd-keys">
+              <span class="bd-keycap">Ctrl</span>
+              <span>↔</span>
+              <span class="bd-keycap">⌘</span>
+            </div>
+            <span style="font-size:11.5px;color:#CBD5E1;">Auto Keymap &amp; Scroll</span>
+          </div>
+          <div class="bd-specs">
+            <span class="bd-spec cy">Priority-0 Input</span>
+            <span class="bd-spec">Local Mic Redirection</span>
           </div>
         </div>
       </div>
@@ -6236,7 +6557,6 @@ drwxr-xr-x 2 root root 4096 Dec 18 11:04 <span class="t-ind">.</span>
         <div>
           <div class="mac-step-label">Step 2 · Open DMG &amp; Drag to Applications</div>
           <div class="mac-step-desc">Double-click the downloaded <code>.dmg</code> file, drag <code>SolunarDesk.app</code> into <code>Applications</code>, and launch it directly.</div>
-          <div class="mac-trust-note">Signed with an Apple Developer ID and notarized by Apple — no terminal commands required. Future updates install in place automatically.</div>
         </div>
       </div>
     </div>
@@ -6398,7 +6718,10 @@ function toggleHostBg() {
         });
       }
       if (data && Array.isArray(data.assets)) {
-        const macAsset = data.assets.find(a => /mac|darwin|arm64/i.test(a.name) && /\.dmg$/i.test(a.name)) || data.assets.find(a => /mac|darwin|arm64/i.test(a.name) && /\.zip$/i.test(a.name));
+        const macAsset =
+          data.assets.find(a => /\.dmg$/i.test(a.name) && /mac|darwin|arm64|aarch64/i.test(a.name)) ||
+          data.assets.find(a => /\.dmg$/i.test(a.name)) ||
+          data.assets.find(a => /mac|darwin|arm64|aarch64/i.test(a.name) && /\.zip$/i.test(a.name));
         const macLink = document.getElementById('macDirectDownload');
         const macMeta = document.getElementById('macAssetMeta');
         if (macAsset && macLink) {
@@ -6408,7 +6731,11 @@ function toggleHostBg() {
             macMeta.textContent = `${macAsset.name}${mb}`;
           }
         }
-        const winAsset = data.assets.find(a => /win|x64/i.test(a.name) && /\.exe$/i.test(a.name)) || data.assets.find(a => /win|x64/i.test(a.name) && /\.zip$/i.test(a.name));
+        const winAsset =
+          data.assets.find(a => /\.exe$/i.test(a.name) && /install|setup/i.test(a.name) && !/arm64|aarch64/i.test(a.name)) ||
+          data.assets.find(a => /\.exe$/i.test(a.name) && !/arm64|aarch64/i.test(a.name)) ||
+          data.assets.find(a => /\.exe$/i.test(a.name)) ||
+          data.assets.find(a => /win|x64|x86_64/i.test(a.name) && /\.zip$/i.test(a.name));
         const winLink = document.getElementById('winDirectDownload');
         if (winAsset && winLink) {
           winLink.href = winAsset.browser_download_url;

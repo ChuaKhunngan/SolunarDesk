@@ -3059,6 +3059,304 @@
     grid-template-columns: repeat(3, 1fr);
   }
 
+  /* 05 · Built Different — Redesigned 3-Card Hardware Showcase */
+  .bd-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 22px;
+  }
+  .bd-card {
+    position: relative;
+    border-radius: 22px;
+    padding: 26px 26px 24px;
+    background: linear-gradient(180deg, rgba(18, 24, 40, 0.92) 0%, rgba(11, 15, 26, 0.96) 100%);
+    border: 1px solid rgba(255, 255, 255, 0.09);
+    box-shadow: 0 22px 54px rgba(0, 0, 0, 0.44);
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    gap: 20px;
+    overflow: hidden;
+    transition: transform 0.22s ease, border-color 0.22s ease, box-shadow 0.22s ease;
+  }
+  .bd-card::before {
+    content: "";
+    position: absolute;
+    inset: 0 0 auto 0;
+    height: 2px;
+    opacity: 0.9;
+  }
+  .bd-card::after {
+    content: "";
+    position: absolute;
+    top: -40px;
+    right: -40px;
+    width: 180px;
+    height: 180px;
+    border-radius: 50%;
+    filter: blur(48px);
+    opacity: 0.16;
+    pointer-events: none;
+  }
+  .bd-card:hover {
+    transform: translateY(-3px);
+    border-color: rgba(255, 255, 255, 0.18);
+    box-shadow: 0 28px 64px rgba(0, 0, 0, 0.56);
+  }
+  .bd-card.audio::before { background: linear-gradient(90deg, #34D399, #2DD4BF, transparent 85%); }
+  .bd-card.audio::after { background: #34D399; }
+  .bd-card.privacy::before { background: linear-gradient(90deg, #F5B963, #818CF8, transparent 85%); }
+  .bd-card.privacy::after { background: #F5B963; }
+  .bd-card.input::before { background: linear-gradient(90deg, #38BDF8, #A78BFA, transparent 85%); }
+  .bd-card.input::after { background: #38BDF8; }
+
+  .bd-head { position: relative; z-index: 1; }
+  .bd-kicker {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    font-family: var(--font-mono);
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    margin-bottom: 10px;
+  }
+  .bd-kicker .bd-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    box-shadow: 0 0 10px currentColor;
+  }
+  .bd-card.audio .bd-kicker { color: #5EEAD4; }
+  .bd-card.privacy .bd-kicker { color: #F7C77C; }
+  .bd-card.input .bd-kicker { color: #7DD3FC; }
+  .bd-title {
+    font-size: 20px;
+    font-weight: 800;
+    letter-spacing: -0.02em;
+    color: #F8FAFC;
+    line-height: 1.25;
+    margin-bottom: 10px;
+  }
+  .bd-desc {
+    font-size: 13.8px;
+    color: #9BA6BF;
+    line-height: 1.56;
+  }
+
+  .bd-stage {
+    position: relative;
+    z-index: 1;
+    border-radius: 15px;
+    padding: 15px 16px;
+    background: rgba(7, 10, 18, 0.92);
+    border: 1px solid rgba(255, 255, 255, 0.075);
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+
+  /* Card 1: Audio Surround Channels + Isolation */
+  .bd-ch-bars {
+    display: grid;
+    grid-template-columns: repeat(6, 1fr);
+    gap: 8px;
+    align-items: end;
+    height: 66px;
+    padding: 8px 10px 6px;
+    border-radius: 11px;
+    background: rgba(255, 255, 255, 0.025);
+    border: 1px solid rgba(255, 255, 255, 0.05);
+  }
+  .bd-ch {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 5px;
+    height: 100%;
+  }
+  .bd-ch-bar {
+    width: 100%;
+    max-width: 18px;
+    border-radius: 5px 5px 3px 3px;
+    background: linear-gradient(180deg, #5EEAD4 0%, #10B981 100%);
+    box-shadow: 0 0 12px rgba(52, 211, 153, 0.25);
+  }
+  .bd-ch-bar.lfe {
+    background: linear-gradient(180deg, #818CF8 0%, #6366F1 100%);
+    box-shadow: 0 0 12px rgba(129, 140, 248, 0.28);
+  }
+  .bd-ch-lbl {
+    font-family: var(--font-mono);
+    font-size: 9.5px;
+    font-weight: 700;
+    color: #94A3B8;
+  }
+  .bd-route-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 9px 11px;
+    border-radius: 10px;
+    background: rgba(255, 255, 255, 0.03);
+    border: 1px solid rgba(255, 255, 255, 0.06);
+    font-size: 11.8px;
+    color: #CBD5E1;
+  }
+  .bd-route-row .muted { color: #F87171; font-weight: 700; }
+  .bd-route-row .live { color: #34D399; font-weight: 700; }
+
+  /* Card 2: Dual Monitor Hardware Frames */
+  .bd-mons {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 10px;
+  }
+  .bd-mon {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 0;
+  }
+  .bd-mon-bezel {
+    width: 100%;
+    min-height: 76px;
+    border-radius: 10px;
+    padding: 10px 10px 9px;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    gap: 6px;
+  }
+  .bd-mon-bezel.phys {
+    background: radial-gradient(circle at 50% 25%, rgba(124, 140, 255, 0.28), #0C1020 78%);
+    border: 1px solid rgba(124, 140, 255, 0.34);
+  }
+  .bd-mon-bezel.virt {
+    background: radial-gradient(circle at 50% 25%, rgba(52, 211, 153, 0.22), #091418 78%);
+    border: 1px dashed rgba(52, 211, 153, 0.48);
+  }
+  .bd-mon-tag {
+    font-family: var(--font-mono);
+    font-size: 10px;
+    font-weight: 750;
+    letter-spacing: 0.03em;
+  }
+  .bd-mon-bezel.phys .bd-mon-tag { color: #C7D0FF; }
+  .bd-mon-bezel.virt .bd-mon-tag { color: #6EE7B7; }
+  .bd-mon-sub {
+    font-size: 11px;
+    color: #94A3B8;
+    line-height: 1.35;
+  }
+  .bd-mon-stand {
+    width: 24px;
+    height: 6px;
+    background: rgba(148, 163, 184, 0.25);
+    border-radius: 0 0 3px 3px;
+  }
+  .bd-mon-base {
+    width: 44px;
+    height: 2px;
+    background: rgba(148, 163, 184, 0.35);
+    border-radius: 2px;
+  }
+
+  /* Card 3: Direct Raw Input Pipeline + Keycap Bridge */
+  .bd-pipe {
+    display: grid;
+    grid-template-columns: 1fr auto 1fr;
+    align-items: center;
+    gap: 8px;
+    padding: 10px 11px;
+    border-radius: 11px;
+    background: rgba(56, 189, 248, 0.05);
+    border: 1px solid rgba(56, 189, 248, 0.2);
+  }
+  .bd-pipe-node {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .bd-pipe-node strong {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    color: #E2E8F0;
+  }
+  .bd-pipe-node span {
+    font-size: 10.5px;
+    color: #94A3B8;
+  }
+  .bd-pipe-arrow {
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    font-weight: 700;
+    color: #7DD3FC;
+    padding: 3px 7px;
+    border-radius: 6px;
+    background: rgba(56, 189, 248, 0.14);
+    border: 1px solid rgba(56, 189, 248, 0.3);
+    white-space: nowrap;
+  }
+  .bd-keymap-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 8px 11px;
+    border-radius: 10px;
+    background: rgba(255, 255, 255, 0.03);
+    border: 1px solid rgba(255, 255, 255, 0.06);
+  }
+  .bd-keys {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-family: var(--font-mono);
+    font-size: 11px;
+    color: #94A3B8;
+  }
+  .bd-keycap {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 34px;
+    padding: 3px 7px;
+    border-radius: 6px;
+    background: linear-gradient(180deg, #1E293B 0%, #0F172A 100%);
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    box-shadow: 0 2px 0 rgba(0, 0, 0, 0.65);
+    color: #F8FAFC;
+    font-weight: 700;
+    font-size: 11px;
+  }
+
+  .bd-specs {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .bd-spec {
+    padding: 4px 9px;
+    border-radius: 7px;
+    background: rgba(255, 255, 255, 0.04);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    font-family: var(--font-mono);
+    font-size: 11px;
+    font-weight: 600;
+    color: #CBD5E1;
+  }
+  .bd-spec.em { background: rgba(52, 211, 153, 0.12); border-color: rgba(52, 211, 153, 0.3); color: #6EE7B7; }
+  .bd-spec.am { background: rgba(245, 185, 99, 0.13); border-color: rgba(245, 185, 99, 0.32); color: #FBD38D; }
+  .bd-spec.cy { background: rgba(56, 189, 248, 0.12); border-color: rgba(56, 189, 248, 0.3); color: #7DD3FC; }
+
+  @media (max-width: 1040px) {
+    .bd-grid { grid-template-columns: 1fr; }
+  }
+
   @media (max-width: 960px) {
     .pillar-grid, .pulse-grid, .spotlight-duo, .bento-grid.three-col { grid-template-columns: 1fr; }
     .pulse-proof-bar { grid-template-columns: repeat(2, 1fr); }
@@ -4375,7 +4673,7 @@
       <a class="pillar-card cy featured-canvas" href="#canvas">
         <div class="pillar-num">01 · 全新旗艦</div>
         <div class="pillar-title">多螢幕自由畫布</div>
-        <div class="pillar-desc">完全自由的多螢幕畫布，僅於主控端 GPU 直出渲染、近乎零開銷，專為帶魚屏與三聯屏桌面打造。</div>
+        <div class="pillar-desc">完全自由的多螢幕畫布，僅於主控端 GPU 直出渲染、近乎零開銷，專為帶魚屏與多螢幕桌面打造。</div>
         <div class="pillar-meta" style="color:#38BDF8;">立即體驗互動畫布 →</div>
       </a>
       <a class="pillar-card em" href="#pulse">
@@ -4406,12 +4704,12 @@
       <div>
         <div class="sec-kicker" style="color:#38BDF8;">01 · 多螢幕自由畫布</div>
         <h2 class="sec-title">完全自由的畫布，渲染端 GPU 直出。</h2>
-        <p class="sec-desc">任意排布、縮放、疊層或隱藏每塊遠端螢幕——全部合成僅在主控端 GPU 直出完成，近乎零開銷，天然適配帶魚屏與三聯屏。</p>
+        <p class="sec-desc">任意排布、縮放、疊層或隱藏每塊遠端螢幕——全部合成僅在主控端 GPU 直出完成，近乎零開銷，天然適配帶魚屏與多螢幕。</p>
       </div>
       <div class="sec-pills">
         <span class="s-pill online">完全自由畫布</span>
         <span class="s-pill accent">渲染端直出 · 近乎零開銷</span>
-        <span class="s-pill solar">帶魚屏 & 三聯屏</span>
+        <span class="s-pill solar">帶魚屏 & 多螢幕</span>
       </div>
     </div>
 
@@ -6092,76 +6390,99 @@ drwxr-xr-x 2 root root 4096 Dec 18 11:04 <span class="t-ind">.</span>
   <section class="showcase-section" id="features">
     <div class="sec-head">
       <div>
-        <div class="sec-kicker">天生不同</div>
-        <h2 class="sec-title">遊戲周邊、隱私防護與自建伺服器 —— 全棧原生內建。</h2>
+        <div class="sec-kicker">05 · 硬核原生體驗</div>
+        <h2 class="sec-title">環繞聲外設、主機隱私與底層鍵鼠直通——全部原生整合。</h2>
       </div>
     </div>
-    <div class="bento-grid three-col">
-      <div class="bento-tile">
-        <div>
-          <div class="bento-kicker" style="color:#5EEAD4;">遊戲周邊與音訊</div>
-          <div class="bento-title">125 Hz 手把透傳與靜音保聲</div>
-          <div class="bento-desc">被控端喇叭靜音時仍完整擷取遠端音訊。透過 Priority-0 高優先通道低延遲傳輸 5 ms Opus 音訊與 125 Hz XInput / DualSense 手把。</div>
+    <div class="bd-grid">
+      <div class="bd-card audio">
+        <div class="bd-head">
+          <div class="bd-kicker"><span class="bd-dot"></span>音訊與手把觸覺</div>
+          <div class="bd-title">5.1/7.1 環繞聲與 DualSense 震動</div>
+          <div class="bd-desc">主機靜音也不遺失遠端聲音。透過獨立通道傳輸 5 ms 遊戲級 Opus、離散 5.1/7.1 環繞聲以及 125 Hz XInput / DualSense 震動與陀螺儀。</div>
         </div>
-        <div class="bento-visual">
-          <div class="mini-pills">
-            <span class="m-pill em">5 ms 遊戲級 Opus</span>
-            <span class="m-pill hi">125 Hz XInput / DualSense</span>
-            <span class="m-pill">ViGEmBus 宿主驅動</span>
-            <span class="m-pill am">無人值守本地麥克風</span>
+        <div class="bd-stage">
+          <div class="bd-ch-bars" aria-hidden="true">
+            <div class="bd-ch"><div class="bd-ch-bar" style="height:78%;"></div><span class="bd-ch-lbl">L</span></div>
+            <div class="bd-ch"><div class="bd-ch-bar" style="height:84%;"></div><span class="bd-ch-lbl">R</span></div>
+            <div class="bd-ch"><div class="bd-ch-bar" style="height:62%;"></div><span class="bd-ch-lbl">C</span></div>
+            <div class="bd-ch"><div class="bd-ch-bar lfe" style="height:92%;"></div><span class="bd-ch-lbl">LFE</span></div>
+            <div class="bd-ch"><div class="bd-ch-bar" style="height:56%;"></div><span class="bd-ch-lbl">Ls</span></div>
+            <div class="bd-ch"><div class="bd-ch-bar" style="height:64%;"></div><span class="bd-ch-lbl">Rs</span></div>
           </div>
-          <div style="display:flex;justify-content:space-between;align-items:center;padding-top:4px;font-size:12.5px;color:#CBD5E1;">
-            <span>被控端喇叭：<strong style="color:#F87171;">已靜音</strong></span>
+          <div class="bd-route-row">
+            <span>主機：<span class="muted">已靜音</span></span>
             <span style="color:#475569;">→</span>
-            <span>遠端音訊流：<strong style="color:#34D399;">48 kHz 立體聲正常輸出</strong></span>
+            <span>遠端：<span class="live">48 kHz · 5.1/7.1</span></span>
+          </div>
+          <div class="bd-specs">
+            <span class="bd-spec em">5 ms Gaming Opus</span>
+            <span class="bd-spec">125 Hz 手把 + 陀螺儀</span>
           </div>
         </div>
       </div>
 
-      
-      <div class="bento-tile">
-        <div>
-          <div class="bento-kicker" style="color:#F7C77C;">被控端隱私保護</div>
-          <div class="bento-title">隱私防窺畫面 + 虛擬顯示器</div>
-          <div class="bento-desc">使用氛圍桌布或自訂圖片遮蔽實體螢幕，同時支援連線途中無黑屏、無閃爍地動態新增與切換虛擬顯示器。</div>
+      <div class="bd-card privacy">
+        <div class="bd-head">
+          <div class="bd-kicker"><span class="bd-dot"></span>主機隱私</div>
+          <div class="bd-title">隱私幕 + 虛擬顯示器</div>
+          <div class="bd-desc">以氛圍桌布或自訂圖片遮蔽實體顯示器，同時支援在連線過程中隨時增刪與切換虛擬顯示器。</div>
         </div>
-        <div class="bento-visual">
-          <div class="privacy-dual">
-            <div class="mon-preview shield">
-              <span style="font-size:11px;font-weight:750;color:#C7D0FF;">實體顯示器</span>
-              <span style="font-size:12px;color:#94A3B8;">已由 Solunar 氛圍桌布遮蔽</span>
+        <div class="bd-stage">
+          <div class="bd-mons">
+            <div class="bd-mon">
+              <div class="bd-mon-bezel phys">
+                <span class="bd-mon-tag">實體螢幕 · 已遮蔽</span>
+                <span class="bd-mon-sub">氛圍桌布 / 自訂遮罩</span>
+              </div>
+              <div class="bd-mon-stand"></div>
+              <div class="bd-mon-base"></div>
             </div>
-            <div class="mon-preview virt">
-              <span style="font-size:11px;font-weight:750;color:#6EE7B7;">虛擬顯示器 (16:10)</span>
-              <span style="font-size:12px;color:#94A3B8;">正在串流 2560×1600 @ 120 Hz</span>
+            <div class="bd-mon">
+              <div class="bd-mon-bezel virt">
+                <span class="bd-mon-tag">虛擬螢幕 · 16:10</span>
+                <span class="bd-mon-sub">2560×1600 @ 120 Hz HDR10</span>
+              </div>
+              <div class="bd-mon-stand"></div>
+              <div class="bd-mon-base"></div>
             </div>
           </div>
-          <div class="mini-pills">
-            <span class="m-pill am">原子級無閃爍更新</span>
-            <span class="m-pill">斷線自動鎖定</span>
-            <span class="m-pill">自訂隱私桌布</span>
+          <div class="bd-specs">
+            <span class="bd-spec am">自訂桌布</span>
+            <span class="bd-spec">斷線自動鎖定</span>
           </div>
         </div>
       </div>
 
-      
-      <div class="bento-tile">
-        <div>
-          <div class="bento-kicker">全平台原生支援</div>
-          <div class="bento-title">Windows、macOS 與 Linux 伺服器</div>
-          <div class="bento-desc">原生提供 Windows x64 (.exe) 安裝程式、macOS Apple Silicon (.dmg) 與 Microsoft Store 版本，內建應用程式內原地自動更新、6 國語言介面與一鍵 Linux 自建部署。</div>
+      <div class="bd-card input">
+        <div class="bd-head">
+          <div class="bd-kicker"><span class="bd-dot"></span>零延遲原生輸入</div>
+          <div class="bd-title">Rust 直通原始滑鼠與麥克風轉發</div>
+          <div class="bd-desc">繞過 UI 事件迴圈，直接擷取 WM_INPUT 與 NSEvent 原始滑鼠輸入；支援 Win ↔ macOS 自動鍵位與捲動連動，以及無人值守本地麥克風轉發。</div>
         </div>
-        <div class="bento-visual">
-          <div class="mini-pills">
-            <span class="m-pill hi">Windows 10/11 x64</span>
-            <span class="m-pill hi">macOS Apple Silicon</span>
-            <span class="m-pill em">Linux 信令 / 中繼</span>
-            <span class="m-pill">應用內原地更新</span>
-            <span class="m-pill am">6 國語言</span>
-            <span class="m-pill">Ctrl ↔ ⌘ 自動對應</span>
+        <div class="bd-stage">
+          <div class="bd-pipe">
+            <div class="bd-pipe-node">
+              <strong>WM_INPUT / NSEvent</strong>
+              <span>1:1 原始游標</span>
+            </div>
+            <span class="bd-pipe-arrow">P0 通道 →</span>
+            <div class="bd-pipe-node" style="text-align:right;">
+              <strong>AES-256-GCM</strong>
+              <span>零隊頭阻塞</span>
+            </div>
           </div>
-          <div style="font-family:var(--font-mono);font-size:12px;color:#94A3B8;">
-            純 Rust P2P 核心 · Flutter 桌面端 · Solunar Pulse v1.7.7 (SLNP)
+          <div class="bd-keymap-row">
+            <div class="bd-keys">
+              <span class="bd-keycap">Ctrl</span>
+              <span>↔</span>
+              <span class="bd-keycap">⌘</span>
+            </div>
+            <span style="font-size:11.5px;color:#CBD5E1;">自動鍵位與捲動對應</span>
+          </div>
+          <div class="bd-specs">
+            <span class="bd-spec cy">Priority-0 輸入通道</span>
+            <span class="bd-spec">本地麥克風轉發</span>
           </div>
         </div>
       </div>
@@ -6232,7 +6553,6 @@ drwxr-xr-x 2 root root 4096 Dec 18 11:04 <span class="t-ind">.</span>
         <div>
           <div class="mac-step-label">步驟 2 · 開啟 DMG 並拖入應用程式</div>
           <div class="mac-step-desc">雙擊開啟下載的 <code>.dmg</code> 檔案，將 <code>SolunarDesk.app</code> 拖入 <code>Applications</code>（應用程式）資料夾後即可直接啟動。</div>
-          <div class="mac-trust-note">已通過 Apple Developer ID 簽署與 Apple 公證，無需執行任何終端機指令；後續版本支援應用內自動原地更新。</div>
         </div>
       </div>
     </div>
@@ -6394,7 +6714,10 @@ function toggleHostBg() {
         });
       }
       if (data && Array.isArray(data.assets)) {
-        const macAsset = data.assets.find(a => /mac|darwin|arm64/i.test(a.name) && /\.dmg$/i.test(a.name)) || data.assets.find(a => /mac|darwin|arm64/i.test(a.name) && /\.zip$/i.test(a.name));
+        const macAsset =
+          data.assets.find(a => /\.dmg$/i.test(a.name) && /mac|darwin|arm64|aarch64/i.test(a.name)) ||
+          data.assets.find(a => /\.dmg$/i.test(a.name)) ||
+          data.assets.find(a => /mac|darwin|arm64|aarch64/i.test(a.name) && /\.zip$/i.test(a.name));
         const macLink = document.getElementById('macDirectDownload');
         const macMeta = document.getElementById('macAssetMeta');
         if (macAsset && macLink) {
@@ -6404,7 +6727,11 @@ function toggleHostBg() {
             macMeta.textContent = `${macAsset.name}${mb}`;
           }
         }
-        const winAsset = data.assets.find(a => /win|x64/i.test(a.name) && /\.exe$/i.test(a.name)) || data.assets.find(a => /win|x64/i.test(a.name) && /\.zip$/i.test(a.name));
+        const winAsset =
+          data.assets.find(a => /\.exe$/i.test(a.name) && /install|setup/i.test(a.name) && !/arm64|aarch64/i.test(a.name)) ||
+          data.assets.find(a => /\.exe$/i.test(a.name) && !/arm64|aarch64/i.test(a.name)) ||
+          data.assets.find(a => /\.exe$/i.test(a.name)) ||
+          data.assets.find(a => /win|x64|x86_64/i.test(a.name) && /\.zip$/i.test(a.name));
         const winLink = document.getElementById('winDirectDownload');
         if (winAsset && winLink) {
           winLink.href = winAsset.browser_download_url;
