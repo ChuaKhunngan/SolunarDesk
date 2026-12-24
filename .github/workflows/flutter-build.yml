@@ -28,6 +28,9 @@ on:
       build-macos:
         type: boolean
         default: true
+      build-macos-dmg:
+        type: boolean
+        default: false
       build-linux:
         type: boolean
         default: true
@@ -668,6 +671,28 @@ jobs:
             core.exportVariable('ACTIONS_CACHE_URL', process.env.ACTIONS_CACHE_URL || '');
             core.exportVariable('ACTIONS_RUNTIME_TOKEN', process.env.ACTIONS_RUNTIME_TOKEN || '');
 
+      - name: Validate macOS signing & notarization secrets
+        if: ${{ inputs.build-macos-dmg }}
+        shell: bash
+        env:
+          MACOS_P12_BASE64: ${{ secrets.MACOS_P12_BASE64 }}
+          MACOS_P12_PASSWORD: ${{ secrets.MACOS_P12_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          missing=()
+          [ -n "$MACOS_P12_BASE64" ] || missing+=("MACOS_P12_BASE64")
+          [ -n "$MACOS_P12_PASSWORD" ] || missing+=("MACOS_P12_PASSWORD")
+          [ -n "$APPLE_ID" ] || missing+=("APPLE_ID")
+          [ -n "$APPLE_APP_SPECIFIC_PASSWORD" ] || missing+=("APPLE_APP_SPECIFIC_PASSWORD")
+          [ -n "$APPLE_TEAM_ID" ] || missing+=("APPLE_TEAM_ID")
+          if [ "${#missing[@]}" -gt 0 ]; then
+            echo "::error::build_macos_dmg is enabled, but required repository secrets are missing: ${missing[*]}"
+            echo "Please add them under GitHub Repo -> Settings -> Secrets and variables -> Actions."
+            exit 1
+          fi
+
       - name: Checkout source code
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
@@ -688,7 +713,7 @@ jobs:
           key: pub-${{ runner.os }}-${{ hashFiles('flutter/pubspec.lock') }}
 
       - name: Import the codesign cert
-        if: env.MACOS_P12_BASE64 != null
+        if: ${{ inputs.build-macos-dmg || (env.MACOS_P12_BASE64 != '' && env.UPLOAD_ARTIFACT == 'true') }}
         uses: apple-actions/import-codesign-certs@253ddeeac23f2bdad1646faac5c8c2832e800071 # v1
         with:
           p12-file-base64: ${{ secrets.MACOS_P12_BASE64 }}
@@ -697,13 +722,13 @@ jobs:
           keychain-password: ${{ secrets.MACOS_P12_PASSWORD }}
 
       - name: Check sign and import sign key
-        if: env.MACOS_P12_BASE64 != null
+        if: ${{ inputs.build-macos-dmg || (env.MACOS_P12_BASE64 != '' && env.UPLOAD_ARTIFACT == 'true') }}
         run: |
           security default-keychain -s rustdesk.keychain
-          security find-identity -v
+          security find-identity -v -p codesigning rustdesk.keychain
 
       - name: Import notarize key
-        if: env.MACOS_P12_BASE64 != null
+        if: ${{ env.UPLOAD_ARTIFACT == 'true' && env.MACOS_P12_BASE64 != '' && !inputs.build-macos-dmg }}
         uses: timheuer/base64-to-file@adaa40c0c581f276132199d4cf60afa07ce60eac # v1.2
         with:
           # https://gregoryszorc.com/docs/apple-codesign/stable/apple_codesign_rcodesign.html#notarizing-and-stapling
@@ -712,7 +737,7 @@ jobs:
           encodedString: ${{ secrets.MACOS_NOTARIZE_JSON }}
 
       - name: Install rcodesign tool
-        if: env.MACOS_P12_BASE64 != null
+        if: ${{ env.UPLOAD_ARTIFACT == 'true' && env.MACOS_P12_BASE64 != '' && !inputs.build-macos-dmg }}
         shell: bash
         run: |
           pushd /tmp
@@ -843,7 +868,7 @@ jobs:
             sed -i -e "s/MACOSX_DEPLOYMENT_TARGET = [0-9]*.[0-9]*;/MACOSX_DEPLOYMENT_TARGET = ${MIN_MACOS_VERSION};/" flutter/macos/Runner.xcodeproj/project.pbxproj
             echo "MACOSX_DEPLOYMENT_TARGET=${MIN_MACOS_VERSION}" >> "$GITHUB_ENV"
           fi
-          if [ "${{ inputs.desktop-test-artifacts }}" = "true" ]; then
+          if [ "${{ inputs.desktop-test-artifacts }}" = "true" ] && [ "${{ inputs.build-macos-dmg }}" != "true" ]; then
             python3 - <<'PY'
           from pathlib import Path
 
@@ -858,7 +883,7 @@ jobs:
           ./build.py --flutter --hwcodec --unix-file-copy-paste ${{ matrix.job.extra-build-args }}
 
       - name: Verify macOS desktop test app starts
-        if: ${{ inputs.desktop-test-artifacts }}
+        if: ${{ inputs.desktop-test-artifacts && !inputs.build-macos-dmg }}
         run: ./flutter/build/macos/Build/Products/Release/SolunarDesk.app/Contents/MacOS/SolunarDesk --version
 
       - name: Test verified updates
@@ -892,6 +917,111 @@ jobs:
         with:
           name: solunardesk-macOS-${{ matrix.job.arch }}
           path: ./solunardesk-macOS-${{ matrix.job.arch }}.zip
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Sign, package & notarize macOS DMG (distribution)
+        if: ${{ inputs.build-macos-dmg && inputs.desktop-test-artifacts }}
+        shell: bash
+        env:
+          MACOS_P12_PASSWORD: ${{ secrets.MACOS_P12_PASSWORD }}
+          MACOS_CODESIGN_IDENTITY: ${{ secrets.MACOS_CODESIGN_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          ARCH: ${{ matrix.job.arch }}
+        run: |
+          set -euo pipefail
+
+          SOLUNAR_VERSION="${{ env.APP_VERSION }}"
+          if [ -f "./flutter/lib/solunar/state/app_state.dart" ]; then
+            EXTRACTED_VERSION=$(sed -n "s/.*appVersion[[:space:]]*=[[:space:]]*'\([^']*\)'.*/\1/p" ./flutter/lib/solunar/state/app_state.dart | head -n 1)
+            if [ -n "$EXTRACTED_VERSION" ]; then
+              SOLUNAR_VERSION="$EXTRACTED_VERSION"
+            fi
+          fi
+          echo "Resolved SolunarDesk DMG version: $SOLUNAR_VERSION"
+
+          # Unlock temporary keychain
+          security default-keychain -s rustdesk.keychain
+          security unlock-keychain -p "$MACOS_P12_PASSWORD" rustdesk.keychain
+
+          # Resolve Developer ID Application identity (use secret if set, otherwise auto-detect)
+          SIGN_IDENTITY="${MACOS_CODESIGN_IDENTITY:-}"
+          SIGN_IDENTITY="${SIGN_IDENTITY#\"}"
+          SIGN_IDENTITY="${SIGN_IDENTITY%\"}"
+          if [ -z "$SIGN_IDENTITY" ]; then
+            SIGN_IDENTITY=$(security find-identity -v -p codesigning rustdesk.keychain | sed -n 's/.*"Developer ID Application: \([^"]*\)".*/Developer ID Application: \1/p' | head -n 1)
+          fi
+          if [ -z "$SIGN_IDENTITY" ]; then
+            echo "::error::No 'Developer ID Application' certificate found in imported .p12."
+            security find-identity -v -p codesigning rustdesk.keychain
+            exit 1
+          fi
+          echo "Using signing identity: $SIGN_IDENTITY"
+
+          # Sign SolunarDesk.app with Hardened Runtime + secure timestamp
+          APP_PATH="./flutter/build/macos/Build/Products/Release/SolunarDesk.app"
+          bash ./.github/scripts/sign-macos-app.sh \
+            "$APP_PATH" \
+            "$SIGN_IDENTITY" \
+            ./flutter/macos/Runner/Release.entitlements
+
+          # Verify signed app launches cleanly under Hardened Runtime
+          "$APP_PATH/Contents/MacOS/SolunarDesk" --version
+
+          # Patch create-dmg unmount retry count and build DMG
+          CREATE_DMG="$(command -v create-dmg)"
+          CREATE_DMG="$(readlink -f "$CREATE_DMG")"
+          sed -i -e 's/MAXIMUM_UNMOUNTING_ATTEMPTS=3/MAXIMUM_UNMOUNTING_ATTEMPTS=7/' "$CREATE_DMG"
+
+          mkdir -p ./DmgOutput
+          DMG_PATH="./DmgOutput/solunardesk-${SOLUNAR_VERSION}-${ARCH}.dmg"
+          rm -f "$DMG_PATH"
+          create-dmg \
+            --volname "SolunarDesk" \
+            --icon "SolunarDesk.app" 200 190 \
+            --hide-extension "SolunarDesk.app" \
+            --window-size 800 400 \
+            --app-drop-link 600 185 \
+            "$DMG_PATH" \
+            "$APP_PATH"
+
+          # Codesign the DMG container itself
+          codesign --force --sign "$SIGN_IDENTITY" --timestamp "$DMG_PATH"
+          codesign --verify --verbose=2 "$DMG_PATH"
+
+          # Submit to Apple Notary Service and wait for result
+          NOTARY_OUT=$(xcrun notarytool submit "$DMG_PATH" \
+            --apple-id "$APPLE_ID" \
+            --password "$APPLE_APP_SPECIFIC_PASSWORD" \
+            --team-id "$APPLE_TEAM_ID" \
+            --wait --output-format json)
+          echo "$NOTARY_OUT"
+          NOTARY_STATUS=$(python3 -c 'import json,sys; print(json.loads(sys.stdin.read()).get("status",""))' <<< "$NOTARY_OUT")
+          NOTARY_ID=$(python3 -c 'import json,sys; print(json.loads(sys.stdin.read()).get("id",""))' <<< "$NOTARY_OUT")
+          if [ "$NOTARY_STATUS" != "Accepted" ]; then
+            echo "::error::Apple notarization failed with status: $NOTARY_STATUS (id: $NOTARY_ID)"
+            if [ -n "$NOTARY_ID" ]; then
+              xcrun notarytool log "$NOTARY_ID" \
+                --apple-id "$APPLE_ID" \
+                --password "$APPLE_APP_SPECIFIC_PASSWORD" \
+                --team-id "$APPLE_TEAM_ID" || true
+            fi
+            exit 1
+          fi
+
+          # Staple notarization ticket and verify Gatekeeper acceptance
+          xcrun stapler staple "$DMG_PATH"
+          xcrun stapler validate "$DMG_PATH"
+          spctl -a -t open --context context:primary-signature -vv "$DMG_PATH"
+
+      - name: Upload signed & notarized macOS DMG
+        if: ${{ inputs.build-macos-dmg && inputs.desktop-test-artifacts }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: solunardesk-macOS-${{ matrix.job.arch }}-dmg
+          path: ./DmgOutput/solunardesk-*-${{ matrix.job.arch }}.dmg
           if-no-files-found: error
           retention-days: 7
 

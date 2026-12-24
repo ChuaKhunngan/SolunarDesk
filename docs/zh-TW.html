@@ -2439,7 +2439,7 @@
   .pillar-grid {
     margin-top: 34px;
     display: grid;
-    grid-template-columns: repeat(3, 1fr);
+    grid-template-columns: repeat(4, 1fr);
     gap: 14px;
     text-align: left;
   }
@@ -2448,7 +2448,7 @@
     display: flex;
     flex-direction: column;
     gap: 8px;
-    padding: 20px 22px;
+    padding: 20px 20px;
     border-radius: 16px;
     background: linear-gradient(180deg, rgba(22, 28, 45, 0.88), rgba(14, 18, 30, 0.92));
     border: 1px solid rgba(255, 255, 255, 0.09);
@@ -2456,11 +2456,17 @@
     color: inherit;
     transition: transform 0.18s ease, border-color 0.18s ease, box-shadow 0.18s ease;
   }
+  .pillar-card.featured-canvas {
+    background: linear-gradient(180deg, rgba(30, 41, 74, 0.92), rgba(14, 20, 38, 0.95));
+    border-color: rgba(56, 189, 248, 0.36);
+    box-shadow: 0 10px 32px rgba(56, 189, 248, 0.12);
+  }
   .pillar-card:hover {
     transform: translateY(-3px);
-    border-color: rgba(124, 140, 255, 0.45);
+    border-color: rgba(124, 140, 255, 0.48);
     box-shadow: 0 18px 42px rgba(0, 0, 0, 0.45);
   }
+  .pillar-card.cy:hover { border-color: rgba(56, 189, 248, 0.60); }
   .pillar-card.em:hover { border-color: rgba(52, 211, 153, 0.48); }
   .pillar-card.am:hover { border-color: rgba(245, 185, 99, 0.48); }
   .pillar-num {
@@ -2471,8 +2477,12 @@
     text-transform: uppercase;
     color: #93A2FF;
   }
+  .pillar-card.cy .pillar-num { color: #38BDF8; }
   .pillar-card.em .pillar-num { color: #34D399; }
   .pillar-card.am .pillar-num { color: #F5B963; }
+  @media (max-width: 1120px) {
+    .pillar-grid { grid-template-columns: repeat(2, 1fr); }
+  }
   .pillar-title {
     font-size: 18px;
     font-weight: 800;
@@ -3434,6 +3444,876 @@
       grid-template-columns: 1fr;
     }
   }
+  /* ── Interactive Multi-Display Virtual Canvas Showcase ── */
+  .vc-stage-card {
+    position: relative;
+    border-radius: 22px;
+    overflow: hidden;
+    border: 1px solid rgba(124, 140, 255, 0.28);
+    background: linear-gradient(180deg, rgba(13, 18, 33, 0.96) 0%, rgba(8, 11, 20, 0.98) 100%);
+    box-shadow: 0 32px 84px rgba(0, 0, 0, 0.58), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  }
+  .vc-toolbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 13px 20px;
+    background: rgba(15, 21, 38, 0.92);
+    border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+    flex-wrap: wrap;
+  }
+  .vc-toolbar-left {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+  .vc-live-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    font-size: 13px;
+    font-weight: 700;
+    color: #F1F5F9;
+    letter-spacing: -0.01em;
+  }
+  .vc-live-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: #38BDF8;
+    box-shadow: 0 0 10px rgba(56, 189, 248, 0.9);
+  }
+  .vc-hint-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 3px 10px;
+    border-radius: 999px;
+    font-size: 11.5px;
+    font-weight: 600;
+    color: #7DD3FC;
+    background: rgba(56, 189, 248, 0.12);
+    border: 1px solid rgba(56, 189, 248, 0.28);
+  }
+  .vc-toolbar-controls {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .vc-btn-group {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 3px;
+    border-radius: 10px;
+    background: rgba(6, 9, 18, 0.72);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+  }
+  .vc-btn {
+    appearance: none;
+    border: 1px solid transparent;
+    background: transparent;
+    color: #94A3B8;
+    border-radius: 7px;
+    padding: 5px 11px;
+    font-family: inherit;
+    font-size: 12px;
+    font-weight: 650;
+    cursor: pointer;
+    transition: all 0.16s ease;
+    white-space: nowrap;
+  }
+  .vc-btn:hover {
+    color: #F8FAFC;
+    background: rgba(255, 255, 255, 0.06);
+  }
+  .vc-btn.active {
+    color: #EEF2FF;
+    background: rgba(124, 140, 255, 0.24);
+    border-color: rgba(124, 140, 255, 0.48);
+    box-shadow: 0 2px 10px rgba(124, 140, 255, 0.22);
+  }
+  .vc-btn.hw-active {
+    color: #E0F2FE;
+    background: rgba(56, 189, 248, 0.22);
+    border-color: rgba(56, 189, 248, 0.55);
+    box-shadow: 0 2px 10px rgba(56, 189, 248, 0.2);
+  }
+  .vc-btn.add-virt {
+    color: #6EE7B7;
+    border-color: rgba(52, 211, 153, 0.28);
+    background: rgba(52, 211, 153, 0.08);
+  }
+  .vc-btn.add-virt:hover {
+    background: rgba(52, 211, 153, 0.18);
+    border-color: rgba(52, 211, 153, 0.48);
+    color: #A7F3D0;
+  }
+  .vc-btn.add-virt.active {
+    color: #064E3B;
+    background: #34D399;
+    border-color: #34D399;
+  }
+  .vc-split {
+    display: grid;
+    grid-template-columns: 0.92fr 1.28fr;
+    min-height: 468px;
+  }
+  .vc-pane {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+  }
+  .vc-editor-pane {
+    border-right: 1px solid rgba(255, 255, 255, 0.08);
+    background: radial-gradient(circle at 25% 20%, rgba(56, 189, 248, 0.07), transparent 60%), #080C17;
+  }
+  .vc-viewer-pane {
+    background: radial-gradient(circle at 60% 28%, rgba(124, 140, 255, 0.11), transparent 65%), #050811;
+  }
+  .vc-pane-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 11px 18px;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+    background: rgba(11, 15, 27, 0.68);
+  }
+  .vc-pane-title {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.09em;
+    text-transform: uppercase;
+    color: #94A3B8;
+  }
+  .vc-pane-meta {
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    font-weight: 600;
+    color: #CBD5E1;
+  }
+  .vc-sync-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 3px 10px;
+    border-radius: 999px;
+    font-family: var(--font-mono);
+    font-size: 11px;
+    font-weight: 700;
+    color: #34D399;
+    background: rgba(52, 211, 153, 0.12);
+    border: 1px solid rgba(52, 211, 153, 0.3);
+    transition: transform 0.18s ease, box-shadow 0.18s ease;
+  }
+  .vc-sync-pill.pulse {
+    transform: scale(1.05);
+    box-shadow: 0 0 14px rgba(52, 211, 153, 0.55);
+  }
+  .vc-sync-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: #34D399;
+  }
+
+  /* Left: Free-Form Canvas Editor */
+  .vc-grid-board {
+    position: relative;
+    flex: 1;
+    min-height: 360px;
+    overflow: hidden;
+    touch-action: none;
+    user-select: none;
+    background-image: radial-gradient(rgba(148, 163, 184, 0.19) 1px, transparent 1px);
+    background-size: 18px 18px;
+    background-position: 9px 9px;
+  }
+  .vc-target-zone {
+    position: absolute;
+    pointer-events: none;
+    border: 1.5px dashed rgba(148, 163, 184, 0.32);
+    border-radius: 8px;
+    background: rgba(124, 140, 255, 0.035);
+    z-index: 2;
+    transition: all 0.2s ease;
+  }
+  .vc-target-zone-lbl {
+    position: absolute;
+    top: -18px;
+    left: 4px;
+    font-family: var(--font-mono);
+    font-size: 9.5px;
+    font-weight: 700;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    color: rgba(148, 163, 184, 0.72);
+    white-space: nowrap;
+  }
+  .vc-mon {
+    position: absolute;
+    border-radius: 9px;
+    border: 1.5px solid rgba(124, 140, 255, 0.55);
+    background: linear-gradient(160deg, rgba(24, 34, 62, 0.90), rgba(13, 19, 36, 0.92));
+    backdrop-filter: blur(6px);
+    box-shadow: 0 8px 22px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.1);
+    cursor: grab;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    padding: 6px 8px;
+    transition: box-shadow 0.14s ease, border-color 0.14s ease;
+  }
+  .vc-mon:hover {
+    border-color: rgba(124, 140, 255, 0.95);
+  }
+  .vc-mon.dragging {
+    cursor: grabbing;
+    border-color: #38BDF8;
+    box-shadow: 0 16px 36px rgba(56, 189, 248, 0.32), 0 0 0 2px rgba(56, 189, 248, 0.24);
+  }
+  .vc-mon.selected {
+    box-shadow: 0 12px 30px rgba(124, 140, 255, 0.28), 0 0 0 1.5px rgba(56, 189, 248, 0.65);
+  }
+  .vc-mon.accent-emerald {
+    border-color: rgba(52, 211, 153, 0.56);
+    background: linear-gradient(160deg, rgba(16, 48, 46, 0.88), rgba(10, 24, 30, 0.92));
+  }
+  .vc-mon.accent-emerald:hover { border-color: rgba(52, 211, 153, 0.95); }
+  .vc-mon.accent-solar {
+    border-color: rgba(245, 185, 99, 0.56);
+    background: linear-gradient(160deg, rgba(52, 38, 22, 0.88), rgba(24, 19, 15, 0.92));
+  }
+  .vc-mon.accent-solar:hover { border-color: rgba(245, 185, 99, 0.95); }
+  .vc-mon.accent-cyan {
+    border-color: rgba(56, 189, 248, 0.58);
+    background: linear-gradient(160deg, rgba(16, 44, 66, 0.88), rgba(10, 22, 36, 0.92));
+  }
+  .vc-mon.accent-cyan:hover { border-color: rgba(56, 189, 248, 0.95); }
+  .vc-mon.is-hidden {
+    opacity: 0.42;
+    border-style: dashed;
+    filter: saturate(0.25);
+  }
+  .vc-mon.is-hidden:hover {
+    opacity: 0.72;
+  }
+  .vc-mon-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 4px;
+    pointer-events: none;
+  }
+  .vc-mon-top-left {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    min-width: 0;
+  }
+  .vc-mon-num {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 18px;
+    height: 18px;
+    padding: 0 4px;
+    border-radius: 5px;
+    font-family: var(--font-mono);
+    font-size: 10px;
+    font-weight: 800;
+    color: #FFFFFF;
+    background: rgba(124, 140, 255, 0.42);
+    border: 1px solid rgba(255, 255, 255, 0.18);
+    flex-shrink: 0;
+  }
+  .vc-vis-btn {
+    pointer-events: auto;
+    appearance: none;
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    background: rgba(8, 12, 24, 0.65);
+    color: #CBD5E1;
+    width: 20px;
+    height: 20px;
+    border-radius: 6px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    flex-shrink: 0;
+    padding: 0;
+    transition: all 0.14s ease;
+  }
+  .vc-vis-btn:hover {
+    background: rgba(56, 189, 248, 0.24);
+    border-color: rgba(56, 189, 248, 0.65);
+    color: #FFFFFF;
+  }
+  .vc-mon.is-hidden .vc-vis-btn {
+    background: rgba(248, 113, 113, 0.18);
+    border-color: rgba(248, 113, 113, 0.5);
+    color: #FCA5A5;
+  }
+  .vc-mon.accent-emerald .vc-mon-num { background: rgba(52, 211, 153, 0.36); }
+  .vc-mon.accent-solar .vc-mon-num { background: rgba(245, 185, 99, 0.36); }
+  .vc-mon.accent-cyan .vc-mon-num { background: rgba(56, 189, 248, 0.36); }
+  .vc-mon-tag {
+    font-size: 9px;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    padding: 1px 5px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.10);
+    color: #E2E8F0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .vc-mon-center {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    margin: auto 0;
+    pointer-events: none;
+    overflow: hidden;
+  }
+  .vc-mon-name {
+    font-size: 11px;
+    font-weight: 750;
+    color: #F8FAFC;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .vc-mon-res {
+    font-family: var(--font-mono);
+    font-size: 9.5px;
+    color: #CBD5E1;
+  }
+  .vc-resize-handle {
+    position: absolute;
+    right: 2px;
+    bottom: 2px;
+    width: 16px;
+    height: 16px;
+    cursor: nwse-resize;
+    display: flex;
+    align-items: flex-end;
+    justify-content: flex-end;
+    padding: 2px;
+    border-radius: 4px;
+    z-index: 5;
+  }
+  .vc-resize-handle::after {
+    content: "";
+    width: 8px;
+    height: 8px;
+    border-right: 2px solid rgba(226, 232, 240, 0.75);
+    border-bottom: 2px solid rgba(226, 232, 240, 0.75);
+    border-radius: 1px;
+    transition: border-color 0.15s ease;
+  }
+  .vc-resize-handle:hover::after {
+    border-color: #38BDF8;
+  }
+
+  /* Inspector bar at bottom of Editor (Resolution + Scale + Bring to Front) */
+  .vc-inspector {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 10px 14px;
+    border-top: 1px solid rgba(255, 255, 255, 0.07);
+    background: rgba(11, 15, 27, 0.88);
+    flex-wrap: wrap;
+  }
+  .vc-insp-left {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 11.5px;
+    font-weight: 700;
+    color: #E2E8F0;
+    flex-wrap: wrap;
+  }
+  .vc-insp-vis-btn {
+    appearance: none;
+    border: 1px solid rgba(52, 211, 153, 0.4);
+    background: rgba(52, 211, 153, 0.12);
+    color: #6EE7B7;
+    border-radius: 999px;
+    padding: 2px 9px;
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    font-weight: 700;
+    cursor: pointer;
+    transition: all 0.14s ease;
+  }
+  .vc-insp-vis-btn:hover {
+    background: rgba(52, 211, 153, 0.22);
+  }
+  .vc-insp-vis-btn.is-hidden {
+    border-color: rgba(248, 113, 113, 0.42);
+    background: rgba(248, 113, 113, 0.12);
+    color: #FCA5A5;
+  }
+  .vc-insp-vis-btn.is-hidden:hover {
+    background: rgba(248, 113, 113, 0.22);
+  }
+  .vc-res-pills {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    flex-wrap: wrap;
+  }
+  .vc-res-btn {
+    appearance: none;
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    background: rgba(255, 255, 255, 0.04);
+    color: #94A3B8;
+    border-radius: 6px;
+    padding: 3px 8px;
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    font-weight: 650;
+    cursor: pointer;
+    transition: all 0.14s ease;
+  }
+  .vc-res-btn:hover {
+    color: #F8FAFC;
+    border-color: rgba(124, 140, 255, 0.45);
+  }
+  .vc-res-btn.active {
+    color: #E0F2FE;
+    background: rgba(56, 189, 248, 0.22);
+    border-color: rgba(56, 189, 248, 0.55);
+  }
+
+  /* Right: Local Viewer Hardware Showcase (Ultrawide vs Triple-Monitor) */
+  .vc-viewer-body {
+    flex: 1;
+    padding: 22px 22px 18px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 14px;
+    position: relative;
+  }
+  .vc-desk-rig {
+    width: 100%;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 12px;
+  }
+  .vc-monitors-row {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+  }
+  .vc-bezel {
+    position: relative;
+    background: linear-gradient(180deg, #1E2536 0%, #101522 100%);
+    border-radius: 12px;
+    padding: 7px;
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    box-shadow: 0 24px 56px rgba(0, 0, 0, 0.72), inset 0 1px 0 rgba(255, 255, 255, 0.14);
+    display: flex;
+    flex-direction: column;
+    flex: 1;
+    min-width: 0;
+  }
+  .vc-bezel.ultrawide {
+    max-width: 100%;
+    border-radius: 14px;
+    padding: 8px;
+  }
+  .vc-screen-glass {
+    position: relative;
+    width: 100%;
+    overflow: hidden;
+    border-radius: 6px;
+    background: radial-gradient(circle at 50% 45%, #0D1426 0%, #04060D 100%);
+    box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.06);
+  }
+  .vc-bezel.ultrawide .vc-screen-glass {
+    aspect-ratio: 32 / 10;
+  }
+  .vc-bezel.triple .vc-screen-glass {
+    aspect-ratio: 16 / 10;
+  }
+  .vc-bezel-chin {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 4px 4px 0;
+    font-family: var(--font-mono);
+    font-size: 9px;
+    color: #64748B;
+  }
+  .vc-stand-wrap {
+    display: flex;
+    align-items: flex-end;
+    justify-content: center;
+    width: 100%;
+    gap: 10px;
+    margin-top: -12px;
+    pointer-events: none;
+  }
+  .vc-stand {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+  }
+  .vc-stand-neck {
+    width: 28px;
+    height: 16px;
+    background: linear-gradient(180deg, #1E2638, #111726);
+    border-left: 1px solid rgba(255,255,255,0.08);
+    border-right: 1px solid rgba(255,255,255,0.08);
+  }
+  .vc-stand-base {
+    width: 78px;
+    height: 5px;
+    border-radius: 999px;
+    background: linear-gradient(90deg, rgba(30,41,59,0.5), #334155, rgba(30,41,59,0.5));
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.6);
+  }
+  .vc-bezel-caption {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    width: 100%;
+    padding: 8px 14px;
+    border-radius: 10px;
+    background: rgba(15, 21, 38, 0.72);
+    border: 1px solid rgba(255, 255, 255, 0.07);
+    font-size: 12px;
+    color: #94A3B8;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+  .vc-bezel-caption strong {
+    color: #E2E8F0;
+    font-weight: 700;
+  }
+
+  /* Live Rendered Remote Streams Inside Viewer Monitors */
+  .vc-stream-layer {
+    position: absolute;
+    overflow: hidden;
+    border-radius: 4px;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.65), 0 0 0 1px rgba(255, 255, 255, 0.16);
+    will-change: left, top, width, height;
+  }
+  .vc-stream-layer.active-drag {
+    box-shadow: 0 0 0 1.5px rgba(56, 189, 248, 0.9), 0 12px 28px rgba(56, 189, 248, 0.25);
+  }
+
+  /* Scene 1: Scenic 4K Landscape Video Player */
+  .vc-scene-media {
+    position: relative;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: #08101E;
+  }
+  .vc-scene-media img {
+    width: 112%;
+    height: 112%;
+    object-fit: cover;
+    display: block;
+    animation: vcKenBurns 18s ease-in-out infinite alternate;
+  }
+  @keyframes vcKenBurns {
+    0% { transform: scale(1.0) translate(0%, 0%); }
+    100% { transform: scale(1.08) translate(-4%, -3%); }
+  }
+  .vc-media-hud {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    padding: 10px 8px 6px;
+    background: linear-gradient(180deg, transparent 0%, rgba(4, 7, 15, 0.88) 100%);
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .vc-media-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-family: var(--font-mono);
+    font-size: 8px;
+    color: #E2E8F0;
+    font-weight: 700;
+  }
+  .vc-media-bar {
+    height: 3px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.22);
+    overflow: hidden;
+  }
+  .vc-media-bar-fill {
+    height: 100%;
+    width: 38%;
+    background: linear-gradient(90deg, #38BDF8, #818CF8);
+    animation: vcPlayhead 12s linear infinite;
+  }
+  @keyframes vcPlayhead {
+    0% { width: 12%; }
+    100% { width: 92%; }
+  }
+
+  /* Scene 2: Live Code IDE + Browser Preview */
+  .vc-scene-ide {
+    width: 100%;
+    height: 100%;
+    background: #0D1322;
+    display: flex;
+    flex-direction: column;
+    font-family: var(--font-mono);
+  }
+  .vc-ide-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 4px 7px;
+    background: #131B2E;
+    border-bottom: 1px solid rgba(255,255,255,0.07);
+    font-size: 7.5px;
+    color: #94A3B8;
+  }
+  .vc-ide-body {
+    flex: 1;
+    display: grid;
+    grid-template-columns: 1.25fr 0.75fr;
+    overflow: hidden;
+  }
+  .vc-ide-code {
+    padding: 6px 7px;
+    font-size: 7px;
+    line-height: 1.55;
+    color: #CBD5E1;
+    border-right: 1px solid rgba(255,255,255,0.06);
+    overflow: hidden;
+    white-space: pre;
+  }
+  .vc-ide-code .kw { color: #C084FC; }
+  .vc-ide-code .fn { color: #38BDF8; }
+  .vc-ide-code .st { color: #34D399; }
+  .vc-ide-code .cm { color: #64748B; }
+  .vc-ide-caret {
+    display: inline-block;
+    width: 4px;
+    height: 8px;
+    background: #38BDF8;
+    vertical-align: middle;
+    animation: vcBlink 1s steps(1) infinite;
+  }
+  @keyframes vcBlink { 50% { opacity: 0; } }
+  .vc-ide-panel {
+    padding: 6px;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    background: rgba(7, 10, 19, 0.6);
+  }
+  .vc-ide-metric {
+    padding: 4px 5px;
+    border-radius: 4px;
+    background: rgba(52, 211, 153, 0.12);
+    border: 1px solid rgba(52, 211, 153, 0.28);
+    font-size: 7px;
+    color: #6EE7B7;
+  }
+  .vc-ide-bars {
+    display: flex;
+    align-items: flex-end;
+    gap: 2px;
+    flex: 1;
+    min-height: 20px;
+  }
+  .vc-ide-bars span {
+    flex: 1;
+    border-radius: 2px 2px 0 0;
+    background: linear-gradient(180deg, #38BDF8, #6366F1);
+    animation: vcEq 2.2s ease-in-out infinite alternate;
+  }
+  @keyframes vcEq {
+    0% { height: 28%; }
+    100% { height: 88%; }
+  }
+
+  /* Scene 3: Portrait Chat / Docs Feed */
+  .vc-scene-chat {
+    width: 100%;
+    height: 100%;
+    background: linear-gradient(180deg, #161829 0%, #0E111E 100%);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+  .vc-chat-top {
+    padding: 4px 7px;
+    background: rgba(245, 185, 99, 0.12);
+    border-bottom: 1px solid rgba(245, 185, 99, 0.22);
+    font-size: 7.5px;
+    font-weight: 700;
+    color: #FCD34D;
+    display: flex;
+    justify-content: space-between;
+  }
+  .vc-chat-list {
+    padding: 6px;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    overflow: hidden;
+  }
+  .vc-chat-msg {
+    padding: 4px 6px;
+    border-radius: 6px;
+    background: rgba(255, 255, 255, 0.06);
+    border: 1px solid rgba(255, 255, 255, 0.07);
+    font-size: 6.8px;
+    line-height: 1.38;
+    color: #E2E8F0;
+  }
+  .vc-chat-msg.me {
+    background: rgba(124, 140, 255, 0.22);
+    border-color: rgba(124, 140, 255, 0.35);
+    align-self: flex-end;
+  }
+  .vc-chat-author {
+    font-weight: 700;
+    color: #F5B963;
+    display: block;
+    margin-bottom: 1px;
+  }
+
+  /* Scene 4: Virtual 1080p Audio/Video Timeline */
+  .vc-scene-timeline {
+    width: 100%;
+    height: 100%;
+    background: linear-gradient(155deg, #0D2033 0%, #08111F 100%);
+    display: flex;
+    flex-direction: column;
+    padding: 6px;
+    gap: 5px;
+    overflow: hidden;
+  }
+  .vc-tl-head {
+    display: flex;
+    justify-content: space-between;
+    font-family: var(--font-mono);
+    font-size: 7.5px;
+    color: #7DD3FC;
+    font-weight: 700;
+  }
+  .vc-tl-tracks {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    gap: 4px;
+    position: relative;
+  }
+  .vc-tl-track {
+    height: 10px;
+    border-radius: 3px;
+    background: rgba(255, 255, 255, 0.06);
+    position: relative;
+    overflow: hidden;
+  }
+  .vc-tl-clip {
+    position: absolute;
+    top: 1px;
+    bottom: 1px;
+    border-radius: 2px;
+  }
+  .vc-tl-head-line {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    width: 1.5px;
+    background: #F43F5E;
+    box-shadow: 0 0 6px #F43F5E;
+    animation: vcTlScan 6s linear infinite;
+  }
+  @keyframes vcTlScan {
+    0% { left: 8%; }
+    100% { left: 94%; }
+  }
+
+  .vc-stream-tag {
+    position: absolute;
+    top: 4px;
+    left: 4px;
+    padding: 1px 5px;
+    border-radius: 4px;
+    background: rgba(5, 8, 16, 0.72);
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    font-family: var(--font-mono);
+    font-size: 7.5px;
+    font-weight: 700;
+    color: #F8FAFC;
+    pointer-events: none;
+    z-index: 3;
+  }
+
+  .vc-highlights {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 14px;
+    margin-top: 18px;
+  }
+  .vc-hl-card {
+    padding: 18px 20px;
+    border-radius: 16px;
+    background: rgba(15, 20, 34, 0.85);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .vc-hl-kicker {
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    font-weight: 750;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: #7DD3FC;
+  }
+  .vc-hl-title {
+    font-size: 15px;
+    font-weight: 750;
+    color: #F8FAFC;
+  }
+  .vc-hl-desc {
+    font-size: 13px;
+    line-height: 1.55;
+    color: #94A3B8;
+  }
+  @media (max-width: 980px) {
+    .vc-split { grid-template-columns: 1fr; }
+    .vc-editor-pane { border-right: none; border-bottom: 1px solid rgba(255, 255, 255, 0.08); }
+    .vc-grid-board { min-height: 300px; }
+    .vc-highlights { grid-template-columns: 1fr; }
+  }
+
 </style>
 </head>
 <body>
@@ -3447,6 +4327,7 @@
       <span class="nav-ver js-latest-version">最新版</span>
     </a>
     <nav class="nav-links">
+      <a href="#canvas">多螢幕自由畫布</a>
       <a href="#pulse">Solunar Pulse</a>
       <a href="#streaming">GPU 與色彩</a>
       <a href="#workspace-tabs">工作區</a>
@@ -3482,7 +4363,7 @@
     <div class="hero-badge"><span class="dot"></span> SolunarDesk <span class="js-latest-version">最新版</span> · 開源遠端桌面</div>
     <h1>遠端桌面，<span class="grad">為現代硬體徹底重構。</span></h1>
     <p class="hero-sub">
-      純 Rust 打造的 P2P 遠端串流，最高支援 480 Hz 與 1000 Mbps —— 由源自飛控閉環理念的 Solunar Pulse 4Hz 擁塞引擎、GPU 零拷貝管線與自動 Display P3 廣色域色彩管理驅動。
+      純 Rust 打造的 P2P 遠端串流，最高支援 480 Hz 與 1000 Mbps —— 帶來完全自由的多螢幕畫布、Solunar Pulse 4Hz 擁塞引擎、GPU 零拷貝管線與自動 Display P3 色彩。
     </p>
     <div class="hero-actions">
       <a class="cta-btn primary lg" href="https://apps.microsoft.com/detail/9pd71brt505f?ocid=webpdpshare" target="_blank" rel="noopener">從 Microsoft Store 取得</a>
@@ -3491,20 +4372,26 @@
     </div>
 
     <div class="pillar-grid">
+      <a class="pillar-card cy featured-canvas" href="#canvas">
+        <div class="pillar-num">01 · 全新旗艦</div>
+        <div class="pillar-title">多螢幕自由畫布</div>
+        <div class="pillar-desc">完全自由的多螢幕畫布，僅於主控端 GPU 直出渲染、近乎零開銷，專為帶魚屏與三聯屏桌面打造。</div>
+        <div class="pillar-meta" style="color:#38BDF8;">立即體驗互動畫布 →</div>
+      </a>
       <a class="pillar-card em" href="#pulse">
-        <div class="pillar-num">01 · 傳輸核心</div>
+        <div class="pillar-num">02 · 傳輸核心</div>
         <div class="pillar-title">Solunar Pulse v1.7.7</div>
         <div class="pillar-desc">源自飛控理念的 4Hz 擁塞引擎，結合 BBRv3 與 dQ/dt 三區連續控流，徹底告別鋸齒斷崖式降速。</div>
         <div class="pillar-meta" style="color:#34D399;">800+ Mbps 區域網路 · ~20 Mbps 弱網 Wi-Fi →</div>
       </a>
       <a class="pillar-card" href="#streaming">
-        <div class="pillar-num">02 · 零拷貝管線</div>
+        <div class="pillar-num">03 · 零拷貝管線</div>
         <div class="pillar-title">480 Hz · 1000 Mbps</div>
         <div class="pillar-desc">D3D11 顯存與 Metal 直出管線，支援 H.265 4:4:4、10-bit PQ HDR10 與 FidelityFX CAS 銳化。</div>
         <div class="pillar-meta" style="color:#A5B4FC;">全程零 CPU 拷貝 · 10-bit 4:4:4 →</div>
       </a>
       <a class="pillar-card am" href="#color-strip">
-        <div class="pillar-num">03 · 色彩還原</div>
+        <div class="pillar-num">04 · 色彩還原</div>
         <div class="pillar-title">自動 Display P3 廣色域</div>
         <div class="pillar-desc">端對端硬體級消除 macOS 與 Windows 跨螢幕 ICC 偏色問題，全程明確標註 VUI/NCLC 色彩參數。</div>
         <div class="pillar-meta" style="color:#F5B963;">無需手動切換 · 原生 10-bit →</div>
@@ -3513,10 +4400,83 @@
   </section>
 
   <!-- FLAGSHIP 01: SOLUNAR PULSE v1.7.7 -->
+  <!-- FLAGSHIP 01: MULTI-DISPLAY VIRTUAL CANVAS -->
+  <section class="showcase-section" id="canvas">
+    <div class="sec-head">
+      <div>
+        <div class="sec-kicker" style="color:#38BDF8;">01 · 多螢幕自由畫布</div>
+        <h2 class="sec-title">完全自由的畫布，渲染端 GPU 直出。</h2>
+        <p class="sec-desc">任意排布、縮放、疊層或隱藏每塊遠端螢幕——全部合成僅在主控端 GPU 直出完成，近乎零開銷，天然適配帶魚屏與三聯屏。</p>
+      </div>
+      <div class="sec-pills">
+        <span class="s-pill online">完全自由畫布</span>
+        <span class="s-pill accent">渲染端直出 · 近乎零開銷</span>
+        <span class="s-pill solar">帶魚屏 & 三聯屏</span>
+      </div>
+    </div>
+
+    <div class="vc-stage-card" id="vcShowcase">
+      <div class="vc-toolbar">
+        <div class="vc-toolbar-left">
+          <div class="vc-live-badge"><span class="vc-live-dot"></span>SolunarCanvas Studio</div>
+          <span class="vc-hint-pill">↔ 自由拖動 · ↘ 縮放大小 · 👁 顯示/隱藏 · 允許疊加</span>
+        </div>
+        <div class="vc-toolbar-controls">
+          <div class="vc-btn-group" role="group" aria-label="Layout presets">
+            <button type="button" class="vc-btn active" id="vcPresetFill" onclick="applyVcPreset('fill')">鋪滿桌面</button>
+            <button type="button" class="vc-btn" id="vcPresetPip" onclick="applyVcPreset('pip')">子母畫面疊加</button>
+            <button type="button" class="vc-btn" id="vcPresetSpan" onclick="applyVcPreset('span')">跨屏橫跨</button>
+          </div>
+          <button type="button" class="vc-btn add-virt" id="vcToggleVirt" onclick="toggleVcFourthDisplay()">+ 新增虛擬屏</button>
+          <div class="vc-btn-group" role="group" aria-label="Viewer monitor setup">
+            <button type="button" class="vc-btn hw-active" id="vcHwUltra" onclick="setVcHardware('ultrawide')">32:9 帶魚屏</button>
+            <button type="button" class="vc-btn" id="vcHwTriple" onclick="setVcHardware('triple')">三聯屏</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="vc-split">
+        <div class="vc-pane vc-editor-pane">
+          <div class="vc-pane-head">
+            <span class="vc-pane-title">SolunarCanvas · 自由圖層</span>
+            <span class="vc-pane-meta" id="vcTopoStats">3 / 3 主控端顯示中</span>
+          </div>
+          <div class="vc-grid-board" id="vcGridBoard"></div>
+          <div class="vc-inspector">
+            <div class="vc-insp-left">
+              <span id="vcSelLabel">螢幕 1 · 3840×2160</span>
+              <button type="button" class="vc-insp-vis-btn" id="vcInspVisBtn" onclick="toggleVcSelectedVisible()">● 顯示中</button>
+            </div>
+            <div class="vc-res-pills" id="vcResPills" role="group" aria-label="Change selected display resolution">
+              <button type="button" class="vc-res-btn" data-res="3840x2160" onclick="setVcSelectedRes(3840, 2160)">4K</button>
+              <button type="button" class="vc-res-btn" data-res="2560x1600" onclick="setVcSelectedRes(2560, 1600)">16:10</button>
+              <button type="button" class="vc-res-btn" data-res="2560x1440" onclick="setVcSelectedRes(2560, 1440)">1440p</button>
+              <button type="button" class="vc-res-btn" data-res="1920x1080" onclick="setVcSelectedRes(1920, 1080)">1080p</button>
+              <button type="button" class="vc-res-btn" data-res="1080x1920" onclick="setVcSelectedRes(1080, 1920)">直向</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="vc-pane vc-viewer-pane">
+          <div class="vc-pane-head">
+            <span class="vc-pane-title" id="vcViewerTitle">主控端 · 32:9 超寬帶魚屏</span>
+            <span class="vc-sync-pill" id="vcSyncPill"><span class="vc-sync-dot"></span><span id="vcSyncText">GPU 直出渲染中</span></span>
+          </div>
+          <div class="vc-viewer-body">
+            <div class="vc-desk-rig" id="vcDeskRig"></div>
+            <div class="vc-bezel-caption" id="vcBezelCaption">
+              <span><strong>32:9 帶魚屏</strong> — 主控端 GPU 直出渲染，近乎零開銷。</span><span class="mono" style="color:#7DD3FC;">渲染端直出</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
   <section class="showcase-section" id="pulse">
     <div class="sec-head">
       <div>
-        <div class="sec-kicker emerald">01 · Solunar Pulse v1.7.7 (SLNP) · 飛控級 4Hz 閉環擁塞引擎</div>
+        <div class="sec-kicker emerald">02 · Solunar Pulse v1.7.7 (SLNP) · 飛控級 4Hz 閉環擁塞引擎</div>
         <h2 class="sec-title">告別鋸齒斷崖，如飛控般精準控流。</h2>
         <p class="sec-desc">傳統遠端桌面傳輸常持續拉升直到路由器佇列溢位，隨後將位元率腰斬。Solunar Pulse 將 BBRv3 與獨立 PING/PONG 延遲梯度（dQ/dt）探針整合於 4Hz 三區連續閉環控制。</p>
       </div>
@@ -3635,7 +4595,7 @@
   <section class="showcase-section" id="streaming">
     <div class="sec-head">
       <div>
-        <div class="sec-kicker">02 · 零拷貝串流與硬體級色彩</div>
+        <div class="sec-kicker">03 · 零拷貝串流與硬體級色彩</div>
         <h2 class="sec-title">480 Hz 駕駛艙，原生級色彩準確度。</h2>
         <p class="sec-desc">即時監控五段全鏈路管線延遲，自由調整至 480 Hz / 1000 Mbps，全程維持 GPU 零拷貝輸出原生 Display P3 或 10-bit PQ HDR10。</p>
       </div>
@@ -4071,7 +5031,7 @@
   <section class="showcase-section" id="workspace-tabs">
     <div class="sec-head">
       <div>
-        <div class="sec-kicker solar">03 · 一體化單視窗工作區</div>
+        <div class="sec-kicker solar">04 · 一體化單視窗工作區</div>
         <h2 class="sec-title">所有遠端桌面工具，盡在一個純粹介面。</h2>
         <p class="sec-desc">探索下方即時互動預覽 —— 月影/日光雙主題、滿速檔案傳輸與多 Shell 終端機、右側宿主守護光暈，以及支援熱切換的 C-ABI v4 網路核心。</p>
       </div>
@@ -5713,9 +6673,502 @@ function toggleHostBg() {
     startAfpLoop();
   }
 
+  /* ── Interactive Multi-Display Virtual Canvas Controller (Free-Form + Hardware Rig) ── */
+  const vcState = {
+    hardware: 'ultrawide', // 'ultrawide' | 'triple'
+    selectedId: 'd1',
+    activeId: null,
+    hasFourth: false,
+    zCounter: 10,
+    // Unified normalized virtual canvas coordinate space: 0..1000 wide, 0..312.5 tall (matches 32:10)
+    canvasW: 1000,
+    canvasH: 312.5,
+    displays: [
+      { id: 'd1', num: 1, name: "4K \u98a8\u666f\u4e3b\u5c4f", tag: "\u539f\u751f", resW: 3840, resH: 2160, x: 18, y: 18, w: 460, h: 258, z: 3, accent: 'indigo', scene: 'media', visible: true },
+      { id: 'd2', num: 2, name: "16:10 \u5de5\u4f5c\u5c4f", tag: "\u539f\u751f", resW: 2560, resH: 1600, x: 492, y: 24, w: 330, h: 206, z: 2, accent: 'emerald', scene: 'ide', visible: true },
+      { id: 'd3', num: 3, name: "\u76f4\u5411\u526f\u5c4f", tag: "\u539f\u751f", resW: 1080, resH: 1920, x: 834, y: 14, w: 148, h: 263, z: 1, accent: 'solar', scene: 'chat', visible: true },
+    ],
+    fourthTemplate: { id: 'd4', num: 4, name: "1080p \u865b\u64ec\u5c4f", tag: "\u865b\u64ec", resW: 1920, resH: 1080, x: 310, y: 112, w: 290, h: 163, z: 12, accent: 'cyan', scene: 'timeline', visible: true },
+    syncTimer: 0,
+  };
+
+  function vcGetPhysicalMonitors() {
+    if (vcState.hardware === 'ultrawide') {
+      return [{ id: 'uw', label: "32:9 \u5e36\u9b5a\u5c4f \u00b7 5120\u00d71440", x: 0, y: 0, w: 1000, h: 312.5 }];
+    }
+    // Triple 16:10 monitors with realistic narrow bezel gaps
+    const gap = 16;
+    const mw = (1000 - gap * 2) / 3;
+    const mh = mw * (10 / 16);
+    const my = (312.5 - mh) / 2;
+    return [
+      { id: 'm1', label: "\u5de6\u5c4f 27\"", x: 0, y: my, w: mw, h: mh },
+      { id: 'm2', label: "\u4e2d\u5c4f 27\"", x: mw + gap, y: my, w: mw, h: mh },
+      { id: 'm3', label: "\u53f3\u5c4f 27\"", x: (mw + gap) * 2, y: my, w: mw, h: mh },
+    ];
+  }
+
+  function vcPulseSync(label) {
+    const pill = document.getElementById('vcSyncPill');
+    const txt = document.getElementById('vcSyncText');
+    if (!pill || !txt) return;
+    if (label) txt.textContent = label;
+    pill.classList.add('pulse');
+    clearTimeout(vcState.syncTimer);
+    vcState.syncTimer = setTimeout(() => {
+      pill.classList.remove('pulse');
+      txt.textContent = "GPU \u76f4\u51fa\u6e32\u67d3\u4e2d";
+    }, 520);
+  }
+
+  function vcSceneHtml(d) {
+    const tag = '<div class="vc-stream-tag">#' + d.num + ' · ' + d.resW + '×' + d.resH + '</div>';
+    if (d.scene === 'media') {
+      return tag +
+        '<div class="vc-scene-media">' +
+          '<img src="screenshots/p3-color-showcase.jpg" alt="4K HDR Scenic Playback" draggable="false" />' +
+          '<div class="vc-media-hud">' +
+            '<div class="vc-media-row"><span>▶ Alpine Dawn · 4K HDR10</span><span>01:42 / 04:18</span></div>' +
+            '<div class="vc-media-bar"><div class="vc-media-bar-fill"></div></div>' +
+          '</div>' +
+        '</div>';
+    }
+    if (d.scene === 'ide') {
+      return tag +
+        '<div class="vc-scene-ide">' +
+          '<div class="vc-ide-top"><span>solunar_canvas_compositor.rs</span><span style="color:#34D399;">● 120 FPS</span></div>' +
+          '<div class="vc-ide-body">' +
+            '<div class="vc-ide-code">' +
+              '<span class="kw">pub fn</span> <span class="fn">slice_uv</span>(layer: &amp;Layer) {\n' +
+              '  <span class="kw">for</span> mon <span class="kw">in</span> &amp;desk.monitors {\n' +
+              '    <span class="kw">let</span> uv = layer.<span class="fn">intersect</span>(mon);\n' +
+              '    gpu.<span class="fn">blit</span>(mon.id, uv);\n' +
+              '  }<span class="vc-ide-caret"></span>\n' +
+              '}' +
+            '</div>' +
+            '<div class="vc-ide-panel">' +
+              '<div class="vc-ide-metric">HEVC 4:4:4<br/>0.9 ms GPU</div>' +
+              '<div class="vc-ide-bars">' +
+                '<span style="animation-delay:0s;"></span>' +
+                '<span style="animation-delay:0.3s;"></span>' +
+                '<span style="animation-delay:0.6s;"></span>' +
+                '<span style="animation-delay:0.9s;"></span>' +
+                '<span style="animation-delay:1.2s;"></span>' +
+              '</div>' +
+            '</div>' +
+          '</div>' +
+        '</div>';
+    }
+    if (d.scene === 'chat') {
+      return tag +
+        '<div class="vc-scene-chat">' +
+          '<div class="vc-chat-top"><span># solunar-canvas</span><span>● 4 online</span></div>' +
+          '<div class="vc-chat-list">' +
+            '<div class="vc-chat-msg"><span class="vc-chat-author">Alex</span>Dragged the 4K preview right across my center &amp; right monitors!</div>' +
+            '<div class="vc-chat-msg me">Zero blur on mixed DPI too — direct GPU rendering.</div>' +
+            '<div class="vc-chat-msg"><span class="vc-chat-author">Maya</span>Ultrawide desk feels native even with 3 streams live.</div>' +
+            '<div class="vc-chat-msg me">Cleanest multi-monitor setup yet 🚀</div>' +
+          '</div>' +
+        '</div>';
+    }
+    return tag +
+      '<div class="vc-scene-timeline">' +
+        '<div class="vc-tl-head"><span>TIMELINE · 48 kHz 7.1</span><span>00:14:22</span></div>' +
+        '<div class="vc-tl-tracks">' +
+          '<div class="vc-tl-track"><div class="vc-tl-clip" style="left:6%;width:44%;background:rgba(56,189,248,0.65);"></div><div class="vc-tl-clip" style="left:54%;width:38%;background:rgba(124,140,255,0.65);"></div></div>' +
+          '<div class="vc-tl-track"><div class="vc-tl-clip" style="left:14%;width:68%;background:rgba(52,211,153,0.6);"></div></div>' +
+          '<div class="vc-tl-track"><div class="vc-tl-clip" style="left:4%;width:28%;background:rgba(245,185,99,0.65);"></div><div class="vc-tl-clip" style="left:36%;width:52%;background:rgba(245,185,99,0.5);"></div></div>' +
+          '<div class="vc-tl-head-line"></div>' +
+        '</div>' +
+      '</div>';
+  }
+
+  function vcBoardMetrics() {
+    const board = document.getElementById('vcGridBoard');
+    const bw = (board && board.clientWidth) || 440;
+    const bh = (board && board.clientHeight) || 360;
+    const padX = 22;
+    const padY = 38;
+    const scale = Math.min((bw - padX * 2) / vcState.canvasW, (bh - padY * 2) / vcState.canvasH);
+    const offX = (bw - vcState.canvasW * scale) / 2;
+    const offY = (bh - vcState.canvasH * scale) / 2;
+    return { bw, bh, scale, offX, offY };
+  }
+
+  function vcRebuildHardwareRig() {
+    const rig = document.getElementById('vcDeskRig');
+    const titleEl = document.getElementById('vcViewerTitle');
+    const capEl = document.getElementById('vcBezelCaption');
+    if (!rig) return;
+    const mons = vcGetPhysicalMonitors();
+    const isUltra = vcState.hardware === 'ultrawide';
+    if (titleEl) {
+      titleEl.textContent = isUltra ? "\u4e3b\u63a7\u7aef \u00b7 32:9 \u8d85\u5bec\u5e36\u9b5a\u5c4f" : "\u4e3b\u63a7\u7aef \u00b7 \u4e09\u806f\u5c4f\u684c\u9762";
+    }
+    if (capEl) {
+      capEl.innerHTML = isUltra
+        ? "<span><strong>32:9 \u5e36\u9b5a\u5c4f</strong> \u2014 \u4e3b\u63a7\u7aef GPU \u76f4\u51fa\u6e32\u67d3\uff0c\u8fd1\u4e4e\u96f6\u958b\u92b7\u3002</span><span class=\"mono\" style=\"color:#7DD3FC;\">\u6e32\u67d3\u7aef\u76f4\u51fa</span>"
+        : "<span><strong>\u4e09\u806f\u5c4f\u684c\u9762</strong> \u2014 \u4e3b\u63a7\u7aef\u8de8\u908a\u6846 GPU \u76f4\u51fa\u6e32\u67d3\uff0c\u8fd1\u4e4e\u96f6\u958b\u92b7\u3002</span><span class=\"mono\" style=\"color:#6EE7B7;\">\u6e32\u67d3\u7aef\u76f4\u51fa</span>";
+    }
+    let bezelsHtml = '<div class="vc-monitors-row">';
+    let standsHtml = '<div class="vc-stand-wrap">';
+    for (const m of mons) {
+      bezelsHtml +=
+        '<div class="vc-bezel ' + (isUltra ? 'ultrawide' : 'triple') + '">' +
+          '<div class="vc-screen-glass" data-mon="' + m.id + '"></div>' +
+          '<div class="vc-bezel-chin"><span>' + m.label + '</span><span>120 Hz</span></div>' +
+        '</div>';
+      standsHtml += '<div class="vc-stand"><div class="vc-stand-neck"></div><div class="vc-stand-base"></div></div>';
+    }
+    bezelsHtml += '</div>';
+    standsHtml += '</div>';
+    rig.innerHTML = bezelsHtml + standsHtml;
+  }
+
+  function vcEnsureDom() {
+    const board = document.getElementById('vcGridBoard');
+    if (!board) return;
+    board.innerHTML = '';
+
+    // Draw subtle physical monitor target outlines on the left canvas editor
+    const mons = vcGetPhysicalMonitors();
+    for (const m of mons) {
+      const zone = document.createElement('div');
+      zone.className = 'vc-target-zone';
+      zone.dataset.zone = m.id;
+      zone.innerHTML = '<span class="vc-target-zone-lbl">' + m.label + '</span>';
+      board.appendChild(zone);
+    }
+
+    for (const d of vcState.displays) {
+      const el = document.createElement('div');
+      el.className = 'vc-mon' + (d.accent !== 'indigo' ? ' accent-' + d.accent : '');
+      el.dataset.id = d.id;
+      el.innerHTML =
+        '<div class="vc-mon-top">' +
+          '<span class="vc-mon-top-left"><span class="vc-mon-num">' + d.num + '</span><span class="vc-mon-tag">' + d.tag + '</span></span>' +
+          '<button type="button" class="vc-vis-btn" data-vis="' + d.id + '" title="Hide from viewer"></button>' +
+        '</div>' +
+        '<div class="vc-mon-center"><div class="vc-mon-name">' + d.name + '</div><div class="vc-mon-res" data-res-lbl="' + d.id + '">' + d.resW + '×' + d.resH + '</div></div>' +
+        '<div class="vc-resize-handle" data-resize="' + d.id + '" title="Drag corner to resize"></div>';
+      const visBtn = el.querySelector('.vc-vis-btn');
+      if (visBtn) {
+        visBtn.addEventListener('pointerdown', (e) => { e.stopPropagation(); });
+        visBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          toggleVcDisplayVisible(d.id);
+        });
+      }
+      el.addEventListener('pointerdown', (e) => {
+        if (e.target && e.target.closest && e.target.closest('.vc-vis-btn')) return;
+        if (e.target && e.target.closest && e.target.closest('.vc-resize-handle')) {
+          vcStartResize(e, d.id);
+        } else {
+          vcStartDrag(e, d.id);
+        }
+      });
+      board.appendChild(el);
+    }
+
+    // Populate mirrored layers inside every physical monitor glass on the right
+    vcRebuildHardwareRig();
+    const glasses = document.querySelectorAll('#vcDeskRig .vc-screen-glass');
+    glasses.forEach((glass) => {
+      for (const d of vcState.displays) {
+        const layer = document.createElement('div');
+        layer.className = 'vc-stream-layer';
+        layer.dataset.id = d.id;
+        layer.innerHTML = vcSceneHtml(d);
+        glass.appendChild(layer);
+      }
+    });
+  }
+
+  function vcUpdateLayout() {
+    const board = document.getElementById('vcGridBoard');
+    if (!board) return;
+    const m = vcBoardMetrics();
+    const mons = vcGetPhysicalMonitors();
+
+    // Update physical monitor outlines on the left board
+    for (const mon of mons) {
+      const z = board.querySelector('.vc-target-zone[data-zone="' + mon.id + '"]');
+      if (!z) continue;
+      z.style.left = (m.offX + mon.x * m.scale).toFixed(1) + 'px';
+      z.style.top = (m.offY + mon.y * m.scale).toFixed(1) + 'px';
+      z.style.width = (mon.w * m.scale).toFixed(1) + 'px';
+      z.style.height = (mon.h * m.scale).toFixed(1) + 'px';
+    }
+
+    const eyeOnSvg = '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7-11-7-11-7z"/><circle cx="12" cy="12" r="3"/></svg>';
+    const eyeOffSvg = '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"/><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"/><line x1="1" y1="1" x2="23" y2="23"/></svg>';
+
+    // Update draggable/resizable layer tiles on the left board
+    for (const d of vcState.displays) {
+      const el = board.querySelector('.vc-mon[data-id="' + d.id + '"]');
+      if (!el) continue;
+      el.style.left = (m.offX + d.x * m.scale).toFixed(1) + 'px';
+      el.style.top = (m.offY + d.y * m.scale).toFixed(1) + 'px';
+      el.style.width = Math.max(46, d.w * m.scale).toFixed(1) + 'px';
+      el.style.height = Math.max(36, d.h * m.scale).toFixed(1) + 'px';
+      el.style.zIndex = String(10 + d.z);
+      el.classList.toggle('selected', d.id === vcState.selectedId);
+      el.classList.toggle('dragging', d.id === vcState.activeId);
+      el.classList.toggle('is-hidden', !d.visible);
+      const resLbl = el.querySelector('[data-res-lbl]');
+      if (resLbl) resLbl.textContent = d.visible ? (d.resW + '×' + d.resH) : "\u4e3b\u63a7\u7aef\u5df2\u96b1\u85cf";
+      const visBtn = el.querySelector('.vc-vis-btn');
+      if (visBtn) {
+        visBtn.innerHTML = d.visible ? eyeOnSvg : eyeOffSvg;
+        visBtn.title = d.visible ? "\u5728\u4e3b\u63a7\u7aef\u96b1\u85cf" : "\u5728\u4e3b\u63a7\u7aef\u986f\u793a";
+        visBtn.setAttribute('aria-pressed', d.visible ? 'true' : 'false');
+      }
+    }
+
+    // Update live GPU-sliced streams inside every physical monitor glass on the right
+    for (const mon of mons) {
+      const glass = document.querySelector('#vcDeskRig .vc-screen-glass[data-mon="' + mon.id + '"]');
+      if (!glass) continue;
+      for (const d of vcState.displays) {
+        const layer = glass.querySelector('.vc-stream-layer[data-id="' + d.id + '"]');
+        if (!layer) continue;
+        layer.style.display = d.visible ? '' : 'none';
+        if (!d.visible) continue;
+        const leftPct = ((d.x - mon.x) / mon.w) * 100;
+        const topPct = ((d.y - mon.y) / mon.h) * 100;
+        const widthPct = (d.w / mon.w) * 100;
+        const heightPct = (d.h / mon.h) * 100;
+        layer.style.left = leftPct.toFixed(2) + '%';
+        layer.style.top = topPct.toFixed(2) + '%';
+        layer.style.width = widthPct.toFixed(2) + '%';
+        layer.style.height = heightPct.toFixed(2) + '%';
+        layer.style.zIndex = String(d.z);
+        layer.classList.toggle('active-drag', d.id === vcState.activeId);
+        const tagEl = layer.querySelector('.vc-stream-tag');
+        if (tagEl) tagEl.textContent = '#' + d.num + ' · ' + d.resW + '×' + d.resH;
+      }
+    }
+
+    // Update inspector bar & stats
+    const visibleCount = vcState.displays.filter((d) => d.visible).length;
+    const statsEl = document.getElementById('vcTopoStats');
+    if (statsEl) {
+      statsEl.textContent = "{v} / {t} \u4e3b\u63a7\u7aef\u986f\u793a\u4e2d".replace('{v}', visibleCount).replace('{t}', vcState.displays.length);
+    }
+    const sel = vcState.displays.find((d) => d.id === vcState.selectedId) || vcState.displays[0];
+    const selLbl = document.getElementById('vcSelLabel');
+    const selVisBtn = document.getElementById('vcInspVisBtn');
+    if (selLbl && sel) {
+      selLbl.textContent = "\u87a2\u5e55 " + sel.num + ' (' + sel.name + ') · ' + sel.resW + '×' + sel.resH;
+      if (selVisBtn) {
+        selVisBtn.textContent = sel.visible ? "\u25cf \u986f\u793a\u4e2d" : "\u25cb \u5df2\u96b1\u85cf";
+        selVisBtn.classList.toggle('is-hidden', !sel.visible);
+      }
+      const curKey = sel.resW + 'x' + sel.resH;
+      document.querySelectorAll('#vcResPills .vc-res-btn').forEach((btn) => {
+        btn.classList.toggle('active', btn.dataset.res === curKey);
+      });
+    }
+  }
+
+  function vcBringToFront(d) {
+    vcState.zCounter += 1;
+    d.z = vcState.zCounter;
+  }
+
+  function vcStartDrag(e, id) {
+    e.preventDefault();
+    const target = vcState.displays.find((d) => d.id === id);
+    if (!target) return;
+    vcState.selectedId = id;
+    vcState.activeId = id;
+    vcBringToFront(target);
+    const m = vcBoardMetrics();
+    const startX = e.clientX;
+    const startY = e.clientY;
+    const origX = target.x;
+    const origY = target.y;
+
+    document.querySelectorAll('#vcPresetFill, #vcPresetPip, #vcPresetSpan').forEach((b) => b.classList.remove('active'));
+    vcUpdateLayout();
+
+    const onMove = (ev) => {
+      const dx = (ev.clientX - startX) / m.scale;
+      const dy = (ev.clientY - startY) / m.scale;
+      target.x = Math.max(-220, Math.min(vcState.canvasW + 220 - target.w, origX + dx));
+      target.y = Math.max(-140, Math.min(vcState.canvasH + 140 - target.h, origY + dy));
+      vcUpdateLayout();
+    };
+
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+      vcState.activeId = null;
+      vcUpdateLayout();
+      vcPulseSync("\u5716\u5c64\u4f4d\u7f6e\u5df2\u540c\u6b65");
+    };
+
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+  }
+
+  function vcStartResize(e, id) {
+    e.preventDefault();
+    e.stopPropagation();
+    const target = vcState.displays.find((d) => d.id === id);
+    if (!target) return;
+    vcState.selectedId = id;
+    vcState.activeId = id;
+    vcBringToFront(target);
+    const m = vcBoardMetrics();
+    const startX = e.clientX;
+    const startY = e.clientY;
+    const origW = target.w;
+    const origH = target.h;
+    const aspect = target.resW / target.resH;
+
+    document.querySelectorAll('#vcPresetFill, #vcPresetPip, #vcPresetSpan').forEach((b) => b.classList.remove('active'));
+    vcUpdateLayout();
+
+    const onMove = (ev) => {
+      const dx = (ev.clientX - startX) / m.scale;
+      const dy = (ev.clientY - startY) / m.scale;
+      const delta = Math.abs(dx) >= Math.abs(dy) ? dx : dy * aspect;
+      const newW = Math.max(110, Math.min(820, origW + delta));
+      const newH = newW / aspect;
+      if (newH >= 85 && newH <= 360) {
+        target.w = newW;
+        target.h = newH;
+      }
+      vcUpdateLayout();
+    };
+
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+      vcState.activeId = null;
+      vcUpdateLayout();
+      vcPulseSync("\u7e2e\u653e\u6bd4\u4f8b\u5df2\u540c\u6b65");
+    };
+
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+  }
+
+  function setVcSelectedRes(resW, resH) {
+    const sel = vcState.displays.find((d) => d.id === vcState.selectedId);
+    if (!sel) return;
+    const cx = sel.x + sel.w / 2;
+    const cy = sel.y + sel.h / 2;
+    const area = Math.max(24000, Math.min(115000, sel.w * sel.h));
+    const aspect = resW / resH;
+    let newW = Math.sqrt(area * aspect);
+    let newH = newW / aspect;
+    if (newH > 290) { newH = 290; newW = newH * aspect; }
+    if (newW > 560) { newW = 560; newH = newW / aspect; }
+    sel.resW = resW;
+    sel.resH = resH;
+    sel.w = newW;
+    sel.h = newH;
+    sel.x = cx - newW / 2;
+    sel.y = cy - newH / 2;
+    vcUpdateLayout();
+    vcPulseSync("\u89e3\u6790\u5ea6 \u2192 " + resW + '×' + resH);
+  }
+
+  function applyVcPreset(name) {
+    const d1 = vcState.displays.find((d) => d.id === 'd1');
+    const d2 = vcState.displays.find((d) => d.id === 'd2');
+    const d3 = vcState.displays.find((d) => d.id === 'd3');
+    const d4 = vcState.displays.find((d) => d.id === 'd4');
+    if (!d1 || !d2 || !d3) return;
+    if (name === 'fill') {
+      if (vcState.hardware === 'triple') {
+        const mons = vcGetPhysicalMonitors();
+        d1.resW = 3840; d1.resH = 2160; d1.x = mons[1].x + 6; d1.y = mons[1].y + 12; d1.w = mons[1].w - 12; d1.h = (mons[1].w - 12) * 9 / 16; d1.z = 3;
+        d2.resW = 2560; d2.resH = 1600; d2.x = mons[0].x + 6; d2.y = mons[0].y + 4; d2.w = mons[0].w - 12; d2.h = (mons[0].w - 12) * 10 / 16; d2.z = 2;
+        d3.resW = 1080; d3.resH = 1920; d3.x = mons[2].x + 92; d3.y = mons[2].y - 12; d3.w = 132; d3.h = 235; d3.z = 1;
+      } else {
+        d1.resW = 3840; d1.resH = 2160; d1.x = 18; d1.y = 18; d1.w = 460; d1.h = 258; d1.z = 3;
+        d2.resW = 2560; d2.resH = 1600; d2.x = 492; d2.y = 24; d2.w = 330; d2.h = 206; d2.z = 2;
+        d3.resW = 1080; d3.resH = 1920; d3.x = 834; d3.y = 14; d3.w = 148; d3.h = 263; d3.z = 1;
+      }
+      if (d4) { d4.x = 340; d4.y = 128; d4.w = 270; d4.h = 152; d4.z = 8; }
+    } else if (name === 'pip') {
+      d1.resW = 3840; d1.resH = 2160; d1.x = 12; d1.y = 8; d1.w = 528; d1.h = 297; d1.z = 1;
+      d2.resW = 2560; d2.resH = 1600; d2.x = 445; d2.y = 44; d2.w = 365; d2.h = 228; d2.z = 4;
+      d3.resW = 1080; d3.resH = 1920; d3.x = 824; d3.y = 16; d3.w = 152; d3.h = 270; d3.z = 3;
+      if (d4) { d4.x = 42; d4.y = 156; d4.w = 240; d4.h = 135; d4.z = 6; }
+    } else if (name === 'span') {
+      // Stretch 4K landscape right across the bezel gap between Monitor 1 & Monitor 2 (or center of ultrawide)
+      d1.resW = 3840; d1.resH = 2160; d1.x = 180; d1.y = 6; d1.w = 530; d1.h = 298; d1.z = 4;
+      d2.resW = 2560; d2.resH = 1600; d2.x = 670; d2.y = 54; d2.w = 315; d2.h = 197; d2.z = 2;
+      d3.resW = 1080; d3.resH = 1920; d3.x = 18; d3.y = 22; d3.w = 148; d3.h = 263; d3.z = 1;
+      if (d4) { d4.x = 390; d4.y = 158; d4.w = 240; d4.h = 135; d4.z = 6; }
+    }
+    document.getElementById('vcPresetFill')?.classList.toggle('active', name === 'fill');
+    document.getElementById('vcPresetPip')?.classList.toggle('active', name === 'pip');
+    document.getElementById('vcPresetSpan')?.classList.toggle('active', name === 'span');
+    vcUpdateLayout();
+    vcPulseSync("\u9810\u8a2d\u5df2\u5957\u7528");
+  }
+
+  function setVcHardware(hw) {
+    vcState.hardware = hw;
+    document.getElementById('vcHwUltra')?.classList.toggle('hw-active', hw === 'ultrawide');
+    document.getElementById('vcHwTriple')?.classList.toggle('hw-active', hw === 'triple');
+    vcEnsureDom();
+    vcUpdateLayout();
+    vcPulseSync(hw === 'ultrawide' ? "\u5df2\u5207\u63db 32:9 \u5e36\u9b5a\u5c4f" : "\u5df2\u5207\u63db\u4e09\u806f\u5c4f");
+  }
+
+  function toggleVcFourthDisplay() {
+    const btn = document.getElementById('vcToggleVirt');
+    vcState.hasFourth = !vcState.hasFourth;
+    if (vcState.hasFourth) {
+      vcState.zCounter += 1;
+      vcState.displays.push({ ...vcState.fourthTemplate, z: vcState.zCounter });
+      vcState.selectedId = 'd4';
+      if (btn) { btn.classList.add('active'); btn.textContent = "\u2212 \u79fb\u9664\u865b\u64ec\u5c4f #4"; }
+    } else {
+      vcState.displays = vcState.displays.filter((d) => d.id !== 'd4');
+      if (vcState.selectedId === 'd4') vcState.selectedId = 'd1';
+      if (btn) { btn.classList.remove('active'); btn.textContent = "+ \u65b0\u589e\u865b\u64ec\u5c4f"; }
+    }
+    vcEnsureDom();
+    vcUpdateLayout();
+    vcPulseSync(vcState.hasFourth ? "\u5df2\u65b0\u589e 4 \u865f\u865b\u64ec\u5c4f" : "\u5df2\u79fb\u9664 4 \u865f\u865b\u64ec\u5c4f");
+  }
+
+  function toggleVcDisplayVisible(id) {
+    const target = vcState.displays.find((d) => d.id === id);
+    if (!target) return;
+    target.visible = !target.visible;
+    vcState.selectedId = id;
+    if (target.visible) vcBringToFront(target);
+    vcUpdateLayout();
+    vcPulseSync("\u87a2\u5e55 " + '#' + target.num + (target.visible ? " \u5df2\u986f\u793a" : " \u5df2\u96b1\u85cf"));
+  }
+
+  function toggleVcSelectedVisible() {
+    if (vcState.selectedId) toggleVcDisplayVisible(vcState.selectedId);
+  }
+
+  function initVcShowcase() {
+    const stage = document.getElementById('vcShowcase');
+    if (!stage) return;
+    vcEnsureDom();
+    vcUpdateLayout();
+  }
+
   (function initLanding() {
     fitStages();
     syncLatestRelease();
+    initVcShowcase();
     initAfpShowcase();
     try {
       if (typeof renderAllAuras === 'function') renderAllAuras();

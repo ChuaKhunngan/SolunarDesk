@@ -11,6 +11,10 @@ on:
         description: "Build macOS arm64 client"
         type: boolean
         default: true
+      build_macos_dmg:
+        description: "Sign, notarize, and package macOS DMG distribution (requires build_macos & Apple secrets)"
+        type: boolean
+        default: false
       build_windows:
         description: "Build Windows x86_64 client"
         type: boolean
@@ -46,6 +50,7 @@ jobs:
       contents: read
       actions: write
     uses: ./.github/workflows/flutter-build.yml
+    secrets: inherit
     with:
       upload-artifact: false
       publish-update-metadata: false
@@ -54,6 +59,7 @@ jobs:
       p2p-client: true
       build-windows: ${{ inputs.build_windows }}
       build-macos: ${{ inputs.build_macos }}
+      build-macos-dmg: ${{ inputs.build_macos_dmg }}
       build-linux: ${{ inputs.build_linux }}
       fast-build: ${{ inputs.fast_build }}
       build-msix: ${{ inputs.build_msix }}

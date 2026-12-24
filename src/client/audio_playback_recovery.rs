@@ -1,4 +1,4 @@
-use super::{AudioDecoder, AudioFormat, AudioHandler, MediaData, Mono, Stereo};
+use super::{AudioFormat, AudioHandler, ClientAudioDecoder, MediaData};
 use cpal::StreamError;
 use crossbeam_queue::SegQueue;
 use hbb_common::{log, tokio::time::Instant, ResultType};
@@ -106,8 +106,7 @@ impl AudioHandler {
     }
 
     fn restart_playback(&mut self, format: AudioFormat) -> ResultType<()> {
-        let channels = if format.channels > 1 { Stereo } else { Mono };
-        let decoder = AudioDecoder::new(format.sample_rate, channels)?;
+        let decoder = ClientAudioDecoder::new(format.sample_rate, format.channels)?;
         let buffer = vec![0.; format.sample_rate as usize * format.channels as usize];
         let channel_count = format.channels as _;
         self.start_audio(format)?;
