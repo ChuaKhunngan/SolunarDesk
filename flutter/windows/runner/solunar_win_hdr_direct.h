@@ -69,6 +69,18 @@ __declspec(dllexport) int SolunarWinDirectSubmitFrame(void* output_ptr,
                                                       void* d3d11_tex,
                                                       float sharpness);
 
+// Fence-synchronized variant of SolunarWinDirectSubmitFrame: when fence_handle
+// is a shared ID3D11Fence NT handle signaled by the producer's D3D11 device
+// after CopyResource, the private DirectComposition device issues a GPU-side
+// ID3D11DeviceContext4::Wait(fence, fence_value) before sampling the texture
+// (zero CPU stall, deterministic cross-device ordering).
+__declspec(dllexport) int SolunarWinDirectSubmitFrameEx(void* output_ptr,
+                                                        void* d3d11_tex,
+                                                        void* fence_handle,
+                                                        uint64_t fence_id,
+                                                        uint64_t fence_value,
+                                                        float sharpness);
+
 // Batch-friendly split of SolunarWinDirectSubmitFrame for multi-display VSync
 // ticks: SolunarWinDirectUpdateTexture caches the latest texture and marks
 // referencing HWNDs dirty (returning 1 if handled by DirectComposition, 0
@@ -76,6 +88,11 @@ __declspec(dllexport) int SolunarWinDirectSubmitFrame(void* output_ptr,
 // dirty HWND exactly once.
 __declspec(dllexport) int SolunarWinDirectUpdateTexture(void* output_ptr,
                                                         void* d3d11_tex);
+__declspec(dllexport) int SolunarWinDirectUpdateTextureEx(void* output_ptr,
+                                                          void* d3d11_tex,
+                                                          void* fence_handle,
+                                                          uint64_t fence_id,
+                                                          uint64_t fence_value);
 __declspec(dllexport) void SolunarWinDirectPresentDirty(float sharpness);
 
 // Legacy single-texture entry point (kept for ABI compatibility).

@@ -1,6 +1,7 @@
 #include "solunar_win_hdr_direct.h"
 
 #include <d3d11.h>
+#include <d3d11_4.h>
 #include <d3dcompiler.h>
 #include <dcomp.h>
 #include <dwmapi.h>
@@ -482,6 +483,13 @@ float QueryMonitorSdrWhiteNitsForHwnd(HWND hwnd) {
 //   holding SolunarWinDirectManager::mutex_ or from a worker thread.
 // - Instead, returns a Win32SyncAction (for UI thread) or sets need_ui_sync
 //   so the caller posts SOLUNAR_WM_DIRECT_SYNC after releasing mutex_.
+struct OutputTextureEntry {
+  ComPtr<ID3D11Texture2D> texture;
+  HANDLE fence_handle = nullptr;
+  uint64_t fence_id = 0;
+  uint64_t fence_value = 0;
+};
+
 class HwndDirectPresenter {
  public:
   explicit HwndDirectPresenter(HWND hwnd) : hwnd_(hwnd) {}
@@ -578,7 +586,7 @@ class HwndDirectPresenter {
 
   bool RenderAndPresent(
       const std::unordered_map<int64_t, void*>& tex_to_output,
-      const std::unordered_map<void*, ComPtr<ID3D11Texture2D>>& output_textures,
+      const std::unordered_map<void*, OutputTextureEntry>& output_textures,
       bool hdr_stream_active,
       uint32_t max_cll,
       uint32_t max_fall,
@@ -600,8 +608,8 @@ class HwndDirectPresenter {
       auto oit = tex_to_output.find(p.texture_id);
       if (oit == tex_to_output.end()) continue;
       auto tit = output_textures.find(oit->second);
-      if (tit != output_textures.end() && tit->second) {
-        first_tex = tit->second.Get();
+      if (tit != output_textures.end() && tit->second.texture) {
+        first_tex = tit->second.texture.Get();
         break;
       }
     }
@@ -675,14 +683,17 @@ class HwndDirectPresenter {
       auto oit = tex_to_output.find(p.texture_id);
       if (oit == tex_to_output.end()) continue;
       auto tit = output_textures.find(oit->second);
-      if (tit == output_textures.end() || !tit->second) continue;
+      if (tit == output_textures.end() || !tit->second.texture) continue;
 
+      const OutputTextureEntry& tex_entry = tit->second;
       const CachedSharedTexture* cached =
-          OpenOrGetCachedSharedTexture(tit->second.Get());
+          OpenOrGetCachedSharedTexture(tex_entry.texture.Get());
       if (!cached || !cached->srv0 || cached->width == 0 ||
           cached->height == 0) {
         continue;
       }
+      WaitOnProducerFence(tex_entry.fence_handle, tex_entry.fence_id,
+                          tex_entry.fence_value);
 
       // Snap piece edges to shared integer pixel coordinates so adjacent
       // occlusion-culled sub-rectangles (e.g. bottom band below an overlaid
@@ -777,6 +788,7 @@ class HwndDirectPresenter {
   void ResetSwapChain() {
     DetachVisualOnly();
     shared_cache_.clear();
+    opened_fences_.clear();
     dcomp_visual_.Reset();
     dcomp_target_.Reset();
     dcomp_device_.Reset();
@@ -786,6 +798,8 @@ class HwndDirectPresenter {
     cbuffer_.Reset();
     ps_.Reset();
     vs_.Reset();
+    context4_.Reset();
+    device5_.Reset();
     context_.Reset();
     device_.Reset();
     has_adapter_luid_ = false;
@@ -798,6 +812,8 @@ class HwndDirectPresenter {
 
  private:
   struct CachedSharedTexture {
+    uintptr_t src_tex_ptr = 0;
+    DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN;
     ComPtr<ID3D11Texture2D> texture;
     ComPtr<ID3D11ShaderResourceView> srv0;
     ComPtr<ID3D11ShaderResourceView> srv1;
@@ -806,9 +822,41 @@ class HwndDirectPresenter {
     uint32_t input_mode = 0;
   };
 
+  void WaitOnProducerFence(HANDLE fence_handle,
+                           uint64_t fence_id,
+                           uint64_t fence_value) {
+    if (!fence_handle || fence_id == 0 || fence_value == 0 || !device5_ ||
+        !context4_) {
+      return;
+    }
+    ID3D11Fence* fence = nullptr;
+    auto it = opened_fences_.find(fence_id);
+    if (it != opened_fences_.end()) {
+      fence = it->second.Get();
+    } else {
+      if (opened_fences_.size() >= 32) {
+        opened_fences_.clear();
+      }
+      ComPtr<ID3D11Fence> opened;
+      if (SUCCEEDED(device5_->OpenSharedFence(fence_handle,
+                                              IID_PPV_ARGS(&opened))) &&
+          opened) {
+        fence = opened.Get();
+        opened_fences_.emplace(fence_id, std::move(opened));
+      }
+    }
+    if (fence) {
+      context4_->Wait(fence, fence_value);
+    }
+  }
+
   const CachedSharedTexture* OpenOrGetCachedSharedTexture(
       ID3D11Texture2D* src_tex) {
     if (!src_tex || !device_) return nullptr;
+    D3D11_TEXTURE2D_DESC src_desc{};
+    src_tex->GetDesc(&src_desc);
+    if (src_desc.Width == 0 || src_desc.Height == 0) return nullptr;
+
     ComPtr<IDXGIResource> dxgi_res;
     HANDLE shared_handle = nullptr;
     if (FAILED(src_tex->QueryInterface(IID_PPV_ARGS(&dxgi_res))) || !dxgi_res ||
@@ -816,9 +864,16 @@ class HwndDirectPresenter {
       return nullptr;
     }
 
+    const uintptr_t src_ptr = reinterpret_cast<uintptr_t>(src_tex);
     auto it = shared_cache_.find(shared_handle);
     if (it != shared_cache_.end()) {
-      return &it->second;
+      if (it->second.src_tex_ptr == src_ptr &&
+          it->second.width == src_desc.Width &&
+          it->second.height == src_desc.Height &&
+          it->second.format == src_desc.Format) {
+        return &it->second;
+      }
+      shared_cache_.erase(it);
     }
 
     if (shared_cache_.size() >= 64) {
@@ -839,6 +894,8 @@ class HwndDirectPresenter {
     }
 
     CachedSharedTexture entry{};
+    entry.src_tex_ptr = src_ptr;
+    entry.format = desc.Format;
     entry.texture = opened;
     entry.width = desc.Width;
     entry.height = desc.Height;
@@ -993,6 +1050,8 @@ class HwndDirectPresenter {
     }
     adapter_luid_ = adapter_luid;
     has_adapter_luid_ = true;
+    device_.As(&device5_);
+    context_.As(&context4_);
 
     ComPtr<IDXGIDevice> dxgi_dev;
     if (FAILED(device_.As(&dxgi_dev)) || !dxgi_dev) {
@@ -1113,9 +1172,12 @@ class HwndDirectPresenter {
 
   ComPtr<ID3D11Device> device_;
   ComPtr<ID3D11DeviceContext> context_;
+  ComPtr<ID3D11Device5> device5_;
+  ComPtr<ID3D11DeviceContext4> context4_;
   LUID adapter_luid_{};
   bool has_adapter_luid_ = false;
   std::unordered_map<HANDLE, CachedSharedTexture> shared_cache_;
+  std::unordered_map<uint64_t, ComPtr<ID3D11Fence>> opened_fences_;
   ComPtr<ID3D11VertexShader> vs_;
   ComPtr<ID3D11PixelShader> ps_;
   ComPtr<ID3D11Buffer> cbuffer_;
@@ -1342,10 +1404,19 @@ class SolunarWinDirectManager {
 
   // Caches the latest decoded texture for output_ptr and marks every active
   // fullscreen HWND referencing it as dirty without presenting yet.
-  int UpdateTexture(void* output_ptr, ID3D11Texture2D* src_tex) {
+  int UpdateTexture(void* output_ptr,
+                    ID3D11Texture2D* src_tex,
+                    HANDLE fence_handle = nullptr,
+                    uint64_t fence_id = 0,
+                    uint64_t fence_value = 0) {
     if (!output_ptr || !src_tex) return 0;
     std::lock_guard<std::mutex> lock(mutex_);
-    output_textures_[output_ptr] = src_tex;
+    OutputTextureEntry entry{};
+    entry.texture = src_tex;
+    entry.fence_handle = fence_handle;
+    entry.fence_id = fence_id;
+    entry.fence_value = fence_value;
+    output_textures_[output_ptr] = std::move(entry);
     if (presenters_.empty()) {
       return 0;
     }
@@ -1390,14 +1461,24 @@ class SolunarWinDirectManager {
 
   // Called on the VSync WorkerLoop / decode thread. Never calls synchronous
   // Win32 HWND/DWM APIs; posts SOLUNAR_WM_DIRECT_SYNC after unlocking mutex_.
-  int SubmitFrame(void* output_ptr, ID3D11Texture2D* src_tex, float sharpness) {
+  int SubmitFrame(void* output_ptr,
+                  ID3D11Texture2D* src_tex,
+                  float sharpness,
+                  HANDLE fence_handle = nullptr,
+                  uint64_t fence_id = 0,
+                  uint64_t fence_value = 0) {
     if (!output_ptr || !src_tex) return 0;
     std::vector<HWND> notify_hwnds;
     bool any_active_match = false;
     bool any_presented = false;
     {
       std::lock_guard<std::mutex> lock(mutex_);
-      output_textures_[output_ptr] = src_tex;
+      OutputTextureEntry entry{};
+      entry.texture = src_tex;
+      entry.fence_handle = fence_handle;
+      entry.fence_id = fence_id;
+      entry.fence_value = fence_value;
+      output_textures_[output_ptr] = std::move(entry);
       if (presenters_.empty()) {
         return 0;
       }
@@ -1495,7 +1576,7 @@ class SolunarWinDirectManager {
   float global_sharpness_ = 0.35f;
 
   std::unordered_map<int64_t, void*> tex_to_output_;
-  std::unordered_map<void*, ComPtr<ID3D11Texture2D>> output_textures_;
+  std::unordered_map<void*, OutputTextureEntry> output_textures_;
   std::unordered_map<HWND, std::unique_ptr<HwndDirectPresenter>> presenters_;
 };
 
@@ -1568,11 +1649,34 @@ extern "C" __declspec(dllexport) int SolunarWinDirectSubmitFrame(
       output_ptr, static_cast<ID3D11Texture2D*>(d3d11_tex), sharpness);
 }
 
+extern "C" __declspec(dllexport) int SolunarWinDirectSubmitFrameEx(
+    void* output_ptr,
+    void* d3d11_tex,
+    void* fence_handle,
+    uint64_t fence_id,
+    uint64_t fence_value,
+    float sharpness) {
+  return SolunarWinDirectManager::Instance().SubmitFrame(
+      output_ptr, static_cast<ID3D11Texture2D*>(d3d11_tex), sharpness,
+      static_cast<HANDLE>(fence_handle), fence_id, fence_value);
+}
+
 extern "C" __declspec(dllexport) int SolunarWinDirectUpdateTexture(
     void* output_ptr,
     void* d3d11_tex) {
   return SolunarWinDirectManager::Instance().UpdateTexture(
       output_ptr, static_cast<ID3D11Texture2D*>(d3d11_tex));
+}
+
+extern "C" __declspec(dllexport) int SolunarWinDirectUpdateTextureEx(
+    void* output_ptr,
+    void* d3d11_tex,
+    void* fence_handle,
+    uint64_t fence_id,
+    uint64_t fence_value) {
+  return SolunarWinDirectManager::Instance().UpdateTexture(
+      output_ptr, static_cast<ID3D11Texture2D*>(d3d11_tex),
+      static_cast<HANDLE>(fence_handle), fence_id, fence_value);
 }
 
 extern "C" __declspec(dllexport) void SolunarWinDirectPresentDirty(

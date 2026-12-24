@@ -4,6 +4,7 @@
 #include "solunar_win_hdr_direct.h"
 
 #include <d3d11.h>
+#include <d3d11_4.h>
 #include <dwmapi.h>
 #include <dxgi.h>
 #include <windows.h>
@@ -87,17 +88,36 @@ double QueryRefreshPeriodSec(HWND hwnd, HMONITOR* out_monitor) {
   return 1.0 / 60.0;
 }
 
-// Pure VRAM-to-VRAM 4-slot shared copy ring used when CAS sharpening is off,
-// ensuring queued frames remain immutable even if the decoder reuses src_tex.
+std::atomic<uint64_t> g_next_copy_fence_id{1};
+
+// Pure VRAM-to-VRAM shared copy ring ensuring queued frames remain immutable
+// even if the decoder reuses src_tex, paired with a shared ID3D11Fence so a
+// separate DirectComposition D3D11 device never samples a slot before
+// CopyResource completes on the GPU (zero CPU stall).
 struct GpuCopyRing {
   ComPtr<ID3D11Device> device;
+  ComPtr<ID3D11Fence> fence;
+  HANDLE fence_shared_handle = nullptr;
+  uint64_t fence_id = 0;
+  uint64_t fence_value = 0;
+  ComPtr<ID3D11Query> fallback_event_query;
   UINT width = 0;
   UINT height = 0;
   DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN;
   ComPtr<ID3D11Texture2D> slots[kCopyRingSize];
   size_t index = 0;
 
+  ~GpuCopyRing() { Reset(); }
+
   void Reset() {
+    if (fence_shared_handle) {
+      CloseHandle(fence_shared_handle);
+      fence_shared_handle = nullptr;
+    }
+    fence.Reset();
+    fence_id = 0;
+    fence_value = 0;
+    fallback_event_query.Reset();
     device.Reset();
     width = 0;
     height = 0;
@@ -108,7 +128,13 @@ struct GpuCopyRing {
     index = 0;
   }
 
-  ComPtr<ID3D11Texture2D> CopyFrom(ID3D11Texture2D* src) {
+  ComPtr<ID3D11Texture2D> CopyFrom(ID3D11Texture2D* src,
+                                   HANDLE* out_fence_handle = nullptr,
+                                   uint64_t* out_fence_id = nullptr,
+                                   uint64_t* out_fence_value = nullptr) {
+    if (out_fence_handle) *out_fence_handle = nullptr;
+    if (out_fence_id) *out_fence_id = 0;
+    if (out_fence_value) *out_fence_value = 0;
     if (!src) return nullptr;
 
     D3D11_TEXTURE2D_DESC src_desc{};
@@ -150,13 +176,63 @@ struct GpuCopyRing {
           return src;
         }
       }
+
+      ComPtr<ID3D11Device5> dev5;
+      if (SUCCEEDED(dev.As(&dev5)) && dev5) {
+        ComPtr<ID3D11Fence> new_fence;
+        HANDLE new_handle = nullptr;
+        if (SUCCEEDED(dev5->CreateFence(0, D3D11_FENCE_FLAG_SHARED,
+                                        IID_PPV_ARGS(&new_fence))) &&
+            new_fence &&
+            SUCCEEDED(new_fence->CreateSharedHandle(
+                nullptr, GENERIC_ALL, nullptr, &new_handle)) &&
+            new_handle) {
+          fence = std::move(new_fence);
+          fence_shared_handle = new_handle;
+          fence_id = g_next_copy_fence_id.fetch_add(1, std::memory_order_relaxed);
+          fence_value = 0;
+        }
+      }
+      if (!fence) {
+        D3D11_QUERY_DESC qdesc{};
+        qdesc.Query = D3D11_QUERY_EVENT;
+        dev->CreateQuery(&qdesc, &fallback_event_query);
+      }
     }
 
     const size_t slot = index;
     index = (index + 1) % kCopyRingSize;
     ID3D11Texture2D* dst = slots[slot].Get();
     ctx->CopyResource(dst, src);
-    ctx->Flush();
+
+    bool signaled = false;
+    if (fence && fence_shared_handle) {
+      ComPtr<ID3D11DeviceContext4> ctx4;
+      if (SUCCEEDED(ctx.As(&ctx4)) && ctx4) {
+        const uint64_t val = ++fence_value;
+        if (SUCCEEDED(ctx4->Signal(fence.Get(), val))) {
+          ctx->Flush();
+          if (out_fence_handle) *out_fence_handle = fence_shared_handle;
+          if (out_fence_id) *out_fence_id = fence_id;
+          if (out_fence_value) *out_fence_value = val;
+          signaled = true;
+        }
+      }
+    }
+    if (!signaled) {
+      if (fallback_event_query) {
+        ctx->End(fallback_event_query.Get());
+        ctx->Flush();
+        const double deadline = NowSeconds() + 0.005;
+        while (ctx->GetData(fallback_event_query.Get(), nullptr, 0, 0) ==
+               S_FALSE) {
+          if (NowSeconds() >= deadline) break;
+          SwitchToThread();
+        }
+      } else {
+        ctx->Flush();
+      }
+    }
     return slots[slot];
   }
 };
@@ -205,6 +281,9 @@ double Percentile(std::vector<double>& vals, double p) {
 
 struct QueuedFrame {
   ComPtr<ID3D11Texture2D> texture;
+  HANDLE fence_handle = nullptr;
+  uint64_t fence_id = 0;
+  uint64_t fence_value = 0;
   double arrival_time = 0.0;
   bool cas_applied = false;
 };
@@ -362,6 +441,9 @@ class SolunarWinFramePacer {
         void* output_ptr;
         SolunarWinDeliverTextureFn deliver_fn;
         ComPtr<ID3D11Texture2D> texture;
+        HANDLE fence_handle;
+        uint64_t fence_id;
+        uint64_t fence_value;
         bool cas_applied;
       };
       std::vector<FlushItem> flushed;
@@ -370,8 +452,10 @@ class SolunarWinFramePacer {
         for (auto& kv : streams_) {
           auto& st = kv.second;
           if (!st.queue.empty() && st.deliver_fn) {
-            flushed.push_back({kv.first, st.deliver_fn, st.queue.back().texture,
-                               st.queue.back().cas_applied});
+            const auto& back = st.queue.back();
+            flushed.push_back({kv.first, st.deliver_fn, back.texture,
+                               back.fence_handle, back.fence_id,
+                               back.fence_value, back.cas_applied});
           }
           st.queue.clear();
           st.next_deliver_time = 0.0;
@@ -387,8 +471,9 @@ class SolunarWinFramePacer {
           if (IsOutputRegisteredLocked(item.output_ptr) && item.deliver_fn &&
               item.texture) {
             if (!item.cas_applied &&
-                SolunarWinDirectUpdateTexture(item.output_ptr,
-                                              item.texture.Get()) != 0) {
+                SolunarWinDirectUpdateTextureEx(
+                    item.output_ptr, item.texture.Get(), item.fence_handle,
+                    item.fence_id, item.fence_value) != 0) {
               any_direct_dirty = true;
             } else {
               void* out_tex = item.texture.Get();
@@ -436,10 +521,13 @@ class SolunarWinFramePacer {
           SolunarWinDirectHasActiveTargetForOutput(output_ptr) != 0;
       ComPtr<ID3D11Texture2D> direct_owned;
       void* direct_tex = d3d11_tex;
+      HANDLE fence_handle = nullptr;
+      uint64_t fence_id = 0;
+      uint64_t fence_value = 0;
       if (direct_active) {
         // Snapshot the decoder's live ring texture into this stream's VRAM
-        // copy ring so DirectComposition never reads a slot concurrently being
-        // overwritten by the decoder on multi-display or UI repaints.
+        // copy ring and signal its shared ID3D11Fence so DirectComposition
+        // waits on the GPU for CopyResource to complete before sampling.
         std::shared_ptr<StreamCopyRing> copy_ring;
         {
           std::lock_guard<std::mutex> lock(queue_mutex_);
@@ -452,13 +540,16 @@ class SolunarWinFramePacer {
         if (copy_ring) {
           std::lock_guard<std::mutex> clock(copy_ring->mutex);
           direct_owned = copy_ring->ring.CopyFrom(
-              static_cast<ID3D11Texture2D*>(d3d11_tex));
+              static_cast<ID3D11Texture2D*>(d3d11_tex), &fence_handle,
+              &fence_id, &fence_value);
           if (direct_owned) {
             direct_tex = direct_owned.Get();
           }
         }
       }
-      if (SolunarWinDirectSubmitFrame(output_ptr, direct_tex, sharpness) == 0) {
+      if (SolunarWinDirectSubmitFrameEx(output_ptr, direct_tex, fence_handle,
+                                        fence_id, fence_value,
+                                        sharpness) == 0) {
         void* out_tex = d3d11_tex;
         if (sharpness > 0.001f) {
           out_tex = SolunarWinProcessCasTexture(d3d11_tex, sharpness);
@@ -517,6 +608,9 @@ class SolunarWinFramePacer {
     const bool direct_active =
         SolunarWinDirectHasActiveTargetForOutput(output_ptr) != 0;
     ComPtr<ID3D11Texture2D> owned_tex;
+    HANDLE owned_fence_handle = nullptr;
+    uint64_t owned_fence_id = 0;
+    uint64_t owned_fence_value = 0;
     bool cas_applied = false;
     if (!direct_active && !is_first_frame_for_stream && sharpness > 0.001f) {
       void* cas_tex = SolunarWinProcessCasTexture(d3d11_tex, sharpness);
@@ -527,7 +621,9 @@ class SolunarWinFramePacer {
     }
     if (!owned_tex) {
       std::lock_guard<std::mutex> clock(copy_ring->mutex);
-      owned_tex = copy_ring->ring.CopyFrom(static_cast<ID3D11Texture2D*>(d3d11_tex));
+      owned_tex = copy_ring->ring.CopyFrom(
+          static_cast<ID3D11Texture2D*>(d3d11_tex), &owned_fence_handle,
+          &owned_fence_id, &owned_fence_value);
     }
     if (!owned_tex) {
       EmitPacerLog("Windows pacer=1 fallback: owned_tex is null");
@@ -639,6 +735,9 @@ class SolunarWinFramePacer {
             }
             QueuedFrame qf{};
             qf.texture = owned_tex;
+            qf.fence_handle = owned_fence_handle;
+            qf.fence_id = owned_fence_id;
+            qf.fence_value = owned_fence_value;
             qf.arrival_time = now;
             qf.cas_applied = cas_applied;
             st.queue.push_back(std::move(qf));
@@ -674,7 +773,9 @@ class SolunarWinFramePacer {
         // Cache frame 0 in DirectComposition manager so immediate fullscreen
         // renders without waiting for frame 2, and still deliver to Flutter so
         // D3D11Output::EnsureTexture initializes surface_desc_.
-        SolunarWinDirectSubmitFrame(output_ptr, owned_tex.Get(), sharpness);
+        SolunarWinDirectSubmitFrameEx(output_ptr, owned_tex.Get(),
+                                      owned_fence_handle, owned_fence_id,
+                                      owned_fence_value, sharpness);
         void* out_tex = owned_tex.Get();
         if (sharpness > 0.001f) {
           out_tex = SolunarWinProcessCasTexture(out_tex, sharpness);
@@ -833,6 +934,9 @@ class SolunarWinFramePacer {
       void* output_ptr;
       SolunarWinDeliverTextureFn deliver_fn;
       ComPtr<ID3D11Texture2D> texture;
+      HANDLE fence_handle;
+      uint64_t fence_id;
+      uint64_t fence_value;
       bool cas_applied;
     };
     std::vector<DeliveryItem> batch;
@@ -890,6 +994,9 @@ class SolunarWinFramePacer {
               any_queued = true;
 
               ComPtr<ID3D11Texture2D> chosen;
+              HANDLE chosen_fence_handle = nullptr;
+              uint64_t chosen_fence_id = 0;
+              uint64_t chosen_fence_value = 0;
               bool chosen_cas_applied = false;
               const double head_age = now - st.queue.front().arrival_time;
               const size_t keep_frames = (std::min)(
@@ -908,6 +1015,9 @@ class SolunarWinFramePacer {
                   st.stats_drops += 1;
                 }
                 chosen = st.queue.front().texture;
+                chosen_fence_handle = st.queue.front().fence_handle;
+                chosen_fence_id = st.queue.front().fence_id;
+                chosen_fence_value = st.queue.front().fence_value;
                 chosen_cas_applied = st.queue.front().cas_applied;
                 st.queue.pop_front();
                 const double paced = ComputePacedInterval(
@@ -938,6 +1048,9 @@ class SolunarWinFramePacer {
                     st.consecutive_two_count = 0;
                   }
                   chosen = st.queue.front().texture;
+                  chosen_fence_handle = st.queue.front().fence_handle;
+                  chosen_fence_id = st.queue.front().fence_id;
+                  chosen_fence_value = st.queue.front().fence_value;
                   chosen_cas_applied = st.queue.front().cas_applied;
                   st.queue.pop_front();
                   const double paced = ComputePacedInterval(
@@ -956,7 +1069,8 @@ class SolunarWinFramePacer {
                 st.stats_last_del_time = now;
                 st.stats_out_count += 1;
                 batch.push_back({kv.first, st.deliver_fn, std::move(chosen),
-                                 chosen_cas_applied});
+                                 chosen_fence_handle, chosen_fence_id,
+                                 chosen_fence_value, chosen_cas_applied});
               }
               std::string line = MaybeFlushStats(st, now, period, true);
               if (!line.empty()) log_lines.push_back(std::move(line));
@@ -976,8 +1090,9 @@ class SolunarWinFramePacer {
           for (auto& item : batch) {
             if (IsOutputRegisteredLocked(item.output_ptr)) {
               if (!item.cas_applied &&
-                  SolunarWinDirectUpdateTexture(item.output_ptr,
-                                                item.texture.Get()) != 0) {
+                  SolunarWinDirectUpdateTextureEx(
+                      item.output_ptr, item.texture.Get(), item.fence_handle,
+                      item.fence_id, item.fence_value) != 0) {
                 any_direct_dirty = true;
               } else {
                 void* out_tex = item.texture.Get();
