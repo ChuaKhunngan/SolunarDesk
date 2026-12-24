@@ -325,91 +325,6 @@ struct HdrShaderParams {
 static_assert(sizeof(HdrShaderParams) == 48,
               "HdrShaderParams must be 16-byte aligned");
 
-// Preserves the shared decoder ID3D11DeviceContext 3D pipeline state so
-// DirectComposition multi-piece rendering never clobbers NativeDevice's
-// Nv12ToBgra / VideoProcessor shaders, SRVs, viewports, or render targets.
-struct DirectD3D11StateGuard {
-  ID3D11DeviceContext* ctx = nullptr;
-  ComPtr<ID3D11InputLayout> input_layout;
-  D3D11_PRIMITIVE_TOPOLOGY topology = D3D11_PRIMITIVE_TOPOLOGY_UNDEFINED;
-  ComPtr<ID3D11VertexShader> vs;
-  ID3D11ClassInstance* vs_instances[256] = {};
-  UINT vs_instance_count = 256;
-  ComPtr<ID3D11PixelShader> ps;
-  ID3D11ClassInstance* ps_instances[256] = {};
-  UINT ps_instance_count = 256;
-  ComPtr<ID3D11Buffer> ps_cb;
-  ComPtr<ID3D11ShaderResourceView> ps_srvs[2];
-  ComPtr<ID3D11SamplerState> ps_sampler;
-  ComPtr<ID3D11RasterizerState> rs_state;
-  UINT num_viewports =
-      D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE;
-  D3D11_VIEWPORT
-      viewports[D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE] = {};
-  UINT num_scissors =
-      D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE;
-  D3D11_RECT
-      scissors[D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE] = {};
-  ComPtr<ID3D11BlendState> blend_state;
-  FLOAT blend_factor[4] = {0.0f, 0.0f, 0.0f, 0.0f};
-  UINT sample_mask = 0xFFFFFFFFu;
-  ComPtr<ID3D11DepthStencilState> ds_state;
-  UINT stencil_ref = 0;
-  ComPtr<ID3D11RenderTargetView> rtv;
-  ComPtr<ID3D11DepthStencilView> dsv;
-
-  explicit DirectD3D11StateGuard(ID3D11DeviceContext* context) : ctx(context) {
-    if (!ctx) return;
-    ctx->IAGetInputLayout(&input_layout);
-    ctx->IAGetPrimitiveTopology(&topology);
-    ctx->VSGetShader(&vs, vs_instances, &vs_instance_count);
-    ctx->PSGetShader(&ps, ps_instances, &ps_instance_count);
-    ctx->PSGetConstantBuffers(0, 1, &ps_cb);
-    ID3D11ShaderResourceView* raw_srvs[2] = {nullptr, nullptr};
-    ctx->PSGetShaderResources(0, 2, raw_srvs);
-    ps_srvs[0].Attach(raw_srvs[0]);
-    ps_srvs[1].Attach(raw_srvs[1]);
-    ctx->PSGetSamplers(0, 1, &ps_sampler);
-    ctx->RSGetState(&rs_state);
-    ctx->RSGetViewports(&num_viewports, viewports);
-    ctx->RSGetScissorRects(&num_scissors, scissors);
-    ctx->OMGetBlendState(&blend_state, blend_factor, &sample_mask);
-    ctx->OMGetDepthStencilState(&ds_state, &stencil_ref);
-    ctx->OMGetRenderTargets(1, &rtv, &dsv);
-  }
-
-  ~DirectD3D11StateGuard() {
-    if (ctx) {
-      ID3D11RenderTargetView* rtvs[1] = {rtv.Get()};
-      ID3D11ShaderResourceView* srvs[2] = {ps_srvs[0].Get(), ps_srvs[1].Get()};
-      ID3D11Buffer* cbs[1] = {ps_cb.Get()};
-      ID3D11SamplerState* samps[1] = {ps_sampler.Get()};
-      ctx->IASetInputLayout(input_layout.Get());
-      ctx->IASetPrimitiveTopology(topology);
-      ctx->VSSetShader(vs.Get(), vs_instances, vs_instance_count);
-      ctx->PSSetShader(ps.Get(), ps_instances, ps_instance_count);
-      ctx->PSSetConstantBuffers(0, 1, cbs);
-      ctx->PSSetShaderResources(0, 2, srvs);
-      ctx->PSSetSamplers(0, 1, samps);
-      ctx->RSSetState(rs_state.Get());
-      ctx->RSSetViewports(num_viewports, viewports);
-      ctx->RSSetScissorRects(num_scissors, scissors);
-      ctx->OMSetBlendState(blend_state.Get(), blend_factor, sample_mask);
-      ctx->OMSetDepthStencilState(ds_state.Get(), stencil_ref);
-      ctx->OMSetRenderTargets(1, rtvs, dsv.Get());
-    }
-    for (UINT i = 0; i < vs_instance_count; ++i) {
-      if (vs_instances[i]) vs_instances[i]->Release();
-    }
-    for (UINT i = 0; i < ps_instance_count; ++i) {
-      if (ps_instances[i]) ps_instances[i]->Release();
-    }
-  }
-
-  DirectD3D11StateGuard(const DirectD3D11StateGuard&) = delete;
-  DirectD3D11StateGuard& operator=(const DirectD3D11StateGuard&) = delete;
-};
-
 struct CompiledDirectShaders {
   std::mutex mutex;
   ComPtr<ID3DBlob> vs_blob;
@@ -448,6 +363,28 @@ struct CompiledDirectShaders {
 CompiledDirectShaders& GlobalDirectShaders() {
   static CompiledDirectShaders instance;
   return instance;
+}
+
+bool GetAdapterAndLuidForTexture(ID3D11Texture2D* tex,
+                                 ComPtr<IDXGIAdapter>* out_adapter,
+                                 LUID* out_luid) {
+  if (!tex || !out_adapter || !out_luid) return false;
+  ComPtr<ID3D11Device> src_dev;
+  tex->GetDevice(&src_dev);
+  if (!src_dev) return false;
+  ComPtr<IDXGIDevice> dxgi_dev;
+  if (FAILED(src_dev.As(&dxgi_dev)) || !dxgi_dev) return false;
+  ComPtr<IDXGIAdapter> adapter;
+  if (FAILED(dxgi_dev->GetAdapter(&adapter)) || !adapter) return false;
+  DXGI_ADAPTER_DESC desc{};
+  if (FAILED(adapter->GetDesc(&desc))) return false;
+  *out_adapter = std::move(adapter);
+  *out_luid = desc.AdapterLuid;
+  return true;
+}
+
+bool SameLuid(const LUID& a, const LUID& b) {
+  return a.LowPart == b.LowPart && a.HighPart == b.HighPart;
 }
 
 bool QueryMonitorHdrForHwnd(HWND hwnd, IDXGIDevice* dxgi_dev) {
@@ -532,6 +469,12 @@ float QueryMonitorSdrWhiteNitsForHwnd(HWND hwnd) {
 
 // Per-HWND DirectComposition swap-chain presenter using an unowned borderless
 // underlay HWND placed strictly behind the Flutter HWND.
+//
+// Owns a dedicated private ID3D11Device + ImmediateContext on the same adapter
+// as the decoded textures, opening every piece via OpenSharedResource so it
+// NEVER touches any decoder's ID3D11DeviceContext (preventing cross-thread 3D
+// pipeline/state corruption, display #0 jitter, and 8-bit Nv12ToBgra black
+// flashes on multi-display canvases).
 //
 // Thread-safety / deadlock-free invariant:
 // - NEVER calls CreateWindowExW, DestroyWindow, SetWindowPos, ShowWindow,
@@ -651,7 +594,7 @@ class HwndDirectPresenter {
       return false;
     }
 
-    // Resolve the first available D3D11 texture to obtain the owning device.
+    // Resolve the first available D3D11 texture to identify the GPU adapter.
     ID3D11Texture2D* first_tex = nullptr;
     for (const auto& p : pieces_) {
       auto oit = tex_to_output.find(p.texture_id);
@@ -675,12 +618,14 @@ class HwndDirectPresenter {
     const UINT target_h = static_cast<UINT>(
         (std::max)(1L, screen_rc.bottom - screen_rc.top));
 
-    ComPtr<ID3D11Device> dev;
-    first_tex->GetDevice(&dev);
-    if (!dev) return false;
+    ComPtr<IDXGIAdapter> src_adapter;
+    LUID src_luid{};
+    if (!GetAdapterAndLuidForTexture(first_tex, &src_adapter, &src_luid)) {
+      return false;
+    }
 
-    if (!EnsurePipeline(dev.Get(), target_w, target_h, hdr_stream_active,
-                        max_cll, max_fall)) {
+    if (!EnsurePipeline(src_adapter.Get(), src_luid, target_w, target_h,
+                        hdr_stream_active, max_cll, max_fall)) {
       if (DetachVisualOnly() && out_need_ui_sync) {
         *out_need_ui_sync = true;
       }
@@ -696,175 +641,111 @@ class HwndDirectPresenter {
     }
 
     ComPtr<ID3D11RenderTargetView> rtv;
-    if (FAILED(dev->CreateRenderTargetView(back_buffer.Get(), nullptr, &rtv)) ||
+    if (FAILED(device_->CreateRenderTargetView(back_buffer.Get(), nullptr,
+                                               &rtv)) ||
         !rtv) {
       return false;
     }
 
     int drawn_count = 0;
-    {
-      DirectD3D11StateGuard state_guard(context_.Get());
+    const float clear_black[4] = {0.0f, 0.0f, 0.0f, 1.0f};
+    context_->ClearRenderTargetView(rtv.Get(), clear_black);
 
-      const float clear_black[4] = {0.0f, 0.0f, 0.0f, 1.0f};
-      context_->ClearRenderTargetView(rtv.Get(), clear_black);
+    ID3D11RenderTargetView* rtvs[1] = {rtv.Get()};
+    ID3D11Buffer* cbs[1] = {cbuffer_.Get()};
+    ID3D11SamplerState* samplers[1] = {sampler_.Get()};
 
-      ID3D11RenderTargetView* rtvs[1] = {rtv.Get()};
-      ID3D11Buffer* cbs[1] = {cbuffer_.Get()};
-      ID3D11SamplerState* samplers[1] = {sampler_.Get()};
+    context_->OMSetRenderTargets(1, rtvs, nullptr);
+    context_->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFF);
+    context_->OMSetDepthStencilState(nullptr, 0);
+    context_->RSSetState(rs_state_.Get());
+    context_->IASetInputLayout(nullptr);
+    context_->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    context_->VSSetShader(vs_.Get(), nullptr, 0);
+    context_->PSSetShader(ps_.Get(), nullptr, 0);
+    context_->PSSetConstantBuffers(0, 1, cbs);
+    context_->PSSetSamplers(0, 1, samplers);
 
-      context_->OMSetRenderTargets(1, rtvs, nullptr);
-      context_->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFF);
-      context_->OMSetDepthStencilState(nullptr, 0);
-      context_->RSSetState(rs_state_.Get());
-      context_->IASetInputLayout(nullptr);
-      context_->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-      context_->VSSetShader(vs_.Get(), nullptr, 0);
-      context_->PSSetShader(ps_.Get(), nullptr, 0);
-      context_->PSSetConstantBuffers(0, 1, cbs);
-      context_->PSSetSamplers(0, 1, samplers);
+    const float eff_sharp =
+        sharpness_ >= 0.0f ? sharpness_ : fallback_sharpness;
+    const LONG tw = static_cast<LONG>(target_w);
+    const LONG th = static_cast<LONG>(target_h);
 
-      const float eff_sharp =
-          sharpness_ >= 0.0f ? sharpness_ : fallback_sharpness;
-      const LONG tw = static_cast<LONG>(target_w);
-      const LONG th = static_cast<LONG>(target_h);
+    for (const auto& p : pieces_) {
+      auto oit = tex_to_output.find(p.texture_id);
+      if (oit == tex_to_output.end()) continue;
+      auto tit = output_textures.find(oit->second);
+      if (tit == output_textures.end() || !tit->second) continue;
 
-      for (const auto& p : pieces_) {
-        auto oit = tex_to_output.find(p.texture_id);
-        if (oit == tex_to_output.end()) continue;
-        auto tit = output_textures.find(oit->second);
-        if (tit == output_textures.end() || !tit->second) continue;
-
-        ID3D11Texture2D* src_tex = tit->second.Get();
-        ComPtr<ID3D11Texture2D> opened_shared;
-        ComPtr<ID3D11Device> piece_dev;
-        src_tex->GetDevice(&piece_dev);
-        if (piece_dev.Get() != dev.Get()) {
-          ComPtr<IDXGIResource> dxgi_res;
-          HANDLE shared_handle = nullptr;
-          if (SUCCEEDED(src_tex->QueryInterface(IID_PPV_ARGS(&dxgi_res))) &&
-              dxgi_res &&
-              SUCCEEDED(dxgi_res->GetSharedHandle(&shared_handle)) &&
-              shared_handle) {
-            if (SUCCEEDED(dev->OpenSharedResource(
-                    shared_handle, IID_PPV_ARGS(&opened_shared))) &&
-                opened_shared) {
-              src_tex = opened_shared.Get();
-            } else {
-              continue;
-            }
-          } else {
-            continue;
-          }
-        }
-
-        D3D11_TEXTURE2D_DESC src_desc{};
-        src_tex->GetDesc(&src_desc);
-        if (src_desc.Width == 0 || src_desc.Height == 0) continue;
-
-        ComPtr<ID3D11ShaderResourceView> srv0;
-        ComPtr<ID3D11ShaderResourceView> srv1;
-        uint32_t input_mode = 0;
-        if (src_desc.Format == DXGI_FORMAT_P010) {
-          input_mode = 1;
-          D3D11_SHADER_RESOURCE_VIEW_DESC y_desc{};
-          y_desc.Format = DXGI_FORMAT_R16_UNORM;
-          y_desc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
-          y_desc.Texture2D.MipLevels = 1;
-          D3D11_SHADER_RESOURCE_VIEW_DESC uv_desc{};
-          uv_desc.Format = DXGI_FORMAT_R16G16_UNORM;
-          uv_desc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
-          uv_desc.Texture2D.MipLevels = 1;
-          if (FAILED(dev->CreateShaderResourceView(src_tex, &y_desc, &srv0)) ||
-              FAILED(dev->CreateShaderResourceView(src_tex, &uv_desc, &srv1))) {
-            continue;
-          }
-        } else if (src_desc.Format == DXGI_FORMAT_NV12) {
-          input_mode = 2;
-          D3D11_SHADER_RESOURCE_VIEW_DESC y_desc{};
-          y_desc.Format = DXGI_FORMAT_R8_UNORM;
-          y_desc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
-          y_desc.Texture2D.MipLevels = 1;
-          D3D11_SHADER_RESOURCE_VIEW_DESC uv_desc{};
-          uv_desc.Format = DXGI_FORMAT_R8G8_UNORM;
-          uv_desc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
-          uv_desc.Texture2D.MipLevels = 1;
-          if (FAILED(dev->CreateShaderResourceView(src_tex, &y_desc, &srv0)) ||
-              FAILED(dev->CreateShaderResourceView(src_tex, &uv_desc, &srv1))) {
-            continue;
-          }
-        } else {
-          input_mode = 0;
-          D3D11_SHADER_RESOURCE_VIEW_DESC rgb_desc{};
-          rgb_desc.Format = src_desc.Format;
-          rgb_desc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
-          rgb_desc.Texture2D.MipLevels = 1;
-          if (FAILED(dev->CreateShaderResourceView(src_tex, &rgb_desc, &srv0))) {
-            continue;
-          }
-        }
-
-        // Snap piece edges to shared integer pixel coordinates so adjacent
-        // occlusion-culled sub-rectangles (e.g. bottom band below an overlaid
-        // virtual display) meet on the exact same pixel line with zero 1px seam.
-        const LONG x0 = (std::clamp)(
-            static_cast<LONG>(std::lround(
-                (std::clamp)(p.dst_x, 0.0f, 1.0f) *
-                static_cast<float>(target_w))),
-            0L, tw);
-        const LONG y0 = (std::clamp)(
-            static_cast<LONG>(std::lround(
-                (std::clamp)(p.dst_y, 0.0f, 1.0f) *
-                static_cast<float>(target_h))),
-            0L, th);
-        const LONG x1 = (std::clamp)(
-            static_cast<LONG>(std::lround(
-                (std::clamp)(p.dst_x + p.dst_w, 0.0f, 1.0f) *
-                static_cast<float>(target_w))),
-            0L, tw);
-        const LONG y1 = (std::clamp)(
-            static_cast<LONG>(std::lround(
-                (std::clamp)(p.dst_y + p.dst_h, 0.0f, 1.0f) *
-                static_cast<float>(target_h))),
-            0L, th);
-        if (x1 <= x0 || y1 <= y0) continue;
-
-        D3D11_VIEWPORT vp{};
-        vp.TopLeftX = static_cast<float>(x0);
-        vp.TopLeftY = static_cast<float>(y0);
-        vp.Width = static_cast<float>(x1 - x0);
-        vp.Height = static_cast<float>(y1 - y0);
-        vp.MinDepth = 0.0f;
-        vp.MaxDepth = 1.0f;
-
-        D3D11_RECT scissor{x0, y0, x1, y1};
-
-        HdrShaderParams params{};
-        params.inv_size[0] = 1.0f / static_cast<float>(src_desc.Width);
-        params.inv_size[1] = 1.0f / static_cast<float>(src_desc.Height);
-        params.sharpness = eff_sharp;
-        params.max_cll_nits = static_cast<float>(max_cll);
-        params.input_mode = input_mode;
-        params.output_is_hdr = output_is_hdr_ ? 1u : 0u;
-        params.source_is_pq = hdr_stream_active ? 1u : 0u;
-        params.sdr_white_nits = sdr_white_nits_;
-        params.uv_rect[0] = (std::clamp)(p.uv_x, 0.0f, 1.0f);
-        params.uv_rect[1] = (std::clamp)(p.uv_y, 0.0f, 1.0f);
-        params.uv_rect[2] = (std::clamp)(p.uv_w, 1e-4f, 1.0f);
-        params.uv_rect[3] = (std::clamp)(p.uv_h, 1e-4f, 1.0f);
-        context_->UpdateSubresource(cbuffer_.Get(), 0, nullptr, &params, 0, 0);
-
-        ID3D11ShaderResourceView* srvs[2] = {srv0.Get(), srv1.Get()};
-        context_->RSSetViewports(1, &vp);
-        context_->RSSetScissorRects(1, &scissor);
-        context_->PSSetShaderResources(0, 2, srvs);
-        context_->Draw(3, 0);
-        ++drawn_count;
+      const CachedSharedTexture* cached =
+          OpenOrGetCachedSharedTexture(tit->second.Get());
+      if (!cached || !cached->srv0 || cached->width == 0 ||
+          cached->height == 0) {
+        continue;
       }
 
-      ID3D11ShaderResourceView* null_srvs[2] = {nullptr, nullptr};
-      context_->PSSetShaderResources(0, 2, null_srvs);
-      context_->OMSetRenderTargets(0, nullptr, nullptr);
+      // Snap piece edges to shared integer pixel coordinates so adjacent
+      // occlusion-culled sub-rectangles (e.g. bottom band below an overlaid
+      // virtual display) meet on the exact same pixel line with zero 1px seam.
+      const LONG x0 = (std::clamp)(
+          static_cast<LONG>(std::lround(
+              (std::clamp)(p.dst_x, 0.0f, 1.0f) *
+              static_cast<float>(target_w))),
+          0L, tw);
+      const LONG y0 = (std::clamp)(
+          static_cast<LONG>(std::lround(
+              (std::clamp)(p.dst_y, 0.0f, 1.0f) *
+              static_cast<float>(target_h))),
+          0L, th);
+      const LONG x1 = (std::clamp)(
+          static_cast<LONG>(std::lround(
+              (std::clamp)(p.dst_x + p.dst_w, 0.0f, 1.0f) *
+              static_cast<float>(target_w))),
+          0L, tw);
+      const LONG y1 = (std::clamp)(
+          static_cast<LONG>(std::lround(
+              (std::clamp)(p.dst_y + p.dst_h, 0.0f, 1.0f) *
+              static_cast<float>(target_h))),
+          0L, th);
+      if (x1 <= x0 || y1 <= y0) continue;
+
+      D3D11_VIEWPORT vp{};
+      vp.TopLeftX = static_cast<float>(x0);
+      vp.TopLeftY = static_cast<float>(y0);
+      vp.Width = static_cast<float>(x1 - x0);
+      vp.Height = static_cast<float>(y1 - y0);
+      vp.MinDepth = 0.0f;
+      vp.MaxDepth = 1.0f;
+
+      D3D11_RECT scissor{x0, y0, x1, y1};
+
+      HdrShaderParams params{};
+      params.inv_size[0] = 1.0f / static_cast<float>(cached->width);
+      params.inv_size[1] = 1.0f / static_cast<float>(cached->height);
+      params.sharpness = eff_sharp;
+      params.max_cll_nits = static_cast<float>(max_cll);
+      params.input_mode = cached->input_mode;
+      params.output_is_hdr = output_is_hdr_ ? 1u : 0u;
+      params.source_is_pq = hdr_stream_active ? 1u : 0u;
+      params.sdr_white_nits = sdr_white_nits_;
+      params.uv_rect[0] = (std::clamp)(p.uv_x, 0.0f, 1.0f);
+      params.uv_rect[1] = (std::clamp)(p.uv_y, 0.0f, 1.0f);
+      params.uv_rect[2] = (std::clamp)(p.uv_w, 1e-4f, 1.0f);
+      params.uv_rect[3] = (std::clamp)(p.uv_h, 1e-4f, 1.0f);
+      context_->UpdateSubresource(cbuffer_.Get(), 0, nullptr, &params, 0, 0);
+
+      ID3D11ShaderResourceView* srvs[2] = {cached->srv0.Get(),
+                                           cached->srv1.Get()};
+      context_->RSSetViewports(1, &vp);
+      context_->RSSetScissorRects(1, &scissor);
+      context_->PSSetShaderResources(0, 2, srvs);
+      context_->Draw(3, 0);
+      ++drawn_count;
     }
+
+    ID3D11ShaderResourceView* null_srvs[2] = {nullptr, nullptr};
+    context_->PSSetShaderResources(0, 2, null_srvs);
+    context_->OMSetRenderTargets(0, nullptr, nullptr);
 
     if (drawn_count == 0) {
       return false;
@@ -895,6 +776,7 @@ class HwndDirectPresenter {
 
   void ResetSwapChain() {
     DetachVisualOnly();
+    shared_cache_.clear();
     dcomp_visual_.Reset();
     dcomp_target_.Reset();
     dcomp_device_.Reset();
@@ -906,6 +788,8 @@ class HwndDirectPresenter {
     vs_.Reset();
     context_.Reset();
     device_.Reset();
+    has_adapter_luid_ = false;
+    adapter_luid_ = LUID{};
     sc_width_ = 0;
     sc_height_ = 0;
     output_is_hdr_ = false;
@@ -913,6 +797,100 @@ class HwndDirectPresenter {
   }
 
  private:
+  struct CachedSharedTexture {
+    ComPtr<ID3D11Texture2D> texture;
+    ComPtr<ID3D11ShaderResourceView> srv0;
+    ComPtr<ID3D11ShaderResourceView> srv1;
+    UINT width = 0;
+    UINT height = 0;
+    uint32_t input_mode = 0;
+  };
+
+  const CachedSharedTexture* OpenOrGetCachedSharedTexture(
+      ID3D11Texture2D* src_tex) {
+    if (!src_tex || !device_) return nullptr;
+    ComPtr<IDXGIResource> dxgi_res;
+    HANDLE shared_handle = nullptr;
+    if (FAILED(src_tex->QueryInterface(IID_PPV_ARGS(&dxgi_res))) || !dxgi_res ||
+        FAILED(dxgi_res->GetSharedHandle(&shared_handle)) || !shared_handle) {
+      return nullptr;
+    }
+
+    auto it = shared_cache_.find(shared_handle);
+    if (it != shared_cache_.end()) {
+      return &it->second;
+    }
+
+    if (shared_cache_.size() >= 64) {
+      shared_cache_.clear();
+    }
+
+    ComPtr<ID3D11Texture2D> opened;
+    if (FAILED(device_->OpenSharedResource(shared_handle,
+                                           IID_PPV_ARGS(&opened))) ||
+        !opened) {
+      return nullptr;
+    }
+
+    D3D11_TEXTURE2D_DESC desc{};
+    opened->GetDesc(&desc);
+    if (desc.Width == 0 || desc.Height == 0) {
+      return nullptr;
+    }
+
+    CachedSharedTexture entry{};
+    entry.texture = opened;
+    entry.width = desc.Width;
+    entry.height = desc.Height;
+
+    if (desc.Format == DXGI_FORMAT_P010) {
+      entry.input_mode = 1;
+      D3D11_SHADER_RESOURCE_VIEW_DESC y_desc{};
+      y_desc.Format = DXGI_FORMAT_R16_UNORM;
+      y_desc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+      y_desc.Texture2D.MipLevels = 1;
+      D3D11_SHADER_RESOURCE_VIEW_DESC uv_desc{};
+      uv_desc.Format = DXGI_FORMAT_R16G16_UNORM;
+      uv_desc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+      uv_desc.Texture2D.MipLevels = 1;
+      if (FAILED(device_->CreateShaderResourceView(opened.Get(), &y_desc,
+                                                   &entry.srv0)) ||
+          FAILED(device_->CreateShaderResourceView(opened.Get(), &uv_desc,
+                                                   &entry.srv1))) {
+        return nullptr;
+      }
+    } else if (desc.Format == DXGI_FORMAT_NV12) {
+      entry.input_mode = 2;
+      D3D11_SHADER_RESOURCE_VIEW_DESC y_desc{};
+      y_desc.Format = DXGI_FORMAT_R8_UNORM;
+      y_desc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+      y_desc.Texture2D.MipLevels = 1;
+      D3D11_SHADER_RESOURCE_VIEW_DESC uv_desc{};
+      uv_desc.Format = DXGI_FORMAT_R8G8_UNORM;
+      uv_desc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+      uv_desc.Texture2D.MipLevels = 1;
+      if (FAILED(device_->CreateShaderResourceView(opened.Get(), &y_desc,
+                                                   &entry.srv0)) ||
+          FAILED(device_->CreateShaderResourceView(opened.Get(), &uv_desc,
+                                                   &entry.srv1))) {
+        return nullptr;
+      }
+    } else {
+      entry.input_mode = 0;
+      D3D11_SHADER_RESOURCE_VIEW_DESC rgb_desc{};
+      rgb_desc.Format = desc.Format;
+      rgb_desc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+      rgb_desc.Texture2D.MipLevels = 1;
+      if (FAILED(device_->CreateShaderResourceView(opened.Get(), &rgb_desc,
+                                                   &entry.srv0))) {
+        return nullptr;
+      }
+    }
+
+    auto inserted = shared_cache_.emplace(shared_handle, std::move(entry));
+    return &inserted.first->second;
+  }
+
   void RefreshMonitorPropsCached(IDXGIDevice* dxgi_dev) {
     HMONITOR mon = MonitorFromWindow(hwnd_, MONITOR_DEFAULTTONEAREST);
     const ULONGLONG now_ms = GetTickCount64();
@@ -973,7 +951,8 @@ class HwndDirectPresenter {
     return true;
   }
 
-  bool EnsurePipeline(ID3D11Device* dev,
+  bool EnsurePipeline(IDXGIAdapter* adapter,
+                      const LUID& adapter_luid,
                       UINT width,
                       UINT height,
                       bool hdr_stream_active,
@@ -982,32 +961,60 @@ class HwndDirectPresenter {
     if (!underlay_hwnd_ || !IsWindow(underlay_hwnd_)) {
       return false;
     }
+
+    if (device_ && has_adapter_luid_ && SameLuid(adapter_luid_, adapter_luid)) {
+      ComPtr<IDXGIDevice> existing_dxgi;
+      if (SUCCEEDED(device_.As(&existing_dxgi)) && existing_dxgi) {
+        RefreshMonitorPropsCached(existing_dxgi.Get());
+        const bool hdr_out = cached_monitor_hdr_ && hdr_stream_active;
+        if (swap_chain_ && sc_width_ == width && sc_height_ == height &&
+            output_is_hdr_ == hdr_out) {
+          return true;
+        }
+      }
+    }
+
+    ResetSwapChain();
+
+    constexpr UINT kCreateFlags = D3D11_CREATE_DEVICE_BGRA_SUPPORT;
+    const D3D_FEATURE_LEVEL feature_levels[] = {
+        D3D_FEATURE_LEVEL_11_1,
+        D3D_FEATURE_LEVEL_11_0,
+    };
+    D3D_FEATURE_LEVEL obtained_level = D3D_FEATURE_LEVEL_11_0;
+    HRESULT hr = D3D11CreateDevice(
+        adapter,
+        adapter ? D3D_DRIVER_TYPE_UNKNOWN : D3D_DRIVER_TYPE_HARDWARE,
+        nullptr, kCreateFlags, feature_levels, ARRAYSIZE(feature_levels),
+        D3D11_SDK_VERSION, &device_, &obtained_level, &context_);
+    if (FAILED(hr) || !device_ || !context_) {
+      ResetSwapChain();
+      return false;
+    }
+    adapter_luid_ = adapter_luid;
+    has_adapter_luid_ = true;
+
     ComPtr<IDXGIDevice> dxgi_dev;
-    if (FAILED(dev->QueryInterface(IID_PPV_ARGS(&dxgi_dev))) || !dxgi_dev) {
+    if (FAILED(device_.As(&dxgi_dev)) || !dxgi_dev) {
+      ResetSwapChain();
       return false;
     }
 
     RefreshMonitorPropsCached(dxgi_dev.Get());
     const bool hdr_out = cached_monitor_hdr_ && hdr_stream_active;
-    if (device_.Get() == dev && swap_chain_ && sc_width_ == width &&
-        sc_height_ == height && output_is_hdr_ == hdr_out) {
-      return true;
+    if (!EnsureShaders(device_.Get())) {
+      ResetSwapChain();
+      return false;
     }
 
-    ResetSwapChain();
-    device_ = dev;
-    ComPtr<ID3D10Multithread> mt;
-    if (SUCCEEDED(dev->QueryInterface(IID_PPV_ARGS(&mt))) && mt) {
-      mt->SetMultithreadProtected(TRUE);
+    ComPtr<IDXGIAdapter> dev_adapter;
+    if (FAILED(dxgi_dev->GetAdapter(&dev_adapter)) || !dev_adapter) {
+      ResetSwapChain();
+      return false;
     }
-    dev->GetImmediateContext(&context_);
-    if (!context_) return false;
-    if (!EnsureShaders(dev)) return false;
-
-    ComPtr<IDXGIAdapter> adapter;
-    if (FAILED(dxgi_dev->GetAdapter(&adapter)) || !adapter) return false;
     ComPtr<IDXGIFactory2> factory2;
-    if (FAILED(adapter->GetParent(IID_PPV_ARGS(&factory2))) || !factory2) {
+    if (FAILED(dev_adapter->GetParent(IID_PPV_ARGS(&factory2))) || !factory2) {
+      ResetSwapChain();
       return false;
     }
 
@@ -1027,8 +1034,8 @@ class HwndDirectPresenter {
     sc_desc.Flags = 0u;
 
     ComPtr<IDXGISwapChain1> sc1;
-    HRESULT hr = factory2->CreateSwapChainForComposition(dev, &sc_desc, nullptr,
-                                                         &sc1);
+    hr = factory2->CreateSwapChainForComposition(device_.Get(), &sc_desc,
+                                                 nullptr, &sc1);
     if (FAILED(hr) || !sc1) {
       ResetSwapChain();
       return false;
@@ -1106,6 +1113,9 @@ class HwndDirectPresenter {
 
   ComPtr<ID3D11Device> device_;
   ComPtr<ID3D11DeviceContext> context_;
+  LUID adapter_luid_{};
+  bool has_adapter_luid_ = false;
+  std::unordered_map<HANDLE, CachedSharedTexture> shared_cache_;
   ComPtr<ID3D11VertexShader> vs_;
   ComPtr<ID3D11PixelShader> ps_;
   ComPtr<ID3D11Buffer> cbuffer_;

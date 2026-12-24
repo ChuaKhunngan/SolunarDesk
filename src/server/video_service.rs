@@ -759,7 +759,7 @@ fn run(vs: VideoService) -> ResultType<()> {
     #[cfg(all(windows, feature = "vram"))]
     c.set_hdr10_passthrough(encoder.is_hdr10());
     #[cfg(all(target_os = "macos", feature = "hwcodec"))]
-    {
+    let (local_hdr10, local_sdr10, local_p3) = {
         let enc_is_p010 = encoder.yuvfmt().pixfmt == scrap::Pixfmt::P010;
         if cap_was_p010 != enc_is_p010 {
             log::info!(
@@ -769,7 +769,13 @@ fn run(vs: VideoService) -> ResultType<()> {
             );
             bail!("SWITCH");
         }
-    }
+        let hdr10 = enc_is_p010
+            && scrap::quartz::HDR10_ACTIVE.load(std::sync::atomic::Ordering::Relaxed);
+        let sdr10 = enc_is_p010 && !hdr10;
+        let p3 = !hdr10
+            && scrap::quartz::WIDE_GAMUT_P3_ACTIVE.load(std::sync::atomic::Ordering::Relaxed);
+        (hdr10, sdr10, p3)
+    };
     #[cfg(target_os = "android")]
     if vs.source.is_monitor() {
         if let Err(e) = check_change_scale(encoder.is_hardware()) {
@@ -841,7 +847,7 @@ fn run(vs: VideoService) -> ResultType<()> {
         let is_sdr10_active = {
             #[cfg(all(target_os = "macos", feature = "hwcodec"))]
             {
-                scrap::quartz::SDR10_ACTIVE.load(std::sync::atomic::Ordering::Relaxed)
+                local_sdr10
             }
             #[cfg(all(windows, feature = "vram"))]
             {
@@ -974,16 +980,15 @@ fn run(vs: VideoService) -> ResultType<()> {
                 && !scrap::quartz::HDR10_ENCODE_UNSUPPORTED
                     .load(std::sync::atomic::Ordering::Relaxed)
                 && matches!(codec_format, CodecFormat::H265);
-            let is_hdr = scrap::quartz::HDR10_ACTIVE
-                .load(std::sync::atomic::Ordering::Relaxed);
-            if want_hdr != is_hdr {
+            if want_hdr != local_hdr10 {
                 scrap::quartz::set_hdr10_active(want_hdr);
                 if want_hdr {
                     scrap::quartz::set_sdr10_active(false);
                 }
                 log::info!(
-                    "switch due to macOS HDR10 negotiation changed ({} -> {})",
-                    is_hdr,
+                    "switch due to macOS HDR10 negotiation changed ({}: {} -> {})",
+                    sp.name(),
+                    local_hdr10,
                     want_hdr
                 );
                 bail!("SWITCH");
@@ -993,13 +998,12 @@ fn run(vs: VideoService) -> ResultType<()> {
                     .load(std::sync::atomic::Ordering::Relaxed)
                 && !scrap::codec::sdr10_perf_downgraded()
                 && matches!(codec_format, CodecFormat::H265);
-            let is_sdr10 = scrap::quartz::SDR10_ACTIVE
-                .load(std::sync::atomic::Ordering::Relaxed);
-            if want_sdr10 != is_sdr10 {
+            if want_sdr10 != local_sdr10 {
                 scrap::quartz::set_sdr10_active(want_sdr10);
                 log::info!(
-                    "switch due to macOS 10-bit SDR negotiation changed ({} -> {})",
-                    is_sdr10,
+                    "switch due to macOS 10-bit SDR negotiation changed ({}: {} -> {})",
+                    sp.name(),
+                    local_sdr10,
                     want_sdr10
                 );
                 bail!("SWITCH");
@@ -1010,13 +1014,12 @@ fn run(vs: VideoService) -> ResultType<()> {
                 && scrap::quartz::HOST_DISPLAY_WIDE_GAMUT
                     .load(std::sync::atomic::Ordering::Relaxed)
                 && matches!(codec_format, CodecFormat::H264 | CodecFormat::H265);
-            let is_p3 = scrap::quartz::WIDE_GAMUT_P3_ACTIVE
-                .load(std::sync::atomic::Ordering::Relaxed);
-            if want_p3 != is_p3 {
+            if want_p3 != local_p3 {
                 scrap::quartz::set_wide_gamut_p3_active(want_p3);
                 log::info!(
-                    "switch due to Display P3 wide-gamut negotiation changed ({} -> {})",
-                    is_p3,
+                    "switch due to Display P3 wide-gamut negotiation changed ({}: {} -> {})",
+                    sp.name(),
+                    local_p3,
                     want_p3
                 );
                 bail!("SWITCH");
