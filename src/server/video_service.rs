@@ -1435,7 +1435,18 @@ fn get_encoder_config(
             }
             #[cfg(feature = "hwcodec")]
             if let Some(hw) = HwRamEncoder::try_get(negotiated_codec) {
-                let target_fps = VIDEO_QOS.lock().unwrap().target_fps_cap().clamp(30, 480);
+                let (target_fps, max_bitrate_kbps) = {
+                    let qos = VIDEO_QOS.lock().unwrap();
+                    let active_displays = qos.active_display_count() as u32;
+                    let per_display_cap = qos.effective_max_bitrate_kbps().map(|cap| {
+                        if active_displays > 1 {
+                            (cap / active_displays).max(8_000).min(cap)
+                        } else {
+                            cap
+                        }
+                    });
+                    (qos.target_fps_cap().clamp(30, 480), per_display_cap)
+                };
                 return EncoderCfg::HWRAM(HwRamEncoderConfig {
                     name: hw.name,
                     mc_name: hw.mc_name,
@@ -1444,6 +1455,7 @@ fn get_encoder_config(
                     quality,
                     keyframe_interval,
                     fps: Some(target_fps),
+                    max_bitrate_kbps,
                 });
             }
             EncoderCfg::VPX(VpxEncoderConfig {
@@ -1500,7 +1512,18 @@ fn get_encoder_config(
                 }
                 #[cfg(feature = "hwcodec")]
                 if let Some(hw) = HwRamEncoder::try_get(CodecFormat::AV1) {
-                    let target_fps = VIDEO_QOS.lock().unwrap().target_fps_cap().clamp(30, 480);
+                    let (target_fps, max_bitrate_kbps) = {
+                        let qos = VIDEO_QOS.lock().unwrap();
+                        let active_displays = qos.active_display_count() as u32;
+                        let per_display_cap = qos.effective_max_bitrate_kbps().map(|cap| {
+                            if active_displays > 1 {
+                                (cap / active_displays).max(8_000).min(cap)
+                            } else {
+                                cap
+                            }
+                        });
+                        (qos.target_fps_cap().clamp(30, 480), per_display_cap)
+                    };
                     return EncoderCfg::HWRAM(HwRamEncoderConfig {
                         name: hw.name,
                         mc_name: hw.mc_name,
@@ -1509,6 +1532,7 @@ fn get_encoder_config(
                         quality,
                         keyframe_interval,
                         fps: Some(target_fps),
+                        max_bitrate_kbps,
                     });
                 }
             }

@@ -753,6 +753,7 @@ mod tests {
                 quality: BR_BALANCED,
                 keyframe_interval: None,
                 fps: None,
+                max_bitrate_kbps: None,
             });
             let codec_format = if name.starts_with("hevc_") {
                 CodecFormat::H265

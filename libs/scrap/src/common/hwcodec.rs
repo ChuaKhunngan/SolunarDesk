@@ -212,6 +212,7 @@ pub struct HwRamEncoderConfig {
     pub quality: f32,
     pub keyframe_interval: Option<usize>,
     pub fps: Option<u32>,
+    pub max_bitrate_kbps: Option<u32>,
 }
 
 #[cfg(target_os = "macos")]
@@ -382,9 +383,14 @@ impl EncoderApi for HwRamEncoder {
                 let rc = Self::rate_control(&config);
                 let ceiling_key = format!("ram:{}", config.name);
                 let hw_ceiling = learned_bitrate_ceiling(&ceiling_key);
+                let effective_ceiling = config
+                    .max_bitrate_kbps
+                    .filter(|&v| v >= 400)
+                    .map(|v| v.min(hw_ceiling))
+                    .unwrap_or(hw_ceiling);
                 let mut bitrate =
                     Self::bitrate(&config.name, config.width, config.height, config.quality)
-                        .clamp(400, hw_ceiling);
+                        .clamp(400, effective_ceiling);
                 bitrate = Self::check_bitrate_range(&config, bitrate);
                 let gop = config.keyframe_interval.unwrap_or(DEFAULT_GOP as _) as i32;
                 // Hardware True-Color YUV 4:4:4 on NVENC (H.264 High 4:4:4 / HEVC RExt)
@@ -682,13 +688,19 @@ impl EncoderApi for HwRamEncoder {
     fn set_quality(&mut self, ratio: f32) -> ResultType<()> {
         let ceiling_key = format!("ram:{}", self.config.name);
         let hw_ceiling = learned_bitrate_ceiling(&ceiling_key);
+        let effective_ceiling = self
+            .config
+            .max_bitrate_kbps
+            .filter(|&v| v >= 400)
+            .map(|v| v.min(hw_ceiling))
+            .unwrap_or(hw_ceiling);
         let mut bitrate = Self::bitrate(
             &self.config.name,
             self.config.width,
             self.config.height,
             ratio,
         )
-        .clamp(400, hw_ceiling);
+        .clamp(400, effective_ceiling);
         if bitrate > 0 {
             bitrate = Self::check_bitrate_range(&self.config, bitrate);
             let threshold = (self.bitrate / 20).clamp(150, 1_500);

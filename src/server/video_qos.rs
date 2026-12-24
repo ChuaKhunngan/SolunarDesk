@@ -590,8 +590,8 @@ impl VideoQoS {
     }
 
     /// Hardware encode-time safety guard: only engages if the host encoder is
-    /// genuinely overloaded (>=25ms sustained EWMA, e.g. slow software fallback),
-    /// never on normal 6-15ms 120Hz hardware variation.
+    /// genuinely overloaded (>=28ms sustained EWMA, e.g. slow software fallback),
+    /// never on normal 6-18ms 120Hz hardware variation.
     pub fn record_encode_time_ms(&mut self, encode_ms: u32) {
         let sample = encode_ms.min(250) as f32;
         if self.encode_ewma_ms <= 0.01 {
@@ -601,16 +601,16 @@ impl VideoQoS {
         }
         let target_fps = self.fps().max(1);
         let budget_ms = 1000.0 / (target_fps as f32);
-        if self.encode_ewma_ms >= 25.0 && self.encode_ewma_ms > budget_ms * 0.85 {
+        if self.encode_ewma_ms >= 28.0 && self.encode_ewma_ms > budget_ms * 0.85 {
             self.encode_overload_streak = self.encode_overload_streak.saturating_add(1);
-            if self.encode_overload_streak >= 10 {
+            if self.encode_overload_streak >= 15 {
                 let safe_fps = ((850.0 / self.encode_ewma_ms).floor() as u32).clamp(15, MAX_FPS);
                 if self.hw_fps_cap.map_or(true, |cur| safe_fps < cur) {
                     self.hw_fps_cap = Some(safe_fps);
                     self.adjust_fps();
                 }
             }
-        } else if self.encode_ewma_ms < 16.0 {
+        } else if self.encode_ewma_ms < 20.0 {
             self.encode_overload_streak = 0;
             if let Some(cur) = self.hw_fps_cap {
                 let lifted = cur.saturating_add(15);
@@ -955,13 +955,23 @@ impl VideoQoS {
 
 // Common adjust functions
 impl VideoQoS {
+    pub fn active_display_count(&self) -> usize {
+        self.displays.len().max(1)
+    }
+
     pub fn new_display(&mut self, video_service_name: String) {
         self.displays
             .insert(video_service_name, DisplayData::default());
+        self.hw_fps_cap = None;
+        self.encode_overload_streak = 0;
+        self.adjust_fps();
     }
 
     pub fn remove_display(&mut self, video_service_name: &str) {
         self.displays.remove(video_service_name);
+        self.hw_fps_cap = None;
+        self.encode_overload_streak = 0;
+        self.adjust_fps();
     }
 
     pub fn update_display_data(&mut self, video_service_name: &str, send_counter: usize) {

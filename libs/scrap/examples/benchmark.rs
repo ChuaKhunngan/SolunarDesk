@@ -265,6 +265,7 @@ mod hw {
                 quality,
                 keyframe_interval: None,
                 fps: None,
+                max_bitrate_kbps: None,
             }),
             false,
         )

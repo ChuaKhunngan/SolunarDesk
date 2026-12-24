@@ -382,12 +382,15 @@ class SolunarWinFramePacer {
       if (!flushed.empty()) {
         const float sharp = last_sharpness_.load(std::memory_order_relaxed);
         std::lock_guard<std::mutex> dlock(deliver_mutex_);
+        bool any_direct_dirty = false;
         for (auto& item : flushed) {
           if (IsOutputRegisteredLocked(item.output_ptr) && item.deliver_fn &&
               item.texture) {
-            if (item.cas_applied ||
-                SolunarWinDirectSubmitFrame(item.output_ptr,
-                                            item.texture.Get(), sharp) == 0) {
+            if (!item.cas_applied &&
+                SolunarWinDirectUpdateTexture(item.output_ptr,
+                                              item.texture.Get()) != 0) {
+              any_direct_dirty = true;
+            } else {
               void* out_tex = item.texture.Get();
               if (!item.cas_applied && sharp > 0.001f) {
                 out_tex = SolunarWinProcessCasTexture(out_tex, sharp);
@@ -395,6 +398,9 @@ class SolunarWinFramePacer {
               item.deliver_fn(item.output_ptr, out_tex);
             }
           }
+        }
+        if (any_direct_dirty) {
+          SolunarWinDirectPresentDirty(sharp);
         }
       }
     }
@@ -407,6 +413,8 @@ class SolunarWinFramePacer {
       cached_monitor_ = nullptr;
       cached_dxgi_output_.Reset();
     }
+    refresh_period_sec_.store(QueryRefreshPeriodSec(hwnd, nullptr),
+                              std::memory_order_relaxed);
     SolunarWinHdrSetTargetWindow(hwnd);
   }
 
@@ -424,7 +432,33 @@ class SolunarWinFramePacer {
 
     // Fast bypass path when Frame Pacer is disabled (0ms buffering).
     if (!enabled_.load(std::memory_order_acquire)) {
-      if (SolunarWinDirectSubmitFrame(output_ptr, d3d11_tex, sharpness) == 0) {
+      const bool direct_active =
+          SolunarWinDirectHasActiveTargetForOutput(output_ptr) != 0;
+      ComPtr<ID3D11Texture2D> direct_owned;
+      void* direct_tex = d3d11_tex;
+      if (direct_active) {
+        // Snapshot the decoder's live ring texture into this stream's VRAM
+        // copy ring so DirectComposition never reads a slot concurrently being
+        // overwritten by the decoder on multi-display or UI repaints.
+        std::shared_ptr<StreamCopyRing> copy_ring;
+        {
+          std::lock_guard<std::mutex> lock(queue_mutex_);
+          auto& st = streams_[output_ptr];
+          if (!st.copy_ring) {
+            st.copy_ring = std::make_shared<StreamCopyRing>();
+          }
+          copy_ring = st.copy_ring;
+        }
+        if (copy_ring) {
+          std::lock_guard<std::mutex> clock(copy_ring->mutex);
+          direct_owned = copy_ring->ring.CopyFrom(
+              static_cast<ID3D11Texture2D*>(d3d11_tex));
+          if (direct_owned) {
+            direct_tex = direct_owned.Get();
+          }
+        }
+      }
+      if (SolunarWinDirectSubmitFrame(output_ptr, direct_tex, sharpness) == 0) {
         void* out_tex = d3d11_tex;
         if (sharpness > 0.001f) {
           out_tex = SolunarWinProcessCasTexture(d3d11_tex, sharpness);
@@ -938,11 +972,14 @@ class SolunarWinFramePacer {
         if (!batch.empty()) {
           const float sharp = last_sharpness_.load(std::memory_order_relaxed);
           std::lock_guard<std::mutex> dlock(deliver_mutex_);
+          bool any_direct_dirty = false;
           for (auto& item : batch) {
             if (IsOutputRegisteredLocked(item.output_ptr)) {
-              if (item.cas_applied ||
-                  SolunarWinDirectSubmitFrame(item.output_ptr,
-                                              item.texture.Get(), sharp) == 0) {
+              if (!item.cas_applied &&
+                  SolunarWinDirectUpdateTexture(item.output_ptr,
+                                                item.texture.Get()) != 0) {
+                any_direct_dirty = true;
+              } else {
                 void* out_tex = item.texture.Get();
                 if (!item.cas_applied && sharp > 0.001f) {
                   out_tex = SolunarWinProcessCasTexture(out_tex, sharp);
@@ -950,6 +987,9 @@ class SolunarWinFramePacer {
                 item.deliver_fn(item.output_ptr, out_tex);
               }
             }
+          }
+          if (any_direct_dirty) {
+            SolunarWinDirectPresentDirty(sharp);
           }
         }
         for (const auto& line : log_lines) {

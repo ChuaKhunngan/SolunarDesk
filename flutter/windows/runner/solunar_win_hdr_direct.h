@@ -69,6 +69,15 @@ __declspec(dllexport) int SolunarWinDirectSubmitFrame(void* output_ptr,
                                                       void* d3d11_tex,
                                                       float sharpness);
 
+// Batch-friendly split of SolunarWinDirectSubmitFrame for multi-display VSync
+// ticks: SolunarWinDirectUpdateTexture caches the latest texture and marks
+// referencing HWNDs dirty (returning 1 if handled by DirectComposition, 0
+// otherwise), then SolunarWinDirectPresentDirty composites & presents each
+// dirty HWND exactly once.
+__declspec(dllexport) int SolunarWinDirectUpdateTexture(void* output_ptr,
+                                                        void* d3d11_tex);
+__declspec(dllexport) void SolunarWinDirectPresentDirty(float sharpness);
+
 // Legacy single-texture entry point (kept for ABI compatibility).
 __declspec(dllexport) int SolunarWinHdrTryPresent(void* d3d11_tex,
                                                   float sharpness);
