@@ -4366,8 +4366,8 @@
       최대 480 Hz · 1000 Mbps의 순수 Rust P2P 스트리밍. 완전 자유형 멀티 디스플레이 캔버스, Solunar Pulse 4Hz 혼잡 제어 엔진, 제로카피 GPU 파이프라인, 자동 Display P3를 제공합니다.
     </p>
     <div class="hero-actions">
-      <a class="cta-btn primary lg" href="https://apps.microsoft.com/detail/9pd71brt505f?ocid=webpdpshare" target="_blank" rel="noopener">Microsoft Store에서 받기</a>
-      <a class="cta-btn ghost lg" href="#download" onclick="goToDownload(event)">Windows x64 / macOS 다운로드</a>
+      <a class="cta-btn primary lg" href="#download" onclick="goToDownload(event)">Windows / macOS 다운로드</a>
+      <a class="cta-btn ghost lg" href="https://apps.microsoft.com/detail/9pd71brt505f?ocid=webpdpshare" target="_blank" rel="noopener">Microsoft Store에서 받기</a>
       <a class="cta-btn ghost lg" href="https://github.com/ChuaKhunngan/SolunarDesk" target="_blank" rel="noopener">GitHub에서 보기</a>
     </div>
 
@@ -6149,7 +6149,7 @@ drwxr-xr-x 2 root root 4096 Dec 18 11:04 <span class="t-ind">.</span>
         <div>
           <div class="bento-kicker">크로스 플랫폼</div>
           <div class="bento-title">Windows, macOS 및 Linux 서버</div>
-          <div class="bento-desc">Microsoft Store, Windows x64, Apple Silicon 네이티브 빌드를 제공하며 앱 내 자동 업데이트, 6개 언어, 원클릭 Linux 셀프 호스팅을 지원합니다.</div>
+          <div class="bento-desc">Windows x64 (.exe) 설치 파일, macOS Apple Silicon (.dmg) 및 Microsoft Store 네이티브 빌드를 제공하며 앱 내 자동 업데이트, 6개 언어, 원클릭 Linux 셀프 호스팅을 지원합니다.</div>
         </div>
         <div class="bento-visual">
           <div class="mini-pills">
@@ -6181,11 +6181,11 @@ drwxr-xr-x 2 root root 4096 Dec 18 11:04 <span class="t-ind">.</span>
       <div class="dl-card featured">
         <div>
           <div class="dl-os">Windows 10 / 11 (x64)</div>
-          <div class="dl-sub">자동 업데이트와 네이티브 시작 프로그램 등록을 위해 Microsoft Store 설치를 권장하며, GitHub Releases에서 Windows x64 버전을 직접 받을 수도 있습니다.</div>
+          <div class="dl-sub">Windows x64 (<code>.exe</code>) 설치 파일을 기본 권장합니다. 원클릭 설치, 네이티브 시작 프로그램 등록, 앱 내 자동 업데이트를 지원하며 Microsoft Store에서도 설치할 수 있습니다.</div>
         </div>
         <div class="dl-links">
-          <a class="cta-btn primary" href="https://apps.microsoft.com/detail/9pd71brt505f?ocid=webpdpshare" target="_blank" rel="noopener">Microsoft Store</a>
-          <a class="cta-btn ghost" id="winDirectDownload" href="https://github.com/ChuaKhunngan/SolunarDesk/releases" target="_blank" rel="noopener">Windows x64</a>
+          <a class="cta-btn primary" id="winDirectDownload" href="https://github.com/ChuaKhunngan/SolunarDesk/releases" target="_blank" rel="noopener">설치 파일 (.exe) 다운로드</a>
+          <a class="cta-btn ghost" href="https://apps.microsoft.com/detail/9pd71brt505f?ocid=webpdpshare" target="_blank" rel="noopener">Microsoft Store</a>
         </div>
       </div>
 
@@ -6215,28 +6215,24 @@ drwxr-xr-x 2 root root 4096 Dec 18 11:04 <span class="t-ind">.</span>
       <div class="mac-drawer-bar">
         <div class="mac-drawer-title">
           <span class="mac-dots"><span style="background:#FF5F56;"></span><span style="background:#FFBD2E;"></span><span style="background:#27C93F;"></span></span>
-          <span>macOS Apple Silicon · 최초 설치 안내</span>
+          <span>macOS Apple Silicon · DMG 설치 안내</span>
         </div>
         <button type="button" class="mac-drawer-close" aria-label="macOS 설치 안내 닫기" onclick="toggleMacDrawer(false)">×</button>
       </div>
       <div class="mac-drawer-body">
         <div>
-          <div class="mac-step-label">1단계 · 앱 다운로드 및 이동</div>
-          <div class="mac-step-desc">GitHub Releases에서 최신 arm64 압축 파일을 다운로드하여 압축을 푼 뒤 <code>SolunarDesk.app</code>을 <code>/Applications</code> 폴더로 드래그하세요.</div>
+          <div class="mac-step-label">1단계 · DMG 다운로드</div>
+          <div class="mac-step-desc">GitHub Releases에서 서명 및 공증된 Apple Silicon용 <code>.dmg</code> 디스크 이미지를 다운로드하세요.</div>
           <div class="dl-links">
-            <a class="cta-btn primary" id="macDirectDownload" href="https://github.com/ChuaKhunngan/SolunarDesk/releases" target="_blank" rel="noopener">macOS arm64 (.zip) 다운로드</a>
+            <a class="cta-btn primary" id="macDirectDownload" href="https://github.com/ChuaKhunngan/SolunarDesk/releases" target="_blank" rel="noopener">macOS arm64 (.dmg) 다운로드</a>
             <a class="cta-btn ghost" href="https://github.com/ChuaKhunngan/SolunarDesk/releases" target="_blank" rel="noopener">모든 릴리스</a>
           </div>
           <div class="mac-asset-meta" id="macAssetMeta">GitHub Releases 최신 릴리스</div>
         </div>
         <div>
-          <div class="mac-step-label">2단계 · Gatekeeper 격리 속성 해제 (최초 1회)</div>
-          <div class="mac-step-desc">앱을 <code>/Applications</code>로 이동한 뒤 <code>터미널(Terminal)</code>에서 아래 명령을 한 번만 실행하세요:</div>
-          <div class="mac-cmd-box">
-            <div class="mac-cmd-text"><span class="mac-cmd-prompt">$</span><span id="macXattrCmd">xattr -cr /Applications/SolunarDesk.app</span></div>
-            <button type="button" class="mac-copy-btn" id="macCopyBtn" onclick="copyMacCmd()">복사</button>
-          </div>
-          <div class="mac-trust-note">아직 Apple Developer ID 서명이 없는 오픈소스 빌드입니다. 최초 1회만 실행하면 이후 앱 내 업데이트 시 격리 해제와 교체가 자동으로 처리됩니다.</div>
+          <div class="mac-step-label">2단계 · DMG 열기 및 응용 프로그램으로 드래그</div>
+          <div class="mac-step-desc">다운로드한 <code>.dmg</code> 파일을 더블 클릭해 연 뒤 <code>SolunarDesk.app</code>을 <code>Applications</code> 폴더로 드래그하면 바로 실행할 수 있습니다.</div>
+          <div class="mac-trust-note">Apple Developer ID 서명 및 Apple 공증이 완료되어 터미널 명령이 필요 없습니다. 이후 업데이트도 앱 내에서 자동으로 진행됩니다.</div>
         </div>
       </div>
     </div>
@@ -6398,7 +6394,7 @@ function toggleHostBg() {
         });
       }
       if (data && Array.isArray(data.assets)) {
-        const macAsset = data.assets.find(a => /mac|darwin|arm64/i.test(a.name) && /\.(zip|dmg)$/i.test(a.name));
+        const macAsset = data.assets.find(a => /mac|darwin|arm64/i.test(a.name) && /\.dmg$/i.test(a.name)) || data.assets.find(a => /mac|darwin|arm64/i.test(a.name) && /\.zip$/i.test(a.name));
         const macLink = document.getElementById('macDirectDownload');
         const macMeta = document.getElementById('macAssetMeta');
         if (macAsset && macLink) {
@@ -6408,7 +6404,7 @@ function toggleHostBg() {
             macMeta.textContent = `${macAsset.name}${mb}`;
           }
         }
-        const winAsset = data.assets.find(a => /win|x64/i.test(a.name) && /\.zip$/i.test(a.name));
+        const winAsset = data.assets.find(a => /win|x64/i.test(a.name) && /\.exe$/i.test(a.name)) || data.assets.find(a => /win|x64/i.test(a.name) && /\.zip$/i.test(a.name));
         const winLink = document.getElementById('winDirectDownload');
         if (winAsset && winLink) {
           winLink.href = winAsset.browser_download_url;

@@ -4366,8 +4366,8 @@
       Streaming P2P en Rust puro de hasta 480 Hz y 1000 Mbps — con lienzo multipantalla totalmente libre, motor de congestión Solunar Pulse a 4Hz, pipeline GPU zero-copy y Display P3 automático.
     </p>
     <div class="hero-actions">
-      <a class="cta-btn primary lg" href="https://apps.microsoft.com/detail/9pd71brt505f?ocid=webpdpshare" target="_blank" rel="noopener">Obtener en Microsoft Store</a>
-      <a class="cta-btn ghost lg" href="#download" onclick="goToDownload(event)">Descargar Windows x64 / macOS</a>
+      <a class="cta-btn primary lg" href="#download" onclick="goToDownload(event)">Descargar Windows / macOS</a>
+      <a class="cta-btn ghost lg" href="https://apps.microsoft.com/detail/9pd71brt505f?ocid=webpdpshare" target="_blank" rel="noopener">Obtener en Microsoft Store</a>
       <a class="cta-btn ghost lg" href="https://github.com/ChuaKhunngan/SolunarDesk" target="_blank" rel="noopener">Ver en GitHub</a>
     </div>
 
@@ -6149,7 +6149,7 @@ drwxr-xr-x 2 root root 4096 Dec 18 11:04 <span class="t-ind">.</span>
         <div>
           <div class="bento-kicker">Multiplataforma</div>
           <div class="bento-title">Windows, macOS y Servidor Linux</div>
-          <div class="bento-desc">Compilaciones nativas para Microsoft Store, Windows x64 y Apple Silicon con actualizaciones automáticas integradas, 6 idiomas y servidor Linux en un clic.</div>
+          <div class="bento-desc">Compilaciones nativas para Windows x64 (.exe), macOS Apple Silicon (.dmg) y Microsoft Store con actualizaciones automáticas integradas, 6 idiomas y servidor Linux en un clic.</div>
         </div>
         <div class="bento-visual">
           <div class="mini-pills">
@@ -6181,11 +6181,11 @@ drwxr-xr-x 2 root root 4096 Dec 18 11:04 <span class="t-ind">.</span>
       <div class="dl-card featured">
         <div>
           <div class="dl-os">Windows 10 / 11 (x64)</div>
-          <div class="dl-sub">Instala desde Microsoft Store para actualizaciones automáticas e inicio nativo, o descarga Windows x64 directamente desde GitHub Releases.</div>
+          <div class="dl-sub">Descarga el instalador Windows x64 (<code>.exe</code>) recomendado para instalación en un clic, inicio nativo y actualizaciones integradas. También disponible en Microsoft Store.</div>
         </div>
         <div class="dl-links">
-          <a class="cta-btn primary" href="https://apps.microsoft.com/detail/9pd71brt505f?ocid=webpdpshare" target="_blank" rel="noopener">Microsoft Store</a>
-          <a class="cta-btn ghost" id="winDirectDownload" href="https://github.com/ChuaKhunngan/SolunarDesk/releases" target="_blank" rel="noopener">Windows x64</a>
+          <a class="cta-btn primary" id="winDirectDownload" href="https://github.com/ChuaKhunngan/SolunarDesk/releases" target="_blank" rel="noopener">Descargar Instalador (.exe)</a>
+          <a class="cta-btn ghost" href="https://apps.microsoft.com/detail/9pd71brt505f?ocid=webpdpshare" target="_blank" rel="noopener">Microsoft Store</a>
         </div>
       </div>
 
@@ -6215,28 +6215,24 @@ drwxr-xr-x 2 root root 4096 Dec 18 11:04 <span class="t-ind">.</span>
       <div class="mac-drawer-bar">
         <div class="mac-drawer-title">
           <span class="mac-dots"><span style="background:#FF5F56;"></span><span style="background:#FFBD2E;"></span><span style="background:#27C93F;"></span></span>
-          <span>macOS Apple Silicon · Instalación Inicial</span>
+          <span>macOS Apple Silicon · Instalación con DMG</span>
         </div>
         <button type="button" class="mac-drawer-close" aria-label="Cerrar panel de instalación de macOS" onclick="toggleMacDrawer(false)">×</button>
       </div>
       <div class="mac-drawer-body">
         <div>
-          <div class="mac-step-label">Paso 1 · Descargar y Mover la App</div>
-          <div class="mac-step-desc">Descarga el último archivo arm64 desde GitHub Releases, descomprímelo y arrastra <code>SolunarDesk.app</code> a <code>/Applications</code>.</div>
+          <div class="mac-step-label">Paso 1 · Descargar DMG</div>
+          <div class="mac-step-desc">Descarga la imagen de disco <code>.dmg</code> para Apple Silicon firmada y notarizada desde GitHub Releases.</div>
           <div class="dl-links">
-            <a class="cta-btn primary" id="macDirectDownload" href="https://github.com/ChuaKhunngan/SolunarDesk/releases" target="_blank" rel="noopener">Descargar macOS arm64 (.zip)</a>
+            <a class="cta-btn primary" id="macDirectDownload" href="https://github.com/ChuaKhunngan/SolunarDesk/releases" target="_blank" rel="noopener">Descargar macOS arm64 (.dmg)</a>
             <a class="cta-btn ghost" href="https://github.com/ChuaKhunngan/SolunarDesk/releases" target="_blank" rel="noopener">Todas las Versiones</a>
           </div>
           <div class="mac-asset-meta" id="macAssetMeta">Última versión en GitHub Releases</div>
         </div>
         <div>
-          <div class="mac-step-label">Paso 2 · Quitar Cuarentena de Gatekeeper (Una Sola Vez)</div>
-          <div class="mac-step-desc">Abre <code>Terminal</code> y ejecuta una vez después de mover la app a <code>/Applications</code>:</div>
-          <div class="mac-cmd-box">
-            <div class="mac-cmd-text"><span class="mac-cmd-prompt">$</span><span id="macXattrCmd">xattr -cr /Applications/SolunarDesk.app</span></div>
-            <button type="button" class="mac-copy-btn" id="macCopyBtn" onclick="copyMacCmd()">Copiar</button>
-          </div>
-          <div class="mac-trust-note">Compilación open-source aún sin Apple Developer ID. Solo necesitas hacerlo una vez: las futuras actualizaciones dentro de la app eliminan la cuarentena automáticamente.</div>
+          <div class="mac-step-label">Paso 2 · Abrir el DMG y Arrastrar a Aplicaciones</div>
+          <div class="mac-step-desc">Haz doble clic en el archivo <code>.dmg</code> descargado, arrastra <code>SolunarDesk.app</code> a la carpeta <code>Applications</code> y ábrela directamente.</div>
+          <div class="mac-trust-note">Firmado con Apple Developer ID y notarizado por Apple, sin comandos de terminal. Las futuras actualizaciones se instalan automáticamente desde la app.</div>
         </div>
       </div>
     </div>
@@ -6398,7 +6394,7 @@ function toggleHostBg() {
         });
       }
       if (data && Array.isArray(data.assets)) {
-        const macAsset = data.assets.find(a => /mac|darwin|arm64/i.test(a.name) && /\.(zip|dmg)$/i.test(a.name));
+        const macAsset = data.assets.find(a => /mac|darwin|arm64/i.test(a.name) && /\.dmg$/i.test(a.name)) || data.assets.find(a => /mac|darwin|arm64/i.test(a.name) && /\.zip$/i.test(a.name));
         const macLink = document.getElementById('macDirectDownload');
         const macMeta = document.getElementById('macAssetMeta');
         if (macAsset && macLink) {
@@ -6408,7 +6404,7 @@ function toggleHostBg() {
             macMeta.textContent = `${macAsset.name}${mb}`;
           }
         }
-        const winAsset = data.assets.find(a => /win|x64/i.test(a.name) && /\.zip$/i.test(a.name));
+        const winAsset = data.assets.find(a => /win|x64/i.test(a.name) && /\.exe$/i.test(a.name)) || data.assets.find(a => /win|x64/i.test(a.name) && /\.zip$/i.test(a.name));
         const winLink = document.getElementById('winDirectDownload');
         if (winAsset && winLink) {
           winLink.href = winAsset.browser_download_url;

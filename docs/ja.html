@@ -4366,8 +4366,8 @@
       最大 480 Hz・1000 Mbps の純 Rust 製 P2P ストリーミング。完全自由なマルチディスプレイキャンバス、Solunar Pulse 4Hz 輻輳エンジン、GPU ゼロコピーパイプライン、自動 Display P3 を搭載。
     </p>
     <div class="hero-actions">
-      <a class="cta-btn primary lg" href="https://apps.microsoft.com/detail/9pd71brt505f?ocid=webpdpshare" target="_blank" rel="noopener">Microsoft Store で入手</a>
-      <a class="cta-btn ghost lg" href="#download" onclick="goToDownload(event)">Windows x64 / macOS をダウンロード</a>
+      <a class="cta-btn primary lg" href="#download" onclick="goToDownload(event)">Windows / macOS をダウンロード</a>
+      <a class="cta-btn ghost lg" href="https://apps.microsoft.com/detail/9pd71brt505f?ocid=webpdpshare" target="_blank" rel="noopener">Microsoft Store で入手</a>
       <a class="cta-btn ghost lg" href="https://github.com/ChuaKhunngan/SolunarDesk" target="_blank" rel="noopener">GitHub で見る</a>
     </div>
 
@@ -6149,7 +6149,7 @@ drwxr-xr-x 2 root root 4096 Dec 18 11:04 <span class="t-ind">.</span>
         <div>
           <div class="bento-kicker">クロスプラットフォーム</div>
           <div class="bento-title">Windows・macOS・Linux サーバー</div>
-          <div class="bento-desc">Microsoft Store、Windows x64、Apple Silicon にネイティブ対応。アプリ内自動更新、6 言語 UI、ワンクリック Linux セルフホストを提供します。</div>
+          <div class="bento-desc">Windows x64 (.exe) インストーラー、macOS Apple Silicon (.dmg)、Microsoft Store 版にネイティブ対応。アプリ内自動更新、6 言語 UI、ワンクリック Linux セルフホストを提供します。</div>
         </div>
         <div class="bento-visual">
           <div class="mini-pills">
@@ -6181,11 +6181,11 @@ drwxr-xr-x 2 root root 4096 Dec 18 11:04 <span class="t-ind">.</span>
       <div class="dl-card featured">
         <div>
           <div class="dl-os">Windows 10 / 11 (x64)</div>
-          <div class="dl-sub">自動更新とネイティブ自動起動には Microsoft Store 版がおすすめです。GitHub Releases から Windows x64 版の直接ダウンロードも可能です。</div>
+          <div class="dl-sub">Windows x64 (<code>.exe</code>) インストーラーがおすすめです。ワンクリック導入、ネイティブ自動起動、アプリ内更新に対応。Microsoft Store 版も利用できます。</div>
         </div>
         <div class="dl-links">
-          <a class="cta-btn primary" href="https://apps.microsoft.com/detail/9pd71brt505f?ocid=webpdpshare" target="_blank" rel="noopener">Microsoft Store</a>
-          <a class="cta-btn ghost" id="winDirectDownload" href="https://github.com/ChuaKhunngan/SolunarDesk/releases" target="_blank" rel="noopener">Windows x64</a>
+          <a class="cta-btn primary" id="winDirectDownload" href="https://github.com/ChuaKhunngan/SolunarDesk/releases" target="_blank" rel="noopener">インストーラー (.exe) をダウンロード</a>
+          <a class="cta-btn ghost" href="https://apps.microsoft.com/detail/9pd71brt505f?ocid=webpdpshare" target="_blank" rel="noopener">Microsoft Store</a>
         </div>
       </div>
 
@@ -6215,28 +6215,24 @@ drwxr-xr-x 2 root root 4096 Dec 18 11:04 <span class="t-ind">.</span>
       <div class="mac-drawer-bar">
         <div class="mac-drawer-title">
           <span class="mac-dots"><span style="background:#FF5F56;"></span><span style="background:#FFBD2E;"></span><span style="background:#27C93F;"></span></span>
-          <span>macOS Apple Silicon · 初回インストール手順</span>
+          <span>macOS Apple Silicon · DMG インストール手順</span>
         </div>
         <button type="button" class="mac-drawer-close" aria-label="macOS インストール手順を閉じる" onclick="toggleMacDrawer(false)">×</button>
       </div>
       <div class="mac-drawer-body">
         <div>
-          <div class="mac-step-label">ステップ 1 · ダウンロードとアプリ移動</div>
-          <div class="mac-step-desc">GitHub Releases から最新の arm64 アーカイブをダウンロードして解凍し、<code>SolunarDesk.app</code> を <code>/Applications</code> にドラッグします。</div>
+          <div class="mac-step-label">ステップ 1 · DMG をダウンロード</div>
+          <div class="mac-step-desc">GitHub Releases から署名・公証済みの Apple Silicon 向け <code>.dmg</code> ディスクイメージをダウンロードします。</div>
           <div class="dl-links">
-            <a class="cta-btn primary" id="macDirectDownload" href="https://github.com/ChuaKhunngan/SolunarDesk/releases" target="_blank" rel="noopener">macOS arm64 (.zip) をダウンロード</a>
+            <a class="cta-btn primary" id="macDirectDownload" href="https://github.com/ChuaKhunngan/SolunarDesk/releases" target="_blank" rel="noopener">macOS arm64 (.dmg) をダウンロード</a>
             <a class="cta-btn ghost" href="https://github.com/ChuaKhunngan/SolunarDesk/releases" target="_blank" rel="noopener">すべてのリリース</a>
           </div>
           <div class="mac-asset-meta" id="macAssetMeta">GitHub Releases の最新リリース</div>
         </div>
         <div>
-          <div class="mac-step-label">ステップ 2 · Gatekeeper 隔離属性の解除（初回のみ）</div>
-          <div class="mac-step-desc"><code>/Applications</code> に移動した後、<code>ターミナル</code> を開いて以下を 1 回だけ実行します：</div>
-          <div class="mac-cmd-box">
-            <div class="mac-cmd-text"><span class="mac-cmd-prompt">$</span><span id="macXattrCmd">xattr -cr /Applications/SolunarDesk.app</span></div>
-            <button type="button" class="mac-copy-btn" id="macCopyBtn" onclick="copyMacCmd()">コピー</button>
-          </div>
-          <div class="mac-trust-note">現時点では Apple Developer ID 未署名のオープンソースビルドです。この操作は初回のみで、以降のアプリ内更新は自動で隔離属性を解除し置き換えます。</div>
+          <div class="mac-step-label">ステップ 2 · DMG を開いて Applications へドラッグ</div>
+          <div class="mac-step-desc">ダウンロードした <code>.dmg</code> をダブルクリックして開き、<code>SolunarDesk.app</code> を <code>Applications</code> フォルダへドラッグするだけで起動できます。</div>
+          <div class="mac-trust-note">Apple Developer ID で署名および Apple 公証済みのため、ターミナル操作は不要です。以降のアップデートもアプリ内で自動更新されます。</div>
         </div>
       </div>
     </div>
@@ -6398,7 +6394,7 @@ function toggleHostBg() {
         });
       }
       if (data && Array.isArray(data.assets)) {
-        const macAsset = data.assets.find(a => /mac|darwin|arm64/i.test(a.name) && /\.(zip|dmg)$/i.test(a.name));
+        const macAsset = data.assets.find(a => /mac|darwin|arm64/i.test(a.name) && /\.dmg$/i.test(a.name)) || data.assets.find(a => /mac|darwin|arm64/i.test(a.name) && /\.zip$/i.test(a.name));
         const macLink = document.getElementById('macDirectDownload');
         const macMeta = document.getElementById('macAssetMeta');
         if (macAsset && macLink) {
@@ -6408,7 +6404,7 @@ function toggleHostBg() {
             macMeta.textContent = `${macAsset.name}${mb}`;
           }
         }
-        const winAsset = data.assets.find(a => /win|x64/i.test(a.name) && /\.zip$/i.test(a.name));
+        const winAsset = data.assets.find(a => /win|x64/i.test(a.name) && /\.exe$/i.test(a.name)) || data.assets.find(a => /win|x64/i.test(a.name) && /\.zip$/i.test(a.name));
         const winLink = document.getElementById('winDirectDownload');
         if (winAsset && winLink) {
           winLink.href = winAsset.browser_download_url;

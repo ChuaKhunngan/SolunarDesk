@@ -4366,8 +4366,8 @@
       纯 Rust 打造的 P2P 远程串流，最高支持 480 Hz 与 1000 Mbps —— 带来完全自由的多屏画布、Solunar Pulse 4Hz 拥塞引擎、GPU 零拷贝管线与自动 Display P3 色彩。
     </p>
     <div class="hero-actions">
-      <a class="cta-btn primary lg" href="https://apps.microsoft.com/detail/9pd71brt505f?ocid=webpdpshare" target="_blank" rel="noopener">从 Microsoft Store 获取</a>
-      <a class="cta-btn ghost lg" href="#download" onclick="goToDownload(event)">下载 Windows x64 / macOS</a>
+      <a class="cta-btn primary lg" href="#download" onclick="goToDownload(event)">下载 Windows / macOS</a>
+      <a class="cta-btn ghost lg" href="https://apps.microsoft.com/detail/9pd71brt505f?ocid=webpdpshare" target="_blank" rel="noopener">从 Microsoft Store 获取</a>
       <a class="cta-btn ghost lg" href="https://github.com/ChuaKhunngan/SolunarDesk" target="_blank" rel="noopener">在 GitHub 查看源码</a>
     </div>
 
@@ -6149,7 +6149,7 @@ drwxr-xr-x 2 root root 4096 Dec 18 11:04 <span class="t-ind">.</span>
         <div>
           <div class="bento-kicker">全平台原生支持</div>
           <div class="bento-title">Windows、macOS 与 Linux 服务端</div>
-          <div class="bento-desc">原生支持 Microsoft Store、Windows x64 与 Apple Silicon，内置应用内原地自动更新、6 国语言界面与一键 Linux 私有部署。</div>
+          <div class="bento-desc">原生提供 Windows x64 (.exe) 安装器、macOS Apple Silicon (.dmg) 与 Microsoft Store 版本，内置应用内原地自动更新、6 国语言界面与一键 Linux 私有部署。</div>
         </div>
         <div class="bento-visual">
           <div class="mini-pills">
@@ -6181,11 +6181,11 @@ drwxr-xr-x 2 root root 4096 Dec 18 11:04 <span class="t-ind">.</span>
       <div class="dl-card featured">
         <div>
           <div class="dl-os">Windows 10 / 11 (x64)</div>
-          <div class="dl-sub">推荐从 Microsoft Store 安装以获得自动更新与原生开机自启体验，或从 GitHub Releases 直接下载 Windows x64 便携/安装包。</div>
+          <div class="dl-sub">默认推荐下载 Windows x64 (<code>.exe</code>) 安装器，支持一键安装、原生开机自启与应用内自动更新；也可通过 Microsoft Store 获取。</div>
         </div>
         <div class="dl-links">
-          <a class="cta-btn primary" href="https://apps.microsoft.com/detail/9pd71brt505f?ocid=webpdpshare" target="_blank" rel="noopener">Microsoft Store</a>
-          <a class="cta-btn ghost" id="winDirectDownload" href="https://github.com/ChuaKhunngan/SolunarDesk/releases" target="_blank" rel="noopener">Windows x64</a>
+          <a class="cta-btn primary" id="winDirectDownload" href="https://github.com/ChuaKhunngan/SolunarDesk/releases" target="_blank" rel="noopener">下载安装器 (.exe)</a>
+          <a class="cta-btn ghost" href="https://apps.microsoft.com/detail/9pd71brt505f?ocid=webpdpshare" target="_blank" rel="noopener">Microsoft Store</a>
         </div>
       </div>
 
@@ -6215,28 +6215,24 @@ drwxr-xr-x 2 root root 4096 Dec 18 11:04 <span class="t-ind">.</span>
       <div class="mac-drawer-bar">
         <div class="mac-drawer-title">
           <span class="mac-dots"><span style="background:#FF5F56;"></span><span style="background:#FFBD2E;"></span><span style="background:#27C93F;"></span></span>
-          <span>macOS Apple Silicon · 首次安装指引</span>
+          <span>macOS Apple Silicon · DMG 安装指引</span>
         </div>
         <button type="button" class="mac-drawer-close" aria-label="关闭 macOS 安装指引" onclick="toggleMacDrawer(false)">×</button>
       </div>
       <div class="mac-drawer-body">
         <div>
-          <div class="mac-step-label">第 1 步 · 下载并移入应用程序</div>
-          <div class="mac-step-desc">从 GitHub Releases 下载最新 arm64 压缩包，解压后将 <code>SolunarDesk.app</code> 拖入 <code>/Applications</code>（应用程序）目录。</div>
+          <div class="mac-step-label">第 1 步 · 下载 DMG 安装包</div>
+          <div class="mac-step-desc">从 GitHub Releases 下载已签名公证的 Apple Silicon <code>.dmg</code> 磁盘映像安装包。</div>
           <div class="dl-links">
-            <a class="cta-btn primary" id="macDirectDownload" href="https://github.com/ChuaKhunngan/SolunarDesk/releases" target="_blank" rel="noopener">下载 macOS arm64 (.zip)</a>
+            <a class="cta-btn primary" id="macDirectDownload" href="https://github.com/ChuaKhunngan/SolunarDesk/releases" target="_blank" rel="noopener">下载 macOS arm64 (.dmg)</a>
             <a class="cta-btn ghost" href="https://github.com/ChuaKhunngan/SolunarDesk/releases" target="_blank" rel="noopener">全部历史版本</a>
           </div>
           <div class="mac-asset-meta" id="macAssetMeta">通过 GitHub Releases 获取最新版本</div>
         </div>
         <div>
-          <div class="mac-step-label">第 2 步 · 解除 Gatekeeper 隔离属性（仅需一次）</div>
-          <div class="mac-step-desc">移入 <code>/Applications</code> 后，打开<code>终端 (Terminal)</code> 执行一次以下命令：</div>
-          <div class="mac-cmd-box">
-            <div class="mac-cmd-text"><span class="mac-cmd-prompt">$</span><span id="macXattrCmd">xattr -cr /Applications/SolunarDesk.app</span></div>
-            <button type="button" class="mac-copy-btn" id="macCopyBtn" onclick="copyMacCmd()">复制</button>
-          </div>
-          <div class="mac-trust-note">当前开源构建暂未签署 Apple Developer ID。只需首次执行一次 —— 后续应用内更新会自动清理隔离属性并完成原地替换。</div>
+          <div class="mac-step-label">第 2 步 · 打开 DMG 并拖入应用程序</div>
+          <div class="mac-step-desc">双击打开下载的 <code>.dmg</code> 文件，将 <code>SolunarDesk.app</code> 拖入 <code>Applications</code>（应用程序）文件夹后即可直接启动。</div>
+          <div class="mac-trust-note">已通过 Apple Developer ID 签名与 Apple 公证，无需执行任何终端命令；后续版本支持应用内自动原地更新。</div>
         </div>
       </div>
     </div>
@@ -6398,7 +6394,7 @@ function toggleHostBg() {
         });
       }
       if (data && Array.isArray(data.assets)) {
-        const macAsset = data.assets.find(a => /mac|darwin|arm64/i.test(a.name) && /\.(zip|dmg)$/i.test(a.name));
+        const macAsset = data.assets.find(a => /mac|darwin|arm64/i.test(a.name) && /\.dmg$/i.test(a.name)) || data.assets.find(a => /mac|darwin|arm64/i.test(a.name) && /\.zip$/i.test(a.name));
         const macLink = document.getElementById('macDirectDownload');
         const macMeta = document.getElementById('macAssetMeta');
         if (macAsset && macLink) {
@@ -6408,7 +6404,7 @@ function toggleHostBg() {
             macMeta.textContent = `${macAsset.name}${mb}`;
           }
         }
-        const winAsset = data.assets.find(a => /win|x64/i.test(a.name) && /\.zip$/i.test(a.name));
+        const winAsset = data.assets.find(a => /win|x64/i.test(a.name) && /\.exe$/i.test(a.name)) || data.assets.find(a => /win|x64/i.test(a.name) && /\.zip$/i.test(a.name));
         const winLink = document.getElementById('winDirectDownload');
         if (winAsset && winLink) {
           winLink.href = winAsset.browser_download_url;
