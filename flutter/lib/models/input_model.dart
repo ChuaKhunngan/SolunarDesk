@@ -2368,14 +2368,18 @@ class InputModel {
         _freeCanvasDragDisplayIndex = null;
         lockedDisplay = null;
       }
+      final useLogicalMacScale = peerPlatform == kPeerPlatformMacOS &&
+          (freePi.currentDisplay == kAllDisplayValue ||
+              bind.sessionIsMultiUiSession(sessionId: sessionId) ||
+              freePi.canvasPieces!.map((p) => p.displayIndex).toSet().length >
+                  1);
       final hit = SolunarCanvasCompositor.hitTestMonitorPoint(
         normPos: Offset(normX, normY),
         pieces: freePi.canvasPieces!,
         remoteDisplays: freePi.displays,
         clampNearest: onExit,
         lockedDisplayIndex: lockedDisplay,
-        useLogicalScale: peerPlatform == kPeerPlatformMacOS &&
-            freePi.currentDisplay == kAllDisplayValue,
+        useLogicalScale: useLogicalMacScale,
       );
       if (evtType == kMouseEventTypeDown) {
         _freeCanvasDragDisplayIndex = hit?.displayIndex;
@@ -2456,6 +2460,22 @@ class InputModel {
       final pos = setNearestEdge(x, y, rect);
       x = pos.dx;
       y = pos.dy;
+    }
+
+    if (peerPlatform == kPeerPlatformMacOS &&
+        bind.sessionIsMultiUiSession(sessionId: sessionId) &&
+        pi != null) {
+      final d = pi.tryGetDisplayIfNotAllDisplay(display: pi.currentDisplay);
+      if (d != null && d.scale > 1.0) {
+        final logicalW = d.width / d.scale;
+        final logicalH = d.height / d.scale;
+        final lx = d.x + (x - d.x) / d.scale;
+        final ly = d.y + (y - d.y) / d.scale;
+        final logicalRect = Rect.fromLTWH(d.x, d.y, logicalW, logicalH);
+        return InputModel.getPointInRemoteRect(
+            true, peerPlatform, kind, evtType, lx, ly, logicalRect,
+            buttons: buttons);
+      }
     }
 
     return InputModel.getPointInRemoteRect(

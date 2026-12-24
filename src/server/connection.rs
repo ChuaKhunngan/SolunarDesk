@@ -8149,6 +8149,12 @@ mod raii {
                 display_service::restore_resolutions();
                 #[cfg(windows)]
                 let _ = virtual_display_manager::reset_all();
+                #[cfg(target_os = "macos")]
+                if crate::platform::macos_virtual_display::active_virtual_display_count() > 0 {
+                    log::info!("Last remote session ended; destroying macOS virtual displays");
+                    crate::platform::macos_virtual_display::destroy_all_virtual_displays();
+                    display_service::force_resync_displays();
+                }
                 #[cfg(target_os = "linux")]
                 if self.1 == AuthConnType::Remote || self.1 == AuthConnType::ViewCamera {
                     wayland::try_close_portal_session();
