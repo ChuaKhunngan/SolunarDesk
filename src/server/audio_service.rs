@@ -294,12 +294,72 @@ mod cpal_impl {
         }
     }
 
+    /// Lightweight automatic gain control + soft limiter for voice call microphone capture.
+    /// Boosts quiet raw mic input toward normal media listening levels while preventing
+    /// clipping on loud peaks and avoiding background-noise pumping during silence.
+    struct VoiceCallAgc {
+        gain: f32,
+        buffer: Vec<f32>,
+    }
+
+    impl VoiceCallAgc {
+        const TARGET_RMS: f32 = 0.14; // ~-17 dBFS RMS (peaks around -6..-2 dBFS)
+        const NOISE_FLOOR_RMS: f32 = 0.002; // ~-54 dBFS; hold gain during silence
+        const INITIAL_GAIN: f32 = 3.5; // ~+11 dB so first syllable is immediately audible
+        const MIN_GAIN: f32 = 1.0;
+        const MAX_GAIN: f32 = 8.0; // up to +18 dB boost
+        const ATTACK_ALPHA: f32 = 0.25; // fast pull-down on loud speech (~40 ms)
+        const RELEASE_ALPHA: f32 = 0.04; // smooth boost on quiet speech (~250 ms)
+        const LIMIT_KNEE: f32 = 0.75;
+        const LIMIT_HEADROOM: f32 = 0.23; // saturates asymptotically at 0.98
+
+        fn new(capacity: usize) -> Self {
+            Self {
+                gain: Self::INITIAL_GAIN,
+                buffer: Vec::with_capacity(capacity),
+            }
+        }
+
+        fn process(&mut self, input: &[f32]) -> &[f32] {
+            self.buffer.clear();
+            if input.is_empty() {
+                return &self.buffer;
+            }
+            let sum_sq: f32 = input.iter().map(|&s| s * s).sum();
+            let rms = (sum_sq / input.len() as f32).sqrt();
+            if rms >= Self::NOISE_FLOOR_RMS {
+                let desired = (Self::TARGET_RMS / rms).clamp(Self::MIN_GAIN, Self::MAX_GAIN);
+                let alpha = if desired < self.gain {
+                    Self::ATTACK_ALPHA
+                } else {
+                    Self::RELEASE_ALPHA
+                };
+                self.gain += alpha * (desired - self.gain);
+            }
+            let g = self.gain;
+            self.buffer.clear();
+            self.buffer.extend(input.iter().map(|&s| {
+                let boosted = s * g;
+                let mag = boosted.abs();
+                if mag <= Self::LIMIT_KNEE {
+                    boosted
+                } else {
+                    let limited =
+                        Self::LIMIT_KNEE + Self::LIMIT_HEADROOM * ((mag - Self::LIMIT_KNEE) / Self::LIMIT_HEADROOM).tanh();
+                    limited.copysign(boosted)
+                }
+            }));
+            &self.buffer
+        }
+    }
+
     #[derive(Clone, Copy)]
     struct CaptureFrameProcessorConfig {
         input_rate: u32,
         output_rate: u32,
         device_channel: u16,
         encode_channel: u16,
+        voice_call_gain: bool,
     }
 
     struct CaptureFrameProcessor {
@@ -307,12 +367,14 @@ mod cpal_impl {
         resampler: Option<crate::audio_resampler::FixedFrameAudioResampler>,
         sender: audio_capture_queue::CapturePcmSender,
         rechannel_buffer: Vec<f32>,
+        voice_agc: Option<VoiceCallAgc>,
     }
 
     struct CaptureStreamOutput {
         sender: audio_capture_queue::CapturePcmSender,
         sample_rate: u32,
         encode_channel: u16,
+        voice_call_gain: bool,
     }
 
     impl CaptureFrameProcessor {
@@ -333,13 +395,18 @@ mod cpal_impl {
                     output_frames,
                 )?)
             };
+            let packet_cap = capture_packet_layout(config.output_rate, config.encode_channel)?.1;
+            let voice_agc = if config.voice_call_gain {
+                Some(VoiceCallAgc::new(packet_cap))
+            } else {
+                None
+            };
             Ok(Self {
                 config,
                 resampler,
                 sender,
-                rechannel_buffer: Vec::with_capacity(
-                    capture_packet_layout(config.output_rate, config.encode_channel)?.1,
-                ),
+                rechannel_buffer: Vec::with_capacity(packet_cap),
+                voice_agc,
             })
         }
 
@@ -347,6 +414,7 @@ mod cpal_impl {
             let config = self.config;
             let sender = &mut self.sender;
             let rechannel_buffer = &mut self.rechannel_buffer;
+            let voice_agc = &mut self.voice_agc;
             let mut send_packet = |packet: &[f32]| {
                 let packet = audio_capture::rechannel_to(
                     packet,
@@ -354,6 +422,10 @@ mod cpal_impl {
                     config.encode_channel,
                     rechannel_buffer,
                 );
+                let packet = match voice_agc.as_mut() {
+                    Some(agc) => agc.process(packet),
+                    None => packet,
+                };
                 sender.submit(packet);
             };
             if let Some(resampler) = self.resampler.as_mut() {
@@ -594,10 +666,15 @@ mod cpal_impl {
         };
         let (sender, encoder_worker) =
             audio_capture_queue::start_capture_encoder(encoder_config, sp)?;
+        let voice_call_gain = super::get_voice_call_input_device().is_some();
+        if voice_call_gain {
+            log::info!("Voice call AGC enabled for microphone capture");
+        }
         let output = CaptureStreamOutput {
             sender,
             sample_rate,
             encode_channel: ch,
+            voice_call_gain,
         };
         let (stream, errors) = match config.sample_format() {
             I8 => build_input_stream::<i8>(device, &config, output)?,
@@ -682,6 +759,7 @@ mod cpal_impl {
             output_rate: output.sample_rate,
             device_channel,
             encode_channel: output.encode_channel as _,
+            voice_call_gain: output.voice_call_gain,
         };
         let mut processor = CaptureFrameProcessor::new(processor_config, output.sender)?;
         let timeout = None;
@@ -704,6 +782,48 @@ mod cpal_impl {
             timeout,
         )?;
         Ok((stream, errors))
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::VoiceCallAgc;
+
+        #[test]
+        fn voice_call_agc_boosts_quiet_speech() {
+            let mut agc = VoiceCallAgc::new(480);
+            let quiet = vec![0.02_f32; 480];
+            let mut last_rms = 0.0;
+            for _ in 0..50 {
+                let out = agc.process(&quiet);
+                let sum_sq: f32 = out.iter().map(|&s| s * s).sum();
+                last_rms = (sum_sq / out.len() as f32).sqrt();
+            }
+            assert!(
+                last_rms > 0.10 && last_rms < 0.18,
+                "expected boosted RMS near target 0.14, got {last_rms}"
+            );
+        }
+
+        #[test]
+        fn voice_call_agc_soft_limits_loud_peaks() {
+            let mut agc = VoiceCallAgc::new(480);
+            let loud = vec![0.9_f32; 480];
+            let out = agc.process(&loud);
+            for &s in out {
+                assert!(s.is_finite() && s.abs() < 1.0, "sample clipped: {s}");
+            }
+        }
+
+        #[test]
+        fn voice_call_agc_holds_gain_on_silence() {
+            let mut agc = VoiceCallAgc::new(480);
+            let initial_gain = agc.gain;
+            let silence = vec![0.0001_f32; 480];
+            for _ in 0..20 {
+                let _ = agc.process(&silence);
+            }
+            assert!((agc.gain - initial_gain).abs() < 1e-6);
+        }
     }
 }
 
