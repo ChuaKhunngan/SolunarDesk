@@ -49,6 +49,8 @@ struct SolunarVtZcEncoder {
   int height = 0;
   int fps = 60;
   int kbs = 8000;
+  bool force_complete_frames = false;
+  int consecutive_timeouts = 0;
   IOSurfaceRef last_surface = nullptr;
   std::mutex cb_mu;
   std::vector<uint8_t> raw_buf;
@@ -275,45 +277,60 @@ extern "C" void *solunar_vt_zc_create(int is_hevc, int width, int height,
   enc->fps = (fps > 0 && fps <= 480) ? fps : 60;
   enc->kbs = (kbs > 0) ? kbs : 8000;
 
-  CFMutableDictionaryRef spec = CFDictionaryCreateMutable(
-      kCFAllocatorDefault, 0, &kCFTypeDictionaryKeyCallBacks,
-      &kCFTypeDictionaryValueCallBacks);
-  if (!spec) {
-    delete enc;
-    return nullptr;
-  }
-  CFDictionarySetValue(
-      spec, kVTVideoEncoderSpecification_EnableHardwareAcceleratedVideoEncoder,
-      kCFBooleanTrue);
-  CFDictionarySetValue(
-      spec, kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder,
-      kCFBooleanTrue);
-
   CMVideoCodecType codec_type =
       enc->is_hevc ? kCMVideoCodecType_HEVC : kCMVideoCodecType_H264;
-  OSStatus st = VTCompressionSessionCreate(
-      kCFAllocatorDefault, width, height, codec_type, spec,
-      nullptr,  // sourceImageBufferAttributes: accept native IOSurface pixel
-                // formats directly
-      kCFAllocatorDefault, VtZcOutputCallback, enc, &enc->session);
-  CFRelease(spec);
 
+  auto create_session = [&](bool enable_low_latency_rc) -> OSStatus {
+    CFMutableDictionaryRef spec = CFDictionaryCreateMutable(
+        kCFAllocatorDefault, 0, &kCFTypeDictionaryKeyCallBacks,
+        &kCFTypeDictionaryValueCallBacks);
+    if (!spec) return kVTAllocationFailedErr;
+    CFDictionarySetValue(
+        spec,
+        kVTVideoEncoderSpecification_EnableHardwareAcceleratedVideoEncoder,
+        kCFBooleanTrue);
+    CFDictionarySetValue(
+        spec,
+        kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder,
+        kCFBooleanTrue);
+    if (enable_low_latency_rc) {
+      if (@available(macOS 11.3, *)) {
+        CFDictionarySetValue(
+            spec, kVTVideoEncoderSpecification_EnableLowLatencyRateControl,
+            kCFBooleanTrue);
+      }
+    }
+    OSStatus res = VTCompressionSessionCreate(
+        kCFAllocatorDefault, width, height, codec_type, spec,
+        nullptr,  // sourceImageBufferAttributes: accept native IOSurface pixel
+                  // formats directly
+        kCFAllocatorDefault, VtZcOutputCallback, enc, &enc->session);
+    CFRelease(spec);
+    return res;
+  };
+
+  OSStatus st = create_session(true);
+  if (st != noErr || !enc->session) {
+    enc->session = nullptr;
+    st = create_session(false);
+  }
   if (st != noErr || !enc->session) {
     delete enc;
     return nullptr;
   }
 
-  // Ultra-low-latency real-time streaming settings.
-  // MaxFrameDelayCount = 1 instructs the Apple Media Engine to emit each frame
-  // immediately without draining/flushing the entire hardware pipeline per
-  // frame via VTCompressionSessionCompleteFrames.
+  // Ultra-low-latency real-time streaming settings per Apple VideoToolbox spec:
+  // EnableLowLatencyRateControl + RealTime + AllowFrameReordering=false +
+  // MaxFrameDelayCount=0 ensures frame N is emitted immediately without holding
+  // it in a compression window (MaxFrameDelayCount=1 allows VT to hold frame N
+  // until frame N+1 arrives, which causes per-frame timeout stalls).
   VTSessionSetProperty(enc->session, kVTCompressionPropertyKey_RealTime,
                        kCFBooleanTrue);
   VTSessionSetProperty(enc->session,
                        kVTCompressionPropertyKey_AllowFrameReordering,
                        kCFBooleanFalse);
   SetCfIntProperty(enc->session, kVTCompressionPropertyKey_MaxFrameDelayCount,
-                   1);
+                   0);
   if (@available(macOS 11.0, *)) {
     VTSessionSetProperty(
         enc->session,
@@ -439,22 +456,40 @@ extern "C" int solunar_vt_zc_encode_iosurface(void *handle, void *iosurface,
     return static_cast<int>(st);
   }
 
-  // Wait for this frame's asynchronous hardware callback without draining the
-  // entire Media Engine pipeline on every frame (which serializes dual-display
-  // encodes into 20-35ms stalls). Fall back to CompleteFrames only if a frame
-  // is unusually delayed (>60ms).
+  // With EnableLowLatencyRateControl + MaxFrameDelayCount=0, Apple Media Engine
+  // emits frame N immediately (typically 2-5ms) without needing CompleteFrames.
+  // If an encoder ignores MaxFrameDelayCount=0 and buffers, fall back after
+  // 12ms and latch force_complete_frames after 3 consecutive timeouts so we
+  // never stall in a timeout loop.
   std::unique_lock<std::mutex> lk(sink->mu);
   if (!sink->done) {
-    sink->cv.wait_for(lk, std::chrono::milliseconds(60),
-                      [&]() { return sink->done; });
-  }
-  if (!sink->done) {
-    lk.unlock();
-    OSStatus flush_st = VTCompressionSessionCompleteFrames(enc->session, pts);
-    lk.lock();
-    if (!sink->done) {
-      sink->abandoned = true;
-      return (flush_st != noErr) ? static_cast<int>(flush_st) : -4;
+    if (enc->force_complete_frames) {
+      lk.unlock();
+      OSStatus flush_st = VTCompressionSessionCompleteFrames(enc->session, pts);
+      lk.lock();
+      if (!sink->done) {
+        sink->abandoned = true;
+        return (flush_st != noErr) ? static_cast<int>(flush_st) : -4;
+      }
+    } else {
+      sink->cv.wait_for(lk, std::chrono::milliseconds(12),
+                        [&]() { return sink->done; });
+      if (sink->done) {
+        enc->consecutive_timeouts = 0;
+      } else {
+        enc->consecutive_timeouts++;
+        if (enc->consecutive_timeouts >= 3) {
+          enc->force_complete_frames = true;
+        }
+        lk.unlock();
+        OSStatus flush_st =
+            VTCompressionSessionCompleteFrames(enc->session, pts);
+        lk.lock();
+        if (!sink->done) {
+          sink->abandoned = true;
+          return (flush_st != noErr) ? static_cast<int>(flush_st) : -4;
+        }
+      }
     }
   }
   if (sink->status != noErr) {
