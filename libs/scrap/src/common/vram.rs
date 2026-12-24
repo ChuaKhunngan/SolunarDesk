@@ -376,6 +376,10 @@ impl EncoderApi for VRamEncoder {
         Ok(())
     }
 
+    fn set_max_bitrate_kbps(&mut self, cap: Option<u32>) {
+        self.max_bitrate_kbps = cap;
+    }
+
     fn bitrate(&self) -> u32 {
         self.bitrate
     }

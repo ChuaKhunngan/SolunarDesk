@@ -824,6 +824,13 @@ fn run(vs: VideoService) -> ResultType<()> {
         capture_height,
     );
     let (mut second_instant, mut send_counter) = (Instant::now(), 0);
+    let (split_per_display_cap, mut last_max_bitrate_kbps) = match &encoder_cfg {
+        #[cfg(feature = "hwcodec")]
+        EncoderCfg::HWRAM(cfg) => (true, cfg.max_bitrate_kbps),
+        #[cfg(feature = "vram")]
+        EncoderCfg::VRAM(cfg) => (false, cfg.max_bitrate_kbps),
+        _ => (false, None),
+    };
 
     while sp.ok() {
         #[cfg(windows)]
@@ -832,6 +839,8 @@ fn run(vs: VideoService) -> ResultType<()> {
             &mut encoder,
             &mut quality,
             &mut spf,
+            &mut last_max_bitrate_kbps,
+            split_per_display_cap,
             client_record,
             &mut send_counter,
             &mut second_instant,
@@ -1903,10 +1912,23 @@ pub fn make_display_changed_msg(
     Some(msg_out)
 }
 
+fn effective_encoder_max_bitrate_kbps(qos: &VideoQoS, split_per_display: bool) -> Option<u32> {
+    let cap = qos.effective_max_bitrate_kbps()?;
+    if split_per_display {
+        let active_displays = qos.active_display_count() as u32;
+        if active_displays > 1 {
+            return Some((cap / active_displays).max(8_000).min(cap));
+        }
+    }
+    Some(cap)
+}
+
 fn check_qos(
     encoder: &mut Encoder,
     ratio: &mut f32,
     spf: &mut Duration,
+    last_max_bitrate_kbps: &mut Option<u32>,
+    split_per_display_cap: bool,
     client_record: bool,
     send_counter: &mut usize,
     second_instant: &mut Instant,
@@ -1916,12 +1938,25 @@ fn check_qos(
     *spf = video_qos.spf();
     allow_err!(encoder.set_framerate(video_qos.fps()));
     video_qos.tick_pulse_feedback();
-    if *ratio != video_qos.ratio() {
+    let cur_max_bitrate_kbps =
+        effective_encoder_max_bitrate_kbps(&video_qos, split_per_display_cap);
+    let cap_changed = cur_max_bitrate_kbps != *last_max_bitrate_kbps;
+    if cap_changed {
+        *last_max_bitrate_kbps = cur_max_bitrate_kbps;
+        encoder.set_max_bitrate_kbps(cur_max_bitrate_kbps);
+    }
+    if *ratio != video_qos.ratio() || cap_changed {
         *ratio = video_qos.ratio();
         if encoder.support_changing_quality() {
             let prev_bitrate = encoder.bitrate();
             allow_err!(encoder.set_quality(*ratio));
             let new_bitrate = encoder.bitrate();
+            if cap_changed {
+                log::info!(
+                    "encoder max_bitrate_kbps updated ({name}): cap={cur_max_bitrate_kbps:?}, bitrate {prev_bitrate} -> {new_bitrate} kbps (ratio={:.2})",
+                    *ratio
+                );
+            }
             if new_bitrate != prev_bitrate {
                 video_qos.store_bitrate(new_bitrate);
             }

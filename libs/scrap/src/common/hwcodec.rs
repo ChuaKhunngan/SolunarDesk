@@ -784,6 +784,10 @@ impl EncoderApi for HwRamEncoder {
         Ok(())
     }
 
+    fn set_max_bitrate_kbps(&mut self, cap: Option<u32>) {
+        self.config.max_bitrate_kbps = cap;
+    }
+
     fn bitrate(&self) -> u32 {
         self.bitrate
     }

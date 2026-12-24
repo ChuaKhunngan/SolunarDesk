@@ -77,6 +77,8 @@ pub trait EncoderApi {
         Ok(())
     }
 
+    fn set_max_bitrate_kbps(&mut self, _cap: Option<u32>) {}
+
     fn bitrate(&self) -> u32;
 
     fn support_changing_quality(&self) -> bool;
