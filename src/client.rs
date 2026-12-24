@@ -2791,10 +2791,39 @@ impl ClientClipboardHandler {
     }
 }
 
+enum ClientAudioDecoder {
+    Standard(AudioDecoder),
+    Multistream(crate::audio_multistream::OpusMultistreamDecoder),
+}
+
+impl ClientAudioDecoder {
+    fn new(sample_rate: u32, channels: u32) -> ResultType<Self> {
+        match channels {
+            1 => Ok(Self::Standard(AudioDecoder::new(sample_rate, Mono)?)),
+            2 => Ok(Self::Standard(AudioDecoder::new(sample_rate, Stereo)?)),
+            6 | 8 => Ok(Self::Multistream(
+                crate::audio_multistream::OpusMultistreamDecoder::new(
+                    sample_rate,
+                    channels as usize,
+                )
+                .map_err(|e| anyhow!(e))?,
+            )),
+            _ => bail!("Unsupported audio decoder channel count: {channels}"),
+        }
+    }
+
+    fn decode_float(&mut self, input: &[u8], output: &mut [f32]) -> ResultType<usize> {
+        match self {
+            Self::Standard(d) => d.decode_float(input, output, false).map_err(Into::into),
+            Self::Multistream(d) => d.decode_float(input, output).map_err(|e| anyhow!(e)),
+        }
+    }
+}
+
 /// Audio handler for the [`Client`].
 #[derive(Default)]
 pub struct AudioHandler {
-    audio_decoder: Option<(AudioDecoder, Vec<f32>)>,
+    audio_decoder: Option<(ClientAudioDecoder, Vec<f32>)>,
     #[cfg(target_os = "linux")]
     simple: Option<psimple::Simple>,
     #[cfg(not(target_os = "linux"))]
@@ -2850,13 +2879,23 @@ fn prepare_decoded_audio(
         None => input.to_owned(),
     };
     if config.input_channels != config.output_channels {
-        output = crate::audio_rechannel(
-            output,
-            config.sample_rate,
-            config.sample_rate,
-            config.input_channels,
-            config.output_channels,
-        );
+        if matches!(config.input_channels, 6 | 8) && config.output_channels == 2 {
+            let mut stereo = Vec::new();
+            crate::audio_multistream::downmix_to_stereo(
+                &output,
+                config.input_channels as usize,
+                &mut stereo,
+            );
+            output = stereo;
+        } else {
+            output = crate::audio_rechannel(
+                output,
+                config.sample_rate,
+                config.sample_rate,
+                config.input_channels,
+                config.output_channels,
+            );
+        }
     }
     Ok(output)
 }
@@ -2867,6 +2906,7 @@ struct AudioBuffer(
     usize,
     [usize; 30],
     Arc<std::sync::atomic::AtomicUsize>,
+    usize,
 );
 
 #[cfg(not(target_os = "linux"))]
@@ -2879,6 +2919,7 @@ impl Default for AudioBuffer {
             48000 * 2,
             [0; 30],
             Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            2,
         )
     }
 }
@@ -2886,12 +2927,14 @@ impl Default for AudioBuffer {
 #[cfg(not(target_os = "linux"))]
 impl AudioBuffer {
     pub fn resize(&mut self, sample_rate: usize, channels: usize) {
-        let capacity = sample_rate * channels * AUDIO_BUFFER_MS / 1000;
+        let ch = channels.max(1);
+        self.4 = ch;
+        let capacity = sample_rate * ch * AUDIO_BUFFER_MS / 1000;
         let old_capacity = self.0.lock().unwrap().capacity();
         if capacity != old_capacity {
             *self.0.lock().unwrap() = ringbuf::HeapRb::<f32>::new(capacity);
-            self.1 = sample_rate * channels;
-            log::info!("Audio buffer resized from {old_capacity} to {capacity}");
+            self.1 = sample_rate * ch;
+            log::info!("Audio buffer resized from {old_capacity} to {capacity} ({ch}ch)");
         }
     }
 
@@ -2950,7 +2993,8 @@ impl AudioBuffer {
         let mut lock = self.0.lock().unwrap();
         let cap = lock.capacity();
         let having = lock.occupied_len();
-        let skip = (cap * max / (30 * N) + 1) & (!1);
+        let ch = self.4.max(1);
+        let skip = (cap * max / (30 * N) / ch) * ch;
         if (having > skip * 3) && (skip > 0) {
             lock.skip(skip);
             let generation = self.signal_discontinuity();
@@ -3095,7 +3139,7 @@ impl AudioHandler {
             log::error!("Unsupported audio channel count: {}", f.channels);
             return;
         }
-        match AudioDecoder::new(f.sample_rate, if f.channels > 1 { Stereo } else { Mono }) {
+        match ClientAudioDecoder::new(f.sample_rate, f.channels) {
             Ok(d) => {
                 #[cfg(target_os = "windows")]
                 let playback_failed = self.cancel_pending_playback();
@@ -3171,7 +3215,7 @@ impl AudioHandler {
             return;
         }
         self.audio_decoder.as_mut().map(|(d, buffer)| {
-            let decoded_frames = match d.decode_float(&frame.data, buffer, false) {
+            let decoded_frames = match d.decode_float(&frame.data, buffer) {
                 Ok(decoded_frames) => decoded_frames,
                 Err(error) => {
                     log::warn!("Failed to decode audio frame: {error:?}");
@@ -3273,11 +3317,11 @@ mod audio_format_tests {
 
     #[test]
     fn failed_audio_start_discards_format_state() {
-        use super::{anyhow, AudioDecoder, AudioHandler, Stereo};
+        use super::{anyhow, AudioHandler, ClientAudioDecoder};
 
         const SAMPLE_RATE: u32 = 48_000;
         const CHANNELS: u16 = 2;
-        let decoder = AudioDecoder::new(SAMPLE_RATE, Stereo).unwrap();
+        let decoder = ClientAudioDecoder::new(SAMPLE_RATE, CHANNELS as u32).unwrap();
         let mut handler = AudioHandler {
             audio_decoder: Some((decoder, Vec::new())),
             sample_rate: (SAMPLE_RATE, SAMPLE_RATE),
@@ -3290,6 +3334,58 @@ mod audio_format_tests {
         assert!(handler.audio_decoder.is_none());
         assert_eq!(handler.channels, 0);
         assert_eq!(handler.sample_rate, (0, 0));
+    }
+
+    #[test]
+    fn surround_51_and_71_client_decode_and_downmix_roundtrip() {
+        use super::{ClientAudioDecoder, DecodedAudioConfig, prepare_decoded_audio};
+        use crate::audio_multistream::OpusMultistreamEncoder;
+
+        const SAMPLE_RATE: u32 = 48_000;
+        const FRAME_SIZE: usize = 480; // 10ms
+        for &(ch, bitrate) in &[(6u16, 384_000i32), (8u16, 512_000i32)] {
+            let mut enc = OpusMultistreamEncoder::new(SAMPLE_RATE, ch as usize, bitrate).unwrap();
+            let mut dec = ClientAudioDecoder::new(SAMPLE_RATE, ch as u32).unwrap();
+            let mut pcm_in = vec![0.0f32; FRAME_SIZE * ch as usize];
+            for i in 0..FRAME_SIZE {
+                let s = (2.0 * std::f32::consts::PI * 440.0 * i as f32 / SAMPLE_RATE as f32).sin() * 0.3;
+                for c in 0..ch as usize {
+                    pcm_in[i * ch as usize + c] = s;
+                }
+            }
+            let mut pkt = vec![0u8; 4096];
+            let n = enc.encode_float(&pcm_in, &mut pkt).unwrap();
+            let mut pcm_out = vec![0.0f32; FRAME_SIZE * ch as usize];
+            let decoded_frames = dec.decode_float(&pkt[..n], &mut pcm_out).unwrap();
+            assert_eq!(decoded_frames, FRAME_SIZE);
+
+            // Discrete surround passthrough (6->6 or 8->8)
+            let discrete = prepare_decoded_audio(
+                &pcm_out,
+                None,
+                DecodedAudioConfig {
+                    sample_rate: SAMPLE_RATE,
+                    input_channels: ch,
+                    output_channels: ch,
+                },
+            )
+            .unwrap();
+            assert_eq!(discrete.len(), FRAME_SIZE * ch as usize);
+
+            // Stereo downmix (6->2 or 8->2 via ITU-R BS.775-1)
+            let stereo = prepare_decoded_audio(
+                &pcm_out,
+                None,
+                DecodedAudioConfig {
+                    sample_rate: SAMPLE_RATE,
+                    input_channels: ch,
+                    output_channels: 2,
+                },
+            )
+            .unwrap();
+            assert_eq!(stereo.len(), FRAME_SIZE * 2);
+            assert!(stereo.iter().all(|s| s.is_finite() && *s >= -1.0 && *s <= 1.0));
+        }
     }
 }
 

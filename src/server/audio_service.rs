@@ -110,11 +110,11 @@ mod pa_impl {
         }
         #[cfg(target_os = "linux")]
         let mut stream = crate::ipc::connect(1000, "_pa").await?;
-        let mut encoder = AudioEncoder::new(Encoder::new(
+        let mut encoder = AudioEncoder::new(
+            RawAudioEncoder::new(crate::platform::PA_SAMPLE_RATE, 2)?,
             crate::platform::PA_SAMPLE_RATE,
-            Stereo,
-            LowDelay,
-        )?);
+            2,
+        );
         #[cfg(target_os = "linux")]
         allow_err!(
             stream
@@ -312,7 +312,7 @@ mod cpal_impl {
     struct CaptureStreamOutput {
         sender: audio_capture_queue::CapturePcmSender,
         sample_rate: u32,
-        encode_channel: magnum_opus::Channels,
+        encode_channel: u16,
     }
 
     impl CaptureFrameProcessor {
@@ -348,8 +348,12 @@ mod cpal_impl {
             let sender = &mut self.sender;
             let rechannel_buffer = &mut self.rechannel_buffer;
             let mut send_packet = |packet: &[f32]| {
-                let packet =
-                    audio_capture::rechannel(packet, config.device_channel, rechannel_buffer);
+                let packet = audio_capture::rechannel_to(
+                    packet,
+                    config.device_channel,
+                    config.encode_channel,
+                    rechannel_buffer,
+                );
                 sender.submit(packet);
             };
             if let Some(resampler) = self.resampler.as_mut() {
@@ -475,45 +479,88 @@ mod cpal_impl {
         Ok((device, format))
     }
 
+    fn select_encode_channels(device_channels: u16, requested_channels: u16) -> u16 {
+        if requested_channels >= 8 && device_channels >= 8 {
+            8
+        } else if requested_channels >= 6 && device_channels >= 6 {
+            6
+        } else if device_channels > 1 {
+            2
+        } else {
+            1
+        }
+    }
+
     fn play(sp: &GenericService) -> ResultType<ActiveCaptureStream> {
         use cpal::SampleFormat::*;
-        #[cfg(windows)]
-        if super::get_audio_input().is_empty() {
-            match super::win_process_loopback::try_start_process_loopback(sp) {
-                Ok((stream, sample_rate, channels, encoder_worker, errors)) => {
-                    return Ok(ActiveCaptureStream {
-                        stream: Some(stream),
-                        format: Arc::new(create_format_msg(sample_rate, channels as _)),
-                        _encoder_worker: encoder_worker,
-                        errors,
-                    });
+        let desired_mode = super::get_audio_channel_mode();
+        let wants_surround = desired_mode.channels() >= 6;
+        // When 5.1/7.1 surround is explicitly requested, check if the host's active audio
+        // endpoint exposes >= 6 channels (e.g. HDMI AVR, 5.1/7.1 DAC, or virtual 7.1 device).
+        // If it does, capture directly via CPAL for discrete multichannel Opus Multistream;
+        // if the host only has a stereo endpoint, keep the stereo Process Loopback/Tap path
+        // (preserving speaker-mute isolation) and gracefully fall back to 2ch HD stereo.
+        let surround_device = if wants_surround {
+            match get_device() {
+                Ok((dev, cfg)) if cfg.channels() >= 6 => Some((dev, cfg)),
+                Ok((_, cfg)) => {
+                    log::info!(
+                        "Surround {:?} requested, but host capture endpoint has {}ch; falling back to 2ch HD stereo",
+                        desired_mode,
+                        cfg.channels()
+                    );
+                    None
                 }
                 Err(err) => {
-                    log::warn!(
-                        "Windows Process Loopback unavailable ({err:#}), falling back to standard WASAPI loopback"
-                    );
+                    log::debug!("Surround endpoint probe failed ({err:#}); falling back to default capture");
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        if surround_device.is_none() {
+            #[cfg(windows)]
+            if super::get_audio_input().is_empty() {
+                match super::win_process_loopback::try_start_process_loopback(sp) {
+                    Ok((stream, sample_rate, channels, encoder_worker, errors)) => {
+                        return Ok(ActiveCaptureStream {
+                            stream: Some(stream),
+                            format: Arc::new(create_format_msg(sample_rate, channels as _)),
+                            _encoder_worker: encoder_worker,
+                            errors,
+                        });
+                    }
+                    Err(err) => {
+                        log::warn!(
+                            "Windows Process Loopback unavailable ({err:#}), falling back to standard WASAPI loopback"
+                        );
+                    }
+                }
+            }
+            #[cfg(target_os = "macos")]
+            if super::get_audio_input().is_empty() {
+                match super::macos_process_tap::try_start_macos_process_tap(sp) {
+                    Ok((stream, sample_rate, channels, encoder_worker, errors)) => {
+                        return Ok(ActiveCaptureStream {
+                            stream: Some(stream),
+                            format: Arc::new(create_format_msg(sample_rate, channels as _)),
+                            _encoder_worker: encoder_worker,
+                            errors,
+                        });
+                    }
+                    Err(err) => {
+                        log::warn!(
+                            "macOS CoreAudio Process Tap unavailable ({err:#}), falling back to standard audio capture"
+                        );
+                    }
                 }
             }
         }
-        #[cfg(target_os = "macos")]
-        if super::get_audio_input().is_empty() {
-            match super::macos_process_tap::try_start_macos_process_tap(sp) {
-                Ok((stream, sample_rate, channels, encoder_worker, errors)) => {
-                    return Ok(ActiveCaptureStream {
-                        stream: Some(stream),
-                        format: Arc::new(create_format_msg(sample_rate, channels as _)),
-                        _encoder_worker: encoder_worker,
-                        errors,
-                    });
-                }
-                Err(err) => {
-                    log::warn!(
-                        "macOS CoreAudio Process Tap unavailable ({err:#}), falling back to standard audio capture"
-                    );
-                }
-            }
-        }
-        let (device, config) = get_device()?;
+        let (device, config) = match surround_device {
+            Some(pair) => pair,
+            None => get_device()?,
+        };
         let sp = sp.clone();
         // Sample rate must be one of 8000, 12000, 16000, 24000, or 48000.
         let sample_rate_0 = config.sample_rate().0;
@@ -528,8 +575,17 @@ mod cpal_impl {
         } else {
             48000
         };
-        let ch = if config.channels() > 1 { Stereo } else { Mono };
-        let max_channels = config.channels().max(ch as u16);
+        let ch = select_encode_channels(config.channels(), desired_mode.channels());
+        if ch >= 6 {
+            log::info!(
+                "Surround Opus Multistream capture active: {}Hz {}ch (device={}ch, mode={:?})",
+                sample_rate,
+                ch,
+                config.channels(),
+                desired_mode
+            );
+        }
+        let max_channels = config.channels().max(ch);
         let (_, max_packet_samples) = capture_packet_layout(sample_rate, max_channels)?;
         let encoder_config = audio_capture_queue::CaptureEncoderConfig {
             sample_rate,
@@ -673,14 +729,18 @@ static AUDIO_CHANNEL_MODE: std::sync::atomic::AtomicU8 =
     std::sync::atomic::AtomicU8::new(solunar_transport::audio_mode::AudioChannelMode::StereoStandard as u8);
 
 pub fn set_audio_channel_mode(mode: solunar_transport::audio_mode::AudioChannelMode) {
-    let prev = AUDIO_CHANNEL_MODE.swap(mode as u8, std::sync::atomic::Ordering::Relaxed);
-    if prev != mode as u8 {
+    let prev_raw = AUDIO_CHANNEL_MODE.swap(mode as u8, std::sync::atomic::Ordering::Relaxed);
+    if prev_raw != mode as u8 {
+        let prev_mode = solunar_transport::audio_mode::AudioChannelMode::from_wire(prev_raw as u64);
         log::info!(
             "Audio channel mode updated: {:?} ({}ch, {} kbps)",
             mode,
             mode.channels(),
             mode.target_bitrate_bps() / 1000
         );
+        if prev_mode.channels() != mode.channels() {
+            restart();
+        }
     }
 }
 
@@ -690,35 +750,111 @@ pub fn get_audio_channel_mode() -> solunar_transport::audio_mode::AudioChannelMo
     )
 }
 
+pub(super) enum RawAudioEncoder {
+    Standard(Encoder),
+    Multistream(crate::audio_multistream::OpusMultistreamEncoder),
+}
+
+impl RawAudioEncoder {
+    pub(super) fn new(sample_rate: u32, channels: u16) -> ResultType<Self> {
+        match channels {
+            1 => Ok(Self::Standard(Encoder::new(
+                sample_rate,
+                Mono,
+                magnum_opus::Application::LowDelay,
+            )?)),
+            2 => Ok(Self::Standard(Encoder::new(
+                sample_rate,
+                Stereo,
+                magnum_opus::Application::LowDelay,
+            )?)),
+            6 => Ok(Self::Multistream(
+                crate::audio_multistream::OpusMultistreamEncoder::new(sample_rate, 6, 384_000)
+                    .map_err(|e| hbb_common::anyhow::anyhow!(e))?,
+            )),
+            8 => Ok(Self::Multistream(
+                crate::audio_multistream::OpusMultistreamEncoder::new(sample_rate, 8, 512_000)
+                    .map_err(|e| hbb_common::anyhow::anyhow!(e))?,
+            )),
+            _ => bail!("Unsupported Opus encode channel count: {channels}"),
+        }
+    }
+}
+
 struct AudioEncoder {
-    encoder: Encoder,
+    encoder: RawAudioEncoder,
+    sample_rate: u32,
+    channels: usize,
     zero_count: u16,
     applied_bitrate: i32,
+    encode_buf: Vec<u8>,
 }
 
 impl AudioEncoder {
-    fn new(mut encoder: Encoder) -> Self {
-        let mode = get_audio_channel_mode();
-        let target_bps = mode.target_bitrate_bps().min(192_000);
-        let _ = encoder.set_bitrate(magnum_opus::Bitrate::Bits(target_bps));
+    fn target_bitrate_for_channels(channels: usize) -> i32 {
+        match channels {
+            6 => 384_000,
+            8 => 512_000,
+            _ => get_audio_channel_mode().target_bitrate_bps().min(192_000),
+        }
+    }
+
+    fn new(mut encoder: RawAudioEncoder, sample_rate: u32, channels: u16) -> Self {
+        let ch = channels.max(1) as usize;
+        let target_bps = Self::target_bitrate_for_channels(ch);
+        match &mut encoder {
+            RawAudioEncoder::Standard(enc) => {
+                let _ = enc.set_bitrate(magnum_opus::Bitrate::Bits(target_bps));
+            }
+            RawAudioEncoder::Multistream(enc) => {
+                let _ = enc.set_bitrate(target_bps);
+            }
+        }
         Self {
             encoder,
+            sample_rate,
+            channels: ch,
             zero_count: 0,
             applied_bitrate: target_bps,
+            encode_buf: vec![0u8; 4096 * ch.max(2) / 2],
         }
     }
 
     fn sync_bitrate(&mut self) {
-        let target_bps = get_audio_channel_mode().target_bitrate_bps().min(192_000);
+        let target_bps = Self::target_bitrate_for_channels(self.channels);
         if target_bps != self.applied_bitrate {
-            if self
-                .encoder
-                .set_bitrate(magnum_opus::Bitrate::Bits(target_bps))
-                .is_ok()
-            {
+            let ok = match &mut self.encoder {
+                RawAudioEncoder::Standard(enc) => {
+                    enc.set_bitrate(magnum_opus::Bitrate::Bits(target_bps)).is_ok()
+                }
+                RawAudioEncoder::Multistream(enc) => enc.set_bitrate(target_bps).is_ok(),
+            };
+            if ok {
                 self.applied_bitrate = target_bps;
             }
         }
+    }
+
+    fn encode_float(&mut self, pcm: &[f32]) -> ResultType<Vec<u8>> {
+        match &mut self.encoder {
+            RawAudioEncoder::Standard(enc) => {
+                enc.encode_vec_float(pcm, pcm.len() * 6).map_err(Into::into)
+            }
+            RawAudioEncoder::Multistream(enc) => {
+                let needed = (pcm.len() * 6).max(4096);
+                if self.encode_buf.len() < needed {
+                    self.encode_buf.resize(needed, 0);
+                }
+                let n = enc
+                    .encode_float(pcm, &mut self.encode_buf)
+                    .map_err(|e| hbb_common::anyhow::anyhow!(e))?;
+                Ok(self.encode_buf[..n].to_vec())
+            }
+        }
+    }
+
+    fn gaming_5ms_samples(&self) -> usize {
+        (self.sample_rate as usize / 200) * self.channels
     }
 
     fn should_encode(&mut self, data: &[f32]) -> bool {
@@ -752,10 +888,7 @@ fn send_f32(data: &[f32], encoder: &mut AudioEncoder, sp: &GenericService) {
         if input_size > BATCH_SIZE && input_size % BATCH_SIZE == 0 {
             let n = input_size / BATCH_SIZE;
             for i in 0..n {
-                match encoder
-                    .encoder
-                    .encode_vec_float(&data[i * BATCH_SIZE..(i + 1) * BATCH_SIZE], BATCH_SIZE)
-                {
+                match encoder.encode_float(&data[i * BATCH_SIZE..(i + 1) * BATCH_SIZE]) {
                     Ok(data) => {
                         let mut msg_out = Message::new();
                         msg_out.set_audio_frame(AudioFrame {
@@ -775,19 +908,20 @@ fn send_f32(data: &[f32], encoder: &mut AudioEncoder, sp: &GenericService) {
 
     #[cfg(not(target_os = "android"))]
     {
-        // Gaming Low-Latency mode: emit 5 ms Opus LowDelay sub-frames (480 f32 stereo samples
-        // at 48 kHz) over independent Priority-1 LANE_AUDIO instead of 10-20 ms chunks.
-        const GAMING_OPUS_5MS_SAMPLES: usize = 480;
+        // Gaming Low-Latency mode: emit 5 ms Opus LowDelay sub-frames (240 frames/ch at 48 kHz:
+        // 480 samples for 2ch, 1440 for 5.1, 1920 for 7.1) over Priority-1 LANE_AUDIO.
+        let gaming_5ms_samples = encoder.gaming_5ms_samples();
         let is_gaming = super::video_service::VIDEO_QOS
             .try_lock()
             .map(|q| q.effective_scene_policy() == super::video_qos::ScenePolicy::Gaming)
             .unwrap_or(false);
         if is_gaming
-            && data.len() > GAMING_OPUS_5MS_SAMPLES
-            && data.len() % GAMING_OPUS_5MS_SAMPLES == 0
+            && gaming_5ms_samples > 0
+            && data.len() > gaming_5ms_samples
+            && data.len() % gaming_5ms_samples == 0
         {
-            for chunk in data.chunks_exact(GAMING_OPUS_5MS_SAMPLES) {
-                match encoder.encoder.encode_vec_float(chunk, chunk.len() * 6) {
+            for chunk in data.chunks_exact(gaming_5ms_samples) {
+                match encoder.encode_float(chunk) {
                     Ok(encoded) => {
                         let mut msg_out = Message::new();
                         msg_out.set_audio_frame(AudioFrame {
@@ -801,7 +935,7 @@ fn send_f32(data: &[f32], encoder: &mut AudioEncoder, sp: &GenericService) {
             }
             return;
         }
-        match encoder.encoder.encode_vec_float(data, data.len() * 6) {
+        match encoder.encode_float(data) {
             Ok(data) => {
                 let mut msg_out = Message::new();
                 msg_out.set_audio_frame(AudioFrame {

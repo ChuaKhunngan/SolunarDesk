@@ -4,7 +4,6 @@ use super::{
     CAPTURE_PCM_QUEUE_PACKETS,
 };
 use hbb_common::log;
-use magnum_opus::Channels;
 use std::{
     sync::atomic::Ordering,
     time::{Duration, Instant},
@@ -13,7 +12,7 @@ use std::{
 const CAPTURE_DECLICK_MS: usize = 5;
 const CAPTURE_PACKET_MS: usize = 10;
 const MILLISECONDS_PER_SECOND: usize = 1_000;
-const MAX_ENCODE_CHANNELS: usize = Channels::Stereo as usize;
+const MAX_ENCODE_CHANNELS: usize = 8;
 const CAPTURE_STATS_LOG_INTERVAL: Duration = Duration::from_secs(5);
 
 struct CaptureEncoderState {
@@ -25,11 +24,11 @@ struct CaptureEncoderState {
 }
 
 impl CaptureEncoderState {
-    fn new(sample_rate: u32, channels: Channels) -> Self {
+    fn new(sample_rate: u32, channels: u16) -> Self {
         // The encoder has already validated the supported Opus rate and channel count.
         let fade_frames = sample_rate as usize * CAPTURE_DECLICK_MS / MILLISECONDS_PER_SECOND;
         Self {
-            channels: channels as usize,
+            channels: (channels as usize).min(MAX_ENCODE_CHANNELS),
             expected_sequence: 0,
             fade_frames,
             last_frame: [0.0; MAX_ENCODE_CHANNELS],
@@ -107,7 +106,7 @@ impl CaptureStatsReporter {
 }
 
 pub(super) fn run_capture_encoder(context: CaptureEncoderContext, config: CaptureEncoderConfig) {
-    let mut encoder = AudioEncoder::new(context.encoder);
+    let mut encoder = AudioEncoder::new(context.encoder, config.sample_rate, config.encode_channel);
     let mut state = CaptureEncoderState::new(config.sample_rate, config.encode_channel);
     loop {
         while let Some(packet) = state.next_packet(&context.receiver) {

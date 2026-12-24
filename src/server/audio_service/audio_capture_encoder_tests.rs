@@ -1,6 +1,6 @@
 use super::super::{new_pcm_handoff, CAPTURE_PCM_QUEUE_PACKETS};
 use super::*;
-use magnum_opus::{Application::LowDelay, Decoder, Encoder};
+use magnum_opus::{Application::LowDelay, Channels, Decoder, Encoder};
 
 const SAMPLE_RATE: u32 = 48_000;
 const PACKETS_PER_SECOND: usize = 100;
@@ -8,7 +8,7 @@ const PACKET_COUNT: usize = 120;
 const PAUSE_PACKET: usize = 50;
 const DROPPED_PACKETS: usize = 6;
 const SIGNAL_FREQUENCY: f64 = 97.0;
-const SIGNAL_AMPLITUDE: f64 = 0.5;
+const SIGNAL_AMPLITUDE: f32 = 0.5;
 const MAX_ENCODE_BYTES_PER_SAMPLE: usize = 6;
 
 fn signal_packet(index: usize, channels: usize) -> Vec<f32> {
@@ -18,7 +18,7 @@ fn signal_packet(index: usize, channels: usize) -> Vec<f32> {
             let phase = std::f64::consts::TAU * SIGNAL_FREQUENCY * (index * frames + frame) as f64
                 / f64::from(SAMPLE_RATE);
             (0..channels)
-                .map(move |channel| (SIGNAL_AMPLITUDE * (phase + channel as f64).sin()) as f32)
+                .map(move |channel| (SIGNAL_AMPLITUDE as f64 * (phase + channel as f64).sin()) as f32)
         })
         .collect()
 }
@@ -26,7 +26,7 @@ fn signal_packet(index: usize, channels: usize) -> Vec<f32> {
 fn encoded_audio(dropped: usize, channels: Channels) -> Vec<f32> {
     let samples = SAMPLE_RATE as usize / PACKETS_PER_SECOND * channels as usize;
     let (mut sender, receiver) = new_pcm_handoff(CAPTURE_PCM_QUEUE_PACKETS, samples).unwrap();
-    let mut state = CaptureEncoderState::new(SAMPLE_RATE, channels);
+    let mut state = CaptureEncoderState::new(SAMPLE_RATE, channels as u16);
     let mut encoder = Encoder::new(SAMPLE_RATE, channels, LowDelay).unwrap();
     let mut decoder = Decoder::new(SAMPLE_RATE, channels).unwrap();
     let mut decoded = vec![0.0; samples];

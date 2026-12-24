@@ -34,6 +34,34 @@ impl CaptureFrameBuffer {
     }
 }
 
+pub(super) fn rechannel_to<'a>(
+    input: &'a [f32],
+    src_channels: u16,
+    dst_channels: u16,
+    output: &'a mut Vec<f32>,
+) -> &'a [f32] {
+    if src_channels == dst_channels {
+        let ch = src_channels.max(1) as usize;
+        return &input[..input.len() / ch * ch];
+    }
+    if src_channels == 8 && dst_channels == 6 {
+        let aligned = &input[..input.len() / 8 * 8];
+        output.clear();
+        const SIDE_TO_REAR_GAIN: f32 = std::f32::consts::FRAC_1_SQRT_2;
+        for frame in aligned.chunks_exact(8) {
+            // Vorbis/RFC 7845 7.1 [FL, FC, FR, SL, SR, RL, RR, LFE] -> 5.1 [FL, FC, FR, RL, RR, LFE]
+            output.push(frame[0]);
+            output.push(frame[1]);
+            output.push(frame[2]);
+            output.push((frame[5] + frame[3] * SIDE_TO_REAR_GAIN).clamp(-1.0, 1.0));
+            output.push((frame[6] + frame[4] * SIDE_TO_REAR_GAIN).clamp(-1.0, 1.0));
+            output.push(frame[7]);
+        }
+        return output;
+    }
+    rechannel(input, src_channels, output)
+}
+
 pub(super) fn rechannel<'a>(
     input: &'a [f32],
     channels: u16,

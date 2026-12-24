@@ -1,4 +1,4 @@
-use super::{create_audio_resampler, AudioDecoder, AudioFormat, AudioFrame, AudioHandler, Stereo};
+use super::{create_audio_resampler, AudioFormat, AudioFrame, AudioHandler, ClientAudioDecoder, Stereo};
 use cpal::traits::StreamTrait;
 use hbb_common::{anyhow::anyhow, ResultType};
 use magnum_opus::{Application::LowDelay, Encoder};
@@ -38,9 +38,9 @@ impl Drop for TrackedAudioStream {
     }
 }
 
-fn decoder(sample_rate: u32) -> (AudioDecoder, Vec<f32>) {
+fn decoder(sample_rate: u32) -> (ClientAudioDecoder, Vec<f32>) {
     (
-        AudioDecoder::new(sample_rate, Stereo).unwrap(),
+        ClientAudioDecoder::new(sample_rate, CHANNELS as u32).unwrap(),
         vec![0.0; sample_rate as usize * CHANNELS as usize],
     )
 }

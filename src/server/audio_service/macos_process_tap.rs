@@ -14,7 +14,6 @@ use hbb_common::{
     anyhow::{anyhow, bail},
     log, ResultType,
 };
-use magnum_opus::Channels;
 use std::{
     ffi::c_void,
     sync::{
@@ -112,7 +111,7 @@ pub(super) fn try_start_macos_process_tap(
     }
     let encoder_config = CaptureEncoderConfig {
         sample_rate: TAP_SAMPLE_RATE,
-        encode_channel: Channels::Stereo,
+        encode_channel: TAP_CHANNELS,
         max_packet_samples: PACKET_SAMPLES * 4,
     };
     let (sender, encoder_worker) = start_capture_encoder(encoder_config, sp.clone())?;

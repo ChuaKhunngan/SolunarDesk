@@ -121,6 +121,16 @@ impl OpusMultistreamEncoder {
         self.channels
     }
 
+    pub fn set_bitrate(&mut self, bitrate_bps: i32) -> Result<(), String> {
+        let err = unsafe {
+            opus_multistream_encoder_ctl(self.ptr, OPUS_SET_BITRATE_REQUEST, bitrate_bps as c_int)
+        };
+        if err != OPUS_OK {
+            return Err(format!("opus_multistream_encoder_ctl(SET_BITRATE) failed: {err}"));
+        }
+        Ok(())
+    }
+
     pub fn encode_float(&mut self, pcm: &[f32], output: &mut [u8]) -> Result<usize, String> {
         if pcm.len() % self.channels != 0 {
             return Err(format!(

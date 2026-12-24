@@ -15,7 +15,6 @@ use hbb_common::{
     anyhow::{anyhow, bail},
     log, ResultType,
 };
-use magnum_opus::Channels;
 use std::{
     mem::{size_of, ManuallyDrop},
     sync::{
@@ -145,7 +144,7 @@ pub(super) fn try_start_process_loopback(
     }
     let encoder_config = CaptureEncoderConfig {
         sample_rate: LOOPBACK_SAMPLE_RATE,
-        encode_channel: Channels::Stereo,
+        encode_channel: LOOPBACK_CHANNELS,
         max_packet_samples: PACKET_SAMPLES * 4,
     };
     let (sender, encoder_worker) = start_capture_encoder(encoder_config, sp.clone())?;
