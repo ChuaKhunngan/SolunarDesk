@@ -916,6 +916,55 @@ impl Decoder {
         }
     }
 
+    /// Whether the active VRAM decoder is running on any vendor-native zero-copy backend
+    /// (NVDEC / AMF / QSV, without FFmpeg on the hot path).
+    #[cfg(feature = "vram")]
+    pub fn is_native_vram(&self) -> bool {
+        match self.format {
+            CodecFormat::H264 => self.h264_vram.as_ref().map(|d| d.is_native_vram()).unwrap_or(false),
+            CodecFormat::H265 => self.h265_vram.as_ref().map(|d| d.is_native_vram()).unwrap_or(false),
+            _ => false,
+        }
+    }
+
+    /// Flush buffered frames from the active VRAM decoder (reserved for SLNP / pacing).
+    #[cfg(feature = "vram")]
+    pub fn vram_flush(&mut self) -> ResultType<()> {
+        match self.format {
+            CodecFormat::H264 => {
+                if let Some(d) = self.h264_vram.as_mut() {
+                    let _ = d.flush()?;
+                }
+            }
+            CodecFormat::H265 => {
+                if let Some(d) = self.h265_vram.as_mut() {
+                    let _ = d.flush()?;
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// Apply runtime decoder control parameters on the active VRAM decoder (reserved for SLNP / pacing).
+    #[cfg(feature = "vram")]
+    pub fn apply_vram_control(&mut self, params: &crate::vram::DecoderControlParams) -> ResultType<()> {
+        match self.format {
+            CodecFormat::H264 => {
+                if let Some(d) = self.h264_vram.as_mut() {
+                    let _ = d.apply_control(params)?;
+                }
+            }
+            CodecFormat::H265 => {
+                if let Some(d) = self.h265_vram.as_mut() {
+                    let _ = d.apply_control(params)?;
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
     pub fn is_awaiting_idr(&self) -> bool {
         self.awaiting_idr_until
             .map(|deadline| Instant::now() < deadline)

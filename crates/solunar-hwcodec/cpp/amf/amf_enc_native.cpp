@@ -364,6 +364,7 @@ public:
       encoder_ = nullptr;
     }
     yuv_tex_.Reset();
+    opened_shared_tex_.Reset();
     cross_upload_tex_.Reset();
     cross_staging_tex_.Reset();
     cross_staging_dev_.Reset();
@@ -749,12 +750,28 @@ private:
   }
 
   // Ensures `input_tex` is accessible on `native_->device_` (zero-copy when on
-  // same device; automatic CPU-staged copy when capture is on a different GPU).
+  // same device; tries DXGI OpenSharedResource cross-device handle first,
+  // then falls back to CPU-staged copy when capture is on a different GPU).
   ID3D11Texture2D *EnsureLocalTexture(ID3D11Texture2D *input_tex) {
     ComPtr<ID3D11Device> src_dev;
     input_tex->GetDevice(src_dev.GetAddressOf());
     if (src_dev.Get() == native_->device_.Get()) {
       return input_tex;
+    }
+
+    ComPtr<IDXGIResource> dxgi_res;
+    if (SUCCEEDED(input_tex->QueryInterface(IID_PPV_ARGS(&dxgi_res)))) {
+      HANDLE shared_handle = nullptr;
+      if (SUCCEEDED(dxgi_res->GetSharedHandle(&shared_handle)) &&
+          shared_handle) {
+        ComPtr<ID3D11Texture2D> opened;
+        if (SUCCEEDED(native_->device_->OpenSharedResource(
+                shared_handle, IID_PPV_ARGS(&opened))) &&
+            opened) {
+          opened_shared_tex_ = opened;
+          return opened_shared_tex_.Get();
+        }
+      }
     }
 
     D3D11_TEXTURE2D_DESC src_desc{};
@@ -1015,7 +1032,7 @@ private:
     if (avg_encode_us_ == 0) {
       avg_encode_us_ = enc_us;
     } else {
-      avg_encode_us_ = (avg_encode_us_ * 7U + enc_us) / 8U;
+      avg_encode_us_ = (avg_encode_us_ * 9U + enc_us) / 10U;
     }
     last_frame_bytes_ = static_cast<uint32_t>(len);
     last_frame_qp_ = avg_qp;
@@ -1063,6 +1080,7 @@ private:
   amf::AMFComponentPtr encoder_;
 
   ComPtr<ID3D11Texture2D> yuv_tex_;
+  ComPtr<ID3D11Texture2D> opened_shared_tex_;
   ComPtr<ID3D11Texture2D> cross_staging_tex_;
   ComPtr<ID3D11Texture2D> cross_upload_tex_;
   ComPtr<ID3D11Device> cross_staging_dev_;

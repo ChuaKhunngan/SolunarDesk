@@ -399,21 +399,24 @@ mod sdk {
             .write_to_file(Path::new(&env::var_os("OUT_DIR").unwrap()).join("mfx_ffi.rs"))
             .unwrap();
 
-        // MediaSDK
-        let sdk_path = externals_dir.join("MediaSDK_22.5.4");
+        // Intel oneVPL (libvpl v2.18.0)
+        let sdk_path = externals_dir.join("libvpl_v2.18.0");
 
-        builder.include(sdk_path.join("api").join("include"));
+        builder.include(sdk_path.join("api").join("vpl"));
 
         // link
         [
             "kernel32", "user32", "gdi32", "winspool", "shell32", "ole32", "oleaut32", "uuid",
-            "comdlg32", "advapi32", "d3d11", "dxgi",
+            "comdlg32", "advapi32", "d3d11", "dxgi", "cfgmgr32",
         ]
         .map(|lib| println!("cargo:rustc-link-lib={}", lib));
 
         builder
             .file(mfx_dir.join("mfx_support.cpp"))
+            .file(mfx_dir.join("qsv_enc_native.cpp"))
+            .file(mfx_dir.join("qsv_dec_native.cpp"))
             .define("NOMINMAX", None)
-            .define("MFX_DEPRECATED_OFF", None);
+            .define("MFX_DEPRECATED_OFF", None)
+            .define("ONEVPL_EXPERIMENTAL", None);
     }
 }

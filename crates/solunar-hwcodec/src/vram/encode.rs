@@ -7,7 +7,7 @@ use crate::{
     },
 };
 #[cfg(windows)]
-use crate::vram::{amf, nv};
+use crate::vram::{amf, mfx, nv};
 use log::{info, trace, warn};
 use std::{
     fmt::Display,
@@ -21,6 +21,8 @@ enum EncoderBackend {
     NvencNative,
     #[cfg(windows)]
     AmfNative,
+    #[cfg(windows)]
+    QsvNative,
     Ffmpeg,
 }
 
@@ -57,7 +59,7 @@ impl Encoder {
         if ctx.d.width % 2 == 1 || ctx.d.height % 2 == 1 {
             return Err(());
         }
-        if ctx.f.driver != FFMPEG && ctx.f.driver != NV && ctx.f.driver != AMF {
+        if ctx.f.driver != FFMPEG && ctx.f.driver != NV && ctx.f.driver != AMF && ctx.f.driver != MFX {
             return Err(());
         }
         let flags = (if i444 { 1 } else { 0 })
@@ -155,6 +157,51 @@ impl Encoder {
                     );
                 }
             }
+
+            // Primary path on Windows Intel GPUs: native D3D11 + Intel oneVPL (libvpl v2.18.0)
+            // zero-copy encoder (no FFmpeg in the hot path). Set SOLUNAR_DISABLE_QSV_NATIVE=1
+            // for A/B comparison or debugging; FFmpeg remains strictly as last-resort fallback.
+            let qsv_native_disabled = std::env::var("SOLUNAR_DISABLE_QSV_NATIVE")
+                .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+                .unwrap_or(false);
+            if !qsv_native_disabled && (ctx.f.vendor == MFX || ctx.f.driver == MFX) {
+                unsafe {
+                    let codec = mfx::qsv_enc_native_new_encoder(
+                        ctx.d.device.unwrap_or(std::ptr::null_mut()),
+                        ctx.f.luid,
+                        ctx.f.data_format as i32,
+                        ctx.d.width,
+                        ctx.d.height,
+                        ctx.d.kbitrate,
+                        ctx.d.framerate,
+                        ctx.d.gop,
+                        flags,
+                    );
+                    if !codec.is_null() {
+                        info!(
+                            "VRam Encoder using native Intel oneVPL (fmt={:?}, {}x{}@{}fps, {}kbps, i444={}, hdr10={}, sdr10={})",
+                            ctx.f.data_format,
+                            ctx.d.width,
+                            ctx.d.height,
+                            ctx.d.framerate,
+                            ctx.d.kbitrate,
+                            i444,
+                            hdr10,
+                            sdr10
+                        );
+                        return Ok(Self {
+                            backend: EncoderBackend::QsvNative,
+                            codec,
+                            frames: Box::into_raw(Box::new(Vec::<EncodeFrame>::new())),
+                            ctx,
+                        });
+                    }
+                    warn!(
+                        "Native Intel oneVPL init failed (fmt={:?}, {}x{}, i444={}, hdr10={}, sdr10={}); falling back to FFmpeg",
+                        ctx.f.data_format, ctx.d.width, ctx.d.height, i444, hdr10, sdr10
+                    );
+                }
+            }
         }
 
         unsafe {
@@ -203,6 +250,28 @@ impl Encoder {
         }
     }
 
+    pub fn is_native_qsv(&self) -> bool {
+        #[cfg(windows)]
+        {
+            return self.backend == EncoderBackend::QsvNative;
+        }
+        #[cfg(not(windows))]
+        {
+            false
+        }
+    }
+
+    pub fn is_native_vram(&self) -> bool {
+        #[cfg(windows)]
+        {
+            return !matches!(self.backend, EncoderBackend::Ffmpeg);
+        }
+        #[cfg(not(windows))]
+        {
+            false
+        }
+    }
+
     pub fn encode(&mut self, tex: *mut c_void, ms: i64) -> Result<&mut Vec<EncodeFrame>, i32> {
         unsafe {
             (&mut *self.frames).clear();
@@ -217,6 +286,14 @@ impl Encoder {
                 ),
                 #[cfg(windows)]
                 EncoderBackend::AmfNative => amf::amf_enc_native_encode(
+                    self.codec,
+                    tex,
+                    Some(Self::callback),
+                    self.frames as *mut _ as *mut c_void,
+                    ms,
+                ),
+                #[cfg(windows)]
+                EncoderBackend::QsvNative => mfx::qsv_enc_native_encode(
                     self.codec,
                     tex,
                     Some(Self::callback),
@@ -258,6 +335,13 @@ impl Encoder {
                     self.frames as *mut _ as *mut c_void,
                     ms,
                 ),
+                #[cfg(windows)]
+                EncoderBackend::QsvNative => mfx::qsv_enc_native_encode_repeat(
+                    self.codec,
+                    Some(Self::callback),
+                    self.frames as *mut _ as *mut c_void,
+                    ms,
+                ),
                 EncoderBackend::Ffmpeg => ffmpeg::ffmpeg_vram_encode_repeat(
                     self.codec,
                     Some(Self::callback),
@@ -291,6 +375,8 @@ impl Encoder {
                 EncoderBackend::NvencNative => nv::nvenc_native_set_bitrate(self.codec, kbs),
                 #[cfg(windows)]
                 EncoderBackend::AmfNative => amf::amf_enc_native_set_bitrate(self.codec, kbs),
+                #[cfg(windows)]
+                EncoderBackend::QsvNative => mfx::qsv_enc_native_set_bitrate(self.codec, kbs),
                 EncoderBackend::Ffmpeg => ffmpeg::ffmpeg_vram_set_bitrate(self.codec, kbs),
             };
             match rc {
@@ -309,6 +395,10 @@ impl Encoder {
                 EncoderBackend::AmfNative => {
                     amf::amf_enc_native_set_framerate(self.codec, framerate)
                 }
+                #[cfg(windows)]
+                EncoderBackend::QsvNative => {
+                    mfx::qsv_enc_native_set_framerate(self.codec, framerate)
+                }
                 EncoderBackend::Ffmpeg => ffmpeg::ffmpeg_vram_set_framerate(self.codec, framerate),
             };
             match rc {
@@ -326,6 +416,8 @@ impl Encoder {
                 EncoderBackend::NvencNative => nv::nvenc_native_force_idr(self.codec),
                 #[cfg(windows)]
                 EncoderBackend::AmfNative => amf::amf_enc_native_force_idr(self.codec),
+                #[cfg(windows)]
+                EncoderBackend::QsvNative => mfx::qsv_enc_native_force_idr(self.codec),
                 EncoderBackend::Ffmpeg => 0,
             };
             match rc {
@@ -393,6 +485,36 @@ impl Encoder {
                     force_idr: if params.force_idr { 1 } else { 0 },
                 };
                 let rc = unsafe { amf::amf_enc_native_set_runtime_params(self.codec, &raw) };
+                if rc == 0 {
+                    Ok(())
+                } else {
+                    Err(rc)
+                }
+            }
+            #[cfg(windows)]
+            EncoderBackend::QsvNative => {
+                let raw = mfx::QsvNativeRuntimeParams {
+                    kbitrate: params.kbitrate.unwrap_or(0),
+                    framerate: params.framerate.unwrap_or(0),
+                    vbv_window_ms: params.vbv_window_ms.unwrap_or(-1),
+                    max_frame_bytes: match params.max_frame_bytes {
+                        Some(Some(b)) => b.min(i32::MAX as u32) as i32,
+                        Some(None) => -1,
+                        None => 0,
+                    },
+                    min_qp: match params.min_qp {
+                        Some(Some(qp)) => qp.min(51) as i32,
+                        Some(None) => -2,
+                        None => -1,
+                    },
+                    max_qp: match params.max_qp {
+                        Some(Some(qp)) => qp.clamp(1, 51) as i32,
+                        Some(None) => -2,
+                        None => -1,
+                    },
+                    force_idr: if params.force_idr { 1 } else { 0 },
+                };
+                let rc = unsafe { mfx::qsv_enc_native_set_runtime_params(self.codec, &raw) };
                 if rc == 0 {
                     Ok(())
                 } else {
@@ -522,6 +644,58 @@ impl Encoder {
                     None
                 }
             }
+            #[cfg(windows)]
+            EncoderBackend::QsvNative => {
+                let mut raw = mfx::QsvNativeTelemetry {
+                    frames_encoded: 0,
+                    idr_count: 0,
+                    reconfig_count: 0,
+                    last_encode_us: 0,
+                    last_convert_us: 0,
+                    avg_encode_us: 0,
+                    last_frame_bytes: 0,
+                    last_frame_qp: 0,
+                    last_frame_satd: 0,
+                    last_frame_is_key: 0,
+                    current_bitrate_kbps: 0,
+                    current_framerate: 0,
+                    current_vbv_bits: 0,
+                    current_max_frame_bytes: 0,
+                    current_min_qp: -1,
+                    current_max_qp: -1,
+                };
+                let rc = unsafe { mfx::qsv_enc_native_get_telemetry(self.codec, &mut raw) };
+                if rc == 0 {
+                    Some(EncoderTelemetry {
+                        frames_encoded: raw.frames_encoded,
+                        idr_count: raw.idr_count,
+                        reconfig_count: raw.reconfig_count,
+                        last_encode_us: raw.last_encode_us,
+                        last_convert_us: raw.last_convert_us,
+                        avg_encode_us: raw.avg_encode_us,
+                        last_frame_bytes: raw.last_frame_bytes,
+                        last_frame_qp: raw.last_frame_qp,
+                        last_frame_satd: raw.last_frame_satd,
+                        last_frame_is_key: raw.last_frame_is_key != 0,
+                        current_bitrate_kbps: raw.current_bitrate_kbps,
+                        current_framerate: raw.current_framerate,
+                        current_vbv_bits: raw.current_vbv_bits,
+                        current_max_frame_bytes: raw.current_max_frame_bytes,
+                        current_min_qp: if raw.current_min_qp >= 0 {
+                            Some(raw.current_min_qp as u8)
+                        } else {
+                            None
+                        },
+                        current_max_qp: if raw.current_max_qp >= 0 {
+                            Some(raw.current_max_qp as u8)
+                        } else {
+                            None
+                        },
+                    })
+                } else {
+                    None
+                }
+            }
             EncoderBackend::Ffmpeg => None,
         }
     }
@@ -535,6 +709,8 @@ impl Drop for Encoder {
                 EncoderBackend::NvencNative => nv::nvenc_native_destroy_encoder(self.codec),
                 #[cfg(windows)]
                 EncoderBackend::AmfNative => amf::amf_enc_native_destroy_encoder(self.codec),
+                #[cfg(windows)]
+                EncoderBackend::QsvNative => mfx::qsv_enc_native_destroy_encoder(self.codec),
                 EncoderBackend::Ffmpeg => {
                     let _ = ffmpeg::ffmpeg_vram_destroy_encoder(self.codec);
                 }

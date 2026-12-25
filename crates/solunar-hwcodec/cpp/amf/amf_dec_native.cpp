@@ -575,7 +575,7 @@ private:
     if (avg_decode_us_ == 0) {
       avg_decode_us_ = total_us;
     } else {
-      avg_decode_us_ = (avg_decode_us_ * 7U + total_us) / 8U;
+      avg_decode_us_ = (avg_decode_us_ * 9U + total_us) / 10U;
     }
 
     callback(dst_bgra, obj);

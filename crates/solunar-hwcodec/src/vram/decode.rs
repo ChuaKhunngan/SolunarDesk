@@ -4,7 +4,7 @@ use crate::{
     vram::{ffmpeg, DecodeContext, DecoderControlParams, DecoderTelemetry},
 };
 #[cfg(windows)]
-use crate::vram::{amf, nv};
+use crate::vram::{amf, mfx, nv};
 use log::{info, trace, warn};
 use std::ffi::c_void;
 
@@ -14,6 +14,8 @@ enum DecoderBackend {
     NvdecNative,
     #[cfg(windows)]
     AmfNative,
+    #[cfg(windows)]
+    QsvNative,
     Ffmpeg,
 }
 
@@ -38,7 +40,7 @@ extern "C" {
 impl Decoder {
     pub fn new(ctx: DecodeContext) -> Result<Self, ()> {
         init_av_log();
-        if ctx.driver != FFMPEG && ctx.driver != NV && ctx.driver != AMF {
+        if ctx.driver != FFMPEG && ctx.driver != NV && ctx.driver != AMF && ctx.driver != MFX {
             return Err(());
         }
 
@@ -107,6 +109,37 @@ impl Decoder {
                     );
                 }
             }
+
+            // Primary path on Windows Intel GPUs: native D3D11 + Intel oneVPL (libvpl v2.18.0)
+            // zero-copy decoder (H.264 / H.265 / AV1, 8-bit NV12 / 10-bit P010 SDR & HDR10).
+            let qsv_native_disabled = std::env::var("SOLUNAR_DISABLE_QSV_NATIVE")
+                .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+                .unwrap_or(false);
+            if !qsv_native_disabled && (ctx.vendor == MFX || ctx.driver == MFX) {
+                unsafe {
+                    let codec = mfx::qsv_dec_native_new_decoder(
+                        ctx.device.unwrap_or(std::ptr::null_mut()),
+                        ctx.luid,
+                        ctx.data_format as i32,
+                    );
+                    if !codec.is_null() {
+                        info!(
+                            "VRam Decoder using native Intel oneVPL (fmt={:?}, luid={})",
+                            ctx.data_format, ctx.luid
+                        );
+                        return Ok(Self {
+                            backend: DecoderBackend::QsvNative,
+                            codec,
+                            frames: Box::into_raw(Box::new(Vec::<DecodeFrame>::new())),
+                            ctx,
+                        });
+                    }
+                    warn!(
+                        "Native Intel oneVPL decoder init failed (fmt={:?}, luid={}); falling back to FFmpeg",
+                        ctx.data_format, ctx.luid
+                    );
+                }
+            }
         }
 
         unsafe {
@@ -149,6 +182,28 @@ impl Decoder {
         }
     }
 
+    pub fn is_native_qsv(&self) -> bool {
+        #[cfg(windows)]
+        {
+            return self.backend == DecoderBackend::QsvNative;
+        }
+        #[cfg(not(windows))]
+        {
+            false
+        }
+    }
+
+    pub fn is_native_vram(&self) -> bool {
+        #[cfg(windows)]
+        {
+            return !matches!(self.backend, DecoderBackend::Ffmpeg);
+        }
+        #[cfg(not(windows))]
+        {
+            false
+        }
+    }
+
     pub fn decode(&mut self, packet: &[u8]) -> Result<&mut Vec<DecodeFrame>, i32> {
         unsafe {
             (&mut *self.frames).clear();
@@ -163,6 +218,14 @@ impl Decoder {
                 ),
                 #[cfg(windows)]
                 DecoderBackend::AmfNative => amf::amf_dec_native_decode(
+                    self.codec,
+                    packet.as_ptr(),
+                    packet.len() as i32,
+                    Some(Self::callback),
+                    self.frames as *mut _ as *mut c_void,
+                ),
+                #[cfg(windows)]
+                DecoderBackend::QsvNative => mfx::qsv_dec_native_decode(
                     self.codec,
                     packet.as_ptr(),
                     packet.len() as i32,
@@ -203,6 +266,12 @@ impl Decoder {
                     Some(Self::callback),
                     self.frames as *mut _ as *mut c_void,
                 ),
+                #[cfg(windows)]
+                DecoderBackend::QsvNative => mfx::qsv_dec_native_flush(
+                    self.codec,
+                    Some(Self::callback),
+                    self.frames as *mut _ as *mut c_void,
+                ),
                 DecoderBackend::Ffmpeg => 0,
             };
             if ret != 0 {
@@ -223,6 +292,10 @@ impl Decoder {
             #[cfg(windows)]
             DecoderBackend::AmfNative => unsafe {
                 amf::amf_dec_native_set_max_display_delay(self.codec, max_delay)
+            },
+            #[cfg(windows)]
+            DecoderBackend::QsvNative => unsafe {
+                mfx::qsv_dec_native_set_max_display_delay(self.codec, max_delay)
             },
             DecoderBackend::Ffmpeg => 0,
         };
@@ -334,6 +407,46 @@ impl Decoder {
                     None
                 }
             }
+            #[cfg(windows)]
+            DecoderBackend::QsvNative => {
+                let mut raw = mfx::QsvNativeDecTelemetry {
+                    frames_decoded: 0,
+                    reconfig_count: 0,
+                    error_count: 0,
+                    last_decode_us: 0,
+                    last_convert_us: 0,
+                    avg_decode_us: 0,
+                    width: 0,
+                    height: 0,
+                    bit_depth: 0,
+                    chroma_format: 0,
+                    is_hdr10: 0,
+                    dpb_surfaces: 0,
+                    max_display_delay: 0,
+                    direct_interop: 0,
+                };
+                let rc = unsafe { mfx::qsv_dec_native_get_telemetry(self.codec, &mut raw) };
+                if rc == 0 {
+                    Some(DecoderTelemetry {
+                        frames_decoded: raw.frames_decoded,
+                        reconfig_count: raw.reconfig_count,
+                        error_count: raw.error_count,
+                        last_decode_us: raw.last_decode_us,
+                        last_convert_us: raw.last_convert_us,
+                        avg_decode_us: raw.avg_decode_us,
+                        width: raw.width,
+                        height: raw.height,
+                        bit_depth: raw.bit_depth,
+                        chroma_format: raw.chroma_format,
+                        is_hdr10: raw.is_hdr10 != 0,
+                        dpb_surfaces: raw.dpb_surfaces,
+                        max_display_delay: raw.max_display_delay,
+                        direct_interop: raw.direct_interop != 0,
+                    })
+                } else {
+                    None
+                }
+            }
             DecoderBackend::Ffmpeg => None,
         }
     }
@@ -361,6 +474,8 @@ impl Drop for Decoder {
                 DecoderBackend::NvdecNative => nv::nvdec_native_destroy_decoder(self.codec),
                 #[cfg(windows)]
                 DecoderBackend::AmfNative => amf::amf_dec_native_destroy_decoder(self.codec),
+                #[cfg(windows)]
+                DecoderBackend::QsvNative => mfx::qsv_dec_native_destroy_decoder(self.codec),
                 DecoderBackend::Ffmpeg => {
                     let _ = ffmpeg::ffmpeg_vram_destroy_decoder(self.codec);
                 }

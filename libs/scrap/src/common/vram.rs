@@ -687,6 +687,18 @@ impl VRamDecoder {
     pub fn is_native_nvdec(&self) -> bool {
         self.decoder.is_native_nvdec()
     }
+
+    pub fn is_native_amf(&self) -> bool {
+        self.decoder.is_native_amf()
+    }
+
+    pub fn is_native_qsv(&self) -> bool {
+        self.decoder.is_native_qsv()
+    }
+
+    pub fn is_native_vram(&self) -> bool {
+        self.decoder.is_native_vram()
+    }
 }
 
 pub struct VRamDecoderImage<'a> {
