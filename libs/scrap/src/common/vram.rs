@@ -743,7 +743,7 @@ fn query_dxgi_adapter_vram_info() -> HashMap<i64, AdapterVramInfo> {
         let mut factory: *mut IDXGIFactory1 = std::ptr::null_mut();
         if !SUCCEEDED(CreateDXGIFactory1(
             &IDXGIFactory1::uuidof(),
-            &mut factory as *mut _ as *mut *mut c_void,
+            &mut factory as *mut _ as *mut *mut winapi::ctypes::c_void,
         )) || factory.is_null()
         {
             return map;
