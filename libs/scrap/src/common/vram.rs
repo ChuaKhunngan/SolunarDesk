@@ -104,10 +104,20 @@ impl EncoderApi for VRamEncoder {
                 }
                 let framerate = config.framerate.clamp(15, 480);
                 let gop = config.keyframe_interval.unwrap_or(MAX_GOP as _) as i32;
+                let is_cross_gpu =
+                    config.device.luid != 0 && config.feature.luid != config.device.luid;
                 let mut ctx = EncodeContext {
                     f: config.feature.clone(),
                     d: DynamicContext {
-                        device: Some(config.device.device),
+                        // Same-GPU zero-copy shares the capture D3D11 device; cross-GPU
+                        // offload (iGPU capture -> discrete GPU encode) creates a dedicated
+                        // D3D11 device on `config.feature.luid` and stages the native
+                        // capture texture bit-for-bit without intermediate color conversion.
+                        device: if is_cross_gpu {
+                            None
+                        } else {
+                            Some(config.device.device)
+                        },
                         width: config.width as _,
                         height: config.height as _,
                         kbitrate: bitrate as _,
@@ -211,21 +221,40 @@ impl EncoderApi for VRamEncoder {
                         if active_hdr10 {
                             crate::dxgi::hdr::register_hdr10_encoder();
                         }
-                        log::info!(
-                            "VRAM zero-copy encoder active: vendor={:?}, luid={}, format={:?}, i444={}, hdr10={}, sdr10={}, {}x{} @ {}fps, bitrate={}kbps (cap={:?}, ceiling={}kbps)",
-                            config.feature.vendor,
-                            config.feature.luid,
-                            config.feature.data_format,
-                            effective_i444,
-                            active_hdr10,
-                            active_sdr10,
-                            config.width,
-                            config.height,
-                            framerate,
-                            actual_bitrate,
-                            config.max_bitrate_kbps,
-                            crate::hwcodec::learned_bitrate_ceiling(&ceiling_key)
-                        );
+                        if is_cross_gpu {
+                            log::info!(
+                                "VRAM cross-GPU offload encoder active: capture_luid={} -> encode_luid={}, vendor={:?}, format={:?}, i444={}, hdr10={}, sdr10={}, {}x{} @ {}fps, bitrate={}kbps (cap={:?}, ceiling={}kbps)",
+                                config.device.luid,
+                                config.feature.luid,
+                                config.feature.vendor,
+                                config.feature.data_format,
+                                effective_i444,
+                                active_hdr10,
+                                active_sdr10,
+                                config.width,
+                                config.height,
+                                framerate,
+                                actual_bitrate,
+                                config.max_bitrate_kbps,
+                                crate::hwcodec::learned_bitrate_ceiling(&ceiling_key)
+                            );
+                        } else {
+                            log::info!(
+                                "VRAM zero-copy encoder active: vendor={:?}, luid={}, format={:?}, i444={}, hdr10={}, sdr10={}, {}x{} @ {}fps, bitrate={}kbps (cap={:?}, ceiling={}kbps)",
+                                config.feature.vendor,
+                                config.feature.luid,
+                                config.feature.data_format,
+                                effective_i444,
+                                active_hdr10,
+                                active_sdr10,
+                                config.width,
+                                config.height,
+                                framerate,
+                                actual_bitrate,
+                                config.max_bitrate_kbps,
+                                crate::hwcodec::learned_bitrate_ceiling(&ceiling_key)
+                            );
+                        }
                         Ok(VRamEncoder {
                             encoder,
                             ctx,
@@ -425,23 +454,29 @@ impl VRamEncoder {
         device: &AdapterDevice,
         format: CodecFormat,
     ) -> Option<FeatureContext> {
-        let v: Vec<_> = Self::available_for_display(display_name, format)
-            .drain(..)
-            .filter(|e| e.luid == device.luid)
-            .collect();
-        if v.len() > 0 {
-            // prefer ffmpeg
-            if let Some(ctx) = v.iter().find(|c| c.driver == Driver::FFMPEG) {
-                return Some(ctx.clone());
+        let candidates = Self::available_for_display(display_name, format);
+        let adapters = query_dxgi_adapter_vram_info();
+        if let Some(selected) = select_vram_feature_with_adapter_info(
+            &candidates,
+            device.luid,
+            &adapters,
+        ) {
+            if device.luid != 0 && selected.luid != device.luid {
+                log::info!(
+                    "display {display_name}: integrated capture GPU (luid={}) -> offloading VRAM {:?} encode to discrete GPU (luid={}, vendor={:?})",
+                    device.luid,
+                    format,
+                    selected.luid,
+                    selected.vendor
+                );
             }
-            Some(v[0].clone())
-        } else {
-            #[cfg(any(windows, target_os = "macos"))]
-            if device.luid != 0 {
-                let _ = crate::hwcodec::trigger_recheck_if_gpu_changed("unknown_vram_luid");
-            }
-            None
+            return Some(selected);
         }
+        #[cfg(any(windows, target_os = "macos"))]
+        if device.luid != 0 {
+            let _ = crate::hwcodec::trigger_recheck_if_gpu_changed("unknown_vram_luid");
+        }
+        None
     }
 
     pub fn available(format: CodecFormat) -> Vec<FeatureContext> {
@@ -618,4 +653,280 @@ pub(crate) fn check_available_vram() -> (Vec<FeatureContext>, Vec<DecodeContext>
         decoders,
         available.serialize().unwrap_or_default(),
     )
+}
+
+const DISCRETE_GPU_MIN_VRAM_BYTES: u64 = 512 * 1024 * 1024;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct AdapterVramInfo {
+    dedicated_vram: u64,
+    is_software: bool,
+}
+
+impl AdapterVramInfo {
+    fn is_discrete(&self) -> bool {
+        !self.is_software && self.dedicated_vram >= DISCRETE_GPU_MIN_VRAM_BYTES
+    }
+}
+
+/// Select the VRAM encoder feature for a display:
+/// - Default (strictly preserved): same-GPU zero-copy (`e.luid == capture_luid`).
+/// - Exception (hybrid-GPU laptops / dual-GPU hosts): when the capture display is
+///   driven by an integrated GPU (`dedicated_vram < 512MB`) and at least one
+///   discrete hardware GPU (`dedicated_vram >= 512MB`, non-software) supports
+///   encoding `format`, offload to the discrete GPU with the largest dedicated
+///   VRAM regardless of vendor (NVIDIA / AMD / Intel Arc treated equally).
+fn select_vram_feature_with_adapter_info(
+    candidates: &[FeatureContext],
+    capture_luid: i64,
+    adapters: &HashMap<i64, AdapterVramInfo>,
+) -> Option<FeatureContext> {
+    let pick_preferred = |mut list: Vec<&FeatureContext>| -> Option<FeatureContext> {
+        if list.is_empty() {
+            return None;
+        }
+        if let Some(ctx) = list.iter().find(|c| c.driver == Driver::FFMPEG) {
+            return Some((*ctx).clone());
+        }
+        Some(list.remove(0).clone())
+    };
+
+    let capture_is_integrated = capture_luid != 0
+        && adapters
+            .get(&capture_luid)
+            .map(|info| !info.is_discrete())
+            .unwrap_or(false);
+
+    if capture_is_integrated {
+        let mut discrete_candidates: Vec<(&FeatureContext, u64)> = candidates
+            .iter()
+            .filter(|c| c.luid != 0 && c.luid != capture_luid)
+            .filter_map(|c| {
+                let info = adapters.get(&c.luid)?;
+                if info.is_discrete() {
+                    Some((c, info.dedicated_vram))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        if !discrete_candidates.is_empty() {
+            discrete_candidates.sort_by(|(a, a_vram), (b, b_vram)| {
+                let a_ffmpeg = a.driver == Driver::FFMPEG;
+                let b_ffmpeg = b.driver == Driver::FFMPEG;
+                b_ffmpeg
+                    .cmp(&a_ffmpeg)
+                    .then_with(|| b_vram.cmp(a_vram))
+            });
+            return Some(discrete_candidates[0].0.clone());
+        }
+    }
+
+    let same_gpu: Vec<&FeatureContext> = candidates
+        .iter()
+        .filter(|e| e.luid == capture_luid)
+        .collect();
+    pick_preferred(same_gpu)
+}
+
+#[cfg(windows)]
+fn query_dxgi_adapter_vram_info() -> HashMap<i64, AdapterVramInfo> {
+    use winapi::shared::dxgi::{
+        CreateDXGIFactory1, IDXGIAdapter1, IDXGIFactory1, DXGI_ADAPTER_DESC1,
+        DXGI_ADAPTER_FLAG_SOFTWARE,
+    };
+    use winapi::shared::winerror::{DXGI_ERROR_NOT_FOUND, SUCCEEDED};
+    use winapi::Interface;
+
+    let mut map = HashMap::new();
+    unsafe {
+        let mut factory: *mut IDXGIFactory1 = std::ptr::null_mut();
+        if !SUCCEEDED(CreateDXGIFactory1(
+            &IDXGIFactory1::uuidof(),
+            &mut factory as *mut _ as *mut *mut c_void,
+        )) || factory.is_null()
+        {
+            return map;
+        }
+        let mut i = 0u32;
+        loop {
+            let mut adapter: *mut IDXGIAdapter1 = std::ptr::null_mut();
+            let hr = (*factory).EnumAdapters1(i, &mut adapter);
+            if hr == DXGI_ERROR_NOT_FOUND || !SUCCEEDED(hr) || adapter.is_null() {
+                break;
+            }
+            let mut desc: DXGI_ADAPTER_DESC1 = std::mem::zeroed();
+            if SUCCEEDED((*adapter).GetDesc1(&mut desc)) {
+                let luid = ((desc.AdapterLuid.HighPart as i64) << 32)
+                    | (desc.AdapterLuid.LowPart as i64);
+                let is_software = desc.VendorId == 0x1414
+                    || (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) != 0;
+                map.insert(
+                    luid,
+                    AdapterVramInfo {
+                        dedicated_vram: desc.DedicatedVideoMemory as u64,
+                        is_software,
+                    },
+                );
+            }
+            (*adapter).Release();
+            i += 1;
+        }
+        (*factory).Release();
+    }
+    map
+}
+
+#[cfg(not(windows))]
+fn query_dxgi_adapter_vram_info() -> HashMap<i64, AdapterVramInfo> {
+    HashMap::new()
+}
+
+#[cfg(test)]
+mod cross_gpu_selection_tests {
+    use super::*;
+    use hwcodec::common::Vendor;
+
+    fn make_feature(luid: i64, vendor: Vendor) -> FeatureContext {
+        FeatureContext {
+            driver: Driver::FFMPEG,
+            vendor,
+            data_format: DataFormat::H265,
+            luid,
+        }
+    }
+
+    #[test]
+    fn discrete_capture_stays_zero_copy_even_with_larger_secondary_dgpu() {
+        let cap_luid = 100;
+        let other_dgpu = 200;
+        let candidates = vec![
+            make_feature(cap_luid, Vendor::AMD),
+            make_feature(other_dgpu, Vendor::NV),
+        ];
+        let mut adapters = HashMap::new();
+        adapters.insert(
+            cap_luid,
+            AdapterVramInfo {
+                dedicated_vram: 8 * 1024 * 1024 * 1024,
+                is_software: false,
+            },
+        );
+        adapters.insert(
+            other_dgpu,
+            AdapterVramInfo {
+                dedicated_vram: 24 * 1024 * 1024 * 1024,
+                is_software: false,
+            },
+        );
+        let selected = select_vram_feature_with_adapter_info(&candidates, cap_luid, &adapters)
+            .expect("should select encoder");
+        assert_eq!(selected.luid, cap_luid);
+    }
+
+    #[test]
+    fn igpu_only_host_stays_zero_copy() {
+        let igpu = 100;
+        let candidates = vec![make_feature(igpu, Vendor::AMD)];
+        let mut adapters = HashMap::new();
+        adapters.insert(
+            igpu,
+            AdapterVramInfo {
+                dedicated_vram: 256 * 1024 * 1024,
+                is_software: false,
+            },
+        );
+        let selected = select_vram_feature_with_adapter_info(&candidates, igpu, &adapters)
+            .expect("should select igpu encoder");
+        assert_eq!(selected.luid, igpu);
+    }
+
+    #[test]
+    fn igpu_capture_offloads_to_discrete_gpu_vendor_agnostically() {
+        let igpu = 100;
+        let amd_dgpu = 200;
+        let intel_arc_dgpu = 300;
+        let nv_dgpu = 400;
+        let warp = 500;
+
+        // Case 1: AMD iGPU + NVIDIA dGPU -> offloads to NVIDIA
+        let mut adapters = HashMap::new();
+        adapters.insert(
+            igpu,
+            AdapterVramInfo {
+                dedicated_vram: 256 * 1024 * 1024,
+                is_software: false,
+            },
+        );
+        adapters.insert(
+            nv_dgpu,
+            AdapterVramInfo {
+                dedicated_vram: 8 * 1024 * 1024 * 1024,
+                is_software: false,
+            },
+        );
+        adapters.insert(
+            warp,
+            AdapterVramInfo {
+                dedicated_vram: 16 * 1024 * 1024 * 1024,
+                is_software: true,
+            },
+        );
+        let candidates = vec![
+            make_feature(igpu, Vendor::AMD),
+            make_feature(warp, Vendor::INTEL),
+            make_feature(nv_dgpu, Vendor::NV),
+        ];
+        let selected = select_vram_feature_with_adapter_info(&candidates, igpu, &adapters)
+            .expect("should offload to nv dgpu");
+        assert_eq!(selected.luid, nv_dgpu);
+
+        // Case 2: Intel iGPU + AMD discrete GPU -> offloads to AMD (not NVIDIA-only)
+        let mut adapters2 = HashMap::new();
+        adapters2.insert(
+            igpu,
+            AdapterVramInfo {
+                dedicated_vram: 128 * 1024 * 1024,
+                is_software: false,
+            },
+        );
+        adapters2.insert(
+            amd_dgpu,
+            AdapterVramInfo {
+                dedicated_vram: 12 * 1024 * 1024 * 1024,
+                is_software: false,
+            },
+        );
+        let candidates2 = vec![
+            make_feature(igpu, Vendor::INTEL),
+            make_feature(amd_dgpu, Vendor::AMD),
+        ];
+        let selected2 = select_vram_feature_with_adapter_info(&candidates2, igpu, &adapters2)
+            .expect("should offload to amd dgpu");
+        assert_eq!(selected2.luid, amd_dgpu);
+
+        // Case 3: AMD iGPU + Intel Arc discrete GPU -> offloads to Intel Arc
+        let mut adapters3 = HashMap::new();
+        adapters3.insert(
+            igpu,
+            AdapterVramInfo {
+                dedicated_vram: 256 * 1024 * 1024,
+                is_software: false,
+            },
+        );
+        adapters3.insert(
+            intel_arc_dgpu,
+            AdapterVramInfo {
+                dedicated_vram: 16 * 1024 * 1024 * 1024,
+                is_software: false,
+            },
+        );
+        let candidates3 = vec![
+            make_feature(igpu, Vendor::AMD),
+            make_feature(intel_arc_dgpu, Vendor::INTEL),
+        ];
+        let selected3 = select_vram_feature_with_adapter_info(&candidates3, igpu, &adapters3)
+            .expect("should offload to intel arc dgpu");
+        assert_eq!(selected3.luid, intel_arc_dgpu);
+    }
 }

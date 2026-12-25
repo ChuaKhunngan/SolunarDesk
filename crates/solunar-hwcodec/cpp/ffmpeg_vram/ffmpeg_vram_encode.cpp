@@ -91,6 +91,14 @@ public:
   bool sdr10_ = false;
 #ifdef _WIN32
   CudaD3D11Interop cuda_interop_;
+  // Lossless native-format cross-GPU staging bridge (used only when capture
+  // texture lives on a different D3D11 device than the encode dGPU).
+  ComPtr<ID3D11Device> cross_src_device_ = nullptr;
+  ComPtr<ID3D11Texture2D> cross_src_staging_ = nullptr;
+  ComPtr<ID3D11Texture2D> cross_dst_texture_ = nullptr;
+  UINT cross_width_ = 0;
+  UINT cross_height_ = 0;
+  DXGI_FORMAT cross_format_ = DXGI_FORMAT_UNKNOWN;
 #endif
 
   const int align_ = 0;
@@ -335,6 +343,14 @@ public:
       release([&] { av_packet_free(&pkt_); });
 #ifdef _WIN32
     release([&] { cuda_interop_.Destroy(); });
+    release([&] {
+      cross_src_staging_.Reset();
+      cross_dst_texture_.Reset();
+      cross_src_device_.Reset();
+      cross_width_ = 0;
+      cross_height_ = 0;
+      cross_format_ = DXGI_FORMAT_UNKNOWN;
+    });
 #endif
     if (frame_)
       release([&] { av_frame_free(&frame_); });
@@ -563,7 +579,108 @@ private:
     return true;
   }
 
+#ifdef _WIN32
+  // If `srcTex` already lives on `d3d11Device_` (same-GPU zero-copy), return it
+  // directly with zero overhead. If it lives on another GPU (e.g. hybrid-GPU
+  // iGPU capture -> dGPU encode), copy the raw native DXGI texture bit-for-bit
+  // (preserving exact BGRA8 / FP16 scRGB format and full bit depth, with zero
+  // intermediate color-space conversion) onto `d3d11Device_`.
+  ID3D11Texture2D *stage_cross_gpu_texture(ID3D11Texture2D *srcTex) {
+    if (!srcTex || !d3d11Device_ || !d3d11DeviceContext_) {
+      return nullptr;
+    }
+    ComPtr<ID3D11Device> srcDev;
+    srcTex->GetDevice(&srcDev);
+    if (!srcDev || srcDev.Get() == d3d11Device_) {
+      return srcTex;
+    }
+
+    D3D11_TEXTURE2D_DESC srcDesc{};
+    srcTex->GetDesc(&srcDesc);
+    if (cross_src_device_.Get() != srcDev.Get() ||
+        cross_width_ != srcDesc.Width ||
+        cross_height_ != srcDesc.Height ||
+        cross_format_ != srcDesc.Format ||
+        !cross_src_staging_ || !cross_dst_texture_) {
+      cross_src_staging_.Reset();
+      cross_dst_texture_.Reset();
+      cross_src_device_ = srcDev;
+      cross_width_ = srcDesc.Width;
+      cross_height_ = srcDesc.Height;
+      cross_format_ = srcDesc.Format;
+
+      D3D11_TEXTURE2D_DESC stagingDesc{};
+      stagingDesc.Width = srcDesc.Width;
+      stagingDesc.Height = srcDesc.Height;
+      stagingDesc.MipLevels = 1;
+      stagingDesc.ArraySize = 1;
+      stagingDesc.Format = srcDesc.Format;
+      stagingDesc.SampleDesc.Count = 1;
+      stagingDesc.SampleDesc.Quality = 0;
+      stagingDesc.Usage = D3D11_USAGE_STAGING;
+      stagingDesc.BindFlags = 0;
+      stagingDesc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+      stagingDesc.MiscFlags = 0;
+      HRESULT hr = srcDev->CreateTexture2D(&stagingDesc, nullptr, &cross_src_staging_);
+      if (FAILED(hr)) {
+        LOG_ERROR(std::string("stage_cross_gpu_texture: CreateTexture2D(staging) failed, fmt=") +
+                  std::to_string(srcDesc.Format));
+        return nullptr;
+      }
+
+      D3D11_TEXTURE2D_DESC dstDesc{};
+      dstDesc.Width = srcDesc.Width;
+      dstDesc.Height = srcDesc.Height;
+      dstDesc.MipLevels = 1;
+      dstDesc.ArraySize = 1;
+      dstDesc.Format = srcDesc.Format;
+      dstDesc.SampleDesc.Count = 1;
+      dstDesc.SampleDesc.Quality = 0;
+      dstDesc.Usage = D3D11_USAGE_DEFAULT;
+      dstDesc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+      dstDesc.CPUAccessFlags = 0;
+      dstDesc.MiscFlags = 0;
+      hr = d3d11Device_->CreateTexture2D(&dstDesc, nullptr, &cross_dst_texture_);
+      if (FAILED(hr)) {
+        LOG_ERROR(std::string("stage_cross_gpu_texture: CreateTexture2D(dst) failed, fmt=") +
+                  std::to_string(srcDesc.Format));
+        cross_src_staging_.Reset();
+        return nullptr;
+      }
+      LOG_INFO(std::string("Cross-GPU native texture bridge initialized: ") +
+               std::to_string(srcDesc.Width) + "x" + std::to_string(srcDesc.Height) +
+               ", dxgi_fmt=" + std::to_string(srcDesc.Format));
+    }
+
+    ComPtr<ID3D11DeviceContext> srcCtx;
+    srcDev->GetImmediateContext(&srcCtx);
+    if (!srcCtx) {
+      LOG_ERROR(std::string("stage_cross_gpu_texture: failed to get source immediate context"));
+      return nullptr;
+    }
+    srcCtx->CopySubresourceRegion(cross_src_staging_.Get(), 0, 0, 0, 0, srcTex, 0, nullptr);
+    D3D11_MAPPED_SUBRESOURCE mapped{};
+    HRESULT hr = srcCtx->Map(cross_src_staging_.Get(), 0, D3D11_MAP_READ, 0, &mapped);
+    if (FAILED(hr)) {
+      LOG_ERROR(std::string("stage_cross_gpu_texture: Map failed"));
+      return nullptr;
+    }
+    d3d11DeviceContext_->UpdateSubresource(
+        cross_dst_texture_.Get(), 0, nullptr, mapped.pData, mapped.RowPitch, 0);
+    srcCtx->Unmap(cross_src_staging_.Get(), 0);
+    return cross_dst_texture_.Get();
+  }
+#endif
+
   bool convert(void *texture) {
+#ifdef _WIN32
+    ID3D11Texture2D *inputTex = stage_cross_gpu_texture((ID3D11Texture2D *)texture);
+    if (!inputTex) {
+      return false;
+    }
+#else
+    ID3D11Texture2D *inputTex = (ID3D11Texture2D *)texture;
+#endif
     if (frame_->format == AV_PIX_FMT_D3D11 ||
         frame_->format == AV_PIX_FMT_QSV) {
       ID3D11Texture2D *texture2D = (ID3D11Texture2D *)encode_texture_;
@@ -575,7 +692,7 @@ private:
         return false;
       }
       D3D11_TEXTURE2D_DESC srcDesc;
-      ((ID3D11Texture2D *)texture)->GetDesc(&srcDesc);
+      inputTex->GetDesc(&srcDesc);
       DXGI_COLOR_SPACE_TYPE colorSpace_in =
           (srcDesc.Format == DXGI_FORMAT_R16G16B16A16_FLOAT)
               ? DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709
@@ -598,7 +715,7 @@ private:
           colorSpace_out = DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P601;
         }
       }
-      if (!native_->BgraToNv12((ID3D11Texture2D *)texture, texture2D, width_,
+      if (!native_->BgraToNv12(inputTex, texture2D, width_,
                                height_, colorSpace_in, colorSpace_out)) {
         LOG_ERROR(std::string("convert: BgraToNv12 failed"));
         return false;
@@ -607,7 +724,7 @@ private:
     } else if (frame_->format == AV_PIX_FMT_CUDA) {
 #ifdef _WIN32
       if (!cuda_interop_.BgraTextureToCudaYuv444(
-              d3d11DeviceContext_, (ID3D11Texture2D *)texture, frame_->data[0],
+              d3d11DeviceContext_, inputTex, frame_->data[0],
               frame_->linesize[0], frame_->data[1], frame_->linesize[1],
               frame_->data[2], frame_->linesize[2])) {
         LOG_ERROR(std::string("convert: CUDA-D3D11 BGRA->YUV444P failed"));

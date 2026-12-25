@@ -63,7 +63,8 @@ env:
   VCPKG_COMMIT_ID: "9e593bb18ea69cc5095e012465dcd675a822ed0d"
   VCPKG_CMAKE_VERSION: "4.3.0"
   VERSION: "1.5.4"
-  APP_VERSION: "0.6.11"
+  # Fallback only; each job dynamically overrides APP_VERSION from flutter/pubspec.yaml after checkout.
+  APP_VERSION: "0.6.12"
   MACOS_P12_BASE64: "${{ secrets.MACOS_P12_BASE64 }}"
   UPLOAD_ARTIFACT: "${{ inputs.upload-artifact }}"
   EXPERIMENTAL_DIRECT_TRANSPORT: "${{ inputs.experimental-direct-transport }}"
@@ -121,6 +122,18 @@ jobs:
         with:
           persist-credentials: false
           submodules: recursive
+
+      - name: Resolve SolunarDesk app version
+        shell: bash
+        run: |
+          set -euo pipefail
+          PUBSPEC_VER=$(sed -nE 's/^version:[[:space:]]*([0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.]+)?).*/\1/p' flutter/pubspec.yaml | head -n 1)
+          if [ -z "$PUBSPEC_VER" ]; then
+            echo "::error::Failed to parse SolunarDesk version from flutter/pubspec.yaml"
+            exit 1
+          fi
+          echo "APP_VERSION=${PUBSPEC_VER}" >> "$GITHUB_ENV"
+          echo "Resolved SolunarDesk APP_VERSION=${PUBSPEC_VER} from flutter/pubspec.yaml"
 
       - name: Rust cache
         if: ${{ inputs.p2p-client }}
@@ -397,13 +410,6 @@ jobs:
 
           $msixArch = if ('${{ matrix.job.arch }}' -eq 'aarch64') { 'arm64' } else { 'x64' }
           $solunarVersion = '${{ env.APP_VERSION }}'
-          $appStatePath = "./flutter/lib/solunar/state/app_state.dart"
-          if (Test-Path $appStatePath) {
-            $appStateContent = Get-Content $appStatePath -Raw -Encoding UTF8
-            if ($appStateContent -match "appVersion\s*=\s*'([^']+)'") {
-              $solunarVersion = $Matches[1]
-            }
-          }
           Write-Host "Resolved SolunarDesk MSIX version: $solunarVersion"
 
           $verParts = ($solunarVersion -split '[^0-9]+') | Where-Object { $_ -ne '' }
@@ -508,12 +514,6 @@ jobs:
         if: ${{ env.UPLOAD_ARTIFACT == 'true' || (inputs.build-installer && inputs.desktop-test-artifacts) }}
         run: |
           SOLUNAR_VERSION="${{ env.APP_VERSION }}"
-          if [ -f "./flutter/lib/solunar/state/app_state.dart" ]; then
-            EXTRACTED_VERSION=$(sed -n "s/.*appVersion[[:space:]]*=[[:space:]]*'\([^']*\)'.*/\1/p" ./flutter/lib/solunar/state/app_state.dart | head -n 1)
-            if [ -n "$EXTRACTED_VERSION" ]; then
-              SOLUNAR_VERSION="$EXTRACTED_VERSION"
-            fi
-          fi
           echo "Resolved SolunarDesk installer version: $SOLUNAR_VERSION"
           INSTALL_ARGS=""
           OUT_SUFFIX=""
@@ -698,6 +698,18 @@ jobs:
         with:
           persist-credentials: false
           submodules: recursive
+
+      - name: Resolve SolunarDesk app version
+        shell: bash
+        run: |
+          set -euo pipefail
+          PUBSPEC_VER=$(sed -nE 's/^version:[[:space:]]*([0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.]+)?).*/\1/p' flutter/pubspec.yaml | head -n 1)
+          if [ -z "$PUBSPEC_VER" ]; then
+            echo "::error::Failed to parse SolunarDesk version from flutter/pubspec.yaml"
+            exit 1
+          fi
+          echo "APP_VERSION=${PUBSPEC_VER}" >> "$GITHUB_ENV"
+          echo "Resolved SolunarDesk APP_VERSION=${PUBSPEC_VER} from flutter/pubspec.yaml"
 
       - name: Rust cache
         if: ${{ inputs.p2p-client }}
@@ -934,12 +946,6 @@ jobs:
           set -euo pipefail
 
           SOLUNAR_VERSION="${{ env.APP_VERSION }}"
-          if [ -f "./flutter/lib/solunar/state/app_state.dart" ]; then
-            EXTRACTED_VERSION=$(sed -n "s/.*appVersion[[:space:]]*=[[:space:]]*'\([^']*\)'.*/\1/p" ./flutter/lib/solunar/state/app_state.dart | head -n 1)
-            if [ -n "$EXTRACTED_VERSION" ]; then
-              SOLUNAR_VERSION="$EXTRACTED_VERSION"
-            fi
-          fi
           echo "Resolved SolunarDesk DMG version: $SOLUNAR_VERSION"
 
           # Unlock temporary keychain
@@ -1133,6 +1139,18 @@ jobs:
         with:
           persist-credentials: false
           submodules: recursive
+
+      - name: Resolve SolunarDesk app version
+        shell: bash
+        run: |
+          set -euo pipefail
+          PUBSPEC_VER=$(sed -nE 's/^version:[[:space:]]*([0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.]+)?).*/\1/p' flutter/pubspec.yaml | head -n 1)
+          if [ -z "$PUBSPEC_VER" ]; then
+            echo "::error::Failed to parse SolunarDesk version from flutter/pubspec.yaml"
+            exit 1
+          fi
+          echo "APP_VERSION=${PUBSPEC_VER}" >> "$GITHUB_ENV"
+          echo "Resolved SolunarDesk APP_VERSION=${PUBSPEC_VER} from flutter/pubspec.yaml"
 
       - name: Set Swap Space
         uses: pierotofy/set-swap-space@49819abfb41bd9b44fb781159c033dba90353a7c # v1.0
