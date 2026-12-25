@@ -1,6 +1,5 @@
 #include "solunar_win_pacer.h"
 
-#include "solunar_d3d_cas.h"
 #include "solunar_win_hdr_direct.h"
 
 #include <d3d11.h>
@@ -258,7 +257,6 @@ struct QueuedFrame {
   uint64_t fence_id = 0;
   uint64_t fence_value = 0;
   double arrival_time = 0.0;
-  bool cas_applied = false;
 };
 
 constexpr size_t kCadenceWindowSize = 72;
@@ -497,10 +495,10 @@ class SolunarWinFramePacer {
 
   void SubmitTexture(void* output_ptr,
                      void* d3d11_tex,
-                     float sharpness,
+                     float /*sharpness*/,
                      SolunarWinDeliverTextureFn deliver_fn) {
     if (!output_ptr || !d3d11_tex || !deliver_fn) return;
-    last_sharpness_.store(sharpness, std::memory_order_relaxed);
+    last_sharpness_.store(0.0f, std::memory_order_relaxed);
 
     const bool pacing_enabled = enabled_.load(std::memory_order_acquire);
     // Windowed non-direct Pacer-OFF can deliver directly to Flutter's VSync-
@@ -509,11 +507,7 @@ class SolunarWinFramePacer {
     // in WorkerLoop below so Wi-Fi arrival clumps never thrash FLIP_DISCARD.
     if (!pacing_enabled &&
         SolunarWinDirectHasActiveTargetForOutput(output_ptr) == 0) {
-      void* out_tex = d3d11_tex;
-      if (sharpness > 0.001f) {
-        out_tex = SolunarWinProcessCasTexture(d3d11_tex, sharpness);
-      }
-      deliver_fn(output_ptr, out_tex);
+      deliver_fn(output_ptr, d3d11_tex);
       const double now = NowSeconds();
       std::string log_line;
       {
@@ -563,21 +557,12 @@ class SolunarWinFramePacer {
       }
       copy_ring = st.copy_ring;
     }
-    const bool direct_active =
-        SolunarWinDirectHasActiveTargetForOutput(output_ptr) != 0;
+    (void)is_first_frame_for_stream;
     ComPtr<ID3D11Texture2D> owned_tex;
     HANDLE owned_fence_handle = nullptr;
     uint64_t owned_fence_id = 0;
     uint64_t owned_fence_value = 0;
-    bool cas_applied = false;
-    if (!direct_active && !is_first_frame_for_stream && sharpness > 0.001f) {
-      void* cas_tex = SolunarWinProcessCasTexture(d3d11_tex, sharpness);
-      if (cas_tex && cas_tex != d3d11_tex) {
-        owned_tex = static_cast<ID3D11Texture2D*>(cas_tex);
-        cas_applied = true;
-      }
-    }
-    if (!owned_tex) {
+    {
       std::lock_guard<std::mutex> clock(copy_ring->mutex);
       owned_tex = copy_ring->ring.CopyFrom(
           static_cast<ID3D11Texture2D*>(d3d11_tex), &owned_fence_handle,
@@ -645,7 +630,6 @@ class SolunarWinFramePacer {
           qf.fence_id = owned_fence_id;
           qf.fence_value = owned_fence_value;
           qf.arrival_time = now;
-          qf.cas_applied = cas_applied;
           st.queue.push_back(std::move(qf));
           if (st.queue.size() > st.stats_max_q) {
             st.stats_max_q = st.queue.size();
@@ -732,7 +716,6 @@ class SolunarWinFramePacer {
             qf.fence_id = owned_fence_id;
             qf.fence_value = owned_fence_value;
             qf.arrival_time = now;
-            qf.cas_applied = cas_applied;
             st.queue.push_back(std::move(qf));
             if (st.queue.size() > st.stats_max_q) {
               st.stats_max_q = st.queue.size();
@@ -755,10 +738,9 @@ class SolunarWinFramePacer {
         char buf[224];
         std::snprintf(
             buf, sizeof(buf),
-            "Windows first-frame sync deliver: out=%p %ux%u fmt=%u bind=0x%x misc=0x%x sharp=%.2f",
+            "Windows first-frame sync deliver: out=%p %ux%u fmt=%u bind=0x%x misc=0x%x",
             output_ptr, desc.Width, desc.Height,
-            static_cast<unsigned>(desc.Format), desc.BindFlags, desc.MiscFlags,
-            sharpness);
+            static_cast<unsigned>(desc.Format), desc.BindFlags, desc.MiscFlags);
         EmitPacerLog(buf);
       }
       std::lock_guard<std::mutex> dlock(deliver_mutex_);
@@ -768,12 +750,8 @@ class SolunarWinFramePacer {
         // D3D11Output::EnsureTexture initializes surface_desc_.
         SolunarWinDirectSubmitFrameEx(output_ptr, owned_tex.Get(),
                                       owned_fence_handle, owned_fence_id,
-                                      owned_fence_value, sharpness);
-        void* out_tex = owned_tex.Get();
-        if (sharpness > 0.001f) {
-          out_tex = SolunarWinProcessCasTexture(out_tex, sharpness);
-        }
-        deliver_fn(output_ptr, out_tex);
+                                      owned_fence_value, 0.0f);
+        deliver_fn(output_ptr, owned_tex.Get());
       }
       return;
     }
@@ -818,7 +796,6 @@ class SolunarWinFramePacer {
       dxgi_device_ref_.Reset();
       cached_monitor_ = nullptr;
     }
-    SolunarWinCasClearCache();
     SolunarWinHdrShutdown();
     {
       // Allow the process-wide singleton to restart cleanly for later windows.
@@ -935,7 +912,6 @@ class SolunarWinFramePacer {
       HANDLE fence_handle;
       uint64_t fence_id;
       uint64_t fence_value;
-      bool cas_applied;
     };
     std::vector<DeliveryItem> batch;
     batch.reserve(4);
@@ -1014,8 +990,7 @@ class SolunarWinFramePacer {
                     st.stats_out_count += 1;
                     batch.push_back({kv.first, st.deliver_fn,
                                      std::move(qf.texture), qf.fence_handle,
-                                     qf.fence_id, qf.fence_value,
-                                     qf.cas_applied});
+                                     qf.fence_id, qf.fence_value});
                   }
                 }
                 std::string line = MaybeFlushStats(st, now, period, false);
@@ -1064,7 +1039,6 @@ class SolunarWinFramePacer {
               HANDLE chosen_fence_handle = nullptr;
               uint64_t chosen_fence_id = 0;
               uint64_t chosen_fence_value = 0;
-              bool chosen_cas_applied = false;
               const double head_age = now - st.queue.front().arrival_time;
               const size_t keep_frames = (std::min)(
                   static_cast<size_t>(8),
@@ -1085,7 +1059,6 @@ class SolunarWinFramePacer {
                 chosen_fence_handle = st.queue.front().fence_handle;
                 chosen_fence_id = st.queue.front().fence_id;
                 chosen_fence_value = st.queue.front().fence_value;
-                chosen_cas_applied = st.queue.front().cas_applied;
                 st.queue.pop_front();
                 st.ema_queue_depth = static_cast<double>(st.queue.size());
                 ScheduleNextDelivery(st, base_cadence, period, target_cushion);
@@ -1114,7 +1087,6 @@ class SolunarWinFramePacer {
                 chosen_fence_handle = st.queue.front().fence_handle;
                 chosen_fence_id = st.queue.front().fence_id;
                 chosen_fence_value = st.queue.front().fence_value;
-                chosen_cas_applied = st.queue.front().cas_applied;
                 st.queue.pop_front();
                 st.ema_queue_depth = st.ema_queue_depth * 0.90 +
                                      static_cast<double>(st.queue.size()) * 0.10;
@@ -1132,7 +1104,7 @@ class SolunarWinFramePacer {
                 st.stats_out_count += 1;
                 batch.push_back({kv.first, st.deliver_fn, std::move(chosen),
                                  chosen_fence_handle, chosen_fence_id,
-                                 chosen_fence_value, chosen_cas_applied});
+                                 chosen_fence_value});
               }
               std::string line = MaybeFlushStats(st, now, period, true);
               if (!line.empty()) log_lines.push_back(std::move(line));
@@ -1148,27 +1120,21 @@ class SolunarWinFramePacer {
         double present_ms = 0.0;
         if (!batch.empty()) {
           const double t_del0 = NowSeconds();
-          const float sharp = last_sharpness_.load(std::memory_order_relaxed);
           std::lock_guard<std::mutex> dlock(deliver_mutex_);
           bool any_direct_dirty = false;
           for (auto& item : batch) {
             if (IsOutputRegisteredLocked(item.output_ptr)) {
-              if (!item.cas_applied &&
-                  SolunarWinDirectUpdateTextureEx(
+              if (SolunarWinDirectUpdateTextureEx(
                       item.output_ptr, item.texture.Get(), item.fence_handle,
                       item.fence_id, item.fence_value) != 0) {
                 any_direct_dirty = true;
               } else {
-                void* out_tex = item.texture.Get();
-                if (!item.cas_applied && sharp > 0.001f) {
-                  out_tex = SolunarWinProcessCasTexture(out_tex, sharp);
-                }
-                item.deliver_fn(item.output_ptr, out_tex);
+                item.deliver_fn(item.output_ptr, item.texture.Get());
               }
             }
           }
           if (any_direct_dirty) {
-            SolunarWinDirectPresentDirty(sharp);
+            SolunarWinDirectPresentDirty(0.0f);
           }
           present_ms = (NowSeconds() - t_del0) * 1000.0;
         }
@@ -1205,7 +1171,7 @@ class SolunarWinFramePacer {
   std::atomic<size_t> active_stream_count_{0};
   std::atomic<double> refresh_period_sec_{1.0 / 60.0};
   std::atomic<double> effective_period_sec_{1.0 / 60.0};
-  std::atomic<float> last_sharpness_{0.35f};
+  std::atomic<float> last_sharpness_{0.0f};
 
   std::mutex queue_mutex_;
   std::mutex deliver_mutex_;

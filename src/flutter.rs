@@ -81,15 +81,6 @@ lazy_static::lazy_static! {
 }
 
 #[cfg(all(target_os = "windows", feature = "vram"))]
-static SOLUNAR_WIN_CAS_SHARPNESS: std::sync::atomic::AtomicU32 =
-    std::sync::atomic::AtomicU32::new(0x3eb33333); // 0.35f32
-
-#[cfg(all(target_os = "windows", feature = "vram"))]
-pub fn set_win_cas_sharpness(sharpness: f32) {
-    SOLUNAR_WIN_CAS_SHARPNESS.store(sharpness.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
-}
-
-#[cfg(all(target_os = "windows", feature = "vram"))]
 pub fn set_win_frame_pacing(enabled: bool) {
     if let Ok(lib) = &*SELF_EXE_LIB {
         if let Ok(sym) = unsafe { lib.symbol::<SolunarWinSetFramePacingFn>("SolunarWinSetFramePacing") } {
@@ -346,10 +337,6 @@ pub type FlutterGpuTextureRendererPluginCApiSetTexture =
 pub type FlutterGpuTextureRendererPluginCApiGetAdapterLuid = unsafe extern "C" fn() -> i64;
 
 #[cfg(all(target_os = "windows", feature = "vram"))]
-type SolunarWinProcessCasTextureFn =
-    unsafe extern "C" fn(d3d11_tex: *mut c_void, sharpness: f32) -> *mut c_void;
-
-#[cfg(all(target_os = "windows", feature = "vram"))]
 type SolunarWinSetFramePacingFn = unsafe extern "C" fn(enabled: c_int);
 
 #[cfg(all(target_os = "windows", feature = "vram"))]
@@ -390,8 +377,6 @@ struct VideoRenderer {
     on_rgba_func: Option<Symbol<'static, FlutterRgbaRendererPluginOnRgba>>,
     #[cfg(any(feature = "vram", target_os = "macos"))]
     on_texture_func: Option<Symbol<'static, FlutterGpuTextureRendererPluginCApiSetTexture>>,
-    #[cfg(all(target_os = "windows", feature = "vram"))]
-    cas_process_func: Option<Symbol<'static, SolunarWinProcessCasTextureFn>>,
     #[cfg(all(target_os = "windows", feature = "vram"))]
     win_submit_texture_func: Option<Symbol<'static, SolunarWinSubmitTextureFn>>,
     #[cfg(all(target_os = "windows", feature = "vram"))]
@@ -466,27 +451,13 @@ impl Default for VideoRenderer {
         };
 
         #[cfg(all(target_os = "windows", feature = "vram"))]
-        let (cas_process_func, win_submit_texture_func, win_unregister_output_func) = {
-            let opt = LocalConfig::get_option("solunar-gpu-sharpening");
-            set_win_cas_sharpness(if opt == "N" { 0.0 } else { 0.35 });
+        let (win_submit_texture_func, win_unregister_output_func) = {
             let pacing_opt = LocalConfig::get_option("solunar-frame-pacing");
             set_win_frame_pacing(
                 pacing_opt == "Y" || pacing_opt.eq_ignore_ascii_case("true"),
             );
             match &*SELF_EXE_LIB {
                 Ok(lib) => {
-                    let cas = match unsafe {
-                        lib.symbol::<SolunarWinProcessCasTextureFn>("SolunarWinProcessCasTexture")
-                    } {
-                        Ok(sym) => {
-                            log::info!("Windows D3D11 1-pass FidelityFX CAS GPU sharpener active");
-                            Some(sym)
-                        }
-                        Err(e) => {
-                            log::debug!("SolunarWinProcessCasTexture not found in host exe: {e}");
-                            None
-                        }
-                    };
                     let submit = match unsafe {
                         lib.symbol::<SolunarWinSubmitTextureFn>("SolunarWinSubmitTexture")
                     } {
@@ -503,9 +474,9 @@ impl Default for VideoRenderer {
                         lib.symbol::<SolunarWinUnregisterOutputFn>("SolunarWinUnregisterOutput")
                             .ok()
                     };
-                    (cas, submit, unregister)
+                    (submit, unregister)
                 }
-                Err(_) => (None, None, None),
+                Err(_) => (None, None),
             }
         };
 
@@ -517,8 +488,6 @@ impl Default for VideoRenderer {
             on_rgba_func,
             #[cfg(any(feature = "vram", target_os = "macos"))]
             on_texture_func,
-            #[cfg(all(target_os = "windows", feature = "vram"))]
-            cas_process_func,
             #[cfg(all(target_os = "windows", feature = "vram"))]
             win_submit_texture_func,
             #[cfg(all(target_os = "windows", feature = "vram"))]
@@ -731,22 +700,11 @@ impl VideoRenderer {
             if let Some(func) = &self.on_texture_func {
                 #[cfg(all(target_os = "windows", feature = "vram"))]
                 {
-                    let sharpness =
-                        f32::from_bits(SOLUNAR_WIN_CAS_SHARPNESS.load(Ordering::Relaxed));
                     if let Some(submit_fn) = &self.win_submit_texture_func {
                         unsafe {
-                            submit_fn(info.gpu_output_ptr as _, texture, sharpness, **func);
+                            submit_fn(info.gpu_output_ptr as _, texture, 0.0f32, **func);
                         }
                     } else {
-                        let texture = if let Some(cas_fn) = &self.cas_process_func {
-                            if sharpness > 0.001 {
-                                unsafe { cas_fn(texture, sharpness) }
-                            } else {
-                                texture
-                            }
-                        } else {
-                            texture
-                        };
                         unsafe { func(info.gpu_output_ptr as _, texture) };
                     }
                 }

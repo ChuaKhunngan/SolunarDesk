@@ -92,18 +92,6 @@ inline float3 sample_nv12(texture2d<float, access::sample> texY,
     return ycbcr_to_rgb(y, cbcr, fullRange, colorMatrix);
 }
 
-inline float3 apply_cas(float3 c, float3 n, float3 s, float3 w, float3 e, float sharpness) {
-    if (sharpness <= 0.001) return c;
-    float3 mn = min(c, min(min(n, s), min(w, e)));
-    float3 mx = max(c, max(max(n, s), max(w, e)));
-    float3 amp = clamp(min(mn, 1.0 - mx) / max(mx, float3(1e-4)), 0.0, 1.0);
-    amp = sqrt(amp);
-    float peak = -1.0 / mix(8.0, 5.0, clamp(sharpness, 0.0, 1.0));
-    float3 weight = amp * peak;
-    float3 denom = 1.0 + 4.0 * weight;
-    return clamp((c + (n + s + w + e) * weight) / denom, 0.0, 1.0);
-}
-
 fragment float4 solunar_nv12_cas_fs(VertexOut in [[stage_in]],
                                     texture2d<float, access::sample> texY [[texture(0)]],
                                     texture2d<float, access::sample> texUV [[texture(1)]],
@@ -111,15 +99,7 @@ fragment float4 solunar_nv12_cas_fs(VertexOut in [[stage_in]],
                                     constant SolunarDirectUniforms& u [[buffer(0)]]) {
     float2 uv = map_uv(in.uv, u.uvRect);
     float3 c = sample_nv12(texY, texUV, linSampler, uv, u.fullRange, u.colorMatrix);
-    if (u.sharpness <= 0.001) {
-        return float4(c, 1.0);
-    }
-    float2 texel = float2(1.0 / float(texY.get_width()), 1.0 / float(texY.get_height()));
-    float3 n = sample_nv12(texY, texUV, linSampler, clamp_uv(uv + float2(0.0, -texel.y), u.uvRect), u.fullRange, u.colorMatrix);
-    float3 s = sample_nv12(texY, texUV, linSampler, clamp_uv(uv + float2(0.0,  texel.y), u.uvRect), u.fullRange, u.colorMatrix);
-    float3 w = sample_nv12(texY, texUV, linSampler, clamp_uv(uv + float2(-texel.x, 0.0), u.uvRect), u.fullRange, u.colorMatrix);
-    float3 e = sample_nv12(texY, texUV, linSampler, clamp_uv(uv + float2( texel.x, 0.0), u.uvRect), u.fullRange, u.colorMatrix);
-    return float4(apply_cas(c, n, s, w, e, u.sharpness), 1.0);
+    return float4(c, 1.0);
 }
 
 fragment float4 solunar_bgra_cas_fs(VertexOut in [[stage_in]],
@@ -128,15 +108,7 @@ fragment float4 solunar_bgra_cas_fs(VertexOut in [[stage_in]],
                                     constant SolunarDirectUniforms& u [[buffer(0)]]) {
     float2 uv = map_uv(in.uv, u.uvRect);
     float3 c = texRGBA.sample(linSampler, uv).rgb;
-    if (u.sharpness <= 0.001) {
-        return float4(c, 1.0);
-    }
-    float2 texel = float2(1.0 / float(texRGBA.get_width()), 1.0 / float(texRGBA.get_height()));
-    float3 n = texRGBA.sample(linSampler, clamp_uv(uv + float2(0.0, -texel.y), u.uvRect)).rgb;
-    float3 s = texRGBA.sample(linSampler, clamp_uv(uv + float2(0.0,  texel.y), u.uvRect)).rgb;
-    float3 w = texRGBA.sample(linSampler, clamp_uv(uv + float2(-texel.x, 0.0), u.uvRect)).rgb;
-    float3 e = texRGBA.sample(linSampler, clamp_uv(uv + float2( texel.x, 0.0), u.uvRect)).rgb;
-    return float4(apply_cas(c, n, s, w, e, u.sharpness), 1.0);
+    return float4(c, 1.0);
 }
 
 inline float3 sample_p010_bt2020(texture2d<float, access::sample> texY,
@@ -178,14 +150,6 @@ fragment float4 solunar_p010_pq_cas_fs(VertexOut in [[stage_in]],
                                        constant SolunarDirectUniforms& u [[buffer(0)]]) {
     float2 uv = map_uv(in.uv, u.uvRect);
     float3 c = sample_p010_bt2020(texY, texUV, linSampler, uv, u.fullRange);
-    if (u.sharpness > 0.001) {
-        float2 texel = float2(1.0 / float(texY.get_width()), 1.0 / float(texY.get_height()));
-        float3 n = sample_p010_bt2020(texY, texUV, linSampler, clamp_uv(uv + float2(0.0, -texel.y), u.uvRect), u.fullRange);
-        float3 s = sample_p010_bt2020(texY, texUV, linSampler, clamp_uv(uv + float2(0.0,  texel.y), u.uvRect), u.fullRange);
-        float3 w = sample_p010_bt2020(texY, texUV, linSampler, clamp_uv(uv + float2(-texel.x, 0.0), u.uvRect), u.fullRange);
-        float3 e = sample_p010_bt2020(texY, texUV, linSampler, clamp_uv(uv + float2( texel.x, 0.0), u.uvRect), u.fullRange);
-        c = apply_cas(c, n, s, w, e, u.sharpness);
-    }
     return float4(pq_to_linear_edr(c), 1.0);
 }
 
@@ -196,14 +160,6 @@ fragment float4 solunar_p010_pq_tonemap_fs(VertexOut in [[stage_in]],
                                            constant SolunarDirectUniforms& u [[buffer(0)]]) {
     float2 uv = map_uv(in.uv, u.uvRect);
     float3 c = sample_p010_bt2020(texY, texUV, linSampler, uv, u.fullRange);
-    if (u.sharpness > 0.001) {
-        float2 texel = float2(1.0 / float(texY.get_width()), 1.0 / float(texY.get_height()));
-        float3 n = sample_p010_bt2020(texY, texUV, linSampler, clamp_uv(uv + float2(0.0, -texel.y), u.uvRect), u.fullRange);
-        float3 s = sample_p010_bt2020(texY, texUV, linSampler, clamp_uv(uv + float2(0.0,  texel.y), u.uvRect), u.fullRange);
-        float3 w = sample_p010_bt2020(texY, texUV, linSampler, clamp_uv(uv + float2(-texel.x, 0.0), u.uvRect), u.fullRange);
-        float3 e = sample_p010_bt2020(texY, texUV, linSampler, clamp_uv(uv + float2( texel.x, 0.0), u.uvRect), u.fullRange);
-        c = apply_cas(c, n, s, w, e, u.sharpness);
-    }
     float3 lin2020 = pq_to_linear_edr(c);
     // Linear ITU-R BT.2020 -> Linear Display P3 (D65)
     float3 linP3 = float3(
@@ -244,15 +200,7 @@ fragment float4 solunar_yuv444_cas_fs(VertexOut in [[stage_in]],
                                       constant SolunarDirectUniforms& u [[buffer(0)]]) {
     float2 uv = map_uv(in.uv, u.uvRect);
     float3 c = sample_yuv444(texY, texU, texV, linSampler, uv, u.fullRange, u.colorMatrix);
-    if (u.sharpness <= 0.001) {
-        return float4(c, 1.0);
-    }
-    float2 texel = float2(1.0 / float(texY.get_width()), 1.0 / float(texY.get_height()));
-    float3 n = sample_yuv444(texY, texU, texV, linSampler, clamp_uv(uv + float2(0.0, -texel.y), u.uvRect), u.fullRange, u.colorMatrix);
-    float3 s = sample_yuv444(texY, texU, texV, linSampler, clamp_uv(uv + float2(0.0,  texel.y), u.uvRect), u.fullRange, u.colorMatrix);
-    float3 w = sample_yuv444(texY, texU, texV, linSampler, clamp_uv(uv + float2(-texel.x, 0.0), u.uvRect), u.fullRange, u.colorMatrix);
-    float3 e = sample_yuv444(texY, texU, texV, linSampler, clamp_uv(uv + float2( texel.x, 0.0), u.uvRect), u.fullRange, u.colorMatrix);
-    return float4(apply_cas(c, n, s, w, e, u.sharpness), 1.0);
+    return float4(c, 1.0);
 }
 
 inline float3 srgb_to_linear_bt2020(float3 srgb) {
@@ -273,14 +221,6 @@ fragment float4 solunar_nv12_cas_edr_fs(VertexOut in [[stage_in]],
                                         constant SolunarDirectUniforms& u [[buffer(0)]]) {
     float2 uv = map_uv(in.uv, u.uvRect);
     float3 c = sample_nv12(texY, texUV, linSampler, uv, u.fullRange, u.colorMatrix);
-    if (u.sharpness > 0.001) {
-        float2 texel = float2(1.0 / float(texY.get_width()), 1.0 / float(texY.get_height()));
-        float3 n = sample_nv12(texY, texUV, linSampler, clamp_uv(uv + float2(0.0, -texel.y), u.uvRect), u.fullRange, u.colorMatrix);
-        float3 s = sample_nv12(texY, texUV, linSampler, clamp_uv(uv + float2(0.0,  texel.y), u.uvRect), u.fullRange, u.colorMatrix);
-        float3 w = sample_nv12(texY, texUV, linSampler, clamp_uv(uv + float2(-texel.x, 0.0), u.uvRect), u.fullRange, u.colorMatrix);
-        float3 e = sample_nv12(texY, texUV, linSampler, clamp_uv(uv + float2( texel.x, 0.0), u.uvRect), u.fullRange, u.colorMatrix);
-        c = apply_cas(c, n, s, w, e, u.sharpness);
-    }
     return float4(srgb_to_linear_bt2020(c), 1.0);
 }
 
@@ -290,14 +230,6 @@ fragment float4 solunar_bgra_cas_edr_fs(VertexOut in [[stage_in]],
                                         constant SolunarDirectUniforms& u [[buffer(0)]]) {
     float2 uv = map_uv(in.uv, u.uvRect);
     float3 c = texRGBA.sample(linSampler, uv).rgb;
-    if (u.sharpness > 0.001) {
-        float2 texel = float2(1.0 / float(texRGBA.get_width()), 1.0 / float(texRGBA.get_height()));
-        float3 n = texRGBA.sample(linSampler, clamp_uv(uv + float2(0.0, -texel.y), u.uvRect)).rgb;
-        float3 s = texRGBA.sample(linSampler, clamp_uv(uv + float2(0.0,  texel.y), u.uvRect)).rgb;
-        float3 w = texRGBA.sample(linSampler, clamp_uv(uv + float2(-texel.x, 0.0), u.uvRect)).rgb;
-        float3 e = texRGBA.sample(linSampler, clamp_uv(uv + float2( texel.x, 0.0), u.uvRect)).rgb;
-        c = apply_cas(c, n, s, w, e, u.sharpness);
-    }
     return float4(srgb_to_linear_bt2020(c), 1.0);
 }
 
@@ -309,14 +241,6 @@ fragment float4 solunar_yuv444_cas_edr_fs(VertexOut in [[stage_in]],
                                           constant SolunarDirectUniforms& u [[buffer(0)]]) {
     float2 uv = map_uv(in.uv, u.uvRect);
     float3 c = sample_yuv444(texY, texU, texV, linSampler, uv, u.fullRange, u.colorMatrix);
-    if (u.sharpness > 0.001) {
-        float2 texel = float2(1.0 / float(texY.get_width()), 1.0 / float(texY.get_height()));
-        float3 n = sample_yuv444(texY, texU, texV, linSampler, clamp_uv(uv + float2(0.0, -texel.y), u.uvRect), u.fullRange, u.colorMatrix);
-        float3 s = sample_yuv444(texY, texU, texV, linSampler, clamp_uv(uv + float2(0.0,  texel.y), u.uvRect), u.fullRange, u.colorMatrix);
-        float3 w = sample_yuv444(texY, texU, texV, linSampler, clamp_uv(uv + float2(-texel.x, 0.0), u.uvRect), u.fullRange, u.colorMatrix);
-        float3 e = sample_yuv444(texY, texU, texV, linSampler, clamp_uv(uv + float2( texel.x, 0.0), u.uvRect), u.fullRange, u.colorMatrix);
-        c = apply_cas(c, n, s, w, e, u.sharpness);
-    }
     return float4(srgb_to_linear_bt2020(c), 1.0);
 }
 """
@@ -435,7 +359,7 @@ final class SolunarMetalDirectRenderer {
     private var pendingSurfaces: [ObjectIdentifier: (metalView: SolunarMetalDirectView, flutterVC: FlutterViewController)] = [:]
     private var latestBuffers: [BufferKey: (buffer: CVPixelBuffer, seq: UInt64)] = [:]
     private var globalFrameSeq: UInt64 = 0
-    private var sharpness: Float = 0.35
+    private var sharpness: Float = 0.0
     private var windowedPools: [String: CVPixelBufferPool] = [:]
     private var windowedPoolOrder: [String] = []
     private let maxWindowedPools = 12
@@ -607,9 +531,8 @@ final class SolunarMetalDirectRenderer {
     }
 
     func setSharpness(_ value: Float) {
-        let clamped = max(0.0, min(1.0, value))
         os_unfair_lock_lock(&lock)
-        self.sharpness = clamped
+        self.sharpness = 0.0
         os_unfair_lock_unlock(&lock)
     }
 
@@ -1015,7 +938,7 @@ final class SolunarMetalDirectRenderer {
         entry.textureId = canActivate ? textureId : -1
         entry.uvRect = clampedUv
         entry.pieces = canActivate ? [DirectPiece(textureId: textureId, dstNorm: CGRect(x: 0, y: 0, width: 1, height: 1), srcUv: clampedUv)] : []
-        self.sharpness = max(0.0, min(1.0, sharpness))
+        self.sharpness = 0.0
         let buffered = self.latestBuffers[BufferKey(ownerKey: ownerKey, textureId: textureId)]?.buffer
             ?? SolunarCvTextureRegistryStore.shared.currentPixelBuffer(for: textureId, ownerKey: ownerKey)
         let metalView = entry.metalView
@@ -1106,8 +1029,8 @@ final class SolunarMetalDirectRenderer {
         entry.pieces = canActivate ? validPieces : []
         entry.textureId = canActivate ? validPieces[0].textureId : -1
         entry.uvRect = canActivate ? validPieces[0].srcUv : CGRect(x: 0, y: 0, width: 1, height: 1)
-        self.sharpness = max(0.0, min(1.0, sharpness))
-        let sharp = self.sharpness
+        self.sharpness = 0.0
+        let sharp: Float = 0.0
         if !canActivate {
             stopPullLink(entry)
             entry.hdrOutputActive = false

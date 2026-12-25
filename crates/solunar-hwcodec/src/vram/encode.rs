@@ -3,12 +3,24 @@ use crate::{
     ffmpeg::init_av_log,
     vram::{ffmpeg, DynamicContext, EncodeContext, FeatureContext},
 };
-use log::trace;
+#[cfg(windows)]
+use crate::vram::nv;
+use log::{info, trace, warn};
 use std::{
-    fmt::Display, os::raw::{c_int, c_void}, slice::from_raw_parts
+    fmt::Display,
+    os::raw::{c_int, c_void},
+    slice::from_raw_parts,
 };
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EncoderBackend {
+    #[cfg(windows)]
+    NvencNative,
+    Ffmpeg,
+}
+
 pub struct Encoder {
+    backend: EncoderBackend,
     codec: *mut c_void,
     frames: *mut Vec<EncodeFrame>,
     pub ctx: EncodeContext,
@@ -40,12 +52,61 @@ impl Encoder {
         if ctx.d.width % 2 == 1 || ctx.d.height % 2 == 1 {
             return Err(());
         }
-        if ctx.f.driver != FFMPEG {
+        if ctx.f.driver != FFMPEG && ctx.f.driver != NV {
             return Err(());
         }
         let flags = (if i444 { 1 } else { 0 })
             | (if hdr10 { 2 } else { 0 })
             | (if sdr10 { 4 } else { 0 });
+
+        // Primary path on Windows NVIDIA GPUs: native D3D11 + NVENC 12.1 zero-copy encoder
+        // (no FFmpeg in the hot path). Set SOLUNAR_DISABLE_NVENC_NATIVE=1 for A/B comparison
+        // or debugging; FFmpeg remains strictly as last-resort fallback if native init fails.
+        #[cfg(windows)]
+        {
+            let native_disabled = std::env::var("SOLUNAR_DISABLE_NVENC_NATIVE")
+                .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+                .unwrap_or(false);
+            if !native_disabled && (ctx.f.vendor == NV || ctx.f.driver == NV) {
+                unsafe {
+                    let codec = nv::nvenc_native_new_encoder(
+                        ctx.d.device.unwrap_or(std::ptr::null_mut()),
+                        ctx.f.luid,
+                        ctx.f.data_format as i32,
+                        ctx.d.width,
+                        ctx.d.height,
+                        ctx.d.kbitrate,
+                        ctx.d.framerate,
+                        ctx.d.gop,
+                        flags,
+                    );
+                    if !codec.is_null() {
+                        info!(
+                            "VRam Encoder using native NVENC (fmt={:?}, {}x{}@{}fps, {}kbps, i444={}, hdr10={}, sdr10={})",
+                            ctx.f.data_format,
+                            ctx.d.width,
+                            ctx.d.height,
+                            ctx.d.framerate,
+                            ctx.d.kbitrate,
+                            i444,
+                            hdr10,
+                            sdr10
+                        );
+                        return Ok(Self {
+                            backend: EncoderBackend::NvencNative,
+                            codec,
+                            frames: Box::into_raw(Box::new(Vec::<EncodeFrame>::new())),
+                            ctx,
+                        });
+                    }
+                    warn!(
+                        "Native NVENC init failed (fmt={:?}, {}x{}, i444={}, hdr10={}, sdr10={}); falling back to FFmpeg",
+                        ctx.f.data_format, ctx.d.width, ctx.d.height, i444, hdr10, sdr10
+                    );
+                }
+            }
+        }
+
         unsafe {
             let codec = ffmpeg::ffmpeg_vram_new_encoder(
                 ctx.d.device.unwrap_or(std::ptr::null_mut()),
@@ -62,6 +123,7 @@ impl Encoder {
                 return Err(());
             }
             Ok(Self {
+                backend: EncoderBackend::Ffmpeg,
                 codec,
                 frames: Box::into_raw(Box::new(Vec::<EncodeFrame>::new())),
                 ctx,
@@ -69,16 +131,37 @@ impl Encoder {
         }
     }
 
+    pub fn is_native_nvenc(&self) -> bool {
+        #[cfg(windows)]
+        {
+            return self.backend == EncoderBackend::NvencNative;
+        }
+        #[cfg(not(windows))]
+        {
+            false
+        }
+    }
+
     pub fn encode(&mut self, tex: *mut c_void, ms: i64) -> Result<&mut Vec<EncodeFrame>, i32> {
         unsafe {
             (&mut *self.frames).clear();
-            let result = ffmpeg::ffmpeg_vram_encode(
-                self.codec,
-                tex,
-                Some(Self::callback),
-                self.frames as *mut _ as *mut c_void,
-                ms,
-            );
+            let result = match self.backend {
+                #[cfg(windows)]
+                EncoderBackend::NvencNative => nv::nvenc_native_encode(
+                    self.codec,
+                    tex,
+                    Some(Self::callback),
+                    self.frames as *mut _ as *mut c_void,
+                    ms,
+                ),
+                EncoderBackend::Ffmpeg => ffmpeg::ffmpeg_vram_encode(
+                    self.codec,
+                    tex,
+                    Some(Self::callback),
+                    self.frames as *mut _ as *mut c_void,
+                    ms,
+                ),
+            };
             if result != 0 {
                 Err(result)
             } else {
@@ -88,37 +171,24 @@ impl Encoder {
     }
 
     /// Re-encode the last successful input with the caller-supplied timestamp `ms`.
-    ///
-    /// Reuses the encoder-owned hardware frame without another capture-texture copy or
-    /// conversion. The original capture texture may be released after `encode` returns.
-    /// `ms` is the new input PTS; it is not inherited from the original capture.
-    ///
-    /// A new encoder cannot repeat until a normal `encode` succeeds. A failed normal
-    /// encode invalidates the cached input, whereas a repeat failure leaves it available
-    /// for another attempt unless the pre-submit check detects device loss, which also
-    /// invalidates it. Producing no output is reported as an error, even when FFmpeg
-    /// accepted the input; retrying does not guarantee recovery from a device failure.
-    /// Each subsequent call attempts a new submission with its own `ms`. Buffered output
-    /// may belong to an earlier submission; each packet retains its actual output PTS.
-    ///
-    /// Changing bitrate preserves the cached input. Resolution or codec changes require
-    /// a new encoder and therefore a new successful normal encode. A capture gap that
-    /// does not call `encode` leaves the cached input available.
-    ///
-    /// Serialize calls on the same encoder, including bitrate changes and destruction.
-    /// Safe Rust enforces this through mutable borrowing; direct C callers must enforce
-    /// it themselves. The returned vector borrows the encoder's result storage, which
-    /// the next normal or repeat encode clears. Each packet owns its bytes; move or
-    /// copy results out of the vector to retain them across calls.
     pub fn encode_repeat(&mut self, ms: i64) -> Result<&mut Vec<EncodeFrame>, i32> {
         unsafe {
             (&mut *self.frames).clear();
-            let result = ffmpeg::ffmpeg_vram_encode_repeat(
-                self.codec,
-                Some(Self::callback),
-                self.frames as *mut _ as *mut c_void,
-                ms,
-            );
+            let result = match self.backend {
+                #[cfg(windows)]
+                EncoderBackend::NvencNative => nv::nvenc_native_encode_repeat(
+                    self.codec,
+                    Some(Self::callback),
+                    self.frames as *mut _ as *mut c_void,
+                    ms,
+                ),
+                EncoderBackend::Ffmpeg => ffmpeg::ffmpeg_vram_encode_repeat(
+                    self.codec,
+                    Some(Self::callback),
+                    self.frames as *mut _ as *mut c_void,
+                    ms,
+                ),
+            };
             if result != 0 {
                 Err(result)
             } else {
@@ -140,7 +210,12 @@ impl Encoder {
 
     pub fn set_bitrate(&mut self, kbs: i32) -> Result<(), i32> {
         unsafe {
-            match ffmpeg::ffmpeg_vram_set_bitrate(self.codec, kbs) {
+            let rc = match self.backend {
+                #[cfg(windows)]
+                EncoderBackend::NvencNative => nv::nvenc_native_set_bitrate(self.codec, kbs),
+                EncoderBackend::Ffmpeg => ffmpeg::ffmpeg_vram_set_bitrate(self.codec, kbs),
+            };
+            match rc {
                 0 => Ok(()),
                 err => Err(err),
             }
@@ -149,7 +224,12 @@ impl Encoder {
 
     pub fn set_framerate(&mut self, framerate: i32) -> Result<(), i32> {
         unsafe {
-            match ffmpeg::ffmpeg_vram_set_framerate(self.codec, framerate) {
+            let rc = match self.backend {
+                #[cfg(windows)]
+                EncoderBackend::NvencNative => nv::nvenc_native_set_framerate(self.codec, framerate),
+                EncoderBackend::Ffmpeg => ffmpeg::ffmpeg_vram_set_framerate(self.codec, framerate),
+            };
+            match rc {
                 0 => Ok(()),
                 err => Err(err),
             }
@@ -160,7 +240,13 @@ impl Encoder {
 impl Drop for Encoder {
     fn drop(&mut self) {
         unsafe {
-            ffmpeg::ffmpeg_vram_destroy_encoder(self.codec);
+            match self.backend {
+                #[cfg(windows)]
+                EncoderBackend::NvencNative => nv::nvenc_native_destroy_encoder(self.codec),
+                EncoderBackend::Ffmpeg => {
+                    let _ = ffmpeg::ffmpeg_vram_destroy_encoder(self.codec);
+                }
+            }
             self.codec = std::ptr::null_mut();
             let _ = Box::from_raw(self.frames);
             trace!("Encoder dropped");
@@ -258,7 +344,7 @@ pub fn available(d: DynamicContext) -> Vec<FeatureContext> {
                                 vendors[i]
                             );
                             continue;
-                        },
+                        }
                     };
                     exclude_luid_formats.push((luids[i], input.f.data_format as i32));
                     outputs.push(input);

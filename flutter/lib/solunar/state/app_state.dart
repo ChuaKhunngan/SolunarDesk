@@ -373,11 +373,7 @@ class SolunarAppState extends ChangeNotifier {
     if (hwRaw != null) {
       hwCodecEnabled = _decodeBoolOption(hwRaw, defaultTrue: true);
     }
-    final sharpRaw = await backend.readSetting('solunar-gpu-sharpening');
-    if (sharpRaw != null) {
-      gpuSharpeningEnabled = _decodeBoolOption(sharpRaw, defaultTrue: true);
-    }
-    unawaited(SolunarDirectMetalBridge.setSharpness(gpuSharpeningEnabled ? 0.35 : 0.0));
+    unawaited(SolunarDirectMetalBridge.setSharpness(0.0));
     final pacingRaw = await backend.readSetting('solunar-frame-pacing');
     if (pacingRaw != null) {
       framePacingEnabled = _decodeBoolOption(pacingRaw, defaultTrue: false);
@@ -794,7 +790,6 @@ class SolunarAppState extends ChangeNotifier {
   // General & Streaming Settings
   String appLanguage = SolunarI18n.displayName;
   bool hwCodecEnabled = true;
-  bool gpuSharpeningEnabled = true;
   bool framePacingEnabled = false;
   bool debugModeEnabled = false;
   String defaultScenePolicy = StreamSceneRegistry.defaultSceneId;
@@ -1628,7 +1623,6 @@ class SolunarAppState extends ChangeNotifier {
         curI444 != s.i444 ||
         defaultHdr10 != s.hdr10 ||
         curAbr != s.abr ||
-        gpuSharpeningEnabled != s.gpuSharpening ||
         framePacingEnabled != s.framePacing;
   }
 
@@ -1642,7 +1636,6 @@ class SolunarAppState extends ChangeNotifier {
     displayOtherOptions['真彩色 (4:4:4)'] = spec.i444;
     defaultHdr10 = spec.hdr10;
     generalOtherOptions['自适应码率'] = spec.abr;
-    gpuSharpeningEnabled = spec.gpuSharpening;
     framePacingEnabled = spec.framePacing;
 
     backend.syncSetting('solunar-scene-policy', spec.id);
@@ -1655,15 +1648,9 @@ class SolunarAppState extends ChangeNotifier {
     backend.syncSetting('solunar-hdr10', spec.hdr10 ? 'Y' : 'N');
     backend.syncSetting('enable-abr', _encodeBoolOption(spec.abr, defaultTrue: true));
     backend.syncSetting(
-      'solunar-gpu-sharpening',
-      _encodeBoolOption(spec.gpuSharpening, defaultTrue: true),
-    );
-    backend.syncSetting(
       'solunar-frame-pacing',
       _encodeBoolOption(spec.framePacing, defaultTrue: false),
     );
-    unawaited(
-        SolunarDirectMetalBridge.setSharpness(spec.gpuSharpening ? 0.35 : 0.0));
     unawaited(SolunarDirectMetalBridge.setFramePacing(spec.framePacing));
   }
 
@@ -2115,17 +2102,6 @@ class SolunarAppState extends ChangeNotifier {
     showToast(st(val ? '已启用硬件编解码' : '已关闭硬件编解码'));
   }
 
-  void setGpuSharpening(bool val) {
-    gpuSharpeningEnabled = val;
-    if (val != activeSceneSpec.gpuSharpening) _disableAutoModeOnManualChange();
-    backend.syncSetting(
-      'solunar-gpu-sharpening',
-      _encodeBoolOption(val, defaultTrue: true),
-    );
-    unawaited(SolunarDirectMetalBridge.setSharpness(val ? 0.35 : 0.0));
-    notifyListeners();
-    showToast(st(val ? '已开启 GPU 锐化 (CAS)' : '已关闭 GPU 锐化'));
-  }
 
   void setFramePacing(bool val) {
     framePacingEnabled = val;

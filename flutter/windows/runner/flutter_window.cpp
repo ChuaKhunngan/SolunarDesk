@@ -530,8 +530,7 @@ bool HandleWinDirectMethod(HWND hwnd,
     piece.uv_y = static_cast<float>(getD("uvY", 0.0));
     piece.uv_w = static_cast<float>(getD("uvW", 1.0));
     piece.uv_h = static_cast<float>(getD("uvH", 1.0));
-    const float sharp = static_cast<float>(getD("sharpness", 0.35));
-    const int ok = SolunarWinDirectSetPieces(hwnd, &piece, 1, sharp);
+    const int ok = SolunarWinDirectSetPieces(hwnd, &piece, 1, 0.0f);
     result->Success(ok != 0);
     return true;
   }
@@ -568,7 +567,7 @@ bool HandleWinDirectMethod(HWND hwnd,
     const double by = getD("y", 0.0) * scale;
     const double bw = getD("width", cw / scale) * scale;
     const double bh = getD("height", ch / scale) * scale;
-    const float sharp = static_cast<float>(getD("sharpness", 0.35));
+    const float sharp = 0.0f;
 
     std::vector<SolunarWinDirectPiece> pieces;
     auto pIt = m.find(flutter::EncodableValue("pieces"));

@@ -9,7 +9,6 @@ project(runner LANGUAGES CXX)
 add_executable(${BINARY_NAME} WIN32
   "flutter_window.cpp"
   "main.cpp"
-  "solunar_d3d_cas.cpp"
   "solunar_win_hdr_direct.cpp"
   "solunar_win_pacer.cpp"
   "utils.cpp"

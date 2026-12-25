@@ -243,9 +243,8 @@ class _SolunarStreamQualityPanelState extends State<SolunarStreamQualityPanel> {
         sessionId: _sessionId,
         name: 'solunar-hdr10',
         value: spec.hdr10 ? 'Y' : 'N');
-    // Apply scene's rendering pipeline defaults (CAS sharpening & Frame Pacer) live
+    // Apply scene's rendering pipeline defaults (Frame Pacer) live
     // for the current session without altering global Auto mode.
-    SolunarDirectMetalBridge.setSharpness(spec.gpuSharpening ? 0.35 : 0.0);
     SolunarDirectMetalBridge.setFramePacing(spec.framePacing);
     widget.ffi.qualityMonitorModel.setFramePacing(spec.framePacing);
     if (needToggleI444) {

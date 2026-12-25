@@ -311,29 +311,11 @@ float3 tonemap_pq_to_sdr(float3 pq) {
   return linear_to_srgb(lin709 * scale);
 }
 
-float3 apply_cas(float2 uv, float3 e, float2 uv_min, float2 uv_max) {
-  float3 b = sample_source(clamp(uv + float2(0.0, -inv_size.y), uv_min, uv_max));
-  float3 d = sample_source(clamp(uv + float2(-inv_size.x, 0.0), uv_min, uv_max));
-  float3 f = sample_source(clamp(uv + float2(inv_size.x, 0.0), uv_min, uv_max));
-  float3 h = sample_source(clamp(uv + float2(0.0, inv_size.y), uv_min, uv_max));
-  float3 mn = min(min(min(d, e), min(f, b)), h);
-  float3 mx = max(max(max(d, e), max(f, b)), h);
-  float3 amp = saturate(min(mn, 1.0 - mx) / max(mx, 1e-5));
-  amp = sqrt(amp);
-  float peak = -1.0 / lerp(8.0, 5.0, saturate(sharpness));
-  float3 w = amp * peak;
-  float3 rcp = 1.0 / (1.0 + 4.0 * w);
-  return saturate((e + (b + d + f + h) * w) * rcp);
-}
-
 float4 main(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
   float2 uv_min = uv_rect.xy;
   float2 uv_max = uv_rect.xy + uv_rect.zw;
   float2 sample_uv = clamp(uv_min + uv * uv_rect.zw, uv_min, uv_max);
   float3 c = sample_source(sample_uv);
-  if (sharpness > 0.001) {
-    c = apply_cas(sample_uv, c, uv_min, uv_max);
-  }
   if (output_is_hdr == 0u && source_is_pq != 0u) {
     c = tonemap_pq_to_sdr(c);
   }
@@ -1306,7 +1288,7 @@ class HwndDirectPresenter {
   HWND underlay_hwnd_ = nullptr;
   RECT last_screen_rect_{};
   bool active_ = false;
-  float sharpness_ = 0.35f;
+  float sharpness_ = 0.0f;
   std::vector<SolunarWinDirectPiece> pieces_;
 
   HMONITOR cached_monitor_ = nullptr;
@@ -1749,7 +1731,7 @@ class SolunarWinDirectManager {
   bool hdr_active_ = false;
   uint32_t max_cll_ = 1000;
   uint32_t max_fall_ = 400;
-  float global_sharpness_ = 0.35f;
+  float global_sharpness_ = 0.0f;
 
   std::unordered_map<int64_t, void*> tex_to_output_;
   std::unordered_map<void*, OutputTextureEntry> output_textures_;

@@ -2304,15 +2304,6 @@ class _StreamPaneState extends State<_StreamPane> {
                     ),
                   ),
                   _SettingRow(
-                    title: 'GPU 锐化 (FidelityFX CAS)',
-                    hint: '1-Pass 硬件锐化，显著提升缩放文字与画面清晰度',
-                    autoManaged: autoOn,
-                    trailing: SolunarSwitch(
-                      value: state.gpuSharpeningEnabled,
-                      onChanged: state.setGpuSharpening,
-                    ),
-                  ),
-                  _SettingRow(
                     title: '自适应帧步调稳帧 (Frame Pacer)',
                     hint: 'VSync 锁相平滑帧间隔抖动，消除 120Hz+ 波动顿挫（默认开启，竞技低延迟可关）',
                     autoManaged: autoOn,

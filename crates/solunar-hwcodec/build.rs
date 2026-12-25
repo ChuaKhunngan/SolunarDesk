@@ -341,6 +341,7 @@ mod sdk {
         builder.include(ffnvcodec_path);
 
         builder.file(nv_dir.join("nv_support.cpp"));
+        builder.file(nv_dir.join("nvenc_native.cpp"));
     }
 
     fn build_amf(builder: &mut Build) {

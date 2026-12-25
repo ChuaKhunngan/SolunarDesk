@@ -105,7 +105,6 @@ class SettingsRegistry {
     SettingSpec(key: 'allow-ask-for-note', layer: SettingStorageLayer.localL2),
     SettingSpec(key: 'allow-auto-record-outgoing', layer: SettingStorageLayer.localL2),
     SettingSpec(key: 'allow-terminal-clipboard-write', layer: SettingStorageLayer.localL2),
-    SettingSpec(key: 'solunar-gpu-sharpening', layer: SettingStorageLayer.localL2, defaultTrue: true, autoManaged: true),
     SettingSpec(key: 'solunar-frame-pacing', layer: SettingStorageLayer.localL2, defaultTrue: false, autoManaged: true),
 
     // --- Dual L1 + L3 ---
@@ -170,7 +169,6 @@ class StreamSceneSpec {
     required this.i444,
     required this.hdr10,
     required this.abr,
-    required this.gpuSharpening,
     required this.framePacing,
   });
 
@@ -192,7 +190,6 @@ class StreamSceneSpec {
   final bool i444;
   final bool hdr10;
   final bool abr;
-  final bool gpuSharpening;
   final bool framePacing;
 
   String get summaryBadge =>
@@ -207,7 +204,7 @@ class StreamSceneRegistry {
   static const StreamSceneSpec office = StreamSceneSpec(
     id: 'office',
     title: '办公节能',
-    subtitle: '文字锐利 · 静止自动降帧省流量',
+    subtitle: '文字清晰 · 静止自动降帧省流量',
     fpsMode: 'vfr',
     fpsCap: 30,
     bitrateMbps: 15,
@@ -216,7 +213,6 @@ class StreamSceneRegistry {
     i444: false,
     hdr10: false,
     abr: true,
-    gpuSharpening: true,
     framePacing: false,
   );
 
@@ -232,14 +228,13 @@ class StreamSceneRegistry {
     i444: false,
     hdr10: false,
     abr: true,
-    gpuSharpening: true,
     framePacing: false,
   );
 
   static const StreamSceneSpec editing = StreamSceneSpec(
     id: 'editing',
     title: '剪辑 4:4:4',
-    subtitle: '真彩色无损色度 · 关闭锐化保持原色',
+    subtitle: '真彩色无损色度 · 保持原始画面色彩',
     fpsMode: 'vfr',
     fpsCap: 60,
     bitrateMbps: 60,
@@ -248,7 +243,6 @@ class StreamSceneRegistry {
     i444: true,
     hdr10: true,
     abr: true,
-    gpuSharpening: false,
     framePacing: false,
   );
 
@@ -264,7 +258,6 @@ class StreamSceneRegistry {
     i444: false,
     hdr10: false,
     abr: true,
-    gpuSharpening: true,
     framePacing: false,
   );
 
