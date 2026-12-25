@@ -429,10 +429,13 @@ private:
     }
 
     DXGI_FORMAT fmt = FourccToDxgi(request->Info.FourCC);
-    UINT bind = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
-    if (request->Type & MFX_MEMTYPE_VIDEO_MEMORY_DECODER_TARGET) {
-      bind |= D3D11_BIND_DECODER;
-    }
+    const bool is_decode_target =
+        (request->Type & MFX_MEMTYPE_FROM_DECODE) != 0 ||
+        ((request->Type & MFX_MEMTYPE_VIDEO_MEMORY_DECODER_TARGET) != 0 &&
+         (request->Type & MFX_MEMTYPE_FROM_ENCODE) == 0);
+    UINT bind = is_decode_target
+                    ? (D3D11_BIND_DECODER | D3D11_BIND_SHADER_RESOURCE)
+                    : (D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE);
 
     D3D11_TEXTURE2D_DESC desc{};
     desc.Width = request->Info.Width;
@@ -461,9 +464,10 @@ private:
         hr = device_->CreateTexture2D(&fallback, nullptr,
                                       entry->tex.GetAddressOf());
       }
-      if (FAILED(hr) && (bind & D3D11_BIND_RENDER_TARGET)) {
+      if (FAILED(hr)) {
         D3D11_TEXTURE2D_DESC fallback = desc;
-        fallback.BindFlags = D3D11_BIND_DECODER;
+        fallback.BindFlags = is_decode_target ? D3D11_BIND_DECODER
+                                              : D3D11_BIND_RENDER_TARGET;
         hr = device_->CreateTexture2D(&fallback, nullptr,
                                       entry->tex.GetAddressOf());
       }
@@ -487,7 +491,11 @@ private:
     if (!mid || !handle)
       return MFX_ERR_INVALID_HANDLE;
     auto *entry = reinterpret_cast<SurfaceEntry *>(mid);
-    *handle = &entry->hdl;
+    // Intel oneVPL / MediaSDK D3D11 ABI: `handle` points directly to a
+    // caller-allocated `mfxHDLPair` struct ({ID3D11Texture2D*, subresource}).
+    auto *pair = reinterpret_cast<mfxHDLPair *>(handle);
+    pair->first = entry->tex.Get();
+    pair->second = nullptr; // subresource 0
     return MFX_ERR_NONE;
   }
 

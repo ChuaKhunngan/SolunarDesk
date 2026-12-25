@@ -178,6 +178,7 @@ mod win_verify {
         let mut all_ok = true;
 
         for m in modes {
+            rep.log(&format!("  [run ] {:16} ...", m.name));
             let ctx = EncodeContext {
                 f: FeatureContext {
                     driver: Driver::FFMPEG,

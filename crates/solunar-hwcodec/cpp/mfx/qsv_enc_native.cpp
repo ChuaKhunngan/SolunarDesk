@@ -577,7 +577,7 @@ private:
     req.NumFrameSuggested =
         static_cast<mfxU16>(std::max<mfxU16>(req.NumFrameSuggested, 4U));
     req.Type = MFX_MEMTYPE_EXTERNAL_FRAME | MFX_MEMTYPE_FROM_ENCODE |
-               MFX_MEMTYPE_VIDEO_MEMORY_DECODER_TARGET;
+               MFX_MEMTYPE_VIDEO_MEMORY_PROCESSOR_TARGET;
 
     sts = allocator_->GetAllocator()->Alloc(allocator_.get(), &req,
                                             &alloc_resp_);
@@ -715,6 +715,7 @@ private:
       }
     }
 
+    native_->context_->Flush();
     last_convert_us_ = qsv_vpl::qpc_diff_us(t0, qsv_vpl::qpc_now());
     return true;
   }
