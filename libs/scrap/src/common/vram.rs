@@ -830,9 +830,8 @@ fn query_dxgi_adapter_vram_info() -> HashMap<i64, AdapterVramInfo> {
 #[cfg(test)]
 mod cross_gpu_selection_tests {
     use super::*;
-    use hwcodec::common::Vendor;
 
-    fn make_feature(luid: i64, vendor: Vendor) -> FeatureContext {
+    fn make_feature(luid: i64, vendor: Driver) -> FeatureContext {
         FeatureContext {
             driver: Driver::FFMPEG,
             vendor,
@@ -846,8 +845,8 @@ mod cross_gpu_selection_tests {
         let cap_luid = 100;
         let other_dgpu = 200;
         let candidates = vec![
-            make_feature(cap_luid, Vendor::AMD),
-            make_feature(other_dgpu, Vendor::NV),
+            make_feature(cap_luid, Driver::AMF),
+            make_feature(other_dgpu, Driver::NV),
         ];
         let mut adapters = HashMap::new();
         adapters.insert(
@@ -874,7 +873,7 @@ mod cross_gpu_selection_tests {
     #[test]
     fn igpu_only_host_stays_zero_copy() {
         let igpu = 100;
-        let candidates = vec![make_feature(igpu, Vendor::AMD)];
+        let candidates = vec![make_feature(igpu, Driver::AMF)];
         let mut adapters = HashMap::new();
         adapters.insert(
             igpu,
@@ -912,8 +911,8 @@ mod cross_gpu_selection_tests {
             },
         );
         let candidates = vec![
-            make_feature(igpu, Vendor::AMD),
-            make_feature(nv_dgpu, Vendor::NV),
+            make_feature(igpu, Driver::AMF),
+            make_feature(nv_dgpu, Driver::NV),
         ];
         let selected = select_vram_feature_with_adapter_info(&candidates, igpu, &adapters)
             .expect("should offload 4GB UMA iGPU to discrete GPU");
@@ -955,9 +954,9 @@ mod cross_gpu_selection_tests {
             },
         );
         let candidates = vec![
-            make_feature(igpu, Vendor::AMD),
-            make_feature(warp, Vendor::INTEL),
-            make_feature(nv_dgpu, Vendor::NV),
+            make_feature(igpu, Driver::AMF),
+            make_feature(warp, Driver::MFX),
+            make_feature(nv_dgpu, Driver::NV),
         ];
         let selected = select_vram_feature_with_adapter_info(&candidates, igpu, &adapters)
             .expect("should offload to nv dgpu");
@@ -982,8 +981,8 @@ mod cross_gpu_selection_tests {
             },
         );
         let candidates2 = vec![
-            make_feature(igpu, Vendor::INTEL),
-            make_feature(amd_dgpu, Vendor::AMD),
+            make_feature(igpu, Driver::MFX),
+            make_feature(amd_dgpu, Driver::AMF),
         ];
         let selected2 = select_vram_feature_with_adapter_info(&candidates2, igpu, &adapters2)
             .expect("should offload to amd dgpu");
@@ -1008,8 +1007,8 @@ mod cross_gpu_selection_tests {
             },
         );
         let candidates3 = vec![
-            make_feature(igpu, Vendor::AMD),
-            make_feature(intel_arc_dgpu, Vendor::INTEL),
+            make_feature(igpu, Driver::AMF),
+            make_feature(intel_arc_dgpu, Driver::MFX),
         ];
         let selected3 = select_vram_feature_with_adapter_info(&candidates3, igpu, &adapters3)
             .expect("should offload to intel arc dgpu");
