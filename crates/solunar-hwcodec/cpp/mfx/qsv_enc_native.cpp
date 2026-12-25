@@ -296,11 +296,12 @@ public:
     }
 
     if (changed) {
-      if (ApplyDynamicReset(true) || ApplyDynamicReset(false)) {
+      if (ApplyDynamicReset(true, false) || ApplyDynamicReset(false, false) ||
+          ApplyDynamicReset(false, true) || ReinitEncoderInPlace()) {
         reconfig_count_++;
       } else {
-        LOG_WARN("MFXVideoENCODE_Reset rejected runtime update; keeping active "
-                 "session");
+        LOG_WARN("MFXVideoENCODE_Reset and in-place reinit rejected runtime "
+                 "update; keeping active session");
       }
     }
     return 0;
@@ -383,7 +384,7 @@ private:
     return static_cast<uint32_t>(vbv);
   }
 
-  void BuildVideoParam(int tier, bool include_qp) {
+  void BuildVideoParam(int tier, bool include_qp, bool lock_hrd = false) {
     std::memset(&enc_params_, 0, sizeof(enc_params_));
     std::memset(&co2_, 0, sizeof(co2_));
     std::memset(&co3_, 0, sizeof(co3_));
@@ -394,20 +395,29 @@ private:
     current_vbv_bits_ = vbv_bits;
 
     // Select BRC multiplier if bitrate exceeds 16-bit TargetKbps limit.
-    mfxU16 brc_mult = 1;
+    mfxU16 brc_mult = lock_hrd ? init_brc_mult_ : 1;
     int32_t scaled_kbps = kbitrate_;
     int32_t scaled_max_kbps = (kbitrate_ * 5) / 4;
-    if (scaled_max_kbps > 60000) {
+    if (!lock_hrd && scaled_max_kbps > 60000) {
       brc_mult = static_cast<mfxU16>((scaled_max_kbps + 59999) / 60000);
+    }
+    if (brc_mult > 1) {
       scaled_kbps = std::max(1, kbitrate_ / brc_mult);
       scaled_max_kbps = std::max(scaled_kbps, scaled_max_kbps / brc_mult);
     }
+    scaled_kbps = std::min(scaled_kbps, 65000);
+    scaled_max_kbps = std::min(scaled_max_kbps, 65000);
 
     mfxU32 vbv_kb = std::max<mfxU32>(8U, (vbv_bits + 8191U) / 8192U);
     if (brc_mult > 1) {
       vbv_kb = std::max<mfxU32>(8U, vbv_kb / brc_mult);
     }
     vbv_kb = std::min<mfxU32>(vbv_kb, 65535U);
+    mfxU32 init_delay_kb = vbv_kb / 2U;
+    if (lock_hrd && init_vbv_kb_ > 0) {
+      vbv_kb = init_vbv_kb_;
+      init_delay_kb = init_delay_kb_;
+    }
 
     enc_params_.IOPattern = MFX_IOPATTERN_IN_VIDEO_MEMORY;
     enc_params_.AsyncDepth = 1;
@@ -441,7 +451,7 @@ private:
     enc_params_.mfx.TargetKbps = static_cast<mfxU16>(scaled_kbps);
     enc_params_.mfx.MaxKbps = static_cast<mfxU16>(scaled_max_kbps);
     enc_params_.mfx.BufferSizeInKB = static_cast<mfxU16>(vbv_kb);
-    enc_params_.mfx.InitialDelayInKB = static_cast<mfxU16>(vbv_kb / 2U);
+    enc_params_.mfx.InitialDelayInKB = static_cast<mfxU16>(init_delay_kb);
 
     enc_params_.mfx.GopPicSize =
         (gop_ > 0 && gop_ < 0xFFFF) ? static_cast<mfxU16>(gop_) : 0;
@@ -471,7 +481,7 @@ private:
       co2_.Header.BufferId = MFX_EXTBUFF_CODING_OPTION2;
       co2_.Header.BufferSz = sizeof(co2_);
       co2_.RepeatPPS = MFX_CODINGOPTION_ON;
-      co2_.MaxFrameSize = max_frame_bytes_;
+      co2_.MaxFrameSize = lock_hrd ? init_max_frame_bytes_ : max_frame_bytes_;
       if (include_qp) {
         if (min_qp_ >= 0) {
           mfxU8 q = static_cast<mfxU8>(std::max(1, min_qp_));
@@ -518,8 +528,8 @@ private:
     }
   }
 
-  bool TryInitTier(int tier) {
-    BuildVideoParam(tier, false);
+  bool TryInitTier(int tier, bool include_qp = false) {
+    BuildVideoParam(tier, include_qp, false);
     mfxStatus sts = vpl_.EncInit(session_, &enc_params_);
     if (sts == MFX_ERR_NONE || sts == MFX_WRN_PARTIAL_ACCELERATION ||
         sts == MFX_WRN_INCOMPATIBLE_VIDEO_PARAM) {
@@ -528,6 +538,10 @@ private:
         return false;
       }
       init_tier_ = tier;
+      init_brc_mult_ = enc_params_.mfx.BRCParamMultiplier;
+      init_vbv_kb_ = enc_params_.mfx.BufferSizeInKB;
+      init_delay_kb_ = enc_params_.mfx.InitialDelayInKB;
+      init_max_frame_bytes_ = max_frame_bytes_;
       encoder_inited_ = true;
       return true;
     }
@@ -561,10 +575,23 @@ private:
     return false;
   }
 
-  bool ApplyDynamicReset(bool include_qp) {
-    BuildVideoParam(init_tier_, include_qp);
+  bool ApplyDynamicReset(bool include_qp, bool lock_hrd) {
+    BuildVideoParam(init_tier_, include_qp, lock_hrd);
     mfxStatus sts = vpl_.EncReset(session_, &enc_params_);
     return (sts == MFX_ERR_NONE || sts == MFX_WRN_INCOMPATIBLE_VIDEO_PARAM);
+  }
+
+  bool ReinitEncoderInPlace() {
+    if (!session_) {
+      return false;
+    }
+    vpl_.EncClose(session_);
+    encoder_inited_ = false;
+    if (TryInitTier(init_tier_, true) || TryInitTier(init_tier_, false)) {
+      pending_force_idr_ = true;
+      return true;
+    }
+    return false;
   }
 
   bool AllocateSurfacePool() {
@@ -809,6 +836,10 @@ private:
   bool hdr10_ = false;
   bool sdr10_ = false;
   int init_tier_ = 0;
+  mfxU16 init_brc_mult_ = 1;
+  mfxU32 init_vbv_kb_ = 0;
+  mfxU32 init_delay_kb_ = 0;
+  uint32_t init_max_frame_bytes_ = 0;
   bool encoder_inited_ = false;
 
   int32_t vbv_window_ms_ = 0;

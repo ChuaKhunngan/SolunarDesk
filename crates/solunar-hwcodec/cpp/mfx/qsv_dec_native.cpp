@@ -138,17 +138,24 @@ public:
         Sleep(1);
         continue;
       }
-      if (sts == MFX_ERR_MORE_SURFACE) {
+      if (sts == MFX_ERR_MORE_SURFACE || sts == MFX_WRN_VIDEO_PARAM_CHANGED) {
+        // MFX_WRN_VIDEO_PARAM_CHANGED (>0) is a normal notification when a new
+        // IDR with inline VPS/SPS/PPS arrives; keep the active decoder session
+        // and continue decoding the same bitstream.
         continue;
       }
-      if (sts == MFX_WRN_VIDEO_PARAM_CHANGED ||
-          sts == MFX_ERR_INCOMPATIBLE_VIDEO_PARAM) {
-        // Drain existing frames, then reinit from the new sequence header.
+      if (sts == MFX_ERR_INCOMPATIBLE_VIDEO_PARAM) {
+        // True resolution / bit-depth / profile change: drain, reinit from the
+        // full incoming packet header, and continue decoding.
         DrainInternal(callback, obj, t_start);
         CloseDecoderSession();
+        bs.DataOffset = 0;
+        bs.DataLength = static_cast<mfxU32>(bs_buf_.size());
         if (!InitFromHeader(&bs)) {
           return -2;
         }
+        bs.DataOffset = 0;
+        bs.DataLength = static_cast<mfxU32>(bs_buf_.size());
         reconfig_count_++;
         continue;
       }
