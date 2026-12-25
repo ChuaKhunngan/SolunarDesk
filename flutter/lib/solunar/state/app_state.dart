@@ -7,6 +7,7 @@ import 'package:flutter_hbb/models/desktop_render_texture.dart';
 import 'package:flutter_hbb/models/model.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:get/get.dart';
+import 'package:package_info_plus/package_info_plus.dart';
 import 'package:window_manager/window_manager.dart';
 import '../backend/backend_models.dart';
 import '../backend/mock_solunar_backend.dart';
@@ -129,7 +130,34 @@ class SolunarAppState extends ChangeNotifier {
   StreamSubscription<TelemetrySnapshot>? _telemetrySub;
   Timer? _livePollTimer;
 
-  static const String appVersion = '0.6.11';
+  static const String _fallbackAppVersion = '0.6.12';
+  static String _resolvedAppVersion = '';
+
+  static String get appVersion {
+    if (_resolvedAppVersion.isNotEmpty) return _resolvedAppVersion;
+    final globalVer = version.trim().split('+').first.trim();
+    if (globalVer.isNotEmpty) return globalVer;
+    return _fallbackAppVersion;
+  }
+
+  Future<void> _resolveAppVersion() async {
+    String candidate = version.trim();
+    if (candidate.isEmpty) {
+      try {
+        candidate = (await PackageInfo.fromPlatform()).version.trim();
+      } catch (_) {}
+    }
+    if (candidate.isEmpty && isLiveBackend) {
+      try {
+        candidate = (await bind.mainGetVersion()).trim();
+      } catch (_) {}
+    }
+    final clean = candidate.split('+').first.trim();
+    if (clean.isNotEmpty && clean != _resolvedAppVersion) {
+      _resolvedAppVersion = clean;
+      notifyListeners();
+    }
+  }
 
   /// Real backend runtime status (-1 connecting, 0 offline, 1 ready).
   int serverConnectStatus = 0;
@@ -205,6 +233,7 @@ class SolunarAppState extends ChangeNotifier {
 
   Future<void> _initBackend() async {
     await backend.initialize();
+    await _resolveAppVersion();
     await _syncFromBackend();
     if (isLiveBackend) {
       await _loadPersistedSettings();

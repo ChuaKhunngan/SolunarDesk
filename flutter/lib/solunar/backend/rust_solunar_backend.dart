@@ -949,21 +949,43 @@ class RustSolunarBackend extends SolunarBackend {
               score = 70;
             }
           } else if (Platform.isWindows) {
+            bool isInstalledWin = false;
+            try {
+              isInstalledWin = bind.mainIsInstalled();
+            } catch (_) {}
             if (lower.contains('linux') ||
                 lower.contains('musl') ||
                 lower.contains('macos') ||
                 lower.contains('darwin') ||
-                lower.contains('server')) {
+                lower.contains('server') ||
+                lower.endsWith('.msix')) {
               score = -1;
-            } else if (lower.endsWith('.exe')) {
-              score = lower.contains('x86_64') || lower.contains('x64') ? 100 : 85;
-            } else if (lower.endsWith('.msi')) {
-              score = 92;
-            } else if (lower.endsWith('.zip') && lower.contains('win')) {
-              score = lower.contains('x86_64') || lower.contains('x64') ? 95 : 85;
-            } else if (lower.endsWith('.zip') &&
-                (lower.contains('x64') || lower.contains('x86_64'))) {
-              score = 75;
+            } else if (isInstalledWin) {
+              // Installed Windows builds prefer the one-click installer (.exe),
+              // falling back to .zip (elevated robocopy) or .msi.
+              if (lower.endsWith('.exe')) {
+                score = lower.contains('x86_64') || lower.contains('x64') ? 100 : 85;
+              } else if (lower.endsWith('.zip') && lower.contains('win')) {
+                score = lower.contains('x86_64') || lower.contains('x64') ? 95 : 85;
+              } else if (lower.endsWith('.msi')) {
+                score = 92;
+              } else if (lower.endsWith('.zip') &&
+                  (lower.contains('x64') || lower.contains('x86_64'))) {
+                score = 75;
+              }
+            } else {
+              // Portable Windows builds prefer the portable .zip so in-place
+              // replacement preserves portable mode instead of forcing install.
+              if (lower.endsWith('.zip') && lower.contains('win')) {
+                score = lower.contains('x86_64') || lower.contains('x64') ? 100 : 90;
+              } else if (lower.endsWith('.zip') &&
+                  (lower.contains('x64') || lower.contains('x86_64'))) {
+                score = 80;
+              } else if (lower.endsWith('.exe')) {
+                score = lower.contains('x86_64') || lower.contains('x64') ? 60 : 50;
+              } else if (lower.endsWith('.msi')) {
+                score = 45;
+              }
             }
           }
           if (score > bestScore) {
@@ -1159,7 +1181,7 @@ class RustSolunarBackend extends SolunarBackend {
                 mode: ProcessStartMode.detached);
             return BackendResult.ok(extractDir);
           }
-          await Process.run('xattr', ['-cr', newAppPath]);
+          await Process.run('xattr', ['-dr', 'com.apple.quarantine', newAppPath]);
 
           var currentAppPath = _currentMacAppBundlePath();
           if (currentAppPath == null) {
@@ -1192,7 +1214,7 @@ BACKUP_APP="\${TARGET_APP}.solunar_old"
 
 rm -rf "\$STAGING_APP" "\$BACKUP_APP"
 ditto "\$NEW_APP" "\$STAGING_APP"
-xattr -cr "\$STAGING_APP" 2>/dev/null || true
+xattr -dr com.apple.quarantine "\$STAGING_APP" 2>/dev/null || true
 
 # Stop lingering helper processes (--tray / --server) launched from the old bundle.
 pkill -f "\$TARGET_APP/Contents/MacOS/" 2>/dev/null || true
@@ -1268,6 +1290,9 @@ fi
       } else if (Platform.isWindows) {
         if (targetPath.toLowerCase().endsWith('.exe') ||
             targetPath.toLowerCase().endsWith('.msi')) {
+          try {
+            await rustDeskWinManager.closeAllSubWindows();
+          } catch (_) {}
           await Process.start(targetPath, [], mode: ProcessStartMode.detached);
         } else if (targetPath.toLowerCase().endsWith('.zip')) {
           final extractDir =
