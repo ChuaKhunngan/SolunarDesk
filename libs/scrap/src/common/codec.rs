@@ -289,11 +289,18 @@ impl Encoder {
         let _all_support_h265_decoding =
             decodings.len() > 0 && decodings.iter().all(|(_, s)| s.ability_h265 > 0);
         #[allow(unused_mut)]
+        let mut av1vram_encoding = false;
+        #[allow(unused_mut)]
         let mut h264vram_encoding = false;
         #[allow(unused_mut)]
         let mut h265vram_encoding = false;
         #[cfg(feature = "vram")]
         if enable_vram_option(true) {
+            if av1_useable {
+                if VRamEncoder::available(CodecFormat::AV1).len() > 0 {
+                    av1vram_encoding = true;
+                }
+            }
             if _all_support_h264_decoding {
                 if VRamEncoder::available(CodecFormat::H264).len() > 0 {
                     h264vram_encoding = true;
@@ -360,7 +367,7 @@ impl Encoder {
 
         // auto: h265 > h264 > av1/vp9/vp8
         let av1_test = Config::get_option(base::config::keys::OPTION_AV1_TEST) != "N";
-        let mut auto_codec = if av1_useable && av1_test {
+        let mut auto_codec = if av1_useable && (av1vram_encoding || av1_test) {
             CodecFormat::AV1
         } else {
             CodecFormat::VP9
@@ -528,8 +535,10 @@ impl Encoder {
         }
         #[cfg(feature = "vram")]
         if enable_vram_option(true) {
+            let vram_av1 = VRamEncoder::available(CodecFormat::AV1);
             let vram_h264 = VRamEncoder::available(CodecFormat::H264);
             let vram_h265 = VRamEncoder::available(CodecFormat::H265);
+            encoding.av1 |= !vram_av1.is_empty();
             encoding.h264 |= !vram_h264.is_empty();
             encoding.h265 |= !vram_h265.is_empty();
             if let Some(i444) = encoding.i444.as_mut() {
@@ -676,8 +685,12 @@ impl Decoder {
         };
         #[cfg(feature = "hwcodec")]
         {
+            let has_av1_dec = HwRamDecoder::try_get(CodecFormat::AV1).is_some();
             let has_h264_dec = HwRamDecoder::try_get(CodecFormat::H264).is_some();
             let has_h265_dec = HwRamDecoder::try_get(CodecFormat::H265).is_some();
+            if has_av1_dec {
+                decoding.ability_av1 |= 1;
+            }
             decoding.ability_h264 |= if has_h264_dec { 1 } else { 0 };
             decoding.ability_h265 |= if has_h265_dec { 1 } else { 0 };
             if let Some(i444) = decoding.i444.as_mut() {
@@ -687,6 +700,9 @@ impl Decoder {
         }
         #[cfg(feature = "vram")]
         if enable_vram_option(false) && _use_texture_render {
+            if VRamDecoder::available(CodecFormat::AV1, _luid).len() > 0 {
+                decoding.ability_av1 |= 1;
+            }
             decoding.ability_h264 |= if VRamDecoder::available(CodecFormat::H264, _luid).len() > 0 {
                 1
             } else {
@@ -1785,6 +1801,211 @@ pub fn codec_thread_num(limit: usize) -> usize {
         *THREAD_LOG_TIME.lock().unwrap() = Some(Instant::now());
     }
     res
+}
+
+pub const OPTION_LOCAL_HW_PROFILE: &str = "solunar-local-hw-profile";
+
+/// Returns a lightweight, read-only JSON summary of this machine's hardware
+/// GPU/codec/render capabilities across Windows (NVIDIA / AMD / Intel DXGI +
+/// native VRAM) and macOS (Apple Silicon / Intel VideoToolbox + Direct Metal).
+/// Runs zero stress probes and creates zero GPU encode/decode contexts.
+pub fn local_hardware_profile_json() -> String {
+    use hbb_common::serde_json::json;
+
+    #[cfg(target_os = "windows")]
+    {
+        let mut gpus = Vec::new();
+        unsafe {
+            use winapi::shared::dxgi::{CreateDXGIFactory1, IDXGIFactory1, DXGI_ADAPTER_DESC1, DXGI_ADAPTER_FLAG_SOFTWARE};
+            use winapi::Interface;
+            let mut factory_ptr: *mut IDXGIFactory1 = std::ptr::null_mut();
+            if CreateDXGIFactory1(&IDXGIFactory1::uuidof(), &mut factory_ptr as *mut _ as *mut _) >= 0
+                && !factory_ptr.is_null()
+            {
+                let factory = &*factory_ptr;
+                let mut idx = 0u32;
+                loop {
+                    let mut adapter_ptr = std::ptr::null_mut();
+                    if factory.EnumAdapters1(idx, &mut adapter_ptr) < 0 || adapter_ptr.is_null() {
+                        break;
+                    }
+                    idx += 1;
+                    let adapter = &*adapter_ptr;
+                    let mut desc: DXGI_ADAPTER_DESC1 = std::mem::zeroed();
+                    if adapter.GetDesc1(&mut desc) >= 0 {
+                        let is_sw = desc.VendorId == 0x1414 || (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) != 0;
+                        if !is_sw {
+                            let name_len = desc.Description.iter().position(|&c| c == 0).unwrap_or(desc.Description.len());
+                            let name = String::from_utf16_lossy(&desc.Description[..name_len]);
+                            let vendor = match desc.VendorId {
+                                0x10DE => "NVIDIA",
+                                0x1002 => "AMD",
+                                0x8086 => "Intel",
+                                _ => "Other",
+                            };
+                            let luid_i64 = ((desc.AdapterLuid.HighPart as i64) << 32)
+                                | (desc.AdapterLuid.LowPart as u32 as i64);
+                            let is_uma = crate::query_adapter_is_uma(luid_i64);
+                            let vram_mb = (desc.DedicatedVideoMemory as u64) / (1024 * 1024);
+                            gpus.push(json!({
+                                "name": name,
+                                "vendor": vendor,
+                                "vram_mb": vram_mb,
+                                "is_uma": is_uma,
+                            }));
+                        }
+                    }
+                    adapter.Release();
+                }
+                factory.Release();
+            }
+        }
+
+        #[allow(unused_mut, unused_assignments)]
+        let (mut enc_h264, mut enc_h265, mut enc_av1, mut enc_i444, mut enc_hdr10) =
+            (false, false, false, false, false);
+        #[allow(unused_mut, unused_assignments)]
+        let (mut dec_h264, mut dec_h265, mut dec_av1, mut dec_hdr10) =
+            (false, false, false, false);
+        #[allow(unused_mut)]
+        let mut vendors = Vec::<&'static str>::new();
+
+        #[cfg(feature = "vram")]
+        {
+            let v_e264 = VRamEncoder::available(CodecFormat::H264);
+            let v_e265 = VRamEncoder::available(CodecFormat::H265);
+            let v_eav1 = VRamEncoder::available(CodecFormat::AV1);
+            enc_h264 = !v_e264.is_empty();
+            enc_h265 = !v_e265.is_empty();
+            enc_av1 = !v_eav1.is_empty();
+            enc_i444 = v_e264
+                .iter()
+                .chain(v_e265.iter())
+                .any(|c| c.vendor == crate::vram::Driver::NV);
+            enc_hdr10 = enc_h265 || enc_av1;
+
+            let v_d264 = VRamDecoder::available(CodecFormat::H264, None);
+            let v_d265 = VRamDecoder::available(CodecFormat::H265, None);
+            let v_dav1 = VRamDecoder::available(CodecFormat::AV1, None);
+            dec_h264 = !v_d264.is_empty();
+            dec_h265 = !v_d265.is_empty();
+            dec_av1 = !v_dav1.is_empty();
+            dec_hdr10 = dec_h265 || dec_av1;
+
+            for drv in v_e265.iter().chain(v_e264.iter()).map(|c| &c.vendor) {
+                let label = match drv {
+                    crate::vram::Driver::NV => "NVENC/NVDEC",
+                    crate::vram::Driver::AMF => "AMD AMF",
+                    crate::vram::Driver::MFX => "Intel QSV",
+                    _ => continue,
+                };
+                if !vendors.contains(&label) {
+                    vendors.push(label);
+                }
+            }
+        }
+        let engine = if vendors.is_empty() {
+            "Software Fallback".to_string()
+        } else {
+            format!("{} (Zero-Copy VRAM)", vendors.join(" / "))
+        };
+        return json!({
+            "platform": "windows",
+            "render_backend": "DirectComposition (D3D11 Zero-Copy)",
+            "engine": engine,
+            "gpus": gpus,
+            "encode": {
+                "h264": enc_h264,
+                "h265": enc_h265,
+                "av1": enc_av1,
+                "hdr10": enc_hdr10,
+                "i444": enc_i444,
+            },
+            "decode": {
+                "h264": dec_h264,
+                "h265": dec_h265,
+                "av1": dec_av1,
+                "hdr10": dec_hdr10,
+                "i444": dec_h264 || dec_h265,
+            },
+        })
+        .to_string();
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        #[allow(unused_mut)]
+        let (mut enc_h264, mut enc_h265, mut dec_h264, mut dec_h265, mut dec_av1) =
+            (false, false, false, false, false);
+        #[cfg(feature = "hwcodec")]
+        {
+            let (eh264, eh265, dh264, dh265) = ::hwcodec::common::get_video_toolbox_codec_support();
+            enc_h264 = eh264;
+            enc_h265 = eh265;
+            dec_h264 = dh264;
+            dec_h265 = dh265;
+            dec_av1 = ::hwcodec::common::get_video_toolbox_av1_decode_support();
+        }
+        let is_apple_silicon = cfg!(target_arch = "aarch64");
+        let gpu_name = if is_apple_silicon {
+            "Apple Silicon GPU (Unified Memory)"
+        } else {
+            "macOS Metal GPU"
+        };
+        return json!({
+            "platform": "macos",
+            "render_backend": "Direct Metal (CVPixelBuffer Zero-Copy)",
+            "engine": "Apple VideoToolbox (Zero-Copy)",
+            "gpus": [{
+                "name": gpu_name,
+                "vendor": "Apple",
+                "vram_mb": 0,
+                "is_uma": is_apple_silicon,
+            }],
+            "encode": {
+                "h264": enc_h264,
+                "h265": enc_h265,
+                "av1": false,
+                "hdr10": enc_h265 && is_apple_silicon,
+                "i444": false,
+            },
+            "decode": {
+                "h264": dec_h264,
+                "h265": dec_h265,
+                "av1": dec_av1,
+                "hdr10": dec_h265,
+                "i444": dec_h264 || dec_h265,
+            },
+        })
+        .to_string();
+    }
+
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        let enc = Encoder::supported_encoding();
+        let dec = Decoder::supported_decodings(None, true, None, &vec![]);
+        return json!({
+            "platform": std::env::consts::OS,
+            "render_backend": "Texture Renderer",
+            "engine": "Native / Software",
+            "gpus": [],
+            "encode": {
+                "h264": enc.h264,
+                "h265": enc.h265,
+                "av1": enc.av1,
+                "hdr10": false,
+                "i444": enc.i444.as_ref().map(|a| a.h265 || a.vp9).unwrap_or(false),
+            },
+            "decode": {
+                "h264": dec.ability_h264 > 0,
+                "h265": dec.ability_h265 > 0,
+                "av1": dec.ability_av1 > 0,
+                "hdr10": false,
+                "i444": dec.i444.as_ref().map(|a| a.h265 || a.vp9).unwrap_or(false),
+            },
+        })
+        .to_string();
+    }
 }
 
 fn disable_av1() -> bool {

@@ -59,8 +59,8 @@ class _PixelbufferTexture {
   }
 }
 
-/// Bridge controlling macOS native CAMetalLayer fullscreen direct-out rendering
-/// (bypasses Flutter's compositor for <0.5ms VideoToolbox -> Metal CAS -> Display scanout).
+/// Bridge controlling native fullscreen direct-out rendering
+/// (bypasses Flutter's compositor for <0.5ms VideoToolbox/D3D11 -> Direct Metal/DirectComposition -> Display scanout).
 class SolunarNativeRenderTelemetry {
   final bool directMetalActive;
   final bool screenSupportsHdr;
@@ -111,8 +111,6 @@ class SolunarDirectMetalBridge {
   static final RxBool active = false.obs;
   static int _lastTextureId = -1;
   static Rect _lastRect = Rect.zero;
-  static double _lastSharpness = -1.0;
-  static double currentSharpness = 0.35;
   static void Function(bool clicked)? _onRawInputFocus;
   static bool _channelHandlerAttached = false;
 
@@ -127,15 +125,6 @@ class SolunarDirectMetalBridge {
         _onRawInputFocus?.call(clicked);
       }
     });
-  }
-
-  static Future<void> setSharpness(double sharpness) async {
-    currentSharpness = sharpness.clamp(0.0, 1.0);
-    if (isWeb || (!Platform.isMacOS && !Platform.isWindows)) return;
-    try {
-      final ch = Platform.isMacOS ? _channel : _winHostChannel;
-      await ch.invokeMethod<bool>('setSharpness', currentSharpness);
-    } catch (_) {}
   }
 
   static bool framePacingEnabled = false;
@@ -302,10 +291,8 @@ class SolunarDirectMetalBridge {
     required bool enable,
     required int textureId,
     required Rect rect,
-    double? sharpness,
     Rect uvRect = const Rect.fromLTWH(0.0, 0.0, 1.0, 1.0),
   }) async {
-    final effectiveSharpness = sharpness ?? currentSharpness;
     if (isWeb || (!Platform.isMacOS && !Platform.isWindows)) return;
     if (!enable || textureId < 0 || rect.width <= 1 || rect.height <= 1) {
       await disable();
@@ -323,15 +310,13 @@ class SolunarDirectMetalBridge {
         _lastPiecesKey.isEmpty &&
         _lastTextureId == textureId &&
         sameRect &&
-        sameUv &&
-        (effectiveSharpness - _lastSharpness).abs() < 0.01) {
+        sameUv) {
       return;
     }
     _lastTextureId = textureId;
     _lastRect = rect;
     _lastUvRect = uvRect;
     _lastPiecesKey = '';
-    _lastSharpness = effectiveSharpness;
     try {
       final ch = Platform.isMacOS ? _channel : _winHostChannel;
       final ok = await ch.invokeMethod<bool>('setDirectMetalOverlay', {
@@ -341,7 +326,6 @@ class SolunarDirectMetalBridge {
         'y': rect.top,
         'width': rect.width,
         'height': rect.height,
-        'sharpness': effectiveSharpness,
         'uvX': uvRect.left,
         'uvY': uvRect.top,
         'uvW': uvRect.width,
@@ -353,16 +337,14 @@ class SolunarDirectMetalBridge {
     }
   }
 
-  /// Configures multi-piece zero-overdraw Direct Metal composition on macOS so
+  /// Configures multi-piece zero-overdraw Direct Metal / DirectComposition so
   /// 2+ non-overlapping remote displays (side-by-side, 3-screen strip, PiP, or
-  /// cropped layers) render in ONE Metal pass with per-monitor AFP & HDR.
+  /// cropped layers) render in ONE GPU pass with per-piece HDR.
   static Future<void> updatePieces({
     required bool enable,
     required Rect rect,
     required List<Map<String, dynamic>> pieces,
-    double? sharpness,
   }) async {
-    final effectiveSharpness = sharpness ?? currentSharpness;
     if (isWeb || (!Platform.isMacOS && !Platform.isWindows)) return;
     if (!enable || pieces.isEmpty || rect.width <= 1 || rect.height <= 1) {
       await disable();
@@ -386,14 +368,12 @@ class SolunarDirectMetalBridge {
         (rect.height - _lastRect.height).abs() < 0.5;
     if (active.value &&
         _lastPiecesKey == key &&
-        sameRect &&
-        (effectiveSharpness - _lastSharpness).abs() < 0.01) {
+        sameRect) {
       return;
     }
     _lastTextureId = (pieces.first['textureId'] as num?)?.toInt() ?? -1;
     _lastRect = rect;
     _lastPiecesKey = key;
-    _lastSharpness = effectiveSharpness;
     try {
       final ch = Platform.isMacOS ? _channel : _winHostChannel;
       final ok = await ch.invokeMethod<bool>('setDirectMetalPieces', {
@@ -402,7 +382,6 @@ class SolunarDirectMetalBridge {
         'y': rect.top,
         'width': rect.width,
         'height': rect.height,
-        'sharpness': effectiveSharpness,
         'pieces': pieces,
       });
       active.value = ok == true;
@@ -420,7 +399,6 @@ class SolunarDirectMetalBridge {
     _lastRect = Rect.zero;
     _lastUvRect = const Rect.fromLTWH(0.0, 0.0, 1.0, 1.0);
     _lastPiecesKey = '';
-    _lastSharpness = -1.0;
     try {
       final ch = Platform.isMacOS ? _channel : _winHostChannel;
       await ch.invokeMethod('setDirectMetalOverlay', {
@@ -430,7 +408,6 @@ class SolunarDirectMetalBridge {
         'y': 0.0,
         'width': 0.0,
         'height': 0.0,
-        'sharpness': 0.0,
         'uvX': 0.0,
         'uvY': 0.0,
         'uvW': 1.0,

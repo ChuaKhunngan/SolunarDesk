@@ -192,6 +192,9 @@ pub fn get_option<T: AsRef<str>>(key: T) -> String {
     if k == crate::net_kernel::OPTION_AUTO_MODE {
         return crate::net_kernel::get_auto_mode_option();
     }
+    if k == scrap::codec::OPTION_LOCAL_HW_PROFILE {
+        return scrap::codec::local_hardware_profile_json();
+    }
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     {
         let map = OPTIONS.lock().unwrap();
@@ -216,7 +219,7 @@ pub fn use_texture_render() -> bool {
 
     #[cfg(target_os = "macos")]
     return cfg!(feature = "flutter")
-        && LocalConfig::get_option(keys::OPTION_TEXTURE_RENDER) == "Y";
+        && LocalConfig::get_option(keys::OPTION_TEXTURE_RENDER) != "N";
 
     #[cfg(target_os = "linux")]
     return cfg!(feature = "flutter")
@@ -500,8 +503,10 @@ pub fn set_auth_option(key: String, value: String) -> hbb_common::ResultType<()>
 
 #[inline]
 pub fn set_option(key: String, value: String) {
-    if key == crate::net_kernel::OPTION_NET_KERNEL_INFO {
-        // Read-only computed net-kernel status JSON.
+    if key == crate::net_kernel::OPTION_NET_KERNEL_INFO
+        || key == scrap::codec::OPTION_LOCAL_HW_PROFILE
+    {
+        // Read-only computed diagnostic JSON.
         return;
     }
     if key == crate::net_kernel::OPTION_NET_PLUGIN_PATH {

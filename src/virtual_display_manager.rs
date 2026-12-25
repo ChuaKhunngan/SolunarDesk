@@ -1809,12 +1809,22 @@ pub mod solunar_vdd {
 
     /// Scores a DXGI adapter for SolunarVDD rendering.
     /// Priority: Discrete NV > Discrete AMD > Discrete Intel > Other Discrete > iGPU AMD > iGPU Intel > Other iGPU.
-    /// Skips software/WARP adapters (Microsoft VendorId 0x1414 or DXGI_ADAPTER_FLAG_SOFTWARE 0x2).
-    fn score_dxgi_adapter(vendor_id: u32, dedicated_vram: usize, flags: u32) -> Option<(u8, usize)> {
+    /// Uses authoritative D3D12 UMA detection when available so modern AMD/Intel iGPUs with 2-4GB
+    /// shared UMA memory are never misclassified as discrete GPUs; falls back to VRAM heuristic only
+    /// when `is_uma` is `None`. Skips software/WARP adapters (VendorId 0x1414 or flag 0x2).
+    fn score_dxgi_adapter(
+        vendor_id: u32,
+        dedicated_vram: usize,
+        flags: u32,
+        is_uma: Option<bool>,
+    ) -> Option<(u8, usize)> {
         if vendor_id == 0x1414 || (flags & 0x2) != 0 {
             return None;
         }
-        let is_discrete = dedicated_vram >= 512 * 1024 * 1024;
+        let is_discrete = match is_uma {
+            Some(uma) => !uma,
+            None => dedicated_vram >= 512 * 1024 * 1024,
+        };
         let rank = match (is_discrete, vendor_id) {
             (true, 0x10DE) => 50,
             (true, 0x1002) => 45,
@@ -1843,7 +1853,10 @@ pub mod solunar_vdd {
                 continue;
             };
             let vram = desc.DedicatedVideoMemory;
-            let Some(score) = score_dxgi_adapter(desc.VendorId, vram, desc.Flags) else {
+            let luid_i64 = ((desc.AdapterLuid.HighPart as i64) << 32)
+                | (desc.AdapterLuid.LowPart as u32 as i64);
+            let is_uma = scrap::query_adapter_is_uma(luid_i64);
+            let Some(score) = score_dxgi_adapter(desc.VendorId, vram, desc.Flags, is_uma) else {
                 continue;
             };
             let name_len = desc
@@ -2218,21 +2231,26 @@ pub mod solunar_vdd {
         fn dxgi_adapter_scoring_prefers_discrete_and_skips_warp() {
             const GB: usize = 1024 * 1024 * 1024;
             const MB: usize = 1024 * 1024;
-            assert_eq!(score_dxgi_adapter(0x1414, 0, 0), None);
-            assert_eq!(score_dxgi_adapter(0x10DE, 8 * GB, 0x2), None);
+            assert_eq!(score_dxgi_adapter(0x1414, 0, 0, None), None);
+            assert_eq!(score_dxgi_adapter(0x10DE, 8 * GB, 0x2, Some(false)), None);
 
-            let nv_4090 = score_dxgi_adapter(0x10DE, 24 * GB, 0).unwrap();
-            let nv_4060 = score_dxgi_adapter(0x10DE, 8 * GB, 0).unwrap();
-            let amd_dgpu = score_dxgi_adapter(0x1002, 16 * GB, 0).unwrap();
-            let intel_arc = score_dxgi_adapter(0x8086, 8 * GB, 0).unwrap();
-            let amd_igpu = score_dxgi_adapter(0x1002, 256 * MB, 0).unwrap();
-            let intel_igpu = score_dxgi_adapter(0x8086, 128 * MB, 0).unwrap();
+            let nv_4090 = score_dxgi_adapter(0x10DE, 24 * GB, 0, Some(false)).unwrap();
+            let nv_4060 = score_dxgi_adapter(0x10DE, 8 * GB, 0, Some(false)).unwrap();
+            let amd_dgpu = score_dxgi_adapter(0x1002, 16 * GB, 0, Some(false)).unwrap();
+            let intel_arc = score_dxgi_adapter(0x8086, 8 * GB, 0, Some(false)).unwrap();
+            // Modern UMA iGPU with 4GB carved VRAM must still rank below discrete GPUs.
+            let amd_uma_4gb = score_dxgi_adapter(0x1002, 4 * GB, 0, Some(true)).unwrap();
+            let intel_uma_4gb = score_dxgi_adapter(0x8086, 4 * GB, 0, Some(true)).unwrap();
+            let amd_igpu_fallback = score_dxgi_adapter(0x1002, 256 * MB, 0, None).unwrap();
+            let intel_igpu_fallback = score_dxgi_adapter(0x8086, 128 * MB, 0, None).unwrap();
 
             assert!(nv_4090 > nv_4060);
             assert!(nv_4060 > amd_dgpu);
             assert!(amd_dgpu > intel_arc);
-            assert!(intel_arc > amd_igpu);
-            assert!(amd_igpu > intel_igpu);
+            assert!(intel_arc > amd_uma_4gb);
+            assert!(amd_uma_4gb > intel_uma_4gb);
+            assert!(intel_arc > amd_igpu_fallback);
+            assert!(amd_igpu_fallback > intel_igpu_fallback);
         }
 
         #[test]

@@ -373,7 +373,6 @@ class SolunarAppState extends ChangeNotifier {
     if (hwRaw != null) {
       hwCodecEnabled = _decodeBoolOption(hwRaw, defaultTrue: true);
     }
-    unawaited(SolunarDirectMetalBridge.setSharpness(0.0));
     final pacingRaw = await backend.readSetting('solunar-frame-pacing');
     if (pacingRaw != null) {
       framePacingEnabled = _decodeBoolOption(pacingRaw, defaultTrue: false);
@@ -808,7 +807,7 @@ class SolunarAppState extends ChangeNotifier {
     '自适应码率': true,
     '在新标签页中打开连接': true,
     '端口转发复用同一连接': true,
-    '使用纹理渲染': false,
+    '使用纹理渲染': true,
     '启动时检查软件更新': true,
     '启用 TCP 打洞': true,
     '启用 UDP 打洞': true,

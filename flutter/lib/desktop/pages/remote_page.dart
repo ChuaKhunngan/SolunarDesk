@@ -1686,7 +1686,6 @@ class _ImagePaintState extends State<ImagePaint> {
                       enable: true,
                       textureId: texId,
                       rect: videoRect,
-                      sharpness: isViewOriginal ? 0.0 : null,
                     );
                   } else {
                     SolunarDirectMetalBridge.disable();
@@ -1788,14 +1787,12 @@ class _ImagePaintState extends State<ImagePaint> {
                   textureId: texId,
                   rect: dstRect,
                   uvRect: p.srcUv,
-                  sharpness: isViewOriginal ? 0.0 : null,
                 );
               } else {
                 SolunarDirectMetalBridge.updatePieces(
                   enable: true,
                   rect: Rect.fromLTWH(0, 0, size.width, size.height),
                   pieces: metalPieces,
-                  sharpness: isViewOriginal ? 0.0 : null,
                 );
               }
             } else {

@@ -48,6 +48,19 @@ pub mod vpxcodec;
 #[cfg(feature = "vram")]
 pub mod vram;
 pub use self::convert::*;
+
+#[cfg(windows)]
+pub fn query_adapter_is_uma(luid: i64) -> Option<bool> {
+    #[cfg(any(feature = "hwcodec", feature = "vram"))]
+    {
+        ::hwcodec::common::query_adapter_is_uma(luid)
+    }
+    #[cfg(not(any(feature = "hwcodec", feature = "vram")))]
+    {
+        let _ = luid;
+        None
+    }
+}
 pub const STRIDE_ALIGN: usize = 64; // commonly used in libvpx vpx_img_alloc caller
 pub const HW_STRIDE_ALIGN: usize = 0; // recommended by av_frame_get_buffer
 

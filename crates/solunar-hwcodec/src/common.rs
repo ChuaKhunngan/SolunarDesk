@@ -54,7 +54,7 @@ pub(crate) fn supported_gpu(_encode: bool) -> (bool, bool, bool) {
 }
 
 #[cfg(target_os = "macos")]
-pub(crate) fn get_video_toolbox_codec_support() -> (bool, bool, bool, bool) {
+pub fn get_video_toolbox_codec_support() -> (bool, bool, bool, bool) {
     use std::ffi::c_void;
 
     extern "C" {
@@ -87,7 +87,7 @@ pub(crate) fn get_video_toolbox_codec_support() -> (bool, bool, bool, bool) {
 }
 
 #[cfg(target_os = "macos")]
-pub(crate) fn get_video_toolbox_av1_decode_support() -> bool {
+pub fn get_video_toolbox_av1_decode_support() -> bool {
     extern "C" {
         fn checkVideoToolboxAv1DecodeSupport() -> i32;
     }

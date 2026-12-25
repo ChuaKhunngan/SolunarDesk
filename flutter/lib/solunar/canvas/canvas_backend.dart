@@ -23,7 +23,6 @@ abstract class CanvasRenderBackendAdapter {
     required int textureId,
     required Rect rect,
     required CanvasUvRect uvRect,
-    required double sharpness,
     CanvasHdrMode hdrMode = CanvasHdrMode.autoTonemap,
   });
 
@@ -92,7 +91,6 @@ class MethodChannelCanvasBackend implements CanvasRenderBackendAdapter {
     required int textureId,
     required Rect rect,
     required CanvasUvRect uvRect,
-    required double sharpness,
     CanvasHdrMode hdrMode = CanvasHdrMode.autoTonemap,
   }) async {
     if (kIsWeb) return false;
@@ -103,7 +101,6 @@ class MethodChannelCanvasBackend implements CanvasRenderBackendAdapter {
       'y': rect.top,
       'width': rect.width,
       'height': rect.height,
-      'sharpness': sharpness,
       'uvX': uvRect.x,
       'uvY': uvRect.y,
       'uvW': uvRect.width,
@@ -143,7 +140,6 @@ class MethodChannelCanvasBackend implements CanvasRenderBackendAdapter {
           'y': 0.0,
           'width': 0.0,
           'height': 0.0,
-          'sharpness': 0.0,
           'uvX': 0.0,
           'uvY': 0.0,
           'uvW': 1.0,

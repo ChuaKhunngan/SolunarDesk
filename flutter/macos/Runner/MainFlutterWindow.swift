@@ -37,10 +37,10 @@ struct VertexOut {
 };
 
 struct SolunarDirectUniforms {
-    float sharpness;
     uint fullRange;
     uint colorMatrix; // 0 = BT.601 (SMPTE170M), 1 = BT.709
-    uint _pad;
+    uint _pad0;
+    uint _pad1;
     float4 uvRect; // (originX, originY, width, height) in normalized [0, 1]
 };
 
@@ -92,7 +92,7 @@ inline float3 sample_nv12(texture2d<float, access::sample> texY,
     return ycbcr_to_rgb(y, cbcr, fullRange, colorMatrix);
 }
 
-fragment float4 solunar_nv12_cas_fs(VertexOut in [[stage_in]],
+fragment float4 solunar_nv12_fs(VertexOut in [[stage_in]],
                                     texture2d<float, access::sample> texY [[texture(0)]],
                                     texture2d<float, access::sample> texUV [[texture(1)]],
                                     sampler linSampler [[sampler(0)]],
@@ -102,7 +102,7 @@ fragment float4 solunar_nv12_cas_fs(VertexOut in [[stage_in]],
     return float4(c, 1.0);
 }
 
-fragment float4 solunar_bgra_cas_fs(VertexOut in [[stage_in]],
+fragment float4 solunar_bgra_fs(VertexOut in [[stage_in]],
                                     texture2d<float, access::sample> texRGBA [[texture(0)]],
                                     sampler linSampler [[sampler(0)]],
                                     constant SolunarDirectUniforms& u [[buffer(0)]]) {
@@ -143,7 +143,7 @@ inline float3 pq_to_linear_edr(float3 pq) {
     return linearNits / 203.0;
 }
 
-fragment float4 solunar_p010_pq_cas_fs(VertexOut in [[stage_in]],
+fragment float4 solunar_p010_pq_fs(VertexOut in [[stage_in]],
                                        texture2d<float, access::sample> texY [[texture(0)]],
                                        texture2d<float, access::sample> texUV [[texture(1)]],
                                        sampler linSampler [[sampler(0)]],
@@ -192,7 +192,7 @@ inline float3 sample_yuv444(texture2d<float, access::sample> texY,
     return ycbcr_to_rgb(y, float2(cb, cr), fullRange, colorMatrix);
 }
 
-fragment float4 solunar_yuv444_cas_fs(VertexOut in [[stage_in]],
+fragment float4 solunar_yuv444_fs(VertexOut in [[stage_in]],
                                       texture2d<float, access::sample> texY [[texture(0)]],
                                       texture2d<float, access::sample> texU [[texture(1)]],
                                       texture2d<float, access::sample> texV [[texture(2)]],
@@ -214,7 +214,7 @@ inline float3 srgb_to_linear_bt2020(float3 srgb) {
     return max(lin2020, float3(0.0));
 }
 
-fragment float4 solunar_nv12_cas_edr_fs(VertexOut in [[stage_in]],
+fragment float4 solunar_nv12_edr_fs(VertexOut in [[stage_in]],
                                         texture2d<float, access::sample> texY [[texture(0)]],
                                         texture2d<float, access::sample> texUV [[texture(1)]],
                                         sampler linSampler [[sampler(0)]],
@@ -224,7 +224,7 @@ fragment float4 solunar_nv12_cas_edr_fs(VertexOut in [[stage_in]],
     return float4(srgb_to_linear_bt2020(c), 1.0);
 }
 
-fragment float4 solunar_bgra_cas_edr_fs(VertexOut in [[stage_in]],
+fragment float4 solunar_bgra_edr_fs(VertexOut in [[stage_in]],
                                         texture2d<float, access::sample> texRGBA [[texture(0)]],
                                         sampler linSampler [[sampler(0)]],
                                         constant SolunarDirectUniforms& u [[buffer(0)]]) {
@@ -233,7 +233,7 @@ fragment float4 solunar_bgra_cas_edr_fs(VertexOut in [[stage_in]],
     return float4(srgb_to_linear_bt2020(c), 1.0);
 }
 
-fragment float4 solunar_yuv444_cas_edr_fs(VertexOut in [[stage_in]],
+fragment float4 solunar_yuv444_edr_fs(VertexOut in [[stage_in]],
                                           texture2d<float, access::sample> texY [[texture(0)]],
                                           texture2d<float, access::sample> texU [[texture(1)]],
                                           texture2d<float, access::sample> texV [[texture(2)]],
@@ -246,10 +246,10 @@ fragment float4 solunar_yuv444_cas_edr_fs(VertexOut in [[stage_in]],
 """
 
 private struct SolunarDirectUniformsSwift {
-    var sharpness: Float
     var fullRange: UInt32
     var colorMatrix: UInt32
-    var _pad: UInt32 = 0
+    var _pad0: UInt32 = 0
+    var _pad1: UInt32 = 0
     var uvX: Float = 0.0
     var uvY: Float = 0.0
     var uvW: Float = 1.0
@@ -359,7 +359,6 @@ final class SolunarMetalDirectRenderer {
     private var pendingSurfaces: [ObjectIdentifier: (metalView: SolunarMetalDirectView, flutterVC: FlutterViewController)] = [:]
     private var latestBuffers: [BufferKey: (buffer: CVPixelBuffer, seq: UInt64)] = [:]
     private var globalFrameSeq: UInt64 = 0
-    private var sharpness: Float = 0.0
     private var windowedPools: [String: CVPixelBufferPool] = [:]
     private var windowedPoolOrder: [String] = []
     private let maxWindowedPools = 12
@@ -387,8 +386,8 @@ final class SolunarMetalDirectRenderer {
 
             if let lib = try? dev.makeLibrary(source: kSolunarMetalDirectShaderSource, options: nil),
                let vs = lib.makeFunction(name: "solunar_fullscreen_vs"),
-               let fsNv12 = lib.makeFunction(name: "solunar_nv12_cas_fs"),
-               let fsBgra = lib.makeFunction(name: "solunar_bgra_cas_fs") {
+               let fsNv12 = lib.makeFunction(name: "solunar_nv12_fs"),
+               let fsBgra = lib.makeFunction(name: "solunar_bgra_fs") {
                 let d1 = MTLRenderPipelineDescriptor()
                 d1.vertexFunction = vs
                 d1.fragmentFunction = fsNv12
@@ -401,7 +400,7 @@ final class SolunarMetalDirectRenderer {
                 d2.colorAttachments[0].pixelFormat = .bgra8Unorm
                 self.bgraPipeline = try? dev.makeRenderPipelineState(descriptor: d2)
 
-                if let fsHdr = lib.makeFunction(name: "solunar_p010_pq_cas_fs") {
+                if let fsHdr = lib.makeFunction(name: "solunar_p010_pq_fs") {
                     let d3 = MTLRenderPipelineDescriptor()
                     d3.vertexFunction = vs
                     d3.fragmentFunction = fsHdr
@@ -421,7 +420,7 @@ final class SolunarMetalDirectRenderer {
                     self.hdr10PqTonemapPipeline = nil
                 }
 
-                if let fs444 = lib.makeFunction(name: "solunar_yuv444_cas_fs") {
+                if let fs444 = lib.makeFunction(name: "solunar_yuv444_fs") {
                     let d4 = MTLRenderPipelineDescriptor()
                     d4.vertexFunction = vs
                     d4.fragmentFunction = fs444
@@ -431,7 +430,7 @@ final class SolunarMetalDirectRenderer {
                     self.yuv444Pipeline = nil
                 }
 
-                if let fsNv12Edr = lib.makeFunction(name: "solunar_nv12_cas_edr_fs") {
+                if let fsNv12Edr = lib.makeFunction(name: "solunar_nv12_edr_fs") {
                     let de1 = MTLRenderPipelineDescriptor()
                     de1.vertexFunction = vs
                     de1.fragmentFunction = fsNv12Edr
@@ -441,7 +440,7 @@ final class SolunarMetalDirectRenderer {
                     self.nv12EdrPipeline = nil
                 }
 
-                if let fsBgraEdr = lib.makeFunction(name: "solunar_bgra_cas_edr_fs") {
+                if let fsBgraEdr = lib.makeFunction(name: "solunar_bgra_edr_fs") {
                     let de2 = MTLRenderPipelineDescriptor()
                     de2.vertexFunction = vs
                     de2.fragmentFunction = fsBgraEdr
@@ -451,7 +450,7 @@ final class SolunarMetalDirectRenderer {
                     self.bgraEdrPipeline = nil
                 }
 
-                if let fs444Edr = lib.makeFunction(name: "solunar_yuv444_cas_edr_fs") {
+                if let fs444Edr = lib.makeFunction(name: "solunar_yuv444_edr_fs") {
                     let de3 = MTLRenderPipelineDescriptor()
                     de3.vertexFunction = vs
                     de3.fragmentFunction = fs444Edr
@@ -515,7 +514,7 @@ final class SolunarMetalDirectRenderer {
     }
 
     func disableFromSystemEvent(window: NSWindow? = nil) {
-        _ = configure(window: window, active: false, textureId: -1, x: 0, y: 0, width: 0, height: 0, sharpness: 0)
+        _ = configure(window: window, active: false, textureId: -1, x: 0, y: 0, width: 0, height: 0)
     }
 
     func remove(window: NSWindow?) {
@@ -528,12 +527,6 @@ final class SolunarMetalDirectRenderer {
             CVDisplayLinkStop(link)
             removed?.pullLink = nil
         }
-    }
-
-    func setSharpness(_ value: Float) {
-        os_unfair_lock_lock(&lock)
-        self.sharpness = 0.0
-        os_unfair_lock_unlock(&lock)
     }
 
     func setFramePacing(_ enabled: Bool) {
@@ -663,15 +656,12 @@ final class SolunarMetalDirectRenderer {
         os_unfair_lock_unlock(&windowedLock)
     }
 
-    /// 1-pass GPU Metal FidelityFX CAS sharpener for windowed macOS rendering.
-    /// Converts NV12 / P010 / YUV444P / BGRA into a sharpened IOSurface-backed
+    /// 1-pass GPU Metal format converter for windowed macOS rendering.
+    /// Converts P010 / YUV444P / '444v' into an IOSurface-backed
     /// BGRA CVPixelBuffer without any CPU readback. Uses an isolated per-texture
     /// CVPixelBufferPool and dedicated CVMetalTextureCache so concurrent same-size
     /// displays (e.g. dual 2560x1600 side-by-side) never cross-talk IOSurfaces.
-    func sharpenForWindowed(_ pixelBuffer: CVPixelBuffer, poolOwnerId: Int64 = 0) -> CVPixelBuffer? {
-        os_unfair_lock_lock(&lock)
-        let sharp = self.sharpness
-        os_unfair_lock_unlock(&lock)
+    func convertForWindowed(_ pixelBuffer: CVPixelBuffer, poolOwnerId: Int64 = 0) -> CVPixelBuffer? {
         guard let queue = self.commandQueue,
               let cache = self.windowedTextureCache ?? self.textureCache,
               let sampler = self.sampler else { return nil }
@@ -688,7 +678,7 @@ final class SolunarMetalDirectRenderer {
         let isBgra = fmt == kCVPixelFormatType_32BGRA
         // Always convert 10-bit P010 ('x420') and 4:4:4 planar/bi-planar frames into
         // 32BGRA for FlutterTexture (raw bi-planar P010 renders solid black in Flutter).
-        if sharp <= 0.001 && !isBiPlanar444 && !isYuv444Planar && !isP010 {
+        if !isBiPlanar444 && !isYuv444Planar && !isP010 {
             return nil
         }
         if !isNv12_8 && !isBiPlanar444 && !isP010 && !isYuv444Planar && !isBgra {
@@ -765,7 +755,7 @@ final class SolunarMetalDirectRenderer {
             || fmt == kCVPixelFormatType_420YpCbCr10BiPlanarFullRange
             || fmt == OSType(0x34343466)) ? 1 : 0
         let colorMatrix = detectYuvMatrixMode(for: pixelBuffer)
-        var uniforms = SolunarDirectUniformsSwift(sharpness: sharp, fullRange: fullRange, colorMatrix: colorMatrix)
+        var uniforms = SolunarDirectUniformsSwift(fullRange: fullRange, colorMatrix: colorMatrix)
 
         if isNv12_8 || isBiPlanar444 || isP010 {
             guard let pipe = (isHdr10Pq ? (self.hdr10PqTonemapPipeline ?? self.nv12Pipeline) : self.nv12Pipeline) else {
@@ -916,7 +906,6 @@ final class SolunarMetalDirectRenderer {
         y: Double,
         width: Double,
         height: Double,
-        sharpness: Float,
         uvRect: CGRect = CGRect(x: 0, y: 0, width: 1, height: 1)
     ) -> Bool {
         let canActivate = active && isReady && textureId >= 0 && width > 1 && height > 1
@@ -938,7 +927,6 @@ final class SolunarMetalDirectRenderer {
         entry.textureId = canActivate ? textureId : -1
         entry.uvRect = clampedUv
         entry.pieces = canActivate ? [DirectPiece(textureId: textureId, dstNorm: CGRect(x: 0, y: 0, width: 1, height: 1), srcUv: clampedUv)] : []
-        self.sharpness = 0.0
         let buffered = self.latestBuffers[BufferKey(ownerKey: ownerKey, textureId: textureId)]?.buffer
             ?? SolunarCvTextureRegistryStore.shared.currentPixelBuffer(for: textureId, ownerKey: ownerKey)
         let metalView = entry.metalView
@@ -1009,8 +997,7 @@ final class SolunarMetalDirectRenderer {
         x: Double,
         y: Double,
         width: Double,
-        height: Double,
-        sharpness: Float
+        height: Double
     ) -> Bool {
         let validPieces = pieces.filter {
             $0.textureId >= 0 && $0.dstNorm.width > 1e-4 && $0.dstNorm.height > 1e-4
@@ -1029,8 +1016,6 @@ final class SolunarMetalDirectRenderer {
         entry.pieces = canActivate ? validPieces : []
         entry.textureId = canActivate ? validPieces[0].textureId : -1
         entry.uvRect = canActivate ? validPieces[0].srcUv : CGRect(x: 0, y: 0, width: 1, height: 1)
-        self.sharpness = 0.0
-        let sharp: Float = 0.0
         if !canActivate {
             stopPullLink(entry)
             entry.hdrOutputActive = false
@@ -1069,7 +1054,7 @@ final class SolunarMetalDirectRenderer {
                 }
                 os_unfair_lock_unlock(&self.lock)
                 if canDrawNow {
-                    self.dispatchMultiPieceDraw(entry: entry, sharp: sharp)
+                    self.dispatchMultiPieceDraw(entry: entry)
                 }
             } else {
                 metalView.isHidden = true
@@ -1128,7 +1113,6 @@ final class SolunarMetalDirectRenderer {
         for entry in targets {
             latestBuffers[BufferKey(ownerKey: entry.key, textureId: textureId)] = (pixelBuffer, seq)
         }
-        let sharp = self.sharpness
         var toDispatchSingle: [(SurfaceEntry, CGRect)] = []
         var toDispatchMulti: [SurfaceEntry] = []
         for entry in targets {
@@ -1164,7 +1148,6 @@ final class SolunarMetalDirectRenderer {
                 entry: entry,
                 pixelBuffer: pixelBuffer,
                 uvRect: uvRect,
-                sharp: sharp,
                 fullRange: fullRange,
                 isNv12_8: isNv12_8,
                 isBiPlanar444: isBiPlanar444,
@@ -1174,7 +1157,7 @@ final class SolunarMetalDirectRenderer {
             )
         }
         for entry in toDispatchMulti {
-            dispatchMultiPieceDraw(entry: entry, sharp: sharp)
+            dispatchMultiPieceDraw(entry: entry)
         }
         return true
     }
@@ -1183,7 +1166,6 @@ final class SolunarMetalDirectRenderer {
         entry: SurfaceEntry,
         pixelBuffer: CVPixelBuffer,
         uvRect: CGRect,
-        sharp: Float,
         fullRange: UInt32,
         isNv12_8: Bool,
         isBiPlanar444: Bool,
@@ -1247,10 +1229,10 @@ final class SolunarMetalDirectRenderer {
             guard let enc = cmdBuf.makeRenderCommandEncoder(descriptor: pass) else { return }
             let colorMatrix = self.detectYuvMatrixMode(for: pixelBuffer)
             var uniforms = SolunarDirectUniformsSwift(
-                sharpness: sharp,
                 fullRange: fullRange,
                 colorMatrix: colorMatrix,
-                _pad: 0,
+                _pad0: 0,
+                _pad1: 0,
                 uvX: Float(uvRect.origin.x),
                 uvY: Float(uvRect.origin.y),
                 uvW: Float(uvRect.size.width),
@@ -1376,7 +1358,7 @@ final class SolunarMetalDirectRenderer {
         }
     }
 
-    private func dispatchMultiPieceDraw(entry: SurfaceEntry, sharp: Float) {
+    private func dispatchMultiPieceDraw(entry: SurfaceEntry) {
         let screenSupportsHdr: Bool = {
             if let scr = entry.window?.screen {
                 return scr.maximumPotentialExtendedDynamicRangeColorComponentValue > 1.05
@@ -1491,10 +1473,10 @@ final class SolunarMetalDirectRenderer {
                 }
                 let colorMatrix = self.detectYuvMatrixMode(for: pb)
                 var uniforms = SolunarDirectUniformsSwift(
-                    sharpness: sharp,
                     fullRange: fullRange,
                     colorMatrix: colorMatrix,
-                    _pad: 0,
+                    _pad0: 0,
+                    _pad1: 0,
                     uvX: Float(piece.srcUv.origin.x),
                     uvY: Float(piece.srcUv.origin.y),
                     uvW: Float(piece.srcUv.size.width),
@@ -1601,7 +1583,6 @@ final class SolunarMetalDirectRenderer {
             return
         }
         entry.needsRedraw = false
-        let sharp = self.sharpness
         let isMulti = entry.pieces.count > 1
         let uvRect = entry.uvRect
         let texId = entry.textureId
@@ -1610,7 +1591,7 @@ final class SolunarMetalDirectRenderer {
         os_unfair_lock_unlock(&self.lock)
 
         if isMulti {
-            self.dispatchMultiPieceDraw(entry: entry, sharp: sharp)
+            self.dispatchMultiPieceDraw(entry: entry)
             return
         }
         guard let pixelBuffer = pendingPb else {
@@ -1640,7 +1621,6 @@ final class SolunarMetalDirectRenderer {
             entry: entry,
             pixelBuffer: pixelBuffer,
             uvRect: uvRect,
-            sharp: sharp,
             fullRange: fullRange,
             isNv12_8: isNv12_8,
             isBiPlanar444: isBiPlanar444,
@@ -2354,8 +2334,8 @@ final class SolunarCvTexture: NSObject, FlutterTexture {
     /// Pre-converts '444v'/NV12/BGRA into a pooled Metal-processed BGRA CVPixelBuffer
     /// on the decode thread so CVDisplayLink onVSync() never blocks on GPU completion.
     private func prepareDisplayBuffer(_ buffer: CVPixelBuffer, poolOwnerId: Int64) -> CVPixelBuffer {
-        if let sharpened = SolunarMetalDirectRenderer.shared.sharpenForWindowed(buffer, poolOwnerId: poolOwnerId) {
-            return sharpened
+        if let converted = SolunarMetalDirectRenderer.shared.convertForWindowed(buffer, poolOwnerId: poolOwnerId) {
+            return converted
         }
         SolunarMetalDirectRenderer.shared.ensureSdrColorAttachments(on: buffer)
         return buffer
@@ -2622,7 +2602,6 @@ final class SolunarCvTextureRegistryStore {
                     let y = (args["y"] as? NSNumber)?.doubleValue ?? 0
                     let w = (args["width"] as? NSNumber)?.doubleValue ?? 0
                     let h = (args["height"] as? NSNumber)?.doubleValue ?? 0
-                    let sharp = (args["sharpness"] as? NSNumber)?.floatValue ?? 0.35
                     let uvX = (args["uvX"] as? NSNumber)?.doubleValue ?? 0.0
                     let uvY = (args["uvY"] as? NSNumber)?.doubleValue ?? 0.0
                     let uvW = (args["uvW"] as? NSNumber)?.doubleValue ?? 1.0
@@ -2635,7 +2614,6 @@ final class SolunarCvTextureRegistryStore {
                         y: y,
                         width: w,
                         height: h,
-                        sharpness: sharp,
                         uvRect: CGRect(x: uvX, y: uvY, width: uvW, height: uvH)
                     )
                     result(ok)
@@ -2651,7 +2629,6 @@ final class SolunarCvTextureRegistryStore {
                     let y = (args["y"] as? NSNumber)?.doubleValue ?? 0
                     let w = (args["width"] as? NSNumber)?.doubleValue ?? 0
                     let h = (args["height"] as? NSNumber)?.doubleValue ?? 0
-                    let sharp = (args["sharpness"] as? NSNumber)?.floatValue ?? 0.35
                     let rawPieces = (args["pieces"] as? [[String: Any]]) ?? []
                     var parsed: [SolunarMetalDirectRenderer.DirectPiece] = []
                     for p in rawPieces {
@@ -2677,18 +2654,13 @@ final class SolunarCvTextureRegistryStore {
                         x: x,
                         y: y,
                         width: w,
-                        height: h,
-                        sharpness: sharp
+                        height: h
                     )
                     result(ok)
                 } else {
                     SolunarMetalDirectRenderer.shared.disableFromSystemEvent(window: targetWin)
                     result(false)
                 }
-            case "setSharpness":
-                let sharp = (call.arguments as? NSNumber)?.floatValue ?? 0.35
-                SolunarMetalDirectRenderer.shared.setSharpness(sharp)
-                result(true)
             case "setFramePacing":
                 let enabled = (call.arguments as? Bool) ?? true
                 SolunarMetalDirectRenderer.shared.setFramePacing(enabled)
@@ -3359,10 +3331,6 @@ class MainFlutterWindow: NSWindow {
                 result(target)
             case "isFullScreen":
                 result(self.styleMask.contains(.fullScreen))
-            case "setSharpness":
-                let sharp = (call.arguments as? NSNumber)?.floatValue ?? 0.35
-                SolunarMetalDirectRenderer.shared.setSharpness(sharp)
-                result(true)
             case "setFramePacing":
                 let enabled = (call.arguments as? Bool) ?? true
                 SolunarMetalDirectRenderer.shared.setFramePacing(enabled)
@@ -3538,10 +3506,6 @@ class MainFlutterWindow: NSWindow {
                     result(target)
                 case "isFullScreen":
                     result(win.styleMask.contains(.fullScreen))
-                case "setSharpness":
-                    let sharp = (call.arguments as? NSNumber)?.floatValue ?? 0.35
-                    SolunarMetalDirectRenderer.shared.setSharpness(sharp)
-                    result(true)
                 case "setFramePacing":
                     let enabled = (call.arguments as? Bool) ?? true
                     SolunarMetalDirectRenderer.shared.setFramePacing(enabled)

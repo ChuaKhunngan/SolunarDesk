@@ -2067,7 +2067,7 @@ class _StreamPaneState extends State<_StreamPane> {
         _AutoModeBanner(
           state: state,
           onSubtitle: st(
-            '当前场景：{scene} · 托管帧率、码率、硬件加速、稳帧与跨平台键鼠自适应',
+            '当前场景：{scene} · 托管帧率、码率、硬件加速与跨平台键鼠自适应',
             {'scene': st(activeScene.title)},
           ),
           offSubtitle: st(
@@ -2082,7 +2082,7 @@ class _StreamPaneState extends State<_StreamPane> {
             _SettingRow(
               title: '新会话默认场景',
               hint: autoOn
-                  ? st('自动模式已开启 · 切换场景将自动应用该场景的帧率、码率、锐化与稳帧预设')
+                  ? st('自动模式已开启 · 切换场景将自动应用该场景的帧率、码率与画质预设')
                   : st('为新连接选择默认场景预设，会话中仍可在悬浮窗随时单独覆写'),
               showDivider: false,
               trailing: Row(
@@ -2298,19 +2298,10 @@ class _StreamPaneState extends State<_StreamPane> {
                     title: '自适应远程分辨率',
                     hint: '连接时自动匹配本机窗口比例与分辨率',
                     autoManaged: autoOn,
+                    showDivider: false,
                     trailing: SolunarSwitch(
                       value: state.defaultAdaptiveResolution,
                       onChanged: state.setDefaultAdaptiveResolution,
-                    ),
-                  ),
-                  _SettingRow(
-                    title: '自适应帧步调稳帧 (Frame Pacer)',
-                    hint: 'VSync 锁相平滑帧间隔抖动，消除 120Hz+ 波动顿挫（默认开启，竞技低延迟可关）',
-                    autoManaged: autoOn,
-                    showDivider: false,
-                    trailing: SolunarSwitch(
-                      value: state.framePacingEnabled,
-                      onChanged: state.setFramePacing,
                     ),
                   ),
                 ],
@@ -2323,24 +2314,6 @@ class _StreamPaneState extends State<_StreamPane> {
         const _SectionTitle('视频与多屏', icon: Icons.monitor_outlined),
         _SettingCard(
           children: [
-            _SettingRow(
-              title: '启用硬件编解码',
-              hint: 'VideoToolbox / NVENC / VAAPI',
-              autoManaged: autoOn,
-              trailing: SolunarSwitch(
-                value: state.hwCodecEnabled,
-                onChanged: state.setHwCodec,
-              ),
-            ),
-            _SettingRow(
-              title: '使用纹理渲染',
-              hint: '启用 GPU 零拷贝纹理直通渲染管线',
-              autoManaged: autoOn,
-              trailing: SolunarSwitch(
-                value: state.generalOtherOptions['使用纹理渲染'] ?? true,
-                onChanged: (v) => state.toggleGeneralOption('使用纹理渲染', v),
-              ),
-            ),
             _SettingRow(
               title: '默认视图样式 (Default view style)',
               hint: '控制远程画面在窗口中的默认缩放方式',
@@ -2692,6 +2665,8 @@ class _AboutPane extends StatelessWidget {
             ),
           ],
         ),
+        const _SectionTitle('本机硬件能力', icon: Icons.memory_rounded),
+        const _LocalHardwareProfileCard(),
         const _SectionTitle('诊断与调试', icon: Icons.bug_report_outlined),
         _SettingCard(
           children: [
@@ -2714,6 +2689,206 @@ class _AboutPane extends StatelessWidget {
               ),
             ),
           ],
+        ),
+      ],
+    );
+  }
+}
+
+class _LocalHardwareProfileCard extends StatefulWidget {
+  const _LocalHardwareProfileCard();
+
+  @override
+  State<_LocalHardwareProfileCard> createState() =>
+      _LocalHardwareProfileCardState();
+}
+
+class _LocalHardwareProfileCardState extends State<_LocalHardwareProfileCard> {
+  bool _loading = true;
+  Map<String, dynamic>? _profile;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadProfile();
+  }
+
+  Future<void> _loadProfile() async {
+    if (mounted && !_loading) {
+      setState(() => _loading = true);
+    }
+    try {
+      final raw = await bind.mainGetOption(key: 'solunar-local-hw-profile');
+      if (!mounted) return;
+      if (raw != null && raw.trim().isNotEmpty) {
+        final decoded = jsonDecode(raw);
+        if (decoded is Map<String, dynamic>) {
+          setState(() {
+            _profile = decoded;
+            _loading = false;
+          });
+          return;
+        }
+      }
+    } catch (_) {}
+    if (mounted) {
+      setState(() {
+        _profile = null;
+        _loading = false;
+      });
+    }
+  }
+
+  Widget _capChip(SolunarColors c, String label, bool supported) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+      decoration: BoxDecoration(
+        color: supported ? c.accentPrimarySoft : c.bgInput,
+        borderRadius: BorderRadius.circular(6),
+        border: Border.all(
+          color: supported ? c.borderAccent : c.borderSubtle,
+        ),
+      ),
+      child: Text(
+        label,
+        style: TextStyle(
+          fontFamily: SolunarTheme.monoFont,
+          fontSize: 11,
+          fontWeight: supported ? FontWeight.w600 : FontWeight.w400,
+          color: supported ? c.accentPrimary : c.textTertiary,
+        ),
+      ),
+    );
+  }
+
+  Widget _capRow(SolunarColors c, String title, Map<String, dynamic> caps) {
+    return Row(
+      children: [
+        SizedBox(
+          width: 76,
+          child: Text(
+            st(title),
+            style: TextStyle(fontSize: 12, color: c.textSecondary),
+          ),
+        ),
+        Expanded(
+          child: Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: [
+              _capChip(c, 'H.264', caps['h264'] == true),
+              _capChip(c, 'H.265', caps['h265'] == true),
+              _capChip(c, 'AV1', caps['av1'] == true),
+              _capChip(c, 'HDR10', caps['hdr10'] == true),
+              _capChip(c, '4:4:4', caps['i444'] == true),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.solunar;
+    if (_loading) {
+      return _SettingCard(
+        children: [
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 16),
+            child: Row(
+              children: [
+                const SizedBox(
+                  width: 14,
+                  height: 14,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                ),
+                const SizedBox(width: 10),
+                Text(
+                  st('读取中...'),
+                  style: TextStyle(fontSize: 12.5, color: c.textTertiary),
+                ),
+              ],
+            ),
+          ),
+        ],
+      );
+    }
+    final profile = _profile;
+    if (profile == null) {
+      return _SettingCard(
+        children: [
+          _SettingRow(
+            title: '本机硬件能力',
+            hint: '暂未获取到硬件能力信息',
+            showDivider: false,
+            trailing: SolunarButton(
+              label: '重新检测',
+              small: true,
+              onPressed: _loadProfile,
+            ),
+          ),
+        ],
+      );
+    }
+
+    final renderBackend = (profile['render_backend'] as String?) ?? '—';
+    final engine = (profile['engine'] as String?) ?? '—';
+    final gpus = (profile['gpus'] as List?)?.whereType<Map>().toList() ?? const [];
+    final encodeCaps =
+        (profile['encode'] as Map?)?.cast<String, dynamic>() ?? const {};
+    final decodeCaps =
+        (profile['decode'] as Map?)?.cast<String, dynamic>() ?? const {};
+
+    String formatGpu(Map gpu) {
+      final name = (gpu['name'] as String?)?.trim() ?? 'Unknown GPU';
+      final vramMb = (gpu['vram_mb'] as num?)?.toInt() ?? 0;
+      final isUma = gpu['is_uma'];
+      final tags = <String>[];
+      if (isUma == true) {
+        tags.add(st('核显 / 统一内存'));
+      } else if (isUma == false) {
+        tags.add(st('独显'));
+      }
+      if (vramMb > 0) {
+        final gb = (vramMb / 1024.0).toStringAsFixed(vramMb >= 1024 ? 1 : 2);
+        tags.add('$gb GB');
+      }
+      return tags.isEmpty ? name : '$name (${tags.join(' · ')})';
+    }
+
+    return _SettingCard(
+      children: [
+        _SettingRow(
+          title: '渲染管线',
+          hint: renderBackend,
+          trailing: SolunarButton(
+            label: '重新检测',
+            small: true,
+            onPressed: _loadProfile,
+          ),
+        ),
+        _SettingRow(
+          title: '编解码引擎',
+          hint: engine,
+          trailing: const SizedBox.shrink(),
+        ),
+        if (gpus.isNotEmpty)
+          _SettingRow(
+            title: '显卡设备',
+            hint: gpus.map(formatGpu).join('\n'),
+            trailing: const SizedBox.shrink(),
+          ),
+        Padding(
+          padding: const EdgeInsets.symmetric(vertical: 12),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              _capRow(c, '硬件编码', encodeCaps),
+              const SizedBox(height: 8),
+              _capRow(c, '硬件解码', decodeCaps),
+            ],
+          ),
         ),
       ],
     );
