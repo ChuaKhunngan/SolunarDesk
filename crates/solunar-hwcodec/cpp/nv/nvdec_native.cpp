@@ -1166,11 +1166,25 @@ private:
           }
           if (caps.nMaxWidth > 0) capsMaxW = caps.nMaxWidth;
           if (caps.nMaxHeight > 0) capsMaxH = caps.nMaxHeight;
+          if (fmt->coded_width > capsMaxW || fmt->coded_height > capsMaxH) {
+            LOG_WARN("NVDEC stream resolution " +
+                     std::to_string(fmt->coded_width) + "x" +
+                     std::to_string(fmt->coded_height) +
+                     " exceeds GPU max " + std::to_string(capsMaxW) + "x" +
+                     std::to_string(capsMaxH));
+            lastCallbackError_ = -1;
+            break;
+          }
           if ((caps.nOutputFormatMask & (1u << static_cast<int>(outFmt))) == 0) {
             if (fmt->chroma_format == cudaVideoChromaFormat_420 &&
                 (caps.nOutputFormatMask &
                  (1u << static_cast<int>(cudaVideoSurfaceFormat_NV12)))) {
               outFmt = cudaVideoSurfaceFormat_NV12;
+            } else if (fmt->chroma_format == cudaVideoChromaFormat_444 &&
+                       (caps.nOutputFormatMask &
+                        (1u << static_cast<int>(
+                             cudaVideoSurfaceFormat_YUV444)))) {
+              outFmt = cudaVideoSurfaceFormat_YUV444;
             }
           }
         }
@@ -1276,6 +1290,27 @@ private:
       info.target_rect.bottom = static_cast<short>(targetH);
 
       CUresult cr = cuvidLib_->cuvidCreateDecoder(&decoder_, &info);
+      if ((cr != CUDA_SUCCESS || !decoder_) &&
+          (maxW > fmt->coded_width || maxH > fmt->coded_height ||
+           numSurfaces > static_cast<int>(fmt->min_num_decode_surfaces) + 2)) {
+        // Tighter VRAM budget retry for 4GB/6GB entry-level modern GPUs
+        // (e.g. RTX 3050 Laptop / GTX 1650) under high-res 10-bit/4:4:4 streams.
+        LOG_WARN("cuvidCreateDecoder failed (cr=" + std::to_string(cr) +
+                 "); retrying with exact coded bounds and tighter DPB");
+        maxW = fmt->coded_width;
+        maxH = fmt->coded_height;
+        numSurfaces = std::max<int>(
+            static_cast<int>(fmt->min_num_decode_surfaces) + 2, 4);
+        info.ulMaxWidth = maxW;
+        info.ulMaxHeight = maxH;
+        info.ulNumDecodeSurfaces = static_cast<unsigned long>(numSurfaces);
+        cr = cuvidLib_->cuvidCreateDecoder(&decoder_, &info);
+      }
+      if (cr != CUDA_SUCCESS || !decoder_) {
+        // Final retry with cudaVideoCreate_Default if PreferCUVID was rejected.
+        info.ulCreationFlags = cudaVideoCreate_Default;
+        cr = cuvidLib_->cuvidCreateDecoder(&decoder_, &info);
+      }
       if (cr != CUDA_SUCCESS || !decoder_) {
         LOG_ERROR("cuvidCreateDecoder failed: " + std::to_string(cr));
         lastCallbackError_ = -1;

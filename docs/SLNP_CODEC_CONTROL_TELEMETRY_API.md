@@ -1,0 +1,186 @@
+# 原生 GPU 编解码控制与硬件遥测接口规范（SLNP / 自适应帧步调预留）
+
+本文档定义 SolunarDesk 为上层 **自适应帧步调（Adaptive Frame Pacing）** 与 **飞控级 SLNP 闭环反馈模块** 预留的统一编解码控制与硬件遥测接口规范，以及现代 NVIDIA 显卡跨系列/跨档位回退策略。
+
+> **架构原则**：上层反馈模块只依赖厂商无关的 Rust 接口（`scrap` / `solunar-hwcodec`），不感知底层是 NVIDIA、AMD 还是 Intel。NVIDIA 端已完整实现并验证；后续重写 AMD（AMF）与 Intel（oneVPL/QSV）原生管线时，直接实现同一套数据结构与 trait 方法即可。
+
+---
+
+## 1. 分层架构与代码位置
+
+| 层级 | 模块 / 文件 | 职责 |
+| --- | --- | --- |
+| **上层消费方（规划中）** | 自适应帧步调 + SLNP 控制器 | 读取逐帧硬件遥测，结合网络 RTT/丢包/带宽与显示 VSync 节拍，原子下发码率/帧率/VBV/QP/IDR/解码延迟策略 |
+| **会话抽象层** | `libs/scrap/src/common/codec.rs`<br>`libs/scrap/src/common/vram.rs` | `EncoderApi` trait、`VRamEncoder`、`VRamDecoder`、`scrap::codec::Decoder` |
+| **硬件抽象层（厂商无关）** | `crates/solunar-hwcodec/src/vram/control.rs`<br>`crates/solunar-hwcodec/src/vram/encode.rs`<br>`crates/solunar-hwcodec/src/vram/decode.rs` | 统一数据结构 `EncoderControlParams`、`EncoderTelemetry`、`DecoderControlParams`、`DecoderTelemetry` 及跨厂商后端路由 |
+| **厂商原生 FFI 层（NVIDIA）** | `crates/solunar-hwcodec/cpp/nv/nv_ffi.h`<br>`crates/solunar-hwcodec/cpp/nv/nvenc_native.cpp`<br>`crates/solunar-hwcodec/cpp/nv/nvdec_native.cpp` | 原生 D3D11 + NVENC 12.1 编码、原生 D3D11 + CUDA + CUVID + PTX 解码与硬件计数器采集 |
+
+---
+
+## 2. 编码侧接口规范
+
+### 2.1 运行期控制参数 `EncoderControlParams`
+
+定义位置：`crates/solunar-hwcodec/src/vram/control.rs`（已在 `scrap::vram` 重导出）。
+
+所有字段均为可选/增量语义，调用方可在单次原子硬件重配中同时更新任意子集，避免多次 `nvEncReconfigureEncoder` 造成的管线抖动。
+
+```rust
+pub struct EncoderControlParams {
+    /// 目标码率（kbps）：Some(>0) 更新；None 保持当前值
+    pub kbitrate: Option<i32>,
+    /// 目标帧率（fps）：Some(>0) 更新；None 保持当前值
+    pub framerate: Option<i32>,
+    /// VBV 缓冲时间窗（毫秒）：
+    /// - Some(ms) (ms > 0)：显式 VBV 窗口（如 16ms 约等于 60fps 下 1 帧）
+    /// - Some(0)：自动超低延迟窗口（约 1.5 帧，下限 160 kbit）
+    /// - None：保持当前值
+    pub vbv_window_ms: Option<i32>,
+    /// 单帧 / VBV 字节上限（bytes）：
+    /// - Some(Some(bytes))：启用上限（与 VBV 窗口取较小值）
+    /// - Some(None)：清除上限
+    /// - None：保持当前值
+    pub max_frame_bytes: Option<Option<u32>>,
+    /// 最小 QP 下限（0..=51，防止静态/简单画面过度吃码率）：
+    /// - Some(Some(qp))：启用
+    /// - Some(None)：关闭
+    /// - None：保持当前值
+    pub min_qp: Option<Option<u8>>,
+    /// 最大 QP 上限（1..=51，保证最低画质底线）：
+    /// - Some(Some(qp))：启用
+    /// - Some(None)：关闭
+    /// - None：保持当前值
+    pub max_qp: Option<Option<u8>>,
+    /// 是否强制下一帧输出带内联 SPS/PPS 的 IDR 关键帧
+    pub force_idr: bool,
+}
+```
+
+### 2.2 编码硬件遥测 `EncoderTelemetry`
+
+```rust
+pub struct EncoderTelemetry {
+    pub frames_encoded: u64,        // 累计编码帧数
+    pub idr_count: u64,             // 累计 IDR/I 关键帧数
+    pub reconfig_count: u64,        // 累计无损热切次数
+    pub last_encode_us: u32,        // 最近一帧硬件编码 + bitstream lock 耗时（微秒）
+    pub last_convert_us: u32,       // 最近一帧 D3D11 色域/缩放转换耗时（微秒）
+    pub avg_encode_us: u32,         // last_encode_us 的指数滑动平均（EMA α=0.1，微秒）
+    pub last_frame_bytes: u32,      // 最近一帧编码输出字节数
+    pub last_frame_qp: u32,         // 硬件回报帧均 QP（NV_ENC_LOCK_BITSTREAM::frameAvgQP）
+    pub last_frame_satd: u32,       // 硬件回报画面复杂度 SATD（NV_ENC_LOCK_BITSTREAM::frameSatd）
+    pub last_frame_is_key: bool,    // 最近一帧是否为 IDR/I 帧
+    pub current_bitrate_kbps: i32,  // 当前生效码率（kbps）
+    pub current_framerate: i32,     // 当前生效帧率（fps）
+    pub current_vbv_bits: u32,      // 当前生效 VBV 缓冲大小（bits）
+    pub current_max_frame_bytes: u32, // 当前生效单帧上限（0 表示未限制）
+    pub current_min_qp: Option<u8>, // 当前生效最小 QP
+    pub current_max_qp: Option<u8>, // 当前生效最大 QP
+}
+```
+
+### 2.3 调用入口（`scrap::codec::EncoderApi` & `hwcodec::vram::Encoder`）
+
+- `encoder.force_idr() -> ResultType<()>`：仅标记下一帧输出 IDR + SPS/PPS，零重配开销。
+- `encoder.apply_runtime_control(&EncoderControlParams) -> ResultType<()>`：单次原子热切（无额外 IDR，实测 `0.067–0.149 ms`）；若全部参数与当前一致则直接 no-op 返回 `Ok(())`。
+- `encoder.telemetry() -> Option<EncoderTelemetry>`：无锁读取最新一帧的硬件遥测快照（在编码回调触发前已更新完毕，因此上层可在 `encode_to_message()` 返回后立刻读取当帧数据）。
+
+### 2.4 C FFI 映射（`nv_ffi.h`）
+
+- `int nvenc_native_force_idr(void *encoder)`
+- `int nvenc_native_set_runtime_params(void *encoder, const NvencNativeRuntimeParams *params)`
+- `int nvenc_native_get_telemetry(void *encoder, NvencNativeTelemetry *out)`
+  - 约定 sentinel 值：`kbitrate/framerate = 0` 保持；`vbv_window_ms = -1` 保持、`0` 自动、`>0` 显式 ms；`max_frame_bytes = 0` 保持、`-1` 清除、`>0` 启用；`min_qp/max_qp = -1` 保持、`-2` 关闭、`0..=51` 启用。
+
+---
+
+## 3. 解码侧接口规范
+
+### 3.1 运行期控制参数 `DecoderControlParams`
+
+```rust
+pub struct DecoderControlParams {
+    /// 最大显示缓冲深度（帧数，范围 0..=8）：
+    /// - Some(0)：零延迟即解即显（默认，适合极低延迟交互）
+    /// - Some(1..=8)：允许小幅缓冲以吸收剧烈网络/采集抖动
+    /// - None：保持当前值
+    pub max_display_delay: Option<u32>,
+    /// 是否立即冲刷硬件解码器中残留的缓冲帧
+    pub flush: bool,
+}
+```
+
+### 3.2 解码硬件遥测 `DecoderTelemetry`
+
+```rust
+pub struct DecoderTelemetry {
+    pub frames_decoded: u64,        // 累计解码输出帧数
+    pub reconfig_count: u64,        // 累计序列热重建/重配次数
+    pub error_count: u64,           // 累计解码错误次数
+    pub last_decode_us: u32,        // 最近一帧解析 + 硬件解码 + surface map 耗时（微秒）
+    pub last_convert_us: u32,       // 最近一帧 GPU YUV->BGRA + D3D11 互操作拷贝耗时（微秒）
+    pub avg_decode_us: u32,         // 总解码+转换耗时的 EMA（α=0.1，微秒）
+    pub width: i32,                 // 当前显示宽度
+    pub height: i32,                // 当前显示高度
+    pub bit_depth: i32,             // 实际位深（8 或 10）
+    pub chroma_format: i32,         // 实际色度采样（1 = 4:2:0，3 = 4:4:4）
+    pub is_hdr10: bool,             // 是否为 BT.2020 + SMPTE ST 2084 PQ (HDR10)
+    pub dpb_surfaces: i32,          // 当前分配的 DPB 表面数量
+    pub max_display_delay: u32,     // 当前生效的最大显示延迟帧数
+    pub direct_interop: bool,       // true 表示 CUDA->D3D11 纹理环直写零拷贝生效
+}
+```
+
+### 3.3 调用入口（`scrap::codec::Decoder` & `VRamDecoder` & `hwcodec::vram::Decoder`）
+
+- `decoder.vram_telemetry() -> Option<DecoderTelemetry>`
+- `decoder.set_vram_max_display_delay(max_delay: u32) -> ResultType<()>`
+- `decoder.is_native_nvdec() -> bool`
+- `vram_decoder.flush() -> ResultType<Vec<VRamDecoderImage>>`
+- `vram_decoder.apply_control(&DecoderControlParams) -> ResultType<Vec<VRamDecoderImage>>`
+
+### 3.4 C FFI 映射（`nv_ffi.h`）
+
+- `int nvdec_native_flush(void *decoder, NvdecNativeDecodeCallback callback, const void *obj)`
+- `int nvdec_native_set_max_display_delay(void *decoder, uint32_t max_delay)`
+- `int nvdec_native_get_telemetry(void *decoder, NvdecNativeTelemetry *out)`
+- **特殊返回码约定**：`nvdec_native_decode` 返回 `-2` 表示缺少序列头/参考帧（如丢包或切屏后收到 P 帧），上层 `scrap::codec::Decoder` 会**保持 VRAM 零拷贝解码器存活**并节流请求远端发送 IDR，避免误杀硬解管线。
+
+---
+
+## 4. 现代 NVIDIA 跨系列回退矩阵（高端至入门级全覆盖）
+
+覆盖现代全系 NVIDIA GPU（Turing GTX 16 / RTX 20、Ampere RTX 30、Ada RTX 40、Blackwell RTX 50，含桌面端与笔记本 Optimus 混合显卡），确保任何档位差异均**平滑降级或回退，不报错退出**。
+
+### 4.1 编码侧多级回退链
+
+| 场景 / 档位差异 | 触发条件 | 自动处理与回退路径 |
+| --- | --- | --- |
+| **编码格式不支持（如 RTX 20/30 无 AV1 编码）** | `CheckCodecSupported()` 返回 `false` | `nvenc_native` 干净返回 `null` → 协商层不暴露该编码 / 回退 H.265 或 H.264 |
+| **10-bit / 4:4:4 能力差异（如 GTX 1650/1660 或 OEM 驱动拒收 `ABGR10`/`ARGB`/`P010`）** | `nvEncInitializeEncoder` / `CreateTexture2D` / `nvEncRegisterResource` 失败 | **原生 NVENC 内部能力阶梯自动降级**（重开干净会话）：<br>HEVC 10-bit 4:4:4 → 8-bit 4:4:4 → 10-bit 4:2:0 → 8-bit 4:2:0；<br>HEVC/AV1 10-bit SDR → 8-bit SDR；<br>H.264 4:4:4 → 8-bit 4:2:0（始终留在零拷贝原生路径） |
+| **HDR10 不可用** | GPU/编解码不支持 10-bit 或 `hdr10` 初始化失败 | 不静默伪装成 SDR；`nvenc_native` 返回失败 → `VRamEncoder` 锁存 `HDR10_ENCODE_UNSUPPORTED` 并平滑回退到 8-bit SDR |
+| **Preset / Tuning 拒收（旧驱动或特殊 SKU）** | `nvEncGetEncodePresetConfigEx` 失败 | 预设阶梯回退：`P1/ULL` → `P1/LL` → `P3/ULL` → `P4/LL` |
+| **动态切参拒收 QP 上下限（如部分 AV1 CBR 档位）** | `nvEncReconfigureEncoder` 带 `enableMinQP/MaxQP` 失败 | 自动去掉 QP 边界重试 `nvEncReconfigureEncoder`，确保码率与帧率热切绝不中断 |
+| **分辨率超限 / 驱动版本低于 NVENC 12.1 / 会话数受限** | 分辨率越界或 `nvEncOpenEncodeSessionEx` 失败 | `hwcodec::vram::Encoder` 自动回退到 FFmpeg VRAM → `scrap` 回退到 HwRam / 软件编码 |
+| **笔记本 Optimus 跨卡采集（核显连屏 + 独显编码）** | 输入纹理属于另一块 D3D11 设备 | 优先 `OpenSharedResource` 跨设备共享句柄；若跨卡不支持则自动退回 staging 拷贝上传 |
+
+### 4.2 解码侧多级回退链
+
+| 场景 / 档位差异 | 触发条件 | 自动处理与回退路径 |
+| --- | --- | --- |
+| **编解码硬件不支持（如 RTX 20 / GTX 16 无 AV1 硬解）** | `Init()` 中 `cuvidGetDecoderCaps` 返回 `bIsSupported=0` | `nvdec_native` 返回 `null` → 自动回退 FFmpeg VRAM → `HwRamDecoder` → 软件解码（AV1 走 `AomDecoder`） |
+| **流内能力超限（如任意 N 卡收到 H.264 4:4:4，或超过 4096×4096 H.264 上限）** | `HandleSequence()` 校验 `caps.bIsSupported` 或 `capsMaxW/H` 失败 | 首帧关键帧立即返回错误 → `scrap::codec::Decoder` 无缝切换至 `HwRamDecoder` → `HwRamDecoder::new_soft` 软解并请求 IDR |
+| **16-bit 输出表面掩码不支持** | `caps.nOutputFormatMask` 不包含 `P016` / `YUV444_16Bit` | 自动降级到 `NV12` / `YUV444` 表面格式继续硬件解码 |
+| **入门级 4GB/6GB 显存卡（如 RTX 3050 Laptop / GTX 1650）高分 10-bit/4:4:4 显存紧张** | `cuvidCreateDecoder` 首次分配失败（如 OOM） | 自动收缩 `ulMaxWidth/Height` 至精确码流尺寸并将 DPB 表面数收紧至 `min+2` 重试；若仍失败再以 `cudaVideoCreate_Default` 做最终重试 |
+| **Optimus 混合显卡 CUDA 设备解析** | `cuD3D11GetDevice` 返回失败 | 通过 `cuDeviceGetLuid` 精确匹配 DXGI `AdapterLuid`，最终兜底 `cuDeviceGet(0)` |
+| **D3D11-CUDA 互操作受限（跨卡 / 特殊驱动 / Windows Session 0）** | `cuGraphicsD3D11RegisterResource` 失败 | 三层互操作自动降级：`Direct`（直写纹理环零拷贝）→ `StagingVram`（非共享显存中转 + `CopyResource`）→ `HostStaging`（`cuMemcpyDtoHAsync` + `UpdateSubresource`） |
+| **丢包 / 切屏缺少参考帧** | `HandleDecode` 无有效解码器 | 返回 `-2` → 保持原生 NVDEC 存活，节流请求 IDR 恢复画面，不降级硬解 |
+
+---
+
+## 5. 后续 AMD / Intel 原生管线对接清单
+
+在重写 AMD（AMF）和 Intel（oneVPL）原生管线时，只需保持以下对齐即可无缝接入上层 SLNP + 自适应帧步调模块：
+1. 复用 `crates/solunar-hwcodec/src/vram/control.rs` 中的 4 个结构体，不引入厂商私有字段到 `scrap` 层。
+2. 在 `crates/solunar-hwcodec/src/vram/encode.rs` 与 `decode.rs` 的 `EncoderBackend` / `DecoderBackend` 枚举中新增厂商原生分支，并保留环境变量开关（如 `SOLUNAR_DISABLE_AMF_NATIVE=1` / `SOLUNAR_DISABLE_QSV_NATIVE=1`）用于 A/B 对比。
+3. 每个厂商原生实现均提供对应的能力阶梯与回退矩阵，确保入门级到旗舰级现代显卡零报错退出。

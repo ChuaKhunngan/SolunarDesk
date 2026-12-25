@@ -153,167 +153,245 @@ public:
 
     const bool cap10Bit = QueryCap(NV_ENC_CAPS_SUPPORT_10BIT_ENCODE) != 0;
     const bool capYuv444 = QueryCap(NV_ENC_CAPS_SUPPORT_YUV444_ENCODE) != 0;
+    const int minW = QueryCap(NV_ENC_CAPS_WIDTH_MIN);
+    const int minH = QueryCap(NV_ENC_CAPS_HEIGHT_MIN);
     const int maxW = QueryCap(NV_ENC_CAPS_WIDTH_MAX);
     const int maxH = QueryCap(NV_ENC_CAPS_HEIGHT_MAX);
-    if ((maxW > 0 && width_ > maxW) || (maxH > 0 && height_ > maxH)) {
-      LOG_ERROR("Resolution exceeds NVENC max (" + std::to_string(maxW) + "x" +
-                std::to_string(maxH) + ")");
+    if ((minW > 0 && width_ < minW) || (minH > 0 && height_ < minH) ||
+        (maxW > 0 && width_ > maxW) || (maxH > 0 && height_ > maxH)) {
+      LOG_ERROR("Resolution " + std::to_string(width_) + "x" +
+                std::to_string(height_) + " outside NVENC bounds (" +
+                std::to_string(minW) + "x" + std::to_string(minH) + " .. " +
+                std::to_string(maxW) + "x" + std::to_string(maxH) + ")");
       return false;
     }
 
     if (hdr10_ && (!cap10Bit || dataFormat_ == H264)) {
-      LOG_ERROR("HDR10 requested but codec/GPU does not support 10-bit");
+      LOG_WARN("HDR10 requested but codec/GPU does not support 10-bit");
       return false;
     }
 
-    use10Bit_ = false;
-    use444_ = false;
+    // Ordered capability ladder across modern NVIDIA GPU tiers (GTX 16 / RTX 20 /
+    // 30 / 40 / 50). HDR10 never silently downgrades to SDR here (so VRamEncoder
+    // can latch HDR10 unsupported and fall back cleanly); SDR 10-bit and 4:4:4
+    // step down within native NVENC so lower-tier GPUs stay zero-copy.
+    struct FormatAttempt {
+      bool use10Bit;
+      bool use444;
+    };
+    std::vector<FormatAttempt> ladder;
     if (dataFormat_ == H265) {
       if (hdr10_) {
-        use10Bit_ = true;
-        use444_ = false;
+        ladder.push_back({true, false});
       } else if (i444_ && capYuv444) {
-        use444_ = true;
-        use10Bit_ = sdr10_ && cap10Bit;
+        if (sdr10_ && cap10Bit) ladder.push_back({true, true});
+        ladder.push_back({false, true});
+        if (sdr10_ && cap10Bit) ladder.push_back({true, false});
+        ladder.push_back({false, false});
       } else if (sdr10_ && cap10Bit) {
-        use10Bit_ = true;
-        use444_ = false;
+        ladder.push_back({true, false});
+        ladder.push_back({false, false});
+      } else {
+        ladder.push_back({false, false});
       }
     } else if (dataFormat_ == H264) {
-      use10Bit_ = false;
-      use444_ = i444_ && capYuv444;
-    } else if (dataFormat_ == AV1) {
-      use444_ = false;
-      use10Bit_ = (hdr10_ || sdr10_) && cap10Bit;
-    }
-
-    if (use444_) {
-      if (use10Bit_) {
-        dxgiInputFmt_ = DXGI_FORMAT_R10G10B10A2_UNORM;
-        nvBufferFmt_ = NV_ENC_BUFFER_FORMAT_ABGR10;
-      } else {
-        dxgiInputFmt_ = DXGI_FORMAT_B8G8R8A8_UNORM;
-        nvBufferFmt_ = NV_ENC_BUFFER_FORMAT_ARGB;
+      if (i444_ && capYuv444) {
+        ladder.push_back({false, true});
       }
-    } else if (use10Bit_) {
-      dxgiInputFmt_ = DXGI_FORMAT_P010;
-      nvBufferFmt_ = NV_ENC_BUFFER_FORMAT_YUV420_10BIT;
-    } else {
-      dxgiInputFmt_ = DXGI_FORMAT_NV12;
-      nvBufferFmt_ = NV_ENC_BUFFER_FORMAT_NV12;
+      ladder.push_back({false, false});
+    } else if (dataFormat_ == AV1) {
+      if (hdr10_) {
+        ladder.push_back({true, false});
+      } else if (sdr10_ && cap10Bit) {
+        ladder.push_back({true, false});
+        ladder.push_back({false, false});
+      } else {
+        ladder.push_back({false, false});
+      }
     }
 
-    NV_ENC_PRESET_CONFIG presetConfig = {};
-    presetConfig.version = NV_ENC_PRESET_CONFIG_VER;
-    presetConfig.presetCfg.version = NV_ENC_CONFIG_VER;
+    struct PresetChoice {
+      GUID preset;
+      NV_ENC_TUNING_INFO tuning;
+    };
+    const PresetChoice presetChoices[] = {
+        {NV_ENC_PRESET_P1_GUID, NV_ENC_TUNING_INFO_ULTRA_LOW_LATENCY},
+        {NV_ENC_PRESET_P1_GUID, NV_ENC_TUNING_INFO_LOW_LATENCY},
+        {NV_ENC_PRESET_P3_GUID, NV_ENC_TUNING_INFO_ULTRA_LOW_LATENCY},
+        {NV_ENC_PRESET_P4_GUID, NV_ENC_TUNING_INFO_LOW_LATENCY},
+    };
 
-    st = fn_.nvEncGetEncodePresetConfigEx(
-        encoder_, codecGuid_, NV_ENC_PRESET_P1_GUID,
-        NV_ENC_TUNING_INFO_ULTRA_LOW_LATENCY, &presetConfig);
-    if (st != NV_ENC_SUCCESS) {
-      LOG_ERROR("nvEncGetEncodePresetConfigEx failed: " + std::to_string(st));
+    bool initialized = false;
+    for (size_t idx = 0; idx < ladder.size(); ++idx) {
+      const auto &cand = ladder[idx];
+      if (idx > 0) {
+        ResetEncoderSessionOnly();
+        NV_ENC_OPEN_ENCODE_SESSION_EX_PARAMS reopenParams = {};
+        reopenParams.version = NV_ENC_OPEN_ENCODE_SESSION_EX_PARAMS_VER;
+        reopenParams.deviceType = NV_ENC_DEVICE_TYPE_DIRECTX;
+        reopenParams.device = native_.device_.Get();
+        reopenParams.apiVersion = NVENCAPI_VERSION;
+        if (fn_.nvEncOpenEncodeSessionEx(&reopenParams, &encoder_) !=
+                NV_ENC_SUCCESS ||
+            !encoder_) {
+          LOG_ERROR("nvEncOpenEncodeSessionEx failed during fallback ladder");
+          return false;
+        }
+      }
+
+      use10Bit_ = cand.use10Bit;
+      use444_ = cand.use444;
+      if (use444_) {
+        if (use10Bit_) {
+          dxgiInputFmt_ = DXGI_FORMAT_R10G10B10A2_UNORM;
+          nvBufferFmt_ = NV_ENC_BUFFER_FORMAT_ABGR10;
+        } else {
+          dxgiInputFmt_ = DXGI_FORMAT_B8G8R8A8_UNORM;
+          nvBufferFmt_ = NV_ENC_BUFFER_FORMAT_ARGB;
+        }
+      } else if (use10Bit_) {
+        dxgiInputFmt_ = DXGI_FORMAT_P010;
+        nvBufferFmt_ = NV_ENC_BUFFER_FORMAT_YUV420_10BIT;
+      } else {
+        dxgiInputFmt_ = DXGI_FORMAT_NV12;
+        nvBufferFmt_ = NV_ENC_BUFFER_FORMAT_NV12;
+      }
+
+      NV_ENC_PRESET_CONFIG presetConfig = {};
+      GUID chosenPreset = NV_ENC_PRESET_P1_GUID;
+      NV_ENC_TUNING_INFO chosenTuning = NV_ENC_TUNING_INFO_ULTRA_LOW_LATENCY;
+      bool presetOk = false;
+      for (const auto &pc : presetChoices) {
+        std::memset(&presetConfig, 0, sizeof(presetConfig));
+        presetConfig.version = NV_ENC_PRESET_CONFIG_VER;
+        presetConfig.presetCfg.version = NV_ENC_CONFIG_VER;
+        if (fn_.nvEncGetEncodePresetConfigEx(encoder_, codecGuid_, pc.preset,
+                                             pc.tuning, &presetConfig) ==
+            NV_ENC_SUCCESS) {
+          chosenPreset = pc.preset;
+          chosenTuning = pc.tuning;
+          presetOk = true;
+          break;
+        }
+      }
+      if (!presetOk) {
+        LOG_WARN("All NVENC preset/tuning options rejected for codec=" +
+                 std::to_string(dataFormat));
+        return false;
+      }
+
+      encodeConfig_ = presetConfig.presetCfg;
+      encodeConfig_.version = NV_ENC_CONFIG_VER;
+      encodeConfig_.gopLength =
+          (gop_ > 0 && gop_ < MAX_GOP) ? static_cast<uint32_t>(gop_)
+                                       : NVENC_INFINITE_GOPLENGTH;
+      encodeConfig_.frameIntervalP = 1; // IPPP..., zero B-frames
+
+      uint32_t bitRate = static_cast<uint32_t>(std::min<int64_t>(
+          static_cast<int64_t>(kbitrate_) * 1000LL, UINT32_MAX));
+      uint32_t vbvBits =
+          CalcVbvBits(kbitrate_, framerate_, vbvWindowMs_, maxFrameBytes_);
+      encodeConfig_.rcParams.version = NV_ENC_RC_PARAMS_VER;
+      encodeConfig_.rcParams.rateControlMode = NV_ENC_PARAMS_RC_CBR;
+      encodeConfig_.rcParams.averageBitRate = bitRate;
+      encodeConfig_.rcParams.maxBitRate = bitRate;
+      encodeConfig_.rcParams.vbvBufferSize = vbvBits;
+      encodeConfig_.rcParams.vbvInitialDelay = vbvBits;
+      encodeConfig_.rcParams.zeroReorderDelay = 1;
+      encodeConfig_.rcParams.multiPass = NV_ENC_MULTI_PASS_DISABLED;
+      encodeConfig_.rcParams.lowDelayKeyFrameScale = 1;
+      encodeConfig_.rcParams.enableLookahead = 0;
+
+      ConfigureCodecSpecific();
+
+      std::memset(&initParams_, 0, sizeof(initParams_));
+      initParams_.version = NV_ENC_INITIALIZE_PARAMS_VER;
+      initParams_.encodeGUID = codecGuid_;
+      initParams_.presetGUID = chosenPreset;
+      initParams_.tuningInfo = chosenTuning;
+      initParams_.encodeWidth = static_cast<uint32_t>(width_);
+      initParams_.encodeHeight = static_cast<uint32_t>(height_);
+      initParams_.darWidth = static_cast<uint32_t>(width_);
+      initParams_.darHeight = static_cast<uint32_t>(height_);
+      initParams_.frameRateNum = static_cast<uint32_t>(framerate_);
+      initParams_.frameRateDen = 1;
+      initParams_.enablePTD = 1;
+      initParams_.enableEncodeAsync = 0;
+      initParams_.encodeConfig = &encodeConfig_;
+
+      st = fn_.nvEncInitializeEncoder(encoder_, &initParams_);
+      if (st != NV_ENC_SUCCESS) {
+        LOG_WARN("nvEncInitializeEncoder failed: st=" + std::to_string(st) +
+                 " (fmt=" + std::to_string(dataFormat) +
+                 " 10bit=" + std::to_string(use10Bit_) +
+                 " 444=" + std::to_string(use444_) +
+                 " hdr10=" + std::to_string(hdr10_) + "); trying next tier");
+        continue;
+      }
+
+      D3D11_TEXTURE2D_DESC desc = {};
+      desc.Width = static_cast<UINT>(width_);
+      desc.Height = static_cast<UINT>(height_);
+      desc.MipLevels = 1;
+      desc.ArraySize = 1;
+      desc.Format = dxgiInputFmt_;
+      desc.SampleDesc.Count = 1;
+      desc.SampleDesc.Quality = 0;
+      desc.Usage = D3D11_USAGE_DEFAULT;
+      desc.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+      desc.CPUAccessFlags = 0;
+      desc.MiscFlags = 0;
+
+      HRESULT hr = native_.device_->CreateTexture2D(&desc, nullptr, &inputTex_);
+      if (FAILED(hr) || !inputTex_) {
+        desc.BindFlags = D3D11_BIND_RENDER_TARGET;
+        hr = native_.device_->CreateTexture2D(&desc, nullptr, &inputTex_);
+      }
+      if (FAILED(hr) || !inputTex_) {
+        LOG_WARN("CreateTexture2D failed for dxgiFmt=" +
+                 std::to_string(dxgiInputFmt_) + " hr=" + std::to_string(hr) +
+                 "; trying next tier");
+        continue;
+      }
+
+      NV_ENC_REGISTER_RESOURCE reg = {};
+      reg.version = NV_ENC_REGISTER_RESOURCE_VER;
+      reg.resourceType = NV_ENC_INPUT_RESOURCE_TYPE_DIRECTX;
+      reg.width = static_cast<uint32_t>(width_);
+      reg.height = static_cast<uint32_t>(height_);
+      reg.pitch = 0;
+      reg.subResourceIndex = 0;
+      reg.resourceToRegister = inputTex_.Get();
+      reg.bufferFormat = nvBufferFmt_;
+      reg.bufferUsage = NV_ENC_INPUT_IMAGE;
+
+      st = fn_.nvEncRegisterResource(encoder_, &reg);
+      if (st != NV_ENC_SUCCESS || !reg.registeredResource) {
+        LOG_WARN("nvEncRegisterResource failed: st=" + std::to_string(st) +
+                 " nvFmt=" + std::to_string(nvBufferFmt_) +
+                 "; trying next tier");
+        continue;
+      }
+      registeredResource_ = reg.registeredResource;
+
+      NV_ENC_CREATE_BITSTREAM_BUFFER bsBuf = {};
+      bsBuf.version = NV_ENC_CREATE_BITSTREAM_BUFFER_VER;
+      st = fn_.nvEncCreateBitstreamBuffer(encoder_, &bsBuf);
+      if (st != NV_ENC_SUCCESS || !bsBuf.bitstreamBuffer) {
+        LOG_WARN("nvEncCreateBitstreamBuffer failed: st=" + std::to_string(st) +
+                 "; trying next tier");
+        continue;
+      }
+      bitstreamBuffer_ = bsBuf.bitstreamBuffer;
+
+      initialized = true;
+      break;
+    }
+
+    if (!initialized) {
+      LOG_ERROR("All native NVENC capability ladder tiers failed");
       return false;
     }
-
-    encodeConfig_ = presetConfig.presetCfg;
-    encodeConfig_.version = NV_ENC_CONFIG_VER;
-    encodeConfig_.gopLength =
-        (gop_ > 0 && gop_ < MAX_GOP) ? static_cast<uint32_t>(gop_)
-                                     : NVENC_INFINITE_GOPLENGTH;
-    encodeConfig_.frameIntervalP = 1; // IPPP..., zero B-frames
-
-    uint32_t bitRate = static_cast<uint32_t>(
-        std::min<int64_t>(static_cast<int64_t>(kbitrate_) * 1000LL, UINT32_MAX));
-    uint32_t vbvBits = CalcVbvBits(kbitrate_, framerate_, vbvWindowMs_,
-                                   maxFrameBytes_);
-    encodeConfig_.rcParams.version = NV_ENC_RC_PARAMS_VER;
-    encodeConfig_.rcParams.rateControlMode = NV_ENC_PARAMS_RC_CBR;
-    encodeConfig_.rcParams.averageBitRate = bitRate;
-    encodeConfig_.rcParams.maxBitRate = bitRate;
-    encodeConfig_.rcParams.vbvBufferSize = vbvBits;
-    encodeConfig_.rcParams.vbvInitialDelay = vbvBits;
-    encodeConfig_.rcParams.zeroReorderDelay = 1;
-    encodeConfig_.rcParams.multiPass = NV_ENC_MULTI_PASS_DISABLED;
-    encodeConfig_.rcParams.lowDelayKeyFrameScale = 1;
-    encodeConfig_.rcParams.enableLookahead = 0;
-
-    ConfigureCodecSpecific();
-
-    std::memset(&initParams_, 0, sizeof(initParams_));
-    initParams_.version = NV_ENC_INITIALIZE_PARAMS_VER;
-    initParams_.encodeGUID = codecGuid_;
-    initParams_.presetGUID = NV_ENC_PRESET_P1_GUID;
-    initParams_.tuningInfo = NV_ENC_TUNING_INFO_ULTRA_LOW_LATENCY;
-    initParams_.encodeWidth = static_cast<uint32_t>(width_);
-    initParams_.encodeHeight = static_cast<uint32_t>(height_);
-    initParams_.darWidth = static_cast<uint32_t>(width_);
-    initParams_.darHeight = static_cast<uint32_t>(height_);
-    initParams_.frameRateNum = static_cast<uint32_t>(framerate_);
-    initParams_.frameRateDen = 1;
-    initParams_.enablePTD = 1;
-    initParams_.enableEncodeAsync = 0;
-    initParams_.encodeConfig = &encodeConfig_;
-
-    st = fn_.nvEncInitializeEncoder(encoder_, &initParams_);
-    if (st != NV_ENC_SUCCESS) {
-      LOG_ERROR("nvEncInitializeEncoder failed: " + std::to_string(st) +
-                " (fmt=" + std::to_string(dataFormat) +
-                " 10bit=" + std::to_string(use10Bit_) +
-                " 444=" + std::to_string(use444_) +
-                " hdr10=" + std::to_string(hdr10_) + ")");
-      return false;
-    }
-
-    D3D11_TEXTURE2D_DESC desc = {};
-    desc.Width = static_cast<UINT>(width_);
-    desc.Height = static_cast<UINT>(height_);
-    desc.MipLevels = 1;
-    desc.ArraySize = 1;
-    desc.Format = dxgiInputFmt_;
-    desc.SampleDesc.Count = 1;
-    desc.SampleDesc.Quality = 0;
-    desc.Usage = D3D11_USAGE_DEFAULT;
-    desc.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
-    desc.CPUAccessFlags = 0;
-    desc.MiscFlags = 0;
-
-    HRESULT hr = native_.device_->CreateTexture2D(&desc, nullptr, &inputTex_);
-    if (FAILED(hr) || !inputTex_) {
-      desc.BindFlags = D3D11_BIND_RENDER_TARGET;
-      hr = native_.device_->CreateTexture2D(&desc, nullptr, &inputTex_);
-    }
-    if (FAILED(hr) || !inputTex_) {
-      LOG_ERROR("CreateTexture2D for NVENC input failed: hr=" +
-                std::to_string(hr));
-      return false;
-    }
-
-    NV_ENC_REGISTER_RESOURCE reg = {};
-    reg.version = NV_ENC_REGISTER_RESOURCE_VER;
-    reg.resourceType = NV_ENC_INPUT_RESOURCE_TYPE_DIRECTX;
-    reg.width = static_cast<uint32_t>(width_);
-    reg.height = static_cast<uint32_t>(height_);
-    reg.pitch = 0;
-    reg.subResourceIndex = 0;
-    reg.resourceToRegister = inputTex_.Get();
-    reg.bufferFormat = nvBufferFmt_;
-    reg.bufferUsage = NV_ENC_INPUT_IMAGE;
-
-    st = fn_.nvEncRegisterResource(encoder_, &reg);
-    if (st != NV_ENC_SUCCESS || !reg.registeredResource) {
-      LOG_ERROR("nvEncRegisterResource failed: " + std::to_string(st));
-      return false;
-    }
-    registeredResource_ = reg.registeredResource;
-
-    NV_ENC_CREATE_BITSTREAM_BUFFER bsBuf = {};
-    bsBuf.version = NV_ENC_CREATE_BITSTREAM_BUFFER_VER;
-    st = fn_.nvEncCreateBitstreamBuffer(encoder_, &bsBuf);
-    if (st != NV_ENC_SUCCESS || !bsBuf.bitstreamBuffer) {
-      LOG_ERROR("nvEncCreateBitstreamBuffer failed: " + std::to_string(st));
-      return false;
-    }
-    bitstreamBuffer_ = bsBuf.bitstreamBuffer;
 
     LOG_INFO("Initialized native NVENC: codec=" + std::to_string(dataFormat) +
              " " + std::to_string(width_) + "x" + std::to_string(height_) +
@@ -481,6 +559,19 @@ public:
     reconfig.forceIDR = 0;
 
     NVENCSTATUS st = fn_.nvEncReconfigureEncoder(encoder_, &reconfig);
+    if (st != NV_ENC_SUCCESS && (nextMinQp >= 0 || nextMaxQp >= 0)) {
+      // Some modern SKU/codec combinations (e.g. AV1 CBR) reject dynamic QP
+      // bounds; degrade gracefully by retrying without QP bounds so bitrate
+      // and framerate control never fail.
+      LOG_WARN("nvEncReconfigureEncoder rejected QP bounds (st=" +
+               std::to_string(st) + "); retrying without QP bounds");
+      nextCfg.rcParams.enableMinQP = 0;
+      nextCfg.rcParams.enableMaxQP = 0;
+      nextMinQp = -1;
+      nextMaxQp = -1;
+      reconfig.reInitEncodeParams.encodeConfig = &nextCfg;
+      st = fn_.nvEncReconfigureEncoder(encoder_, &reconfig);
+    }
     if (st != NV_ENC_SUCCESS) {
       LOG_WARN("nvEncReconfigureEncoder failed: st=" + std::to_string(st) +
                " bitrate=" + std::to_string(nextBitrate) +
@@ -525,7 +616,7 @@ public:
     return 0;
   }
 
-  void Destroy() {
+  void ResetEncoderSessionOnly() {
     if (encoder_) {
       if (bitstreamBuffer_) {
         fn_.nvEncDestroyBitstreamBuffer(encoder_, bitstreamBuffer_);
@@ -539,6 +630,10 @@ public:
       encoder_ = nullptr;
     }
     inputTex_.Reset();
+  }
+
+  void Destroy() {
+    ResetEncoderSessionOnly();
     crossGpuUploadTex_.Reset();
     crossGpuStagingTex_.Reset();
     crossGpuSrcDevice_.Reset();
