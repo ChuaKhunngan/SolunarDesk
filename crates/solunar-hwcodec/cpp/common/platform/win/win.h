@@ -124,10 +124,16 @@ public:
   ComPtr<ID3D11ShaderResourceView> sdrBgraSrv_ = nullptr;
   DXGI_FORMAT sdrBgraSrvFormat_ = DXGI_FORMAT_UNKNOWN;
   ComPtr<ID3D11Texture2D> sdrP010RtTexture_ = nullptr;
+  ComPtr<ID3D11RenderTargetView> sdrP010YRtv_ = nullptr;
+  ComPtr<ID3D11RenderTargetView> sdrP010UvRtv_ = nullptr;
+  ID3D11Texture2D *sdrP010RtvTarget_ = nullptr;
+  UINT sdrP010RtvSlice_ = 0;
   ComPtr<ID3D11PixelShader> sdrP010YPs_ = nullptr;
   ComPtr<ID3D11PixelShader> sdrP010UvPs_ = nullptr;
   int sdrP010Width_ = 0;
   int sdrP010Height_ = 0;
+  AdapterVendor cachedVendor_ = ADAPTER_VENDOR_UNKNOWN;
+  bool hasCachedVendor_ = false;
 
 private:
   std::vector<ComPtr<ID3D11Texture2D>> texture_;

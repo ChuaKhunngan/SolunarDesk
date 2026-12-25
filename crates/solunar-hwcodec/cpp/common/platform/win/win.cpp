@@ -994,6 +994,10 @@ bool NativeDevice::ConvertBgra8ToP010(ID3D11Texture2D *bgraIn,
     sdrBgraSrv_.Reset();
     sdrBgraSrvTexture_.Reset();
     sdrP010RtTexture_.Reset();
+    sdrP010YRtv_.Reset();
+    sdrP010UvRtv_.Reset();
+    sdrP010RtvTarget_ = nullptr;
+    sdrP010RtvSlice_ = 0;
 
     D3D11_TEXTURE2D_DESC srvTexDesc = {};
     srvTexDesc.Width = width;
@@ -1020,14 +1024,23 @@ bool NativeDevice::ConvertBgra8ToP010(ID3D11Texture2D *bgraIn,
   }
 
   // If the encoder's P010 surface lacks D3D11_BIND_RENDER_TARGET (e.g. some
-  // AMF/QSV surfaces), render into a dedicated P010 RT texture and CopySubresourceRegion.
+  // AMF/QSV surfaces), render into a persistent P010 RT texture and CopySubresourceRegion.
+  // Cache the Y/UV RTVs across frames to avoid per-frame CreateRenderTargetView churn.
   ID3D11Texture2D *renderTargetTex = p010Out;
   bool useStagingRt = (outDesc.BindFlags & D3D11_BIND_RENDER_TARGET) == 0;
   UINT rtArraySize = outDesc.ArraySize;
   UINT rtArraySlice = static_cast<UINT>(outArraySlice >= 0 ? outArraySlice : 0);
 
-  ComPtr<ID3D11RenderTargetView> yRtv, uvRtv;
-  auto createP010Rtvs = [&](ID3D11Texture2D *tex, UINT arrSize, UINT slice) -> bool {
+  auto ensureP010Rtvs = [&](ID3D11Texture2D *tex, UINT arrSize, UINT slice) -> bool {
+    if (sdrP010YRtv_ && sdrP010UvRtv_ && sdrP010RtvTarget_ == tex &&
+        sdrP010RtvSlice_ == slice) {
+      return true;
+    }
+    sdrP010YRtv_.Reset();
+    sdrP010UvRtv_.Reset();
+    sdrP010RtvTarget_ = nullptr;
+    sdrP010RtvSlice_ = 0;
+
     D3D11_RENDER_TARGET_VIEW_DESC yRtvDesc = {};
     yRtvDesc.Format = DXGI_FORMAT_R16_UNORM;
     D3D11_RENDER_TARGET_VIEW_DESC uvRtvDesc = {};
@@ -1047,13 +1060,20 @@ bool NativeDevice::ConvertBgra8ToP010(ID3D11Texture2D *bgraIn,
       uvRtvDesc.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2D;
       uvRtvDesc.Texture2D.MipSlice = 0;
     }
-    return SUCCEEDED(device_->CreateRenderTargetView(
-               tex, &yRtvDesc, yRtv.ReleaseAndGetAddressOf())) &&
-           SUCCEEDED(device_->CreateRenderTargetView(
-               tex, &uvRtvDesc, uvRtv.ReleaseAndGetAddressOf()));
+    if (FAILED(device_->CreateRenderTargetView(
+            tex, &yRtvDesc, sdrP010YRtv_.ReleaseAndGetAddressOf())) ||
+        FAILED(device_->CreateRenderTargetView(
+            tex, &uvRtvDesc, sdrP010UvRtv_.ReleaseAndGetAddressOf()))) {
+      sdrP010YRtv_.Reset();
+      sdrP010UvRtv_.Reset();
+      return false;
+    }
+    sdrP010RtvTarget_ = tex;
+    sdrP010RtvSlice_ = slice;
+    return true;
   };
 
-  if (useStagingRt || !createP010Rtvs(renderTargetTex, rtArraySize, rtArraySlice)) {
+  if (useStagingRt || !ensureP010Rtvs(renderTargetTex, rtArraySize, rtArraySlice)) {
     useStagingRt = true;
     if (!sdrP010RtTexture_) {
       D3D11_TEXTURE2D_DESC rtTexDesc = {};
@@ -1072,7 +1092,7 @@ bool NativeDevice::ConvertBgra8ToP010(ID3D11Texture2D *bgraIn,
       }
     }
     renderTargetTex = sdrP010RtTexture_.Get();
-    if (!createP010Rtvs(renderTargetTex, 1, 0)) {
+    if (!ensureP010Rtvs(renderTargetTex, 1, 0)) {
       return false;
     }
   }
@@ -1099,7 +1119,7 @@ bool NativeDevice::ConvertBgra8ToP010(ID3D11Texture2D *bgraIn,
   vpY.Height = static_cast<FLOAT>(height);
   vpY.MinDepth = 0.0f;
   vpY.MaxDepth = 1.0f;
-  ID3D11RenderTargetView *yRtvRaw = yRtv.Get();
+  ID3D11RenderTargetView *yRtvRaw = sdrP010YRtv_.Get();
   context_->RSSetViewports(1, &vpY);
   context_->OMSetRenderTargets(1, &yRtvRaw, nullptr);
   context_->PSSetShader(sdrP010YPs_.Get(), nullptr, 0);
@@ -1111,7 +1131,7 @@ bool NativeDevice::ConvertBgra8ToP010(ID3D11Texture2D *bgraIn,
   vpUv.Height = static_cast<FLOAT>((height + 1) / 2);
   vpUv.MinDepth = 0.0f;
   vpUv.MaxDepth = 1.0f;
-  ID3D11RenderTargetView *uvRtvRaw = uvRtv.Get();
+  ID3D11RenderTargetView *uvRtvRaw = sdrP010UvRtv_.Get();
   context_->RSSetViewports(1, &vpUv);
   context_->OMSetRenderTargets(1, &uvRtvRaw, nullptr);
   context_->PSSetShader(sdrP010UvPs_.Get(), nullptr, 0);
@@ -1145,7 +1165,12 @@ bool NativeDevice::Process(ID3D11Texture2D *in, ID3D11Texture2D *out, int width,
   ID3D11Texture2D *effectiveIn = in;
   DXGI_COLOR_SPACE_TYPE effectiveColorSpaceIn = colorSpace_in;
   int effectiveArraySlice = arraySlice;
-  if ((inDesc.Format == DXGI_FORMAT_B8G8R8A8_UNORM ||
+  // Keep NVIDIA on the dedicated D3D11 VideoProcessorBlt hardware block (exact
+  // v0.6.11 path) so 10-bit SDR never contends with the 3D shader queue. Only
+  // use the HLSL BGRA8->P010 workaround on non-NVIDIA GPUs (AMD/Intel) where
+  // VideoProcessorBlt has 10-bit SDR overexposure/color-cast issues.
+  if (GetVendor() != ADAPTER_VENDOR_NVIDIA &&
+      (inDesc.Format == DXGI_FORMAT_B8G8R8A8_UNORM ||
        inDesc.Format == DXGI_FORMAT_R8G8B8A8_UNORM) &&
       outDesc.Format == DXGI_FORMAT_P010 &&
       ConvertBgra8ToP010(in, out, width, height, inDesc.Format, arraySlice)) {
@@ -1280,17 +1305,23 @@ bool NativeDevice::BgraToNv12(ID3D11Texture2D *bgraTexture,
 }
 
 AdapterVendor NativeDevice::GetVendor() {
-  DXGI_ADAPTER_DESC1 desc1 = DXGI_ADAPTER_DESC1();
-  adapter1_->GetDesc1(&desc1);
-  if (desc1.VendorId == ADAPTER_VENDOR_NVIDIA) {
-    return ADAPTER_VENDOR_NVIDIA;
-  } else if (desc1.VendorId == ADAPTER_VENDOR_AMD) {
-    return ADAPTER_VENDOR_AMD;
-  } else if (desc1.VendorId == ADAPTER_VENDOR_INTEL) {
-    return ADAPTER_VENDOR_INTEL;
-  } else {
-    return ADAPTER_VENDOR_UNKNOWN;
+  if (hasCachedVendor_) {
+    return cachedVendor_;
   }
+  DXGI_ADAPTER_DESC1 desc1 = DXGI_ADAPTER_DESC1();
+  if (adapter1_ && SUCCEEDED(adapter1_->GetDesc1(&desc1))) {
+    if (desc1.VendorId == ADAPTER_VENDOR_NVIDIA) {
+      cachedVendor_ = ADAPTER_VENDOR_NVIDIA;
+    } else if (desc1.VendorId == ADAPTER_VENDOR_AMD) {
+      cachedVendor_ = ADAPTER_VENDOR_AMD;
+    } else if (desc1.VendorId == ADAPTER_VENDOR_INTEL) {
+      cachedVendor_ = ADAPTER_VENDOR_INTEL;
+    } else {
+      cachedVendor_ = ADAPTER_VENDOR_UNKNOWN;
+    }
+    hasCachedVendor_ = true;
+  }
+  return cachedVendor_;
 }
 
 bool NativeDevice::support_decode(DataFormat format) {
