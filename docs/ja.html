@@ -2424,9 +2424,52 @@
     color: #7D89A3;
     font-size: 13px;
   }
-  .footer-links { display: flex; gap: 20px; flex-wrap: wrap; }
+  .footer-right { display: flex; align-items: center; gap: 20px; flex-wrap: wrap; }
+  .footer-links { display: flex; gap: 20px; flex-wrap: wrap; align-items: center; }
   .footer-links a { color: #9BA6BF; text-decoration: none; }
   .footer-links a:hover { color: #FFFFFF; }
+  .footer-social {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding-left: 20px;
+    border-left: 1px solid rgba(255,255,255,0.10);
+  }
+  .social-link {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 5px 10px;
+    border-radius: 999px;
+    background: rgba(255,255,255,0.04);
+    border: 1px solid rgba(255,255,255,0.10);
+    color: #B4C0D8;
+    text-decoration: none;
+    font-size: 12px;
+    font-weight: 500;
+    line-height: 1;
+    transition: color 0.15s ease, background 0.15s ease, border-color 0.15s ease, transform 0.15s ease;
+  }
+  .social-link svg { width: 14px; height: 14px; flex-shrink: 0; display: block; }
+  .social-link:hover {
+    color: #FFFFFF;
+    background: rgba(255,255,255,0.10);
+    border-color: rgba(255,255,255,0.22);
+    transform: translateY(-1px);
+  }
+  .social-link.social-yt:hover {
+    color: #FF5A52;
+    border-color: rgba(255,90,82,0.40);
+    background: rgba(255,90,82,0.10);
+  }
+  .social-link.social-rednote:hover {
+    color: #FF2442;
+    border-color: rgba(255,36,66,0.42);
+    background: rgba(255,36,66,0.10);
+  }
+  @media (max-width: 640px) {
+    .footer-social { padding-left: 0; border-left: none; }
+  }
 
   @media (max-width: 960px) {
     .nav-links { display: none; }
@@ -6562,12 +6605,19 @@ drwxr-xr-x 2 root root 4096 Dec 18 11:04 <span class="t-ind">.</span>
 
 <footer class="site-footer">
   <div>🌙 SolunarDesk — AGPL-3.0 ライセンスのオープンソース（RustDesk 1.5.4 ベース）。</div>
+  <div class="footer-right">
   <div class="footer-links">
-    <a href="https://github.com/ChuaKhunngan/SolunarDesk" target="_blank" rel="noopener">GitHub</a>
-    <a href="https://github.com/ChuaKhunngan/SolunarDesk/releases" target="_blank" rel="noopener">リリース</a>
-    <a href="https://apps.microsoft.com/detail/9pd71brt505f?ocid=webpdpshare" target="_blank" rel="noopener">Microsoft Store</a>
-    <a href="https://github.com/ChuaKhunngan/SolunarDesk/blob/main/docs/TRANSPORT_BENCHMARK.md" target="_blank" rel="noopener">Benchmarks</a>
-    <a href="https://github.com/ChuaKhunngan/SolunarDesk/blob/main/PRIVACY.md" target="_blank" rel="noopener">プライバシー</a>
+      <a href="https://github.com/ChuaKhunngan/SolunarDesk" target="_blank" rel="noopener">GitHub</a>
+      <a href="https://github.com/ChuaKhunngan/SolunarDesk/releases" target="_blank" rel="noopener">リリース</a>
+      <a href="https://apps.microsoft.com/detail/9pd71brt505f?ocid=webpdpshare" target="_blank" rel="noopener">Microsoft Store</a>
+      <a href="https://github.com/ChuaKhunngan/SolunarDesk/blob/main/docs/TRANSPORT_BENCHMARK.md" target="_blank" rel="noopener">Benchmarks</a>
+      <a href="https://github.com/ChuaKhunngan/SolunarDesk/blob/main/PRIVACY.md" target="_blank" rel="noopener">プライバシー</a>
+    </div>
+    <div class="footer-social">
+      <a class="social-link social-x" href="https://x.com/ChuaKhunngan" target="_blank" rel="noopener noreferrer" aria-label="X でフォロー" title="X でフォロー"><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M18.244 2.25h3.308l-7.227 8.26 8.502 11.24H16.17l-5.214-6.817L4.99 21.75H1.68l7.73-8.835L1.254 2.25H8.08l4.713 6.231zm-1.161 17.52h1.833L7.084 4.126H5.117z"/></svg><span>X</span></a>
+      <a class="social-link social-yt" href="https://www.youtube.com/@ChuaKhunnganDev" target="_blank" rel="noopener noreferrer" aria-label="YouTube で視聴" title="YouTube で視聴"><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M23.498 6.186a3.016 3.016 0 0 0-2.122-2.136C19.505 3.545 12 3.545 12 3.545s-7.505 0-9.377.505A3.017 3.017 0 0 0 .502 6.186C0 8.07 0 12 0 12s0 3.93.502 5.814a3.016 3.016 0 0 0 2.122 2.136c1.871.505 9.376.505 9.376.505s7.505 0 9.377-.505a3.015 3.015 0 0 0 2.122-2.136C24 15.93 24 12 24 12s0-3.93-.502-5.814zM9.545 15.568V8.432L15.818 12l-6.273 3.568z"/></svg><span>YouTube</span></a>
+      <a class="social-link social-rednote" href="https://www.rednote.com/user/profile/6b2be5bd000000002d006109" target="_blank" rel="noopener noreferrer" aria-label="Rednote でフォロー" title="Rednote でフォロー"><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" fill-rule="evenodd" d="M7.5 2h9A5.5 5.5 0 0 1 22 7.5v9a5.5 5.5 0 0 1-5.5 5.5h-9A5.5 5.5 0 0 1 2 16.5v-9A5.5 5.5 0 0 1 7.5 2zm.5 4.5a1 1 0 0 0-1 1v10.2a.5.5 0 0 0 .8.4L12 15.2l4.2 2.9a.5.5 0 0 0 .8-.4V7.5a1 1 0 0 0-1-1H8z"/></svg><span>Rednote</span></a>
+    </div>
   </div>
 </footer>
 
