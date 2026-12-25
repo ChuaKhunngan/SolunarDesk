@@ -16,6 +16,9 @@ use hbb_common::{
     log, ResultType,
 };
 pub use hwcodec::common::Driver;
+pub use hwcodec::vram::{
+    DecoderControlParams, DecoderTelemetry, EncoderControlParams, EncoderTelemetry,
+};
 use hwcodec::{
     common::{DataFormat, MAX_GOP},
     vram::{
@@ -415,6 +418,33 @@ impl EncoderApi for VRamEncoder {
         self.bitrate
     }
 
+    fn force_idr(&mut self) -> ResultType<()> {
+        self.encoder
+            .force_idr()
+            .map_err(|e| anyhow!("VRAM force_idr failed: {}", e))
+    }
+
+    fn apply_runtime_control(&mut self, params: &EncoderControlParams) -> ResultType<()> {
+        self.encoder
+            .set_runtime_params(params)
+            .map_err(|e| anyhow!("VRAM set_runtime_params failed: {}", e))?;
+        if let Some(kbps) = params.kbitrate {
+            if kbps > 0 {
+                self.bitrate = kbps as u32;
+            }
+        }
+        if let Some(fps) = params.framerate {
+            if fps > 0 {
+                self.framerate = fps as u32;
+            }
+        }
+        Ok(())
+    }
+
+    fn telemetry(&self) -> Option<EncoderTelemetry> {
+        self.encoder.telemetry()
+    }
+
     fn support_changing_quality(&self) -> bool {
         true
     }
@@ -625,6 +655,37 @@ impl VRamDecoder {
             Ok(v) => Ok(v.iter().map(|f| VRamDecoderImage { frame: f }).collect()),
             Err(e) => Err(anyhow!(e)),
         }
+    }
+
+    pub fn flush<'a>(&'a mut self) -> ResultType<Vec<VRamDecoderImage<'a>>> {
+        match self.decoder.flush() {
+            Ok(v) => Ok(v.iter().map(|f| VRamDecoderImage { frame: f }).collect()),
+            Err(e) => Err(anyhow!(e)),
+        }
+    }
+
+    pub fn set_max_display_delay(&mut self, max_delay: u32) -> ResultType<()> {
+        self.decoder
+            .set_max_display_delay(max_delay)
+            .map_err(|e| anyhow!("VRAM set_max_display_delay failed: {}", e))
+    }
+
+    pub fn apply_control<'a>(
+        &'a mut self,
+        params: &DecoderControlParams,
+    ) -> ResultType<Vec<VRamDecoderImage<'a>>> {
+        match self.decoder.apply_control(params) {
+            Ok(v) => Ok(v.iter().map(|f| VRamDecoderImage { frame: f }).collect()),
+            Err(e) => Err(anyhow!(e)),
+        }
+    }
+
+    pub fn telemetry(&self) -> Option<DecoderTelemetry> {
+        self.decoder.telemetry()
+    }
+
+    pub fn is_native_nvdec(&self) -> bool {
+        self.decoder.is_native_nvdec()
     }
 }
 

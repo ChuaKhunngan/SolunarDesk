@@ -1,12 +1,22 @@
 use crate::{
     common::{DataFormat::*, Driver::*},
     ffmpeg::init_av_log,
-    vram::{ffmpeg, DecodeContext},
+    vram::{ffmpeg, DecodeContext, DecoderControlParams, DecoderTelemetry},
 };
-use log::trace;
+#[cfg(windows)]
+use crate::vram::nv;
+use log::{info, trace, warn};
 use std::ffi::c_void;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DecoderBackend {
+    #[cfg(windows)]
+    NvdecNative,
+    Ffmpeg,
+}
+
 pub struct Decoder {
+    backend: DecoderBackend,
     codec: *mut c_void,
     frames: *mut Vec<DecodeFrame>,
     pub ctx: DecodeContext,
@@ -26,9 +36,46 @@ extern "C" {
 impl Decoder {
     pub fn new(ctx: DecodeContext) -> Result<Self, ()> {
         init_av_log();
-        if ctx.driver != FFMPEG {
+        if ctx.driver != FFMPEG && ctx.driver != NV {
             return Err(());
         }
+
+        // Primary path on Windows NVIDIA GPUs: native D3D11 + CUDA + CUVID zero-copy
+        // decoder (H.264 / H.265 / AV1, 8-bit NV12 / 10-bit P016 SDR & HDR10 / 4:4:4,
+        // zero FFmpeg on the hot path). Set SOLUNAR_DISABLE_NVDEC_NATIVE=1 for A/B
+        // comparison or debugging; FFmpeg remains strictly as last-resort fallback.
+        #[cfg(windows)]
+        {
+            let native_disabled = std::env::var("SOLUNAR_DISABLE_NVDEC_NATIVE")
+                .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+                .unwrap_or(false);
+            if !native_disabled && (ctx.vendor == NV || ctx.driver == NV) {
+                unsafe {
+                    let codec = nv::nvdec_native_new_decoder(
+                        ctx.device.unwrap_or(std::ptr::null_mut()),
+                        ctx.luid,
+                        ctx.data_format as i32,
+                    );
+                    if !codec.is_null() {
+                        info!(
+                            "VRam Decoder using native NVDEC (fmt={:?}, luid={})",
+                            ctx.data_format, ctx.luid
+                        );
+                        return Ok(Self {
+                            backend: DecoderBackend::NvdecNative,
+                            codec,
+                            frames: Box::into_raw(Box::new(Vec::<DecodeFrame>::new())),
+                            ctx,
+                        });
+                    }
+                    warn!(
+                        "Native NVDEC init failed (fmt={:?}, luid={}); falling back to FFmpeg",
+                        ctx.data_format, ctx.luid
+                    );
+                }
+            }
+        }
+
         unsafe {
             let codec = ffmpeg::ffmpeg_vram_new_decoder(
                 ctx.device.unwrap_or(std::ptr::null_mut()),
@@ -39,6 +86,7 @@ impl Decoder {
                 return Err(());
             }
             Ok(Self {
+                backend: DecoderBackend::Ffmpeg,
                 codec,
                 frames: Box::into_raw(Box::new(Vec::<DecodeFrame>::new())),
                 ctx,
@@ -46,22 +94,145 @@ impl Decoder {
         }
     }
 
+    pub fn is_native_nvdec(&self) -> bool {
+        #[cfg(windows)]
+        {
+            return self.backend == DecoderBackend::NvdecNative;
+        }
+        #[cfg(not(windows))]
+        {
+            false
+        }
+    }
+
     pub fn decode(&mut self, packet: &[u8]) -> Result<&mut Vec<DecodeFrame>, i32> {
         unsafe {
             (&mut *self.frames).clear();
-            let ret = ffmpeg::ffmpeg_vram_decode(
-                self.codec,
-                packet.as_ptr() as _,
-                packet.len() as _,
-                Some(Self::callback),
-                self.frames as *mut _ as *mut c_void,
-            );
+            let ret = match self.backend {
+                #[cfg(windows)]
+                DecoderBackend::NvdecNative => nv::nvdec_native_decode(
+                    self.codec,
+                    packet.as_ptr(),
+                    packet.len() as i32,
+                    Some(Self::callback),
+                    self.frames as *mut _ as *mut c_void,
+                ),
+                DecoderBackend::Ffmpeg => ffmpeg::ffmpeg_vram_decode(
+                    self.codec,
+                    packet.as_ptr() as _,
+                    packet.len() as _,
+                    Some(Self::callback),
+                    self.frames as *mut _ as *mut c_void,
+                ),
+            };
 
             if ret != 0 {
                 Err(ret)
             } else {
                 Ok(&mut *self.frames)
             }
+        }
+    }
+
+    /// Flush any buffered frames in the hardware decoder.
+    pub fn flush(&mut self) -> Result<&mut Vec<DecodeFrame>, i32> {
+        unsafe {
+            (&mut *self.frames).clear();
+            let ret = match self.backend {
+                #[cfg(windows)]
+                DecoderBackend::NvdecNative => nv::nvdec_native_flush(
+                    self.codec,
+                    Some(Self::callback),
+                    self.frames as *mut _ as *mut c_void,
+                ),
+                DecoderBackend::Ffmpeg => 0,
+            };
+            if ret != 0 {
+                Err(ret)
+            } else {
+                Ok(&mut *self.frames)
+            }
+        }
+    }
+
+    /// Configure maximum display delay in frames (0 = immediate zero-latency display).
+    pub fn set_max_display_delay(&mut self, max_delay: u32) -> Result<(), i32> {
+        let rc = match self.backend {
+            #[cfg(windows)]
+            DecoderBackend::NvdecNative => unsafe {
+                nv::nvdec_native_set_max_display_delay(self.codec, max_delay)
+            },
+            DecoderBackend::Ffmpeg => 0,
+        };
+        if rc == 0 {
+            Ok(())
+        } else {
+            Err(rc)
+        }
+    }
+
+    /// Apply runtime decoder control parameters (reserved for upper-layer pacing / SLNP).
+    pub fn apply_control(
+        &mut self,
+        params: &DecoderControlParams,
+    ) -> Result<&mut Vec<DecodeFrame>, i32> {
+        if let Some(delay) = params.max_display_delay {
+            self.set_max_display_delay(delay)?;
+        }
+        if params.flush {
+            self.flush()
+        } else {
+            unsafe {
+                (&mut *self.frames).clear();
+                Ok(&mut *self.frames)
+            }
+        }
+    }
+
+    /// Query the latest hardware decoder telemetry snapshot.
+    pub fn telemetry(&self) -> Option<DecoderTelemetry> {
+        match self.backend {
+            #[cfg(windows)]
+            DecoderBackend::NvdecNative => {
+                let mut raw = nv::NvdecNativeTelemetry {
+                    frames_decoded: 0,
+                    reconfig_count: 0,
+                    error_count: 0,
+                    last_decode_us: 0,
+                    last_convert_us: 0,
+                    avg_decode_us: 0,
+                    width: 0,
+                    height: 0,
+                    bit_depth: 0,
+                    chroma_format: 0,
+                    is_hdr10: 0,
+                    dpb_surfaces: 0,
+                    max_display_delay: 0,
+                    direct_interop: 0,
+                };
+                let rc = unsafe { nv::nvdec_native_get_telemetry(self.codec, &mut raw) };
+                if rc == 0 {
+                    Some(DecoderTelemetry {
+                        frames_decoded: raw.frames_decoded,
+                        reconfig_count: raw.reconfig_count,
+                        error_count: raw.error_count,
+                        last_decode_us: raw.last_decode_us,
+                        last_convert_us: raw.last_convert_us,
+                        avg_decode_us: raw.avg_decode_us,
+                        width: raw.width,
+                        height: raw.height,
+                        bit_depth: raw.bit_depth,
+                        chroma_format: raw.chroma_format,
+                        is_hdr10: raw.is_hdr10 != 0,
+                        dpb_surfaces: raw.dpb_surfaces,
+                        max_display_delay: raw.max_display_delay,
+                        direct_interop: raw.direct_interop != 0,
+                    })
+                } else {
+                    None
+                }
+            }
+            DecoderBackend::Ffmpeg => None,
         }
     }
 
@@ -83,7 +254,13 @@ impl Decoder {
 impl Drop for Decoder {
     fn drop(&mut self) {
         unsafe {
-            ffmpeg::ffmpeg_vram_destroy_decoder(self.codec);
+            match self.backend {
+                #[cfg(windows)]
+                DecoderBackend::NvdecNative => nv::nvdec_native_destroy_decoder(self.codec),
+                DecoderBackend::Ffmpeg => {
+                    let _ = ffmpeg::ffmpeg_vram_destroy_decoder(self.codec);
+                }
+            }
             self.codec = std::ptr::null_mut();
             let _ = Box::from_raw(self.frames);
             trace!("Decoder dropped");
@@ -182,7 +359,8 @@ pub fn available() -> Vec<DecodeContext> {
                                 vendors[i]
                             );
                             continue;
-                        },                    };
+                        }
+                    };
                     exclude_luid_formats.push((luids[i], input.data_format as i32));
                     outputs.push(input);
                 }

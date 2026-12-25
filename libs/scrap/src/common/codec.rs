@@ -121,6 +121,23 @@ pub trait EncoderApi {
 
     fn bitrate(&self) -> u32;
 
+    /// Request an immediate IDR keyframe on the next encoded frame (reserved for SLNP / pacing).
+    fn force_idr(&mut self) -> ResultType<()> {
+        Ok(())
+    }
+
+    /// Atomically apply runtime encoder control parameters (reserved for SLNP / pacing).
+    #[cfg(feature = "vram")]
+    fn apply_runtime_control(&mut self, _params: &EncoderControlParams) -> ResultType<()> {
+        Ok(())
+    }
+
+    /// Query hardware encoder telemetry snapshot (reserved for SLNP / pacing).
+    #[cfg(feature = "vram")]
+    fn telemetry(&self) -> Option<EncoderTelemetry> {
+        None
+    }
+
     fn support_changing_quality(&self) -> bool;
 
     fn latency_free(&self) -> bool;
@@ -858,6 +875,45 @@ impl Decoder {
 
     pub fn valid(&self) -> bool {
         self.valid
+    }
+
+    /// Query active VRAM hardware decoder telemetry (reserved for SLNP / pacing).
+    #[cfg(feature = "vram")]
+    pub fn vram_telemetry(&self) -> Option<DecoderTelemetry> {
+        match self.format {
+            CodecFormat::H264 => self.h264_vram.as_ref().and_then(|d| d.telemetry()),
+            CodecFormat::H265 => self.h265_vram.as_ref().and_then(|d| d.telemetry()),
+            _ => None,
+        }
+    }
+
+    /// Configure maximum display delay on the active VRAM decoder (reserved for SLNP / pacing).
+    #[cfg(feature = "vram")]
+    pub fn set_vram_max_display_delay(&mut self, max_delay: u32) -> ResultType<()> {
+        match self.format {
+            CodecFormat::H264 => {
+                if let Some(d) = self.h264_vram.as_mut() {
+                    d.set_max_display_delay(max_delay)?;
+                }
+            }
+            CodecFormat::H265 => {
+                if let Some(d) = self.h265_vram.as_mut() {
+                    d.set_max_display_delay(max_delay)?;
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// Whether the active VRAM decoder is running on the native NVDEC zero-copy backend.
+    #[cfg(feature = "vram")]
+    pub fn is_native_nvdec(&self) -> bool {
+        match self.format {
+            CodecFormat::H264 => self.h264_vram.as_ref().map(|d| d.is_native_nvdec()).unwrap_or(false),
+            CodecFormat::H265 => self.h265_vram.as_ref().map(|d| d.is_native_nvdec()).unwrap_or(false),
+            _ => false,
+        }
     }
 
     pub fn is_awaiting_idr(&self) -> bool {

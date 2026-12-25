@@ -1,7 +1,10 @@
 use crate::{
     common::Driver::*,
     ffmpeg::init_av_log,
-    vram::{ffmpeg, DynamicContext, EncodeContext, FeatureContext},
+    vram::{
+        ffmpeg, DynamicContext, EncodeContext, EncoderControlParams, EncoderTelemetry,
+        FeatureContext,
+    },
 };
 #[cfg(windows)]
 use crate::vram::nv;
@@ -233,6 +236,130 @@ impl Encoder {
                 0 => Ok(()),
                 err => Err(err),
             }
+        }
+    }
+
+    /// Request an immediate IDR keyframe with inline SPS/PPS on the next encoded frame.
+    pub fn force_idr(&mut self) -> Result<(), i32> {
+        unsafe {
+            let rc = match self.backend {
+                #[cfg(windows)]
+                EncoderBackend::NvencNative => nv::nvenc_native_force_idr(self.codec),
+                EncoderBackend::Ffmpeg => 0,
+            };
+            match rc {
+                0 => Ok(()),
+                err => Err(err),
+            }
+        }
+    }
+
+    /// Atomically apply runtime encoder control parameters (reserved for upper-layer
+    /// adaptive frame pacing + SLNP feedback loop).
+    pub fn set_runtime_params(&mut self, params: &EncoderControlParams) -> Result<(), i32> {
+        match self.backend {
+            #[cfg(windows)]
+            EncoderBackend::NvencNative => {
+                let raw = nv::NvencNativeRuntimeParams {
+                    kbitrate: params.kbitrate.unwrap_or(0),
+                    framerate: params.framerate.unwrap_or(0),
+                    vbv_window_ms: params.vbv_window_ms.unwrap_or(-1),
+                    max_frame_bytes: match params.max_frame_bytes {
+                        Some(Some(b)) => b.min(i32::MAX as u32) as i32,
+                        Some(None) => -1,
+                        None => 0,
+                    },
+                    min_qp: match params.min_qp {
+                        Some(Some(qp)) => qp.min(51) as i32,
+                        Some(None) => -2,
+                        None => -1,
+                    },
+                    max_qp: match params.max_qp {
+                        Some(Some(qp)) => qp.clamp(1, 51) as i32,
+                        Some(None) => -2,
+                        None => -1,
+                    },
+                    force_idr: if params.force_idr { 1 } else { 0 },
+                };
+                let rc = unsafe { nv::nvenc_native_set_runtime_params(self.codec, &raw) };
+                if rc == 0 {
+                    Ok(())
+                } else {
+                    Err(rc)
+                }
+            }
+            EncoderBackend::Ffmpeg => {
+                if let Some(fps) = params.framerate {
+                    if fps > 0 {
+                        self.set_framerate(fps)?;
+                    }
+                }
+                if let Some(kbps) = params.kbitrate {
+                    if kbps > 0 {
+                        self.set_bitrate(kbps)?;
+                    }
+                }
+                Ok(())
+            }
+        }
+    }
+
+    /// Query the latest hardware encoder telemetry snapshot.
+    pub fn telemetry(&self) -> Option<EncoderTelemetry> {
+        match self.backend {
+            #[cfg(windows)]
+            EncoderBackend::NvencNative => {
+                let mut raw = nv::NvencNativeTelemetry {
+                    frames_encoded: 0,
+                    idr_count: 0,
+                    reconfig_count: 0,
+                    last_encode_us: 0,
+                    last_convert_us: 0,
+                    avg_encode_us: 0,
+                    last_frame_bytes: 0,
+                    last_frame_qp: 0,
+                    last_frame_satd: 0,
+                    last_frame_is_key: 0,
+                    current_bitrate_kbps: 0,
+                    current_framerate: 0,
+                    current_vbv_bits: 0,
+                    current_max_frame_bytes: 0,
+                    current_min_qp: -1,
+                    current_max_qp: -1,
+                };
+                let rc = unsafe { nv::nvenc_native_get_telemetry(self.codec, &mut raw) };
+                if rc == 0 {
+                    Some(EncoderTelemetry {
+                        frames_encoded: raw.frames_encoded,
+                        idr_count: raw.idr_count,
+                        reconfig_count: raw.reconfig_count,
+                        last_encode_us: raw.last_encode_us,
+                        last_convert_us: raw.last_convert_us,
+                        avg_encode_us: raw.avg_encode_us,
+                        last_frame_bytes: raw.last_frame_bytes,
+                        last_frame_qp: raw.last_frame_qp,
+                        last_frame_satd: raw.last_frame_satd,
+                        last_frame_is_key: raw.last_frame_is_key != 0,
+                        current_bitrate_kbps: raw.current_bitrate_kbps,
+                        current_framerate: raw.current_framerate,
+                        current_vbv_bits: raw.current_vbv_bits,
+                        current_max_frame_bytes: raw.current_max_frame_bytes,
+                        current_min_qp: if raw.current_min_qp >= 0 {
+                            Some(raw.current_min_qp as u8)
+                        } else {
+                            None
+                        },
+                        current_max_qp: if raw.current_max_qp >= 0 {
+                            Some(raw.current_max_qp as u8)
+                        } else {
+                            None
+                        },
+                    })
+                } else {
+                    None
+                }
+            }
+            EncoderBackend::Ffmpeg => None,
         }
     }
 }

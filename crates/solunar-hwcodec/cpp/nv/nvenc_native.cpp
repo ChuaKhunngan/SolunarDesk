@@ -1,8 +1,9 @@
 // Native Direct3D11 + NVENC 12.1 zero-copy encoder for Windows NVIDIA GPUs.
 // Bypasses FFmpeg entirely on the hot path while supporting H.265 / H.264 / AV1,
 // 10-bit SDR (Main10 + BT.709/sRGB VUI), 10-bit HDR10 (Main10 + BT.2020/PQ VUI),
-// 8-bit/10-bit YUV 4:4:4 (with capability ladder), and seamless dynamic
-// bitrate/framerate reconfiguration via nvEncReconfigureEncoder.
+// 8-bit/10-bit YUV 4:4:4 (with capability ladder), seamless dynamic runtime
+// control (bitrate/fps/VBV/max-frame-cap/QP-bounds/forced-IDR), and per-frame
+// hardware telemetry for upper-layer adaptive frame pacing & SLNP feedback.
 
 #define FFNV_LOG_FUNC
 #define FFNV_DEBUG_LOG_FUNC
@@ -29,13 +30,41 @@ constexpr int32_t kFlagI444 = 1;
 constexpr int32_t kFlagHdr10 = 2;
 constexpr int32_t kFlagSdr10 = 4;
 
-static uint32_t CalcLowLatencyVbvBytes(int32_t kbs, int32_t fps) {
+static int64_t QpcNow() {
+  LARGE_INTEGER li;
+  QueryPerformanceCounter(&li);
+  return li.QuadPart;
+}
+
+static uint32_t QpcElapsedUs(int64_t start, int64_t end) {
+  static int64_t freq = []() {
+    LARGE_INTEGER f;
+    QueryPerformanceFrequency(&f);
+    return f.QuadPart > 0 ? f.QuadPart : 1LL;
+  }();
+  if (end <= start) return 0;
+  int64_t us = ((end - start) * 1000000LL) / freq;
+  return us > UINT32_MAX ? UINT32_MAX : static_cast<uint32_t>(us);
+}
+
+static uint32_t CalcVbvBits(int32_t kbs, int32_t fps, int32_t vbvWindowMs,
+                            int32_t maxFrameBytes) {
   int64_t safe_kbs = kbs > 0 ? kbs : 1000;
   int64_t bit_rate = safe_kbs * 1000LL;
   int64_t safe_fps = fps >= 15 ? fps : 15;
-  // ~1.5 frames VBV window for tight CBR ultra-low-latency streaming.
-  int64_t vbv = (bit_rate * 3LL) / (safe_fps * 2LL);
-  if (vbv < 160000LL) vbv = 160000LL;
+  int64_t vbv = 0;
+  if (vbvWindowMs > 0) {
+    vbv = (bit_rate * static_cast<int64_t>(vbvWindowMs)) / 1000LL;
+  } else {
+    // Default ~1.5 frames VBV window for tight CBR ultra-low-latency streaming.
+    vbv = (bit_rate * 3LL) / (safe_fps * 2LL);
+    if (vbv < 160000LL) vbv = 160000LL;
+  }
+  if (maxFrameBytes > 0) {
+    int64_t cap_bits = static_cast<int64_t>(maxFrameBytes) * 8LL;
+    if (cap_bits < vbv) vbv = cap_bits;
+  }
+  if (vbv < 64000LL) vbv = 64000LL;
   if (vbv > INT_MAX) vbv = INT_MAX;
   return static_cast<uint32_t>(vbv);
 }
@@ -132,8 +161,6 @@ public:
       return false;
     }
 
-    // Resolve modern capability ladder: keep 10-bit & 4:4:4 whenever hardware
-    // supports it; fall back gracefully only when hardware lacks that cap.
     if (hdr10_ && (!cap10Bit || dataFormat_ == H264)) {
       LOG_ERROR("HDR10 requested but codec/GPU does not support 10-bit");
       return false;
@@ -156,12 +183,10 @@ public:
       use10Bit_ = false;
       use444_ = i444_ && capYuv444;
     } else if (dataFormat_ == AV1) {
-      // NVENC 12.1 AV1 supports 4:2:0 8-bit and 10-bit (no 4:4:4).
       use444_ = false;
       use10Bit_ = (hdr10_ || sdr10_) && cap10Bit;
     }
 
-    // Select D3D11 input texture format & NVENC buffer format.
     if (use444_) {
       if (use10Bit_) {
         dxgiInputFmt_ = DXGI_FORMAT_R10G10B10A2_UNORM;
@@ -178,7 +203,6 @@ public:
       nvBufferFmt_ = NV_ENC_BUFFER_FORMAT_NV12;
     }
 
-    // Fetch ultra-low-latency preset config as baseline.
     NV_ENC_PRESET_CONFIG presetConfig = {};
     presetConfig.version = NV_ENC_PRESET_CONFIG_VER;
     presetConfig.presetCfg.version = NV_ENC_CONFIG_VER;
@@ -198,16 +222,16 @@ public:
                                      : NVENC_INFINITE_GOPLENGTH;
     encodeConfig_.frameIntervalP = 1; // IPPP..., zero B-frames
 
-    // Tight CBR low-latency rate control (preserving bandwidth <-> bitrate interaction).
     uint32_t bitRate = static_cast<uint32_t>(
         std::min<int64_t>(static_cast<int64_t>(kbitrate_) * 1000LL, UINT32_MAX));
-    uint32_t vbvSize = CalcLowLatencyVbvBytes(kbitrate_, framerate_);
+    uint32_t vbvBits = CalcVbvBits(kbitrate_, framerate_, vbvWindowMs_,
+                                   maxFrameBytes_);
     encodeConfig_.rcParams.version = NV_ENC_RC_PARAMS_VER;
     encodeConfig_.rcParams.rateControlMode = NV_ENC_PARAMS_RC_CBR;
     encodeConfig_.rcParams.averageBitRate = bitRate;
     encodeConfig_.rcParams.maxBitRate = bitRate;
-    encodeConfig_.rcParams.vbvBufferSize = vbvSize;
-    encodeConfig_.rcParams.vbvInitialDelay = vbvSize;
+    encodeConfig_.rcParams.vbvBufferSize = vbvBits;
+    encodeConfig_.rcParams.vbvInitialDelay = vbvBits;
     encodeConfig_.rcParams.zeroReorderDelay = 1;
     encodeConfig_.rcParams.multiPass = NV_ENC_MULTI_PASS_DISABLED;
     encodeConfig_.rcParams.lowDelayKeyFrameScale = 1;
@@ -240,7 +264,6 @@ public:
       return false;
     }
 
-    // Create persistent GPU input texture & register once with NVENC.
     D3D11_TEXTURE2D_DESC desc = {};
     desc.Width = static_cast<UINT>(width_);
     desc.Height = static_cast<UINT>(height_);
@@ -256,7 +279,6 @@ public:
 
     HRESULT hr = native_.device_->CreateTexture2D(&desc, nullptr, &inputTex_);
     if (FAILED(hr) || !inputTex_) {
-      // Some drivers disallow SHADER_RESOURCE on P010/NV12; retry with RTV only.
       desc.BindFlags = D3D11_BIND_RENDER_TARGET;
       hr = native_.device_->CreateTexture2D(&desc, nullptr, &inputTex_);
     }
@@ -311,6 +333,7 @@ public:
       return -1;
     }
 
+    const int64_t tConv0 = QpcNow();
     ID3D11Texture2D *localSrc = PrepareLocalTexture(inTex);
     if (!localSrc) {
       hasLastFrame_ = false;
@@ -321,6 +344,7 @@ public:
       hasLastFrame_ = false;
       return -1;
     }
+    lastConvertUs_ = QpcElapsedUs(tConv0, QpcNow());
 
     int rc = SubmitAndEmit(callback, obj, ms);
     hasLastFrame_ = (rc == 0);
@@ -334,61 +358,119 @@ public:
       hasLastFrame_ = false;
       return -1;
     }
-    // inputTex_ already holds the last successfully prepared GPU frame.
+    lastConvertUs_ = 0;
     return SubmitAndEmit(callback, obj, ms);
+  }
+
+  int ForceIdr() {
+    if (!encoder_) return -1;
+    pendingForceIdr_ = true;
+    return 0;
   }
 
   int SetBitrate(int32_t kbs) {
     if (!encoder_ || kbs <= 0) return -1;
-    if (CheckDeviceLost()) return -1;
-    if (kbs == kbitrate_) return 0;
-
-    uint32_t bitRate = static_cast<uint32_t>(
-        std::min<int64_t>(static_cast<int64_t>(kbs) * 1000LL, UINT32_MAX));
-    uint32_t vbvSize = CalcLowLatencyVbvBytes(kbs, framerate_);
-
-    NV_ENC_CONFIG nextCfg = encodeConfig_;
-    nextCfg.rcParams.averageBitRate = bitRate;
-    nextCfg.rcParams.maxBitRate = bitRate;
-    nextCfg.rcParams.vbvBufferSize = vbvSize;
-    nextCfg.rcParams.vbvInitialDelay = vbvSize;
-
-    NV_ENC_INITIALIZE_PARAMS nextInit = initParams_;
-    nextInit.encodeConfig = &nextCfg;
-
-    NV_ENC_RECONFIGURE_PARAMS reconfig = {};
-    reconfig.version = NV_ENC_RECONFIGURE_PARAMS_VER;
-    reconfig.reInitEncodeParams = nextInit;
-    reconfig.resetEncoder = 0;
-    reconfig.forceIDR = 0;
-
-    NVENCSTATUS st = fn_.nvEncReconfigureEncoder(encoder_, &reconfig);
-    if (st != NV_ENC_SUCCESS) {
-      LOG_WARN("nvEncReconfigureEncoder(bitrate=" + std::to_string(kbs) +
-               "k) failed: " + std::to_string(st));
-      return -1;
-    }
-
-    kbitrate_ = kbs;
-    encodeConfig_ = nextCfg;
-    initParams_ = nextInit;
-    initParams_.encodeConfig = &encodeConfig_;
-    return 0;
+    NvencNativeRuntimeParams p = {};
+    p.kbitrate = kbs;
+    p.framerate = 0;
+    p.vbv_window_ms = -1;
+    p.max_frame_bytes = 0;
+    p.min_qp = -1;
+    p.max_qp = -1;
+    p.force_idr = 0;
+    return SetRuntimeParams(&p);
   }
 
   int SetFramerate(int32_t fps) {
     if (!encoder_ || fps <= 0) return -1;
-    if (CheckDeviceLost()) return -1;
-    if (fps == framerate_) return 0;
+    NvencNativeRuntimeParams p = {};
+    p.kbitrate = 0;
+    p.framerate = fps;
+    p.vbv_window_ms = -1;
+    p.max_frame_bytes = 0;
+    p.min_qp = -1;
+    p.max_qp = -1;
+    p.force_idr = 0;
+    return SetRuntimeParams(&p);
+  }
 
-    uint32_t vbvSize = CalcLowLatencyVbvBytes(kbitrate_, fps);
+  int SetRuntimeParams(const NvencNativeRuntimeParams *p) {
+    if (!encoder_ || !p) return -1;
+    if (CheckDeviceLost()) return -1;
+
+    if (p->force_idr != 0) {
+      pendingForceIdr_ = true;
+    }
+
+    int32_t nextBitrate = (p->kbitrate > 0) ? p->kbitrate : kbitrate_;
+    int32_t nextFps = (p->framerate > 0) ? p->framerate : framerate_;
+    int32_t nextVbvMs = vbvWindowMs_;
+    if (p->vbv_window_ms >= 0) {
+      nextVbvMs = p->vbv_window_ms; // 0 = auto, >0 = explicit ms
+    }
+    int32_t nextMaxFrameBytes = maxFrameBytes_;
+    if (p->max_frame_bytes > 0) {
+      nextMaxFrameBytes = p->max_frame_bytes;
+    } else if (p->max_frame_bytes < 0) {
+      nextMaxFrameBytes = 0; // clear cap
+    }
+
+    int32_t nextMinQp = minQp_;
+    if (p->min_qp >= 0 && p->min_qp <= 51) {
+      nextMinQp = p->min_qp;
+    } else if (p->min_qp == -2) {
+      nextMinQp = -1; // disable
+    }
+
+    int32_t nextMaxQp = maxQp_;
+    if (p->max_qp >= 1 && p->max_qp <= 51) {
+      nextMaxQp = p->max_qp;
+    } else if (p->max_qp == -2) {
+      nextMaxQp = -1; // disable
+    }
+    if (nextMinQp >= 0 && nextMaxQp >= 0 && nextMinQp > nextMaxQp) {
+      nextMinQp = nextMaxQp;
+    }
+
+    const bool changed = (nextBitrate != kbitrate_) ||
+                         (nextFps != framerate_) ||
+                         (nextVbvMs != vbvWindowMs_) ||
+                         (nextMaxFrameBytes != maxFrameBytes_) ||
+                         (nextMinQp != minQp_) || (nextMaxQp != maxQp_);
+    if (!changed) {
+      return 0;
+    }
+
+    uint32_t bitRate = static_cast<uint32_t>(std::min<int64_t>(
+        static_cast<int64_t>(nextBitrate) * 1000LL, UINT32_MAX));
+    uint32_t vbvBits =
+        CalcVbvBits(nextBitrate, nextFps, nextVbvMs, nextMaxFrameBytes);
 
     NV_ENC_CONFIG nextCfg = encodeConfig_;
-    nextCfg.rcParams.vbvBufferSize = vbvSize;
-    nextCfg.rcParams.vbvInitialDelay = vbvSize;
+    nextCfg.rcParams.averageBitRate = bitRate;
+    nextCfg.rcParams.maxBitRate = bitRate;
+    nextCfg.rcParams.vbvBufferSize = vbvBits;
+    nextCfg.rcParams.vbvInitialDelay = vbvBits;
+
+    if (nextMinQp >= 0) {
+      nextCfg.rcParams.enableMinQP = 1;
+      nextCfg.rcParams.minQP.qpInterP = static_cast<uint32_t>(nextMinQp);
+      nextCfg.rcParams.minQP.qpInterB = static_cast<uint32_t>(nextMinQp);
+      nextCfg.rcParams.minQP.qpIntra = static_cast<uint32_t>(nextMinQp);
+    } else {
+      nextCfg.rcParams.enableMinQP = 0;
+    }
+    if (nextMaxQp >= 0) {
+      nextCfg.rcParams.enableMaxQP = 1;
+      nextCfg.rcParams.maxQP.qpInterP = static_cast<uint32_t>(nextMaxQp);
+      nextCfg.rcParams.maxQP.qpInterB = static_cast<uint32_t>(nextMaxQp);
+      nextCfg.rcParams.maxQP.qpIntra = static_cast<uint32_t>(nextMaxQp);
+    } else {
+      nextCfg.rcParams.enableMaxQP = 0;
+    }
 
     NV_ENC_INITIALIZE_PARAMS nextInit = initParams_;
-    nextInit.frameRateNum = static_cast<uint32_t>(fps);
+    nextInit.frameRateNum = static_cast<uint32_t>(nextFps);
     nextInit.frameRateDen = 1;
     nextInit.encodeConfig = &nextCfg;
 
@@ -400,15 +482,46 @@ public:
 
     NVENCSTATUS st = fn_.nvEncReconfigureEncoder(encoder_, &reconfig);
     if (st != NV_ENC_SUCCESS) {
-      LOG_WARN("nvEncReconfigureEncoder(fps=" + std::to_string(fps) +
-               ") failed: " + std::to_string(st));
+      LOG_WARN("nvEncReconfigureEncoder failed: st=" + std::to_string(st) +
+               " bitrate=" + std::to_string(nextBitrate) +
+               "k fps=" + std::to_string(nextFps) +
+               " vbv_bits=" + std::to_string(vbvBits));
       return -1;
     }
 
-    framerate_ = fps;
+    kbitrate_ = nextBitrate;
+    framerate_ = nextFps;
+    vbvWindowMs_ = nextVbvMs;
+    maxFrameBytes_ = nextMaxFrameBytes;
+    minQp_ = nextMinQp;
+    maxQp_ = nextMaxQp;
     encodeConfig_ = nextCfg;
     initParams_ = nextInit;
     initParams_.encodeConfig = &encodeConfig_;
+    reconfigCount_++;
+    return 0;
+  }
+
+  int GetTelemetry(NvencNativeTelemetry *out) const {
+    if (!out) return -1;
+    std::memset(out, 0, sizeof(*out));
+    out->frames_encoded = framesEncoded_;
+    out->idr_count = idrCount_;
+    out->reconfig_count = reconfigCount_;
+    out->last_encode_us = lastEncodeUs_;
+    out->last_convert_us = lastConvertUs_;
+    out->avg_encode_us = static_cast<uint32_t>(avgEncodeUs_);
+    out->last_frame_bytes = lastFrameBytes_;
+    out->last_frame_qp = lastFrameQp_;
+    out->last_frame_satd = lastFrameSatd_;
+    out->last_frame_is_key = lastFrameIsKey_;
+    out->current_bitrate_kbps = kbitrate_;
+    out->current_framerate = framerate_;
+    out->current_vbv_bits = encodeConfig_.rcParams.vbvBufferSize;
+    out->current_max_frame_bytes =
+        maxFrameBytes_ > 0 ? static_cast<uint32_t>(maxFrameBytes_) : 0;
+    out->current_min_qp = minQp_;
+    out->current_max_qp = maxQp_;
     return 0;
   }
 
@@ -499,11 +612,12 @@ private:
       auto &vui = hevc.hevcVUIParameters;
       vui.videoSignalTypePresentFlag = 1;
       vui.videoFormat = NV_ENC_VUI_VIDEO_FORMAT_UNSPECIFIED;
-      vui.videoFullRangeFlag = 0; // Studio/limited range (matches P010/NV12)
+      vui.videoFullRangeFlag = 0;
       vui.colourDescriptionPresentFlag = 1;
       if (hdr10_) {
         vui.colourPrimaries = NV_ENC_VUI_COLOR_PRIMARIES_BT2020;
-        vui.transferCharacteristics = NV_ENC_VUI_TRANSFER_CHARACTERISTIC_SMPTE2084;
+        vui.transferCharacteristics =
+            NV_ENC_VUI_TRANSFER_CHARACTERISTIC_SMPTE2084;
         vui.colourMatrix = NV_ENC_VUI_MATRIX_COEFFS_BT2020_NCL;
       } else {
         vui.colourPrimaries = NV_ENC_VUI_COLOR_PRIMARIES_BT709;
@@ -541,7 +655,8 @@ private:
       av1.colorRange = 0;
       if (hdr10_) {
         av1.colorPrimaries = NV_ENC_VUI_COLOR_PRIMARIES_BT2020;
-        av1.transferCharacteristics = NV_ENC_VUI_TRANSFER_CHARACTERISTIC_SMPTE2084;
+        av1.transferCharacteristics =
+            NV_ENC_VUI_TRANSFER_CHARACTERISTIC_SMPTE2084;
         av1.matrixCoefficients = NV_ENC_VUI_MATRIX_COEFFS_BT2020_NCL;
       } else {
         av1.colorPrimaries = NV_ENC_VUI_COLOR_PRIMARIES_BT709;
@@ -551,8 +666,6 @@ private:
     }
   }
 
-  // Ensures texture resides on native_.device_. Zero-copy on same device;
-  // handles hybrid/multi-GPU setups via shared handle or staging bridge.
   ID3D11Texture2D *PrepareLocalTexture(ID3D11Texture2D *inTex) {
     ComPtr<ID3D11Device> texDev;
     inTex->GetDevice(&texDev);
@@ -560,7 +673,6 @@ private:
       return inTex;
     }
 
-    // Try DXGI shared handle first (zero-copy across same-adapter devices).
     ComPtr<IDXGIResource> dxgiRes;
     if (SUCCEEDED(inTex->QueryInterface(IID_PPV_ARGS(&dxgiRes)))) {
       HANDLE sharedHandle = nullptr;
@@ -575,7 +687,6 @@ private:
       }
     }
 
-    // Cross-adapter fallback (e.g., AMD iGPU desktop -> NVIDIA dGPU NVENC).
     D3D11_TEXTURE2D_DESC srcDesc = {};
     inTex->GetDesc(&srcDesc);
     if (!crossGpuStagingTex_ || crossGpuSrcDevice_.Get() != texDev.Get() ||
@@ -594,7 +705,8 @@ private:
       stDesc.BindFlags = 0;
       stDesc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
       stDesc.MiscFlags = 0;
-      if (FAILED(texDev->CreateTexture2D(&stDesc, nullptr, &crossGpuStagingTex_))) {
+      if (FAILED(texDev->CreateTexture2D(&stDesc, nullptr,
+                                         &crossGpuStagingTex_))) {
         return nullptr;
       }
 
@@ -635,7 +747,6 @@ private:
     D3D11_TEXTURE2D_DESC srcDesc = {};
     srcTex->GetDesc(&srcDesc);
 
-    // Fast path: exact format & dimensions match -> pure GPU copy.
     if (srcDesc.Format == dxgiInputFmt_ &&
         static_cast<int32_t>(srcDesc.Width) == width_ &&
         static_cast<int32_t>(srcDesc.Height) == height_) {
@@ -665,8 +776,6 @@ private:
           DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P709);
     }
 
-    // 4:4:4 RGB input (DXGI_FORMAT_B8G8R8A8_UNORM or DXGI_FORMAT_R10G10B10A2_UNORM)
-    // Use D3D11 VideoProcessor for scaling / format conversion when needed.
     D3D11_VIDEO_PROCESSOR_CONTENT_DESC vpDesc = {};
     vpDesc.InputFrameFormat = D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE;
     vpDesc.InputWidth = srcDesc.Width;
@@ -686,6 +795,8 @@ private:
 
   int SubmitAndEmit(NvencNativeEncodeCallback callback, const void *obj,
                     int64_t ms) {
+    const int64_t tEnc0 = QpcNow();
+
     NV_ENC_MAP_INPUT_RESOURCE map = {};
     map.version = NV_ENC_MAP_INPUT_RESOURCE_VER;
     map.registeredResource = registeredResource_;
@@ -708,6 +819,12 @@ private:
     pic.inputTimeStamp = static_cast<uint64_t>(ms);
     pic.frameIdx = frameIdx_++;
 
+    if (pendingForceIdr_) {
+      pic.encodePicFlags |=
+          NV_ENC_PIC_FLAG_FORCEIDR | NV_ENC_PIC_FLAG_OUTPUT_SPSPPS;
+      pendingForceIdr_ = false;
+    }
+
     st = fn_.nvEncEncodePicture(encoder_, &pic);
     if (st != NV_ENC_SUCCESS) {
       fn_.nvEncUnmapInputResource(encoder_, map.mappedResource);
@@ -725,6 +842,7 @@ private:
       return -1;
     }
 
+    const uint32_t encUs = QpcElapsedUs(tEnc0, QpcNow());
     int emitErr = 0;
     if (lock.bitstreamBufferPtr && lock.bitstreamSizeInBytes > 0) {
       const int32_t isKey =
@@ -732,6 +850,22 @@ private:
            lock.pictureType == NV_ENC_PIC_TYPE_I)
               ? 1
               : 0;
+
+      // Record hardware telemetry before invoking callback so a controller
+      // reading telemetry inside or right after encode sees the latest frame.
+      framesEncoded_++;
+      if (isKey) idrCount_++;
+      lastEncodeUs_ = encUs;
+      if (framesEncoded_ == 1) {
+        avgEncodeUs_ = static_cast<double>(encUs);
+      } else {
+        avgEncodeUs_ = avgEncodeUs_ * 0.9 + static_cast<double>(encUs) * 0.1;
+      }
+      lastFrameBytes_ = lock.bitstreamSizeInBytes;
+      lastFrameQp_ = lock.frameAvgQP;
+      lastFrameSatd_ = lock.frameSatd;
+      lastFrameIsKey_ = static_cast<uint32_t>(isKey);
+
       callback(static_cast<const uint8_t *>(lock.bitstreamBufferPtr),
                static_cast<int32_t>(lock.bitstreamSizeInBytes), isKey, obj,
                static_cast<int64_t>(lock.outputTimeStamp));
@@ -756,6 +890,12 @@ private:
   int32_t kbitrate_ = 0;
   int32_t framerate_ = 60;
   int32_t gop_ = MAX_GOP;
+  int32_t vbvWindowMs_ = 0;    // 0 = auto (~1.5 frames)
+  int32_t maxFrameBytes_ = 0;  // 0 = unlimited
+  int32_t minQp_ = -1;         // -1 = disabled
+  int32_t maxQp_ = -1;         // -1 = disabled
+  bool pendingForceIdr_ = false;
+
   bool i444_ = false;
   bool hdr10_ = false;
   bool sdr10_ = false;
@@ -772,7 +912,6 @@ private:
   NV_ENC_REGISTERED_PTR registeredResource_ = nullptr;
   NV_ENC_OUTPUT_PTR bitstreamBuffer_ = nullptr;
 
-  // Cross-device / cross-adapter helpers
   ComPtr<ID3D11Texture2D> openedSharedTex_;
   ComPtr<ID3D11Device> crossGpuSrcDevice_;
   ComPtr<ID3D11Texture2D> crossGpuStagingTex_;
@@ -781,6 +920,18 @@ private:
 
   uint32_t frameIdx_ = 0;
   bool hasLastFrame_ = false;
+
+  // Telemetry state
+  uint64_t framesEncoded_ = 0;
+  uint64_t idrCount_ = 0;
+  uint64_t reconfigCount_ = 0;
+  uint32_t lastEncodeUs_ = 0;
+  uint32_t lastConvertUs_ = 0;
+  double avgEncodeUs_ = 0.0;
+  uint32_t lastFrameBytes_ = 0;
+  uint32_t lastFrameQp_ = 0;
+  uint32_t lastFrameSatd_ = 0;
+  uint32_t lastFrameIsKey_ = 0;
 };
 
 } // namespace
@@ -847,6 +998,37 @@ int nvenc_native_set_framerate(void *encoder, int32_t framerate) {
     return static_cast<NvencNativeEncoder *>(encoder)->SetFramerate(framerate);
   } catch (...) {
     LOG_ERROR("nvenc_native_set_framerate: unhandled exception");
+    return -1;
+  }
+}
+
+int nvenc_native_force_idr(void *encoder) {
+  if (!encoder) return -1;
+  try {
+    return static_cast<NvencNativeEncoder *>(encoder)->ForceIdr();
+  } catch (...) {
+    LOG_ERROR("nvenc_native_force_idr: unhandled exception");
+    return -1;
+  }
+}
+
+int nvenc_native_set_runtime_params(void *encoder,
+                                    const NvencNativeRuntimeParams *params) {
+  if (!encoder || !params) return -1;
+  try {
+    return static_cast<NvencNativeEncoder *>(encoder)->SetRuntimeParams(params);
+  } catch (...) {
+    LOG_ERROR("nvenc_native_set_runtime_params: unhandled exception");
+    return -1;
+  }
+}
+
+int nvenc_native_get_telemetry(void *encoder, NvencNativeTelemetry *out) {
+  if (!encoder || !out) return -1;
+  try {
+    return static_cast<NvencNativeEncoder *>(encoder)->GetTelemetry(out);
+  } catch (...) {
+    LOG_ERROR("nvenc_native_get_telemetry: unhandled exception");
     return -1;
   }
 }
