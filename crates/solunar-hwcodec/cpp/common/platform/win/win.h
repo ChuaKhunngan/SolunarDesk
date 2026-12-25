@@ -111,6 +111,9 @@ public:
 
   ComPtr<ID3D11Texture2D> hdrFp16SrvTexture_ = nullptr;
   ComPtr<ID3D11ShaderResourceView> hdrFp16Srv_ = nullptr;
+  ComPtr<ID3D11RenderTargetView> hdrP010YRtv_ = nullptr;
+  ComPtr<ID3D11RenderTargetView> hdrP010UvRtv_ = nullptr;
+  ID3D11Texture2D *hdrP010RtvTarget_ = nullptr;
   ComPtr<ID3D11Texture2D> hdrPq10Texture_ = nullptr;
   ComPtr<ID3D11RenderTargetView> hdrPq10Rtv_ = nullptr;
   ComPtr<ID3D11VertexShader> hdrPq10Vs_ = nullptr;
@@ -119,6 +122,13 @@ public:
   ComPtr<ID3D11PixelShader> hdrP010UvPs_ = nullptr;
   int hdrPq10Width_ = 0;
   int hdrPq10Height_ = 0;
+
+  ComPtr<ID3D11VideoProcessorOutputView> cached_vp_out_view_ = nullptr;
+  ID3D11Texture2D *cached_vp_out_target_ = nullptr;
+  DXGI_COLOR_SPACE_TYPE last_vp_cs_in_ = DXGI_COLOR_SPACE_RESERVED;
+  DXGI_COLOR_SPACE_TYPE last_vp_cs_out_ = DXGI_COLOR_SPACE_RESERVED;
+  int last_vp_width_ = 0;
+  int last_vp_height_ = 0;
 
   ComPtr<ID3D11Texture2D> sdrBgraSrvTexture_ = nullptr;
   ComPtr<ID3D11ShaderResourceView> sdrBgraSrv_ = nullptr;
