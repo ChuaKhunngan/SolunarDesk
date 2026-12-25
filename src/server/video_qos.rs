@@ -557,6 +557,8 @@ impl VideoQoS {
         if let Some(user) = self.users.get_mut(&id) {
             user.custom_fps = Some(fps);
             user.delay.fps = Some(user.fps_cap());
+            self.hw_fps_cap = None;
+            self.encode_overload_streak = 0;
             self.adjust_fps();
         }
     }
@@ -566,6 +568,8 @@ impl VideoQoS {
             user.fps_mode = mode;
             if mode == FpsMode::Cfr {
                 user.delay.fps = Some(user.fps_cap());
+                self.hw_fps_cap = None;
+                self.encode_overload_streak = 0;
             }
             self.adjust_fps();
         }
@@ -610,16 +614,19 @@ impl VideoQoS {
                     self.adjust_fps();
                 }
             }
-        } else if self.encode_ewma_ms < 20.0 {
+        } else {
             self.encode_overload_streak = 0;
             if let Some(cur) = self.hw_fps_cap {
-                let lifted = cur.saturating_add(15);
-                if lifted >= self.highest_fps() {
-                    self.hw_fps_cap = None;
-                } else {
-                    self.hw_fps_cap = Some(lifted);
+                if self.encode_ewma_ms < 24.0 {
+                    let step = if self.encode_ewma_ms < 20.0 { 15 } else { 5 };
+                    let lifted = cur.saturating_add(step);
+                    if lifted >= self.highest_fps() {
+                        self.hw_fps_cap = None;
+                    } else {
+                        self.hw_fps_cap = Some(lifted);
+                    }
+                    self.adjust_fps();
                 }
-                self.adjust_fps();
             }
         }
     }
@@ -1601,6 +1608,20 @@ mod tests {
             "overloaded 30ms encoder should cap FPS near ~28fps, got {}",
             qos.fps()
         );
+
+        // Switching custom_fps immediately clears stale hw_fps_cap.
+        qos.user_custom_fps(1, 90);
+        assert_eq!(qos.fps(), 90, "user_custom_fps should clear stale hw_fps_cap");
+        qos.user_custom_fps(1, 120);
+        for _ in 0..30 {
+            qos.record_encode_time_ms(32);
+        }
+        assert!(qos.fps() <= 30);
+        // Cooling down into 22ms (below 28ms overload) must lift out of the cap instead of stalling.
+        for _ in 0..35 {
+            qos.record_encode_time_ms(22);
+        }
+        assert!(qos.fps() > 40, "22ms encode time should recover above 40fps, got {}", qos.fps());
 
         // Once encoder recovers to 2ms, FPS cap lifts back to 120fps.
         for _ in 0..30 {

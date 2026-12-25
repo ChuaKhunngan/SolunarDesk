@@ -464,7 +464,7 @@ impl VRamEncoder {
         ) {
             if device.luid != 0 && selected.luid != device.luid {
                 log::info!(
-                    "display {display_name}: integrated capture GPU (luid={}) -> offloading VRAM {:?} encode to discrete GPU (luid={}, vendor={:?})",
+                    "display {display_name}: capture GPU (luid={}) has no local VRAM {:?} encoder -> falling back to best hardware GPU (luid={}, vendor={:?})",
                     device.luid,
                     format,
                     selected.luid,
@@ -681,13 +681,14 @@ impl AdapterVramInfo {
 }
 
 /// Select the VRAM encoder feature for a display:
-/// - Default (strictly preserved): same-GPU zero-copy (`e.luid == capture_luid`).
-/// - Exception (hybrid-GPU laptops / dual-GPU hosts): when the capture display is
-///   driven by an integrated GPU (D3D12 `UMA == true`, or fallback
-///   `dedicated_vram < 512MB` when D3D12 is unavailable) and at least one
-///   discrete hardware GPU supports encoding `format`, offload to the discrete
-///   GPU with the largest dedicated VRAM regardless of vendor (NVIDIA / AMD /
-///   Intel Arc treated equally).
+/// - Always prefer same-GPU zero-copy (`e.luid == capture_luid`) whenever the
+///   display's own adapter has a working hardware VRAM encoder (including
+///   integrated GPUs physically wired to a laptop panel — avoids forced
+///   cross-GPU readback stalls and dual-driver instability).
+/// - Fallback (only when the capture adapter has no local VRAM encoder, e.g.
+///   WARP/software/virtual adapter or `capture_luid == 0`): pick the best
+///   available hardware GPU, preferring discrete GPUs (D3D12 `UMA == false`)
+///   with the largest dedicated VRAM regardless of vendor.
 fn select_vram_feature_with_adapter_info(
     candidates: &[FeatureContext],
     capture_luid: i64,
@@ -703,42 +704,44 @@ fn select_vram_feature_with_adapter_info(
         Some(list.remove(0).clone())
     };
 
-    let capture_is_integrated = capture_luid != 0
-        && adapters
-            .get(&capture_luid)
-            .map(|info| !info.is_discrete())
-            .unwrap_or(false);
-
-    if capture_is_integrated {
-        let mut discrete_candidates: Vec<(&FeatureContext, u64)> = candidates
+    // 1. Same-GPU zero-copy path (highest priority whenever available).
+    if capture_luid != 0 {
+        let same_gpu: Vec<&FeatureContext> = candidates
             .iter()
-            .filter(|c| c.luid != 0 && c.luid != capture_luid)
-            .filter_map(|c| {
-                let info = adapters.get(&c.luid)?;
-                if info.is_discrete() {
-                    Some((c, info.dedicated_vram))
-                } else {
-                    None
-                }
-            })
+            .filter(|e| e.luid == capture_luid)
             .collect();
-        if !discrete_candidates.is_empty() {
-            discrete_candidates.sort_by(|(a, a_vram), (b, b_vram)| {
-                let a_ffmpeg = a.driver == Driver::FFMPEG;
-                let b_ffmpeg = b.driver == Driver::FFMPEG;
-                b_ffmpeg
-                    .cmp(&a_ffmpeg)
-                    .then_with(|| b_vram.cmp(a_vram))
-            });
-            return Some(discrete_candidates[0].0.clone());
+        if let Some(selected) = pick_preferred(same_gpu) {
+            return Some(selected);
         }
     }
 
-    let same_gpu: Vec<&FeatureContext> = candidates
+    // 2. Fallback when capture adapter has no local VRAM encoder: select the
+    //    best hardware GPU (FFMPEG -> discrete non-UMA -> largest dedicated VRAM).
+    let mut ranked: Vec<(&FeatureContext, bool, u64)> = candidates
         .iter()
-        .filter(|e| e.luid == capture_luid)
+        .filter(|c| c.luid != 0)
+        .filter_map(|c| {
+            let info = adapters.get(&c.luid);
+            if info.is_some_and(|i| i.is_software) {
+                return None;
+            }
+            let is_discrete = info.map(|i| i.is_discrete()).unwrap_or(false);
+            let vram = info.map(|i| i.dedicated_vram).unwrap_or(0);
+            Some((c, is_discrete, vram))
+        })
         .collect();
-    pick_preferred(same_gpu)
+    if ranked.is_empty() {
+        return None;
+    }
+    ranked.sort_by(|(a, a_disc, a_vram), (b, b_disc, b_vram)| {
+        let a_ffmpeg = a.driver == Driver::FFMPEG;
+        let b_ffmpeg = b.driver == Driver::FFMPEG;
+        b_ffmpeg
+            .cmp(&a_ffmpeg)
+            .then_with(|| b_disc.cmp(a_disc))
+            .then_with(|| b_vram.cmp(a_vram))
+    });
+    Some(ranked[0].0.clone())
 }
 
 #[cfg(windows)]
@@ -889,8 +892,9 @@ mod cross_gpu_selection_tests {
     }
 
     #[test]
-    fn large_uma_igpu_offloads_to_discrete_gpu() {
-        // Regression test: Ryzen / modern iGPUs often reserve 512MB-4GB UMA VRAM.
+    fn igpu_with_local_encoder_stays_zero_copy_even_with_discrete_gpu() {
+        // Physical panel wired to an iGPU stays same-GPU zero-copy when the iGPU
+        // has a working hardware encoder, avoiding forced cross-GPU copies.
         let igpu = 64500;
         let nv_dgpu = 51337311;
         let mut adapters = HashMap::new();
@@ -915,26 +919,27 @@ mod cross_gpu_selection_tests {
             make_feature(nv_dgpu, Driver::NV),
         ];
         let selected = select_vram_feature_with_adapter_info(&candidates, igpu, &adapters)
-            .expect("should offload 4GB UMA iGPU to discrete GPU");
-        assert_eq!(selected.luid, nv_dgpu);
+            .expect("should keep same-GPU zero-copy on iGPU");
+        assert_eq!(selected.luid, igpu);
     }
 
     #[test]
-    fn igpu_capture_offloads_to_discrete_gpu_vendor_agnostically() {
+    fn capture_without_local_encoder_picks_best_discrete_gpu_vendor_agnostically() {
+        let sw_capture = 999;
         let igpu = 100;
         let amd_dgpu = 200;
         let intel_arc_dgpu = 300;
         let nv_dgpu = 400;
         let warp = 500;
 
-        // Case 1: AMD iGPU + NVIDIA dGPU (fallback VRAM heuristic when UMA is None)
+        // Case 1: Software/virtual capture adapter with 4GB UMA iGPU + 8GB NV dGPU -> picks NV dGPU
         let mut adapters = HashMap::new();
         adapters.insert(
             igpu,
             AdapterVramInfo {
-                dedicated_vram: 256 * 1024 * 1024,
+                dedicated_vram: 4 * 1024 * 1024 * 1024,
                 is_software: false,
-                is_uma: None,
+                is_uma: Some(true),
             },
         );
         adapters.insert(
@@ -942,7 +947,7 @@ mod cross_gpu_selection_tests {
             AdapterVramInfo {
                 dedicated_vram: 8 * 1024 * 1024 * 1024,
                 is_software: false,
-                is_uma: None,
+                is_uma: Some(false),
             },
         );
         adapters.insert(
@@ -958,11 +963,11 @@ mod cross_gpu_selection_tests {
             make_feature(warp, Driver::MFX),
             make_feature(nv_dgpu, Driver::NV),
         ];
-        let selected = select_vram_feature_with_adapter_info(&candidates, igpu, &adapters)
-            .expect("should offload to nv dgpu");
+        let selected = select_vram_feature_with_adapter_info(&candidates, sw_capture, &adapters)
+            .expect("should fallback to nv dgpu");
         assert_eq!(selected.luid, nv_dgpu);
 
-        // Case 2: Intel iGPU + AMD discrete GPU -> offloads to AMD (not NVIDIA-only)
+        // Case 2: No local encoder + Intel iGPU + AMD discrete GPU -> picks AMD discrete GPU
         let mut adapters2 = HashMap::new();
         adapters2.insert(
             igpu,
@@ -984,11 +989,11 @@ mod cross_gpu_selection_tests {
             make_feature(igpu, Driver::MFX),
             make_feature(amd_dgpu, Driver::AMF),
         ];
-        let selected2 = select_vram_feature_with_adapter_info(&candidates2, igpu, &adapters2)
-            .expect("should offload to amd dgpu");
+        let selected2 = select_vram_feature_with_adapter_info(&candidates2, 0, &adapters2)
+            .expect("should fallback to amd dgpu");
         assert_eq!(selected2.luid, amd_dgpu);
 
-        // Case 3: AMD iGPU + Intel Arc discrete GPU -> offloads to Intel Arc
+        // Case 3: No local encoder + AMD iGPU + Intel Arc discrete GPU -> picks Intel Arc
         let mut adapters3 = HashMap::new();
         adapters3.insert(
             igpu,
@@ -1010,8 +1015,8 @@ mod cross_gpu_selection_tests {
             make_feature(igpu, Driver::AMF),
             make_feature(intel_arc_dgpu, Driver::MFX),
         ];
-        let selected3 = select_vram_feature_with_adapter_info(&candidates3, igpu, &adapters3)
-            .expect("should offload to intel arc dgpu");
+        let selected3 = select_vram_feature_with_adapter_info(&candidates3, sw_capture, &adapters3)
+            .expect("should fallback to intel arc dgpu");
         assert_eq!(selected3.luid, intel_arc_dgpu);
     }
 }
