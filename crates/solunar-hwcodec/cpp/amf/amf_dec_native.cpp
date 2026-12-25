@@ -1,0 +1,676 @@
+// Native D3D11 + AMD AMF v1.5.3 zero-copy hardware decoder for Windows.
+// Eliminates FFmpeg from the AMD decoding hot path while supporting H.264,
+// H.265, AV1, 8-bit NV12, 10-bit P010 SDR & HDR10, adaptive resolution change,
+// low-latency display delay control, and SLNP decoder telemetry.
+
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <d3d11.h>
+#include <dxgi.h>
+#include <wrl/client.h>
+
+#include <algorithm>
+#include <cstdint>
+#include <cstring>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include <public/common/AMFFactory.h>
+#include <public/common/Thread.h>
+#include <public/include/components/ColorSpace.h>
+#include <public/include/components/VideoDecoderUVD.h>
+#include <public/include/core/Buffer.h>
+#include <public/include/core/Context.h>
+#include <public/include/core/Factory.h>
+#include <public/include/core/Surface.h>
+
+#include "amf_ffi.h"
+#include "common.h"
+#include "platform/win/win.h"
+
+#define LOG_MODULE "AMF_DEC_NATIVE"
+#include "log.h"
+
+using Microsoft::WRL::ComPtr;
+
+namespace {
+
+constexpr int kOutputPoolSize = 4;
+constexpr int kInitialAllocWidth = 1920;
+constexpr int kInitialAllocHeight = 1088;
+
+static inline uint64_t qpc_now() {
+  LARGE_INTEGER t;
+  QueryPerformanceCounter(&t);
+  return static_cast<uint64_t>(t.QuadPart);
+}
+
+static inline uint32_t qpc_diff_us(uint64_t start, uint64_t end) {
+  static uint64_t freq = 0;
+  if (freq == 0) {
+    LARGE_INTEGER f;
+    QueryPerformanceFrequency(&f);
+    freq = static_cast<uint64_t>(f.QuadPart > 0 ? f.QuadPart : 1);
+  }
+  if (end <= start) {
+    return 0;
+  }
+  return static_cast<uint32_t>(((end - start) * 1000000ULL) / freq);
+}
+
+// Lightweight HEVC Annex-B SPS probe: detects Main10 (10-bit) so AMF decoder
+// initializes directly with AMF_SURFACE_P010 instead of truncating to 8-bit NV12.
+static bool ProbeHevcIs10Bit(const uint8_t *data, int32_t len,
+                             bool &found_sps) {
+  found_sps = false;
+  if (!data || len < 8)
+    return false;
+
+  for (int32_t i = 0; i + 5 < len; ++i) {
+    int32_t sc_len = 0;
+    if (data[i] == 0 && data[i + 1] == 0 && data[i + 2] == 1) {
+      sc_len = 3;
+    } else if (data[i] == 0 && data[i + 1] == 0 && data[i + 2] == 0 &&
+               data[i + 3] == 1) {
+      sc_len = 4;
+    } else {
+      continue;
+    }
+    int32_t nal_start = i + sc_len;
+    if (nal_start + 5 >= len)
+      break;
+    uint8_t nal_type = (data[nal_start] >> 1) & 0x3F;
+    if (nal_type == 33) { // HEVC SPS
+      found_sps = true;
+      // Strip emulation prevention bytes (00 00 03 -> 00 00) for the first 16 bytes
+      // after the 2-byte NAL header.
+      std::vector<uint8_t> rbsp;
+      rbsp.reserve(16);
+      int zero_count = 0;
+      for (int32_t p = nal_start + 2; p < len && rbsp.size() < 16; ++p) {
+        uint8_t b = data[p];
+        if (zero_count == 2 && b == 3) {
+          zero_count = 0;
+          continue;
+        }
+        rbsp.push_back(b);
+        zero_count = (b == 0) ? (zero_count + 1) : 0;
+      }
+      // HEVC SPS RBSP layout:
+      // byte 0: sps_video_parameter_set_id(4) | sps_max_sub_layers_minus1(3) | sps_temporal_id_nesting_flag(1)
+      // byte 1: general_profile_space(2) | general_tier_flag(1) | general_profile_idc(5)
+      if (rbsp.size() >= 2) {
+        uint8_t profile_idc = rbsp[1] & 0x1F;
+        // profile_idc == 2 -> Main 10; profile_idc == 4 -> Format Range Extensions (10-bit+)
+        if (profile_idc == 2 || profile_idc == 4) {
+          return true;
+        }
+      }
+      return false;
+    }
+    i = nal_start;
+  }
+  return false;
+}
+
+class AmfNativeDecoder {
+public:
+  AmfNativeDecoder() = default;
+  ~AmfNativeDecoder() { Destroy(); }
+
+  bool Init(void *device, int64_t luid, int32_t dataFormat) {
+    format_ = static_cast<DataFormat>(dataFormat);
+    if (format_ != H264 && format_ != H265 && format_ != AV1) {
+      LOG_ERROR("Unsupported codec format for native AMF decoder: " +
+                std::to_string(dataFormat));
+      return false;
+    }
+
+    native_ = std::make_unique<NativeDevice>();
+    if (!native_->Init(luid, static_cast<ID3D11Device *>(device),
+                       kOutputPoolSize)) {
+      LOG_ERROR("Failed to initialize NativeDevice for AMF decoder (luid=" +
+                std::to_string(luid) + ")");
+      return false;
+    }
+
+    if (native_->GetVendor() != ADAPTER_VENDOR_AMD) {
+      LOG_WARN("Shared D3D11 device is not AMD; creating dedicated AMD "
+               "NativeDevice for decoder luid=" +
+               std::to_string(luid));
+      native_ = std::make_unique<NativeDevice>();
+      if (!native_->Init(luid, nullptr, kOutputPoolSize)) {
+        LOG_ERROR("Failed to initialize dedicated AMD NativeDevice for decoder");
+        return false;
+      }
+    }
+
+    AMF_RESULT res = factory_.Init();
+    if (res != AMF_OK) {
+      LOG_ERROR("AMFFactoryHelper::Init failed: " + std::to_string(res));
+      return false;
+    }
+    factory_inited_ = true;
+
+    res = factory_.GetFactory()->CreateContext(&context_);
+    if (res != AMF_OK || !context_) {
+      LOG_ERROR("AMF CreateContext failed: " + std::to_string(res));
+      return false;
+    }
+
+    res = context_->InitDX11(native_->device_.Get(), amf::AMF_DX11_0);
+    if (res != AMF_OK) {
+      LOG_ERROR("AMFContext::InitDX11 failed: " + std::to_string(res));
+      return false;
+    }
+
+    // Create AMF decoder component now to validate codec support on this GPU.
+    // For H.265, defer decoder_->Init() until the first packet arrives so we
+    // can select native P010 vs NV12 from the SPS without 8-bit truncation.
+    if (!CreateDecoderComponent()) {
+      return false;
+    }
+    if (format_ != H265) {
+      if (!InitDecoderComponent(amf::AMF_SURFACE_NV12)) {
+        return false;
+      }
+    }
+
+    LOG_INFO("Native AMF v1.5.3 decoder ready: codec=" +
+             std::to_string(dataFormat) +
+             " low_latency=" + std::to_string(max_display_delay_ == 0 ? 1 : 0));
+    return true;
+  }
+
+  int Decode(const uint8_t *data, int32_t len, AmfNativeDecodeCallback callback,
+             void *obj) {
+    if (!decoder_ || !data || len <= 0 || !callback) {
+      return -1;
+    }
+
+    // Lazy init (or 8-bit <-> 10-bit reinit) on HEVC SPS detection.
+    if (format_ == H265) {
+      bool found_sps = false;
+      bool want_10bit = ProbeHevcIs10Bit(data, len, found_sps);
+      if (!decoder_inited_) {
+        amf::AMF_SURFACE_FORMAT target_fmt =
+            want_10bit ? amf::AMF_SURFACE_P010 : amf::AMF_SURFACE_NV12;
+        if (!InitDecoderComponent(target_fmt)) {
+          // Fallback to NV12 if a low-tier GPU rejects P010.
+          if (target_fmt == amf::AMF_SURFACE_P010 &&
+              InitDecoderComponent(amf::AMF_SURFACE_NV12)) {
+            LOG_WARN("AMF decoder rejected P010; stepped down to NV12");
+          } else {
+            error_count_++;
+            return -1;
+          }
+        }
+      } else if (found_sps) {
+        amf::AMF_SURFACE_FORMAT target_fmt =
+            want_10bit ? amf::AMF_SURFACE_P010 : amf::AMF_SURFACE_NV12;
+        if (target_fmt != active_init_fmt_) {
+          LOG_INFO("AMF HEVC bit-depth change detected; reinitializing decoder");
+          decoder_->Terminate();
+          decoder_ = nullptr;
+          decoder_inited_ = false;
+          if (!CreateDecoderComponent() || !InitDecoderComponent(target_fmt)) {
+            error_count_++;
+            return -1;
+          }
+          reconfig_count_++;
+        }
+      }
+    }
+
+    uint64_t t_start = qpc_now();
+
+    amf::AMFBufferPtr buffer;
+    AMF_RESULT res = context_->AllocBuffer(amf::AMF_MEMORY_HOST,
+                                           static_cast<amf_size>(len), &buffer);
+    if (res != AMF_OK || !buffer) {
+      error_count_++;
+      return -1;
+    }
+    std::memcpy(buffer->GetNative(), data, static_cast<size_t>(len));
+    buffer->SetPts(static_cast<amf_pts>(++packet_index_));
+
+    bool submitted = false;
+    for (int attempt = 0; attempt < 16; ++attempt) {
+      res = decoder_->SubmitInput(buffer);
+      if (res == AMF_OK || res == AMF_NEED_MORE_INPUT) {
+        submitted = true;
+        break;
+      }
+      if (res == AMF_INPUT_FULL || res == AMF_DECODER_NO_FREE_SURFACES) {
+        DrainReadyOutputs(callback, obj, t_start);
+        Sleep(1);
+        continue;
+      }
+      if (res == AMF_RESOLUTION_CHANGED || res == AMF_RESOLUTION_UPDATED) {
+        reconfig_count_++;
+        DrainReadyOutputs(callback, obj, t_start);
+        continue;
+      }
+      error_count_++;
+      LOG_WARN("AMF decoder SubmitInput returned " + std::to_string(res));
+      return -2; // Request IDR recovery from upstream.
+    }
+
+    if (!submitted) {
+      error_count_++;
+      return -2;
+    }
+
+    int emitted = DrainReadyOutputs(callback, obj, t_start);
+
+    if (emitted == 0 && max_display_delay_ == 0) {
+      for (int poll = 0; poll < 40 && emitted == 0; ++poll) {
+        Sleep(1);
+        emitted += DrainReadyOutputs(callback, obj, t_start);
+      }
+    }
+
+    if (emitted == 0) {
+      consecutive_empty_packets_++;
+      if (frames_decoded_ == 0 && consecutive_empty_packets_ >= 3) {
+        consecutive_empty_packets_ = 0;
+        return -2;
+      }
+    } else {
+      consecutive_empty_packets_ = 0;
+    }
+
+    return 0;
+  }
+
+  int Flush(AmfNativeDecodeCallback callback, void *obj) {
+    if (!decoder_ || !decoder_inited_)
+      return 0;
+    uint64_t t_start = qpc_now();
+    decoder_->Drain();
+    for (int i = 0; i < 32; ++i) {
+      amf::AMFDataPtr out;
+      AMF_RESULT res = decoder_->QueryOutput(&out);
+      if (res == AMF_EOF) {
+        break;
+      }
+      if (res == AMF_OK && out) {
+        if (callback) {
+          EmitSurface(out, callback, obj, t_start);
+        }
+        continue;
+      }
+      if (res == AMF_REPEAT) {
+        Sleep(1);
+        continue;
+      }
+      break;
+    }
+    decoder_->Flush();
+    consecutive_empty_packets_ = 0;
+    return 0;
+  }
+
+  int SetMaxDisplayDelay(uint32_t max_delay) {
+    uint32_t clamped = std::min<uint32_t>(max_delay, 8U);
+    if (clamped == max_display_delay_) {
+      return 0;
+    }
+    max_display_delay_ = clamped;
+    if (!decoder_) {
+      return 0;
+    }
+    bool low_lat = (max_display_delay_ == 0);
+    decoder_->SetProperty(AMF_VIDEO_DECODER_LOW_LATENCY, low_lat);
+    decoder_->SetProperty(
+        AMF_VIDEO_DECODER_REORDER_MODE,
+        static_cast<amf_int64>(low_lat ? AMF_VIDEO_DECODER_MODE_LOW_LATENCY
+                                       : AMF_VIDEO_DECODER_MODE_REGULAR));
+    reconfig_count_++;
+    return 0;
+  }
+
+  int GetTelemetry(AmfNativeDecTelemetry *out) const {
+    if (!out)
+      return -1;
+    out->frames_decoded = frames_decoded_;
+    out->reconfig_count = reconfig_count_;
+    out->error_count = error_count_;
+    out->last_decode_us = last_decode_us_;
+    out->last_convert_us = last_convert_us_;
+    out->avg_decode_us = avg_decode_us_;
+    out->width = width_;
+    out->height = height_;
+    out->bit_depth = bit_depth_;
+    out->chroma_format = chroma_format_;
+    out->is_hdr10 = is_hdr10_ ? 1 : 0;
+    out->dpb_surfaces = dpb_surfaces_;
+    out->max_display_delay = max_display_delay_;
+    out->direct_interop = direct_interop_ ? 1 : 0;
+    return 0;
+  }
+
+  void Destroy() {
+    if (decoder_) {
+      decoder_->Terminate();
+      decoder_ = nullptr;
+    }
+    decoder_inited_ = false;
+    if (context_) {
+      context_->Terminate();
+      context_ = nullptr;
+    }
+    if (factory_inited_) {
+      factory_.Terminate();
+      factory_inited_ = false;
+    }
+    native_.reset();
+  }
+
+private:
+  bool CreateDecoderComponent() {
+    const wchar_t *comp_id = nullptr;
+    switch (format_) {
+    case H264:
+      comp_id = AMFVideoDecoderUVD_H264_AVC;
+      break;
+    case H265:
+      comp_id = AMFVideoDecoderHW_H265_HEVC;
+      break;
+    case AV1:
+      comp_id = AMFVideoDecoderHW_AV1;
+      break;
+    default:
+      return false;
+    }
+
+    AMF_RESULT res =
+        factory_.GetFactory()->CreateComponent(context_, comp_id, &decoder_);
+    if (res != AMF_OK || !decoder_) {
+      LOG_ERROR("AMF CreateComponent failed for decoder codec " +
+                std::to_string(format_) + ": " + std::to_string(res));
+      return false;
+    }
+    return true;
+  }
+
+  bool InitDecoderComponent(amf::AMF_SURFACE_FORMAT surf_fmt) {
+    bool low_lat = (max_display_delay_ == 0);
+    decoder_->SetProperty(AMF_TIMESTAMP_MODE,
+                          static_cast<amf_int64>(AMF_TS_DECODE));
+    decoder_->SetProperty(AMF_VIDEO_DECODER_SURFACE_COPY, false);
+    decoder_->SetProperty(AMF_VIDEO_DECODER_LOW_LATENCY, low_lat);
+    decoder_->SetProperty(
+        AMF_VIDEO_DECODER_REORDER_MODE,
+        static_cast<amf_int64>(low_lat ? AMF_VIDEO_DECODER_MODE_LOW_LATENCY
+                                       : AMF_VIDEO_DECODER_MODE_REGULAR));
+    decoder_->SetProperty(AMF_VIDEO_DECODER_ADAPTIVE_RESOLUTION_CHANGE, true);
+    decoder_->SetProperty(
+        AMF_VIDEO_DECODER_ALLOC_SIZE,
+        AMFConstructSize(kInitialAllocWidth, kInitialAllocHeight));
+
+    const amf_int64 pool_candidates[] = {12, 8, 0};
+    for (amf_int64 pool : pool_candidates) {
+      if (pool > 0) {
+        decoder_->SetProperty(AMF_VIDEO_DECODER_SURFACE_POOL_SIZE, pool);
+      }
+      AMF_RESULT res =
+          decoder_->Init(surf_fmt, kInitialAllocWidth, kInitialAllocHeight);
+      if (res == AMF_OK) {
+        dpb_surfaces_ = static_cast<int32_t>(pool > 0 ? pool : 8);
+        active_init_fmt_ = surf_fmt;
+        decoder_inited_ = true;
+        return true;
+      }
+      LOG_WARN("AMF decoder Init failed (fmt=" + std::to_string(surf_fmt) +
+               ", pool=" + std::to_string(pool) + "): " + std::to_string(res));
+    }
+
+    LOG_ERROR("All AMF decoder init attempts failed for fmt=" +
+              std::to_string(surf_fmt));
+    return false;
+  }
+
+  int DrainReadyOutputs(AmfNativeDecodeCallback callback, void *obj,
+                        uint64_t t_start) {
+    int count = 0;
+    for (int i = 0; i < 8; ++i) {
+      amf::AMFDataPtr data;
+      AMF_RESULT res = decoder_->QueryOutput(&data);
+      if (res == AMF_OK && data) {
+        if (EmitSurface(data, callback, obj, t_start)) {
+          count++;
+        }
+        continue;
+      }
+      if (res == AMF_RESOLUTION_CHANGED || res == AMF_RESOLUTION_UPDATED) {
+        reconfig_count_++;
+        continue;
+      }
+      break;
+    }
+    return count;
+  }
+
+  bool EmitSurface(const amf::AMFDataPtr &data,
+                   AmfNativeDecodeCallback callback, void *obj,
+                   uint64_t t_start) {
+    amf::AMFSurfacePtr surface(data);
+    if (!surface) {
+      return false;
+    }
+
+    if (surface->GetMemoryType() != amf::AMF_MEMORY_DX11) {
+      if (surface->Convert(amf::AMF_MEMORY_DX11) != AMF_OK) {
+        error_count_++;
+        return false;
+      }
+      direct_interop_ = false;
+    } else {
+      direct_interop_ = true;
+    }
+
+    amf::AMFPlane *plane0 = surface->GetPlaneAt(0);
+    if (!plane0) {
+      return false;
+    }
+    auto *src_tex = static_cast<ID3D11Texture2D *>(plane0->GetNative());
+    if (!src_tex) {
+      return false;
+    }
+
+    int32_t w = plane0->GetWidth();
+    int32_t h = plane0->GetHeight();
+    if (w <= 0 || h <= 0) {
+      D3D11_TEXTURE2D_DESC d{};
+      src_tex->GetDesc(&d);
+      w = static_cast<int32_t>(d.Width);
+      h = static_cast<int32_t>(d.Height);
+    }
+    if (w <= 0 || h <= 0) {
+      return false;
+    }
+
+    if (w != width_ || h != height_) {
+      if (width_ != 0 && height_ != 0) {
+        reconfig_count_++;
+      }
+      width_ = w;
+      height_ = h;
+    }
+
+    if (!native_->EnsureTexture(w, h)) {
+      error_count_++;
+      return false;
+    }
+    native_->next();
+    ID3D11Texture2D *dst_bgra = native_->GetCurrentTexture();
+    if (!dst_bgra) {
+      error_count_++;
+      return false;
+    }
+
+    amf::AMF_SURFACE_FORMAT sfmt = surface->GetFormat();
+    D3D11_TEXTURE2D_DESC src_desc{};
+    src_tex->GetDesc(&src_desc);
+    bool is_p010 = (sfmt == amf::AMF_SURFACE_P010 ||
+                    src_desc.Format == DXGI_FORMAT_P010);
+    bit_depth_ = is_p010 ? 10 : 8;
+    chroma_format_ = 1; // 4:2:0
+
+    amf_int64 primaries = AMF_COLOR_PRIMARIES_UNDEFINED;
+    amf_int64 transfer = AMF_COLOR_TRANSFER_CHARACTERISTIC_UNDEFINED;
+    surface->GetProperty(AMF_VIDEO_DECODER_COLOR_PRIMARIES, &primaries);
+    if (primaries == AMF_COLOR_PRIMARIES_UNDEFINED) {
+      decoder_->GetProperty(AMF_VIDEO_DECODER_COLOR_PRIMARIES, &primaries);
+    }
+    surface->GetProperty(AMF_VIDEO_DECODER_COLOR_TRANSFER_CHARACTERISTIC,
+                         &transfer);
+    if (transfer == AMF_COLOR_TRANSFER_CHARACTERISTIC_UNDEFINED) {
+      decoder_->GetProperty(AMF_VIDEO_DECODER_COLOR_TRANSFER_CHARACTERISTIC,
+                            &transfer);
+    }
+    is_hdr10_ = is_p010 &&
+                (transfer == AMF_COLOR_TRANSFER_CHARACTERISTIC_SMPTE2084 ||
+                 primaries == AMF_COLOR_PRIMARIES_BT2020);
+
+    uint64_t t_dec_done = qpc_now();
+    uint32_t dec_us = qpc_diff_us(t_start, t_dec_done);
+
+    bool converted = false;
+    if (!is_p010 && src_desc.Format == DXGI_FORMAT_NV12) {
+      converted = native_->Nv12ToBgra(w, h, src_tex, dst_bgra, 0);
+    }
+    if (!converted) {
+      D3D11_VIDEO_PROCESSOR_CONTENT_DESC cdesc{};
+      cdesc.InputFrameFormat = D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE;
+      cdesc.InputWidth = static_cast<UINT>(w);
+      cdesc.InputHeight = static_cast<UINT>(h);
+      cdesc.OutputWidth = static_cast<UINT>(w);
+      cdesc.OutputHeight = static_cast<UINT>(h);
+      cdesc.Usage = D3D11_VIDEO_USAGE_PLAYBACK_NORMAL;
+
+      DXGI_COLOR_SPACE_TYPE cs_in =
+          is_hdr10_ ? DXGI_COLOR_SPACE_YCBCR_STUDIO_G2084_LEFT_P2020
+                    : DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P709;
+      DXGI_COLOR_SPACE_TYPE cs_out = DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709;
+      converted = native_->Process(src_tex, dst_bgra, w, h, cdesc, cs_in,
+                                   cs_out, 0);
+    }
+
+    if (!converted) {
+      error_count_++;
+      LOG_ERROR("AMF decoder GPU YUV->BGRA conversion failed");
+      return false;
+    }
+
+    uint64_t t_conv_done = qpc_now();
+    uint32_t conv_us = qpc_diff_us(t_dec_done, t_conv_done);
+    uint32_t total_us = dec_us + conv_us;
+
+    frames_decoded_++;
+    last_decode_us_ = dec_us;
+    last_convert_us_ = conv_us;
+    if (avg_decode_us_ == 0) {
+      avg_decode_us_ = total_us;
+    } else {
+      avg_decode_us_ = (avg_decode_us_ * 7U + total_us) / 8U;
+    }
+
+    callback(dst_bgra, obj);
+    return true;
+  }
+
+  DataFormat format_ = H265;
+  amf::AMF_SURFACE_FORMAT active_init_fmt_ = amf::AMF_SURFACE_UNKNOWN;
+  bool decoder_inited_ = false;
+  int32_t width_ = 0;
+  int32_t height_ = 0;
+  int32_t bit_depth_ = 8;
+  int32_t chroma_format_ = 1;
+  bool is_hdr10_ = false;
+  int32_t dpb_surfaces_ = 0;
+  uint32_t max_display_delay_ = 0;
+  bool direct_interop_ = true;
+
+  uint64_t packet_index_ = 0;
+  uint64_t frames_decoded_ = 0;
+  uint64_t reconfig_count_ = 0;
+  uint64_t error_count_ = 0;
+  uint32_t last_decode_us_ = 0;
+  uint32_t last_convert_us_ = 0;
+  uint32_t avg_decode_us_ = 0;
+  int consecutive_empty_packets_ = 0;
+
+  std::unique_ptr<NativeDevice> native_;
+  AMFFactoryHelper factory_;
+  bool factory_inited_ = false;
+  amf::AMFContextPtr context_;
+  amf::AMFComponentPtr decoder_;
+};
+
+} // namespace
+
+extern "C" {
+
+void *amf_dec_native_new_decoder(void *device, int64_t luid,
+                                 int32_t dataFormat) {
+  try {
+    auto dec = std::make_unique<AmfNativeDecoder>();
+    if (!dec->Init(device, luid, dataFormat)) {
+      return nullptr;
+    }
+    return dec.release();
+  } catch (const std::exception &e) {
+    LOG_ERROR(std::string("amf_dec_native_new_decoder exception: ") + e.what());
+    return nullptr;
+  } catch (...) {
+    LOG_ERROR("amf_dec_native_new_decoder unknown exception");
+    return nullptr;
+  }
+}
+
+int amf_dec_native_decode(void *decoder, const uint8_t *data, int32_t len,
+                          AmfNativeDecodeCallback callback, void *obj) {
+  if (!decoder)
+    return -1;
+  try {
+    return static_cast<AmfNativeDecoder *>(decoder)->Decode(data, len, callback,
+                                                            obj);
+  } catch (...) {
+    return -1;
+  }
+}
+
+int amf_dec_native_flush(void *decoder, AmfNativeDecodeCallback callback,
+                         void *obj) {
+  if (!decoder)
+    return -1;
+  try {
+    return static_cast<AmfNativeDecoder *>(decoder)->Flush(callback, obj);
+  } catch (...) {
+    return -1;
+  }
+}
+
+int amf_dec_native_set_max_display_delay(void *decoder, uint32_t max_delay) {
+  if (!decoder)
+    return -1;
+  return static_cast<AmfNativeDecoder *>(decoder)->SetMaxDisplayDelay(
+      max_delay);
+}
+
+int amf_dec_native_get_telemetry(void *decoder, AmfNativeDecTelemetry *out) {
+  if (!decoder)
+    return -1;
+  return static_cast<AmfNativeDecoder *>(decoder)->GetTelemetry(out);
+}
+
+void amf_dec_native_destroy_decoder(void *decoder) {
+  if (!decoder)
+    return;
+  delete static_cast<AmfNativeDecoder *>(decoder);
+}
+
+} // extern "C"

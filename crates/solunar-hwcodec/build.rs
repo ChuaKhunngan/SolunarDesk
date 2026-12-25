@@ -365,8 +365,8 @@ mod sdk {
         #[cfg(target_os = "linux")]
         println!("cargo:rustc-link-lib=stdc++");
 
-        // amf
-        let amf_path = externals_dir.join("AMF_v1.4.35");
+        // amf (AMF SDK v1.5.3)
+        let amf_path = externals_dir.join("AMF_v1.5.3");
         builder.include(amf_path.join("amf"));
 
         for f in vec![
@@ -381,6 +381,8 @@ mod sdk {
 
         // crate
         builder.file(amf_dir.join("amf_support.cpp"));
+        builder.file(amf_dir.join("amf_enc_native.cpp"));
+        builder.file(amf_dir.join("amf_dec_native.cpp"));
     }
 
     fn build_mfx(builder: &mut Build) {

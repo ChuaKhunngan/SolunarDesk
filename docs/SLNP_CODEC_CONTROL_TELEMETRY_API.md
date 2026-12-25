@@ -1,8 +1,8 @@
 # 原生 GPU 编解码控制与硬件遥测接口规范（SLNP / 自适应帧步调预留）
 
-本文档定义 SolunarDesk 为上层 **自适应帧步调（Adaptive Frame Pacing）** 与 **飞控级 SLNP 闭环反馈模块** 预留的统一编解码控制与硬件遥测接口规范，以及现代 NVIDIA 显卡跨系列/跨档位回退策略。
+本文档定义 SolunarDesk 为上层 **自适应帧步调（Adaptive Frame Pacing）** 与 **飞控级 SLNP 闭环反馈模块** 预留的统一编解码控制与硬件遥测接口规范，以及现代 NVIDIA / AMD 显卡跨系列/跨档位回退策略。
 
-> **架构原则**：上层反馈模块只依赖厂商无关的 Rust 接口（`scrap` / `solunar-hwcodec`），不感知底层是 NVIDIA、AMD 还是 Intel。NVIDIA 端已完整实现并验证；后续重写 AMD（AMF）与 Intel（oneVPL/QSV）原生管线时，直接实现同一套数据结构与 trait 方法即可。
+> **架构原则**：上层反馈模块只依赖厂商无关的 Rust 接口（`scrap` / `solunar-hwcodec`），不感知底层是 NVIDIA、AMD 还是 Intel。NVIDIA（NVENC 12.1 / CUVID）与 AMD（AMF v1.5.3）原生管线均已完整实现并实机验证；后续重写 Intel（oneVPL/QSV）原生管线时，直接实现同一套数据结构与 trait 方法即可。
 
 ---
 
@@ -14,6 +14,7 @@
 | **会话抽象层** | `libs/scrap/src/common/codec.rs`<br>`libs/scrap/src/common/vram.rs` | `EncoderApi` trait、`VRamEncoder`、`VRamDecoder`、`scrap::codec::Decoder` |
 | **硬件抽象层（厂商无关）** | `crates/solunar-hwcodec/src/vram/control.rs`<br>`crates/solunar-hwcodec/src/vram/encode.rs`<br>`crates/solunar-hwcodec/src/vram/decode.rs` | 统一数据结构 `EncoderControlParams`、`EncoderTelemetry`、`DecoderControlParams`、`DecoderTelemetry` 及跨厂商后端路由 |
 | **厂商原生 FFI 层（NVIDIA）** | `crates/solunar-hwcodec/cpp/nv/nv_ffi.h`<br>`crates/solunar-hwcodec/cpp/nv/nvenc_native.cpp`<br>`crates/solunar-hwcodec/cpp/nv/nvdec_native.cpp` | 原生 D3D11 + NVENC 12.1 编码、原生 D3D11 + CUDA + CUVID + PTX 解码与硬件计数器采集 |
+| **厂商原生 FFI 层（AMD）** | `crates/solunar-hwcodec/cpp/amf/amf_ffi.h`<br>`crates/solunar-hwcodec/cpp/amf/amf_enc_native.cpp`<br>`crates/solunar-hwcodec/cpp/amf/amf_dec_native.cpp` | 原生 D3D11 + AMF v1.5.3 编码与解码、硬件 `STATISTICS_FEEDBACK` 遥测与 D3D11 纹理环直写零拷贝 |
 
 ---
 
@@ -85,12 +86,12 @@ pub struct EncoderTelemetry {
 - `encoder.apply_runtime_control(&EncoderControlParams) -> ResultType<()>`：单次原子热切（无额外 IDR，实测 `0.067–0.149 ms`）；若全部参数与当前一致则直接 no-op 返回 `Ok(())`。
 - `encoder.telemetry() -> Option<EncoderTelemetry>`：无锁读取最新一帧的硬件遥测快照（在编码回调触发前已更新完毕，因此上层可在 `encode_to_message()` 返回后立刻读取当帧数据）。
 
-### 2.4 C FFI 映射（`nv_ffi.h`）
+### 2.4 C FFI 映射（`nv_ffi.h` / `amf_ffi.h`）
 
-- `int nvenc_native_force_idr(void *encoder)`
-- `int nvenc_native_set_runtime_params(void *encoder, const NvencNativeRuntimeParams *params)`
-- `int nvenc_native_get_telemetry(void *encoder, NvencNativeTelemetry *out)`
-  - 约定 sentinel 值：`kbitrate/framerate = 0` 保持；`vbv_window_ms = -1` 保持、`0` 自动、`>0` 显式 ms；`max_frame_bytes = 0` 保持、`-1` 清除、`>0` 启用；`min_qp/max_qp = -1` 保持、`-2` 关闭、`0..=51` 启用。
+- **NVIDIA**：`nvenc_native_force_idr` / `nvenc_native_set_runtime_params` / `nvenc_native_get_telemetry`
+- **AMD (AMF v1.5.3)**：`amf_enc_native_force_idr` / `amf_enc_native_set_runtime_params` / `amf_enc_native_get_telemetry` / `amf_enc_native_encode_repeat`
+  - 统一 sentinel 值：`kbitrate/framerate = 0` 保持；`vbv_window_ms = -1` 保持、`0` 自动、`>0` 显式 ms；`max_frame_bytes = 0` 保持、`-1` 清除、`>0` 启用；`min_qp/max_qp = -1` 保持、`-2` 关闭、`0..=51` 启用。
+  - AMD 硬件遥测通过 `AMF_VIDEO_ENCODER*_STATISTICS_FEEDBACK` 采集帧均 QP 与 SATD/SAD。
 
 ---
 
@@ -139,12 +140,11 @@ pub struct DecoderTelemetry {
 - `vram_decoder.flush() -> ResultType<Vec<VRamDecoderImage>>`
 - `vram_decoder.apply_control(&DecoderControlParams) -> ResultType<Vec<VRamDecoderImage>>`
 
-### 3.4 C FFI 映射（`nv_ffi.h`）
+### 3.4 C FFI 映射（`nv_ffi.h` / `amf_ffi.h`）
 
-- `int nvdec_native_flush(void *decoder, NvdecNativeDecodeCallback callback, const void *obj)`
-- `int nvdec_native_set_max_display_delay(void *decoder, uint32_t max_delay)`
-- `int nvdec_native_get_telemetry(void *decoder, NvdecNativeTelemetry *out)`
-- **特殊返回码约定**：`nvdec_native_decode` 返回 `-2` 表示缺少序列头/参考帧（如丢包或切屏后收到 P 帧），上层 `scrap::codec::Decoder` 会**保持 VRAM 零拷贝解码器存活**并节流请求远端发送 IDR，避免误杀硬解管线。
+- **NVIDIA**：`nvdec_native_flush` / `nvdec_native_set_max_display_delay` / `nvdec_native_get_telemetry`
+- **AMD (AMF v1.5.3)**：`amf_dec_native_flush` / `amf_dec_native_set_max_display_delay` / `amf_dec_native_get_telemetry`
+- **特殊返回码约定**：`nvdec_native_decode` / `amf_dec_native_decode` 返回 `-2` 表示缺少序列头/参考帧（如丢包或切屏后收到 P 帧），上层 `scrap::codec::Decoder` 会**保持 VRAM 零拷贝解码器存活**并节流请求远端发送 IDR，避免误杀硬解管线。
 
 ---
 
@@ -178,9 +178,36 @@ pub struct DecoderTelemetry {
 
 ---
 
-## 5. 后续 AMD / Intel 原生管线对接清单
+## 5. 现代 AMD 跨系列回退矩阵（AMF v1.5.3，RDNA / RDNA2 / RDNA3 / RDNA4 独显与核显全覆盖）
 
-在重写 AMD（AMF）和 Intel（oneVPL）原生管线时，只需保持以下对齐即可无缝接入上层 SLNP + 自适应帧步调模块：
+锚定官方 **AMD AMF SDK v1.5.3**（MIT 许可，向后兼容全系现代 Adrenalin 驱动），覆盖 RDNA（RX 5000）、RDNA2（RX 6000 / Ryzen 6000+ APU）、RDNA3（RX 7000 / Ryzen 7000/8000 APU）与 RDNA4（RX 9000），确保高端独显到轻薄本核显均平滑降级、不报错退出。
+
+### 5.1 编码侧多级回退链（`amf_enc_native.cpp`）
+
+| 场景 / 档位差异 | 触发条件 | 自动处理与回退路径 |
+| --- | --- | --- |
+| **编解码不支持（如 RDNA/RDNA2 无 AV1 编码，部分 APU 无 AV1）** | `CreateComponent(AMFVideoEncoder_AV1)` 返回 `AMF_NOT_SUPPORTED` | `amf_enc_native` 干净返回 `null` → 协商层回退 H.265 / H.264，不报错退出 |
+| **Usage 档位拒收（不同驱动或入门级 APU）** | `Init()` 在 `ULTRA_LOW_LATENCY` 下失败 | 三级 Usage 自动阶梯回退：`ULTRA_LOW_LATENCY` → `LOW_LATENCY` → `TRANSCODING` |
+| **10-bit SDR 不支持（旧版 RDNA 或入门 SKU）** | 10-bit `P010` 表面初始化或 `CreateTexture2D` 失败 | 自动降级为 8-bit `NV12` 并重开干净 AMF 组件，始终留在原生零拷贝路径 |
+| **HDR10 不可用** | GPU/编解码不支持 10-bit 或 HDR10 `P010` 初始化失败 | 不静默伪装成 SDR；返回失败交由 `VRamEncoder` 锁存 `HDR10_ENCODE_UNSUPPORTED` 并平滑回退 8-bit SDR |
+| **4:4:4 硬件编码不支持** | VCN 硬件原生仅支持 4:2:0（`NV12`/`P010`） | 入口显式拒绝 4:4:4 请求，由上层透明回退 4:2:0，不产生错误色度 |
+| **跨卡采集（混合显卡笔记本）** | 输入纹理属于另一块 D3D11 设备 | 自动走 D3D11 Staging 拷贝上传至目标 AMD 设备，避免跨设备异常 |
+| **环境开关 / 极端驱动异常** | `SOLUNAR_DISABLE_AMF_NATIVE=1` 或 `amfrt64.dll` 不可用 | `hwcodec::vram::Encoder` 自动回退至 FFmpeg VRAM → `scrap` 回退 HwRam / 软编 |
+
+### 5.2 解码侧多级回退链（`amf_dec_native.cpp`）
+
+| 场景 / 档位差异 | 触发条件 | 自动处理与回退路径 |
+| --- | --- | --- |
+| **编解码硬件不支持（如 RDNA1 无 AV1 硬解）** | `CreateComponent(AMFVideoDecoderHW_AV1)` 返回不支持 | `amf_dec_native` 返回 `null` → 自动回退 FFmpeg VRAM → `HwRamDecoder` → 软解 |
+| **HEVC 10-bit Main10 防 8-bit 截断** | 提前以 `NV12` 初始化会导致 AMF 截断 10-bit 码流 | 延迟到首个码流包解析 Annex-B HEVC SPS `general_profile_idc`（2 = Main10 / 4 = RExt），直接以 `AMF_SURFACE_P010` 初始化；运行期若 8-bit ↔ 10-bit 切换则自动热重建 |
+| **低显存 / 核显共享内存紧张** | 默认 `SURFACE_POOL_SIZE=12` 初始化失败 | 表面池自动阶梯收缩：`12` → `8` → `0`（由驱动自定）重试 |
+| **丢包 / 切屏缺少参考帧** | 首包非 IDR 或无有效解码器 | 返回 `-2` → 保持原生 AMF 解码器存活并节流请求 IDR 恢复画面 |
+
+---
+
+## 6. 后续 Intel 原生管线对接清单
+
+在重写 Intel（oneVPL/QSV）原生管线时，只需保持以下对齐即可无缝接入上层 SLNP + 自适应帧步调模块：
 1. 复用 `crates/solunar-hwcodec/src/vram/control.rs` 中的 4 个结构体，不引入厂商私有字段到 `scrap` 层。
-2. 在 `crates/solunar-hwcodec/src/vram/encode.rs` 与 `decode.rs` 的 `EncoderBackend` / `DecoderBackend` 枚举中新增厂商原生分支，并保留环境变量开关（如 `SOLUNAR_DISABLE_AMF_NATIVE=1` / `SOLUNAR_DISABLE_QSV_NATIVE=1`）用于 A/B 对比。
-3. 每个厂商原生实现均提供对应的能力阶梯与回退矩阵，确保入门级到旗舰级现代显卡零报错退出。
+2. 在 `crates/solunar-hwcodec/src/vram/encode.rs` 与 `decode.rs` 的 `EncoderBackend` / `DecoderBackend` 枚举中新增 Intel 原生分支，并保留环境变量开关 `SOLUNAR_DISABLE_QSV_NATIVE=1` 用于 A/B 对比。
+3. 提供现代 Intel（Gen12 Xe / Arc Alchemist / Battlemage / Core Ultra）能力阶梯与回退矩阵，确保入门级核显到独显零报错退出。
