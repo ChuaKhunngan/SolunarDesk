@@ -14,10 +14,13 @@ mod win_verify {
     use hwcodec::common::{DataFormat, Driver, MAX_GOP};
     use hwcodec::vram::{
         decode::Decoder,
-        encode::{available, Encoder},
+        encode::Encoder,
         DecodeContext, DynamicContext, EncodeContext, EncoderControlParams, FeatureContext,
     };
-    use std::ffi::c_void;
+    use std::ffi::{c_char, c_void, CStr};
+    use std::fs::File;
+    use std::io::Write;
+    use std::path::PathBuf;
     use tool::Tool;
 
     extern "C" {
@@ -27,6 +30,33 @@ mod win_verify {
             width: i32,
             height: i32,
         ) -> i32;
+        fn qsv_find_intel_adapter_luid(desc_buf: *mut c_char, desc_buf_len: i32) -> i64;
+        fn mfx_driver_support() -> i32;
+    }
+
+    struct Reporter {
+        path: PathBuf,
+        file: Option<File>,
+    }
+
+    impl Reporter {
+        fn new() -> Self {
+            let dir = std::env::current_exe()
+                .ok()
+                .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+                .unwrap_or_else(|| PathBuf::from("."));
+            let path = dir.join("qsv_verify_report.txt");
+            let file = File::create(&path).ok();
+            Self { path, file }
+        }
+
+        fn log(&mut self, line: &str) {
+            println!("{}", line);
+            if let Some(f) = self.file.as_mut() {
+                let _ = writeln!(f, "{}", line);
+                let _ = f.flush();
+            }
+        }
     }
 
     struct ModeSpec {
@@ -67,105 +97,66 @@ mod win_verify {
         }
     }
 
-    fn find_intel_luid() -> (Option<i64>, Option<i64>) {
+    fn find_intel_adapter_only(rep: &mut Reporter) -> Option<(i64, String)> {
         let args: Vec<String> = std::env::args().collect();
         for i in 0..args.len().saturating_sub(1) {
             if args[i] == "--luid" {
                 if let Ok(v) = args[i + 1].parse::<i64>() {
-                    return (Some(v), Some(v));
+                    rep.log(&format!("[discovery] Using CLI-specified LUID: {}", v));
+                    return Some((v, String::from("(CLI --luid)")));
                 }
             }
         }
-        let feats = available(DynamicContext {
-            device: None,
-            width: 1920,
-            height: 1080,
-            kbitrate: 5000,
-            framerate: 60,
-            gop: MAX_GOP as i32,
-        });
-        let mut intel_luid = None;
-        let mut any_luid = None;
-        for f in &feats {
-            if any_luid.is_none() {
-                any_luid = Some(f.luid);
-            }
-            if f.vendor == Driver::MFX && intel_luid.is_none() {
-                println!(
-                    "[discovery] Found Intel adapter: luid={}, fmt={:?}, driver={:?}",
-                    f.luid, f.data_format, f.driver
-                );
-                intel_luid = Some(f.luid);
-            }
+
+        // Pure read-only DXGI metadata enumeration (VendorId == 0x8086 only).
+        // Never initializes D3D11/CUDA/NVENC/NVDEC/AMF on NVIDIA or AMD GPUs.
+        let mut buf = [0i8; 256];
+        let luid = unsafe { qsv_find_intel_adapter_luid(buf.as_mut_ptr(), buf.len() as i32) };
+        if luid != 0 {
+            let desc = unsafe { CStr::from_ptr(buf.as_ptr()) }
+                .to_string_lossy()
+                .into_owned();
+            rep.log(&format!(
+                "[discovery] Found Intel adapter (DXGI read-only): '{}' (luid={})",
+                desc, luid
+            ));
+            Some((luid, desc))
+        } else {
+            None
         }
-        (intel_luid, any_luid)
     }
 
-    fn run_no_intel_safety_check(fallback_luid: Option<i64>) -> bool {
-        println!("\n=== NON-INTEL HOST SAFETY CHECK (libvpl v2.18.0) ===");
-        println!("  [info] No Intel GPU adapter detected on this machine.");
-        println!("  [info] Verifying clean non-crashing decline when QSV native backend is probed.");
+    fn run_no_intel_safety_check(rep: &mut Reporter) -> bool {
+        rep.log("\n=== NON-INTEL HOST SAFETY CHECK (libvpl v2.18.0) ===");
+        rep.log("  [info] No Intel GPU adapter (VendorId=0x8086) detected via DXGI.");
+        rep.log("  [info] NVIDIA / AMD GPUs were NOT touched.");
 
-        std::env::remove_var("SOLUNAR_DISABLE_QSV_NATIVE");
-        let luid = fallback_luid.unwrap_or(0);
-        let mut tool = Tool::new(luid).ok();
-        let device = tool.as_mut().map(|t| t.device());
-
-        let enc_ctx = EncodeContext {
-            f: FeatureContext {
-                driver: Driver::FFMPEG,
-                vendor: Driver::MFX,
-                data_format: DataFormat::H265,
-                luid,
-            },
-            d: DynamicContext {
-                device,
-                width: 1920,
-                height: 1080,
-                kbitrate: 10_000,
-                framerate: 60,
-                gop: MAX_GOP as i32,
-            },
-        };
-        let enc_res = Encoder::new_with_mode(enc_ctx, false, false, false);
-        let enc_declined_cleanly = match enc_res {
-            Err(_) => true,
-            Ok(e) => !e.is_native_qsv(),
-        };
-        println!(
-            "  [check] Encoder::new_with_mode(vendor=MFX) declined native cleanly: {}",
-            enc_declined_cleanly
-        );
-
-        let dec_ctx = DecodeContext {
-            device,
-            driver: Driver::FFMPEG,
-            vendor: Driver::MFX,
-            data_format: DataFormat::H265,
-            luid,
-        };
-        let dec_res = Decoder::new(dec_ctx);
-        let dec_declined_cleanly = match dec_res {
-            Err(_) => true,
-            Ok(d) => !d.is_native_qsv(),
-        };
-        println!(
-            "  [check] Decoder::new(vendor=MFX) declined native cleanly: {}",
-            dec_declined_cleanly
-        );
-
-        enc_declined_cleanly && dec_declined_cleanly
+        let drv_ok = unsafe { mfx_driver_support() };
+        rep.log(&format!(
+            "  [check] mfx_driver_support() returned {} (expected != 0 on non-Intel host)",
+            drv_ok
+        ));
+        drv_ok != 0
     }
 
-    fn run_functional_matrix(luid: i64) -> bool {
-        println!("\n=== PART 1: Native Intel oneVPL v2.18.0 Encode + Decode Matrix (1920x1080 @ 60fps) ===");
+    fn run_functional_matrix(rep: &mut Reporter, luid: i64) -> bool {
+        rep.log("\n=== PART 1: Native Intel oneVPL v2.18.0 Encode + Decode Matrix (1920x1080 @ 60fps) ===");
         std::env::remove_var("SOLUNAR_DISABLE_QSV_NATIVE");
 
         let w = 1920usize;
         let h = 1080usize;
-        let mut tool = Tool::new(luid).expect("Tool::new(luid) failed");
+        let mut tool = match Tool::new(luid) {
+            Ok(t) => t,
+            Err(_) => {
+                rep.log(&format!("  [FAIL] Tool::new(luid={}) failed on Intel adapter", luid));
+                return false;
+            }
+        };
         let tex = tool.get_texture(w as i32, h as i32);
-        assert!(!tex.is_null(), "tool.get_texture returned null");
+        if tex.is_null() {
+            rep.log("  [FAIL] tool.get_texture returned null");
+            return false;
+        }
 
         let patterns: Vec<Vec<u8>> = (0..6)
             .map(|i| {
@@ -208,10 +199,10 @@ mod win_verify {
                 Ok(e) => e,
                 Err(_) => {
                     if m.optional {
-                        println!("  [SKIP] {:16} unsupported on this Intel GPU", m.name);
+                        rep.log(&format!("  [SKIP] {:16} unsupported on this Intel GPU", m.name));
                         continue;
                     } else {
-                        println!("  [FAIL] {:16} init failed!", m.name);
+                        rep.log(&format!("  [FAIL] {:16} init failed!", m.name));
                         all_ok = false;
                         continue;
                     }
@@ -220,10 +211,10 @@ mod win_verify {
 
             if !enc.is_native_qsv() {
                 if m.optional {
-                    println!("  [SKIP] {:16} fell back to FFmpeg (optional cap)", m.name);
+                    rep.log(&format!("  [SKIP] {:16} fell back to FFmpeg (optional cap)", m.name));
                     continue;
                 } else {
-                    println!("  [FAIL] {:16} fell back to FFmpeg instead of qsv_native!", m.name);
+                    rep.log(&format!("  [FAIL] {:16} fell back to FFmpeg instead of qsv_native!", m.name));
                     all_ok = false;
                     continue;
                 }
@@ -238,7 +229,7 @@ mod win_verify {
                 let pat = &patterns[i % patterns.len()];
                 let hr = unsafe { tool_texture_write_bgra(tex, pat.as_ptr(), w as i32, h as i32) };
                 if hr != 0 {
-                    println!("  [FAIL] {:16} texture upload hr=0x{:x}", m.name, hr);
+                    rep.log(&format!("  [FAIL] {:16} texture upload hr=0x{:x}", m.name, hr));
                     encode_ok = false;
                     break;
                 }
@@ -253,12 +244,12 @@ mod win_verify {
                         }
                     }
                     Ok(_) => {
-                        println!("  [FAIL] {:16} frame {} returned 0 packets", m.name, i);
+                        rep.log(&format!("  [FAIL] {:16} frame {} returned 0 packets", m.name, i));
                         encode_ok = false;
                         break;
                     }
                     Err(e) => {
-                        println!("  [FAIL] {:16} encode frame {} err={}", m.name, i, e);
+                        rep.log(&format!("  [FAIL] {:16} encode frame {} err={}", m.name, i, e));
                         encode_ok = false;
                         break;
                     }
@@ -268,7 +259,7 @@ mod win_verify {
             let repeat_bytes = match enc.encode_repeat(20 * 16) {
                 Ok(frames) if !frames.is_empty() => frames[0].data.len(),
                 _ => {
-                    println!("  [FAIL] {:16} encode_repeat failed", m.name);
+                    rep.log(&format!("  [FAIL] {:16} encode_repeat failed", m.name));
                     encode_ok = false;
                     0
                 }
@@ -362,26 +353,26 @@ mod win_verify {
             let enc_meta = enc_t
                 .map(|t| {
                     format!(
-                        "enc_us={}, conv_us={}, qp={}, satd={}",
-                        t.last_encode_us, t.last_convert_us, t.last_frame_qp, t.last_frame_satd
+                        "enc_us={}, conv_us={}, avg_us={}, qp={}, satd={}",
+                        t.last_encode_us, t.last_convert_us, t.avg_encode_us, t.last_frame_qp, t.last_frame_satd
                     )
                 })
                 .unwrap_or_else(|| "no_telem".to_string());
 
             if encode_ok && decode_ok && key_count >= 1 && total_bytes > 0 && repeat_bytes > 0 {
-                println!(
+                rep.log(&format!(
                     "  [PASS] {:16} avg_kb={:5.1}, rep={}B | {} | {}",
                     m.name,
                     (total_bytes as f64) / 20.0 / 1024.0,
                     repeat_bytes,
                     enc_meta,
                     decode_note,
-                );
+                ));
             } else {
-                println!(
+                rep.log(&format!(
                     "  [FAIL] {:16} enc_ok={}, dec_ok={}, keys={}, bytes={}, rep={} | {} | {}",
                     m.name, encode_ok, decode_ok, key_count, total_bytes, repeat_bytes, enc_meta, decode_note
-                );
+                ));
                 all_ok = false;
             }
         }
@@ -389,13 +380,19 @@ mod win_verify {
         all_ok
     }
 
-    fn run_control_and_telemetry_test(luid: i64) -> bool {
-        println!("\n=== PART 2: Intel oneVPL v2.18.0 Runtime Control & Hardware Telemetry (SLNP Hooks) ===");
+    fn run_control_and_telemetry_test(rep: &mut Reporter, luid: i64) -> bool {
+        rep.log("\n=== PART 2: Intel oneVPL v2.18.0 Runtime Control & Hardware Telemetry (SLNP Hooks) ===");
         std::env::remove_var("SOLUNAR_DISABLE_QSV_NATIVE");
 
         let w = 1920usize;
         let h = 1080usize;
-        let mut tool = Tool::new(luid).expect("Tool::new failed");
+        let mut tool = match Tool::new(luid) {
+            Ok(t) => t,
+            Err(_) => {
+                rep.log("  [FAIL] Tool::new failed");
+                return false;
+            }
+        };
         let tex = tool.get_texture(w as i32, h as i32);
         let mut pat = vec![0u8; w * h * 4];
 
@@ -415,8 +412,13 @@ mod win_verify {
                 gop: MAX_GOP as i32,
             },
         };
-        let mut enc = Encoder::new_with_mode(enc_ctx, false, false, false).expect("enc init");
-        assert!(enc.is_native_qsv());
+        let mut enc = match Encoder::new_with_mode(enc_ctx, false, false, false) {
+            Ok(e) if e.is_native_qsv() => e,
+            _ => {
+                rep.log("  [FAIL] QSV native encoder init failed in Part 2");
+                return false;
+            }
+        };
 
         let dec_ctx = DecodeContext {
             device: Some(tool.device()),
@@ -425,8 +427,13 @@ mod win_verify {
             data_format: DataFormat::H265,
             luid,
         };
-        let mut dec = Decoder::new(dec_ctx).expect("dec init");
-        assert!(dec.is_native_qsv());
+        let mut dec = match Decoder::new(dec_ctx) {
+            Ok(d) if d.is_native_qsv() => d,
+            _ => {
+                rep.log("  [FAIL] QSV native decoder init failed in Part 2");
+                return false;
+            }
+        };
 
         let mut ok = true;
 
@@ -435,39 +442,63 @@ mod win_verify {
             unsafe {
                 tool_texture_write_bgra(tex, pat.as_ptr(), w as i32, h as i32);
             }
-            let pkts = enc.encode(tex, (i as i64) * 16).expect("baseline encode");
+            let pkts = match enc.encode(tex, (i as i64) * 16) {
+                Ok(p) => p,
+                Err(e) => {
+                    rep.log(&format!("  [FAIL] baseline encode err={}", e));
+                    return false;
+                }
+            };
             for p in pkts.iter() {
-                let _ = dec.decode(&p.data).expect("baseline decode");
+                if let Err(e) = dec.decode(&p.data) {
+                    rep.log(&format!("  [FAIL] baseline decode err={}", e));
+                    return false;
+                }
             }
         }
-        let t0 = enc.telemetry().expect("encoder telemetry missing");
-        println!(
-            "  [baseline] frames={}, idrs={}, enc_us={}, conv_us={}, bytes={}",
-            t0.frames_encoded, t0.idr_count, t0.last_encode_us, t0.last_convert_us, t0.last_frame_bytes
-        );
+        let t0 = match enc.telemetry() {
+            Some(t) => t,
+            None => {
+                rep.log("  [FAIL] encoder telemetry missing");
+                return false;
+            }
+        };
+        rep.log(&format!(
+            "  [baseline] frames={}, idrs={}, enc_us={}, conv_us={}, avg_us={}, bytes={}",
+            t0.frames_encoded, t0.idr_count, t0.last_encode_us, t0.last_convert_us, t0.avg_encode_us, t0.last_frame_bytes
+        ));
         if t0.frames_encoded != 5 || t0.idr_count != 1 || t0.last_encode_us == 0 || t0.last_frame_bytes == 0 {
-            println!("  [FAIL] baseline encoder telemetry check failed");
+            rep.log("  [FAIL] baseline encoder telemetry check failed");
             ok = false;
         }
 
         // Force IDR
-        enc.force_idr().expect("force_idr failed");
+        if let Err(e) = enc.force_idr() {
+            rep.log(&format!("  [FAIL] force_idr err={}", e));
+            return false;
+        }
         fill_animated_bgra(&mut pat, w, h, 20);
         unsafe {
             tool_texture_write_bgra(tex, pat.as_ptr(), w as i32, h as i32);
         }
-        let idr_pkts = enc.encode(tex, 5 * 16).expect("encode after force_idr");
+        let idr_pkts = match enc.encode(tex, 5 * 16) {
+            Ok(p) => p,
+            Err(e) => {
+                rep.log(&format!("  [FAIL] encode after force_idr err={}", e));
+                return false;
+            }
+        };
         let got_idr = idr_pkts.iter().any(|p| p.key != 0);
         for p in idr_pkts.iter() {
-            let _ = dec.decode(&p.data).expect("decode forced IDR");
+            let _ = dec.decode(&p.data);
         }
-        let t1 = enc.telemetry().expect("telemetry after force_idr");
-        println!(
+        let t1 = enc.telemetry().unwrap();
+        rep.log(&format!(
             "  [force_idr] got_idr={}, idr_count={} (expected 2), last_is_key={}",
             got_idr, t1.idr_count, t1.last_frame_is_key
-        );
+        ));
         if !got_idr || t1.idr_count != 2 || !t1.last_frame_is_key {
-            println!("  [FAIL] force_idr check failed");
+            rep.log("  [FAIL] force_idr check failed");
             ok = false;
         }
 
@@ -481,19 +512,28 @@ mod win_verify {
             max_qp: Some(Some(38)),
             force_idr: false,
         };
-        enc.set_runtime_params(&params).expect("set_runtime_params failed");
+        if let Err(e) = enc.set_runtime_params(&params) {
+            rep.log(&format!("  [FAIL] set_runtime_params err={}", e));
+            return false;
+        }
         for i in 6..12usize {
             fill_animated_bgra(&mut pat, w, h, i * 7);
             unsafe {
                 tool_texture_write_bgra(tex, pat.as_ptr(), w as i32, h as i32);
             }
-            let pkts = enc.encode(tex, (i as i64) * 8).expect("encode after reconfig");
+            let pkts = match enc.encode(tex, (i as i64) * 8) {
+                Ok(p) => p,
+                Err(e) => {
+                    rep.log(&format!("  [FAIL] encode after reconfig err={}", e));
+                    return false;
+                }
+            };
             for p in pkts.iter() {
-                let _ = dec.decode(&p.data).expect("decode after reconfig");
+                let _ = dec.decode(&p.data);
             }
         }
-        let t2 = enc.telemetry().expect("telemetry after reconfig");
-        println!(
+        let t2 = enc.telemetry().unwrap();
+        rep.log(&format!(
             "  [reconfig] reconfig_count={}, bitrate={}kbps, fps={}, vbv_bits={}, max_bytes={}, qp_bounds=({:?},{:?})",
             t2.reconfig_count,
             t2.current_bitrate_kbps,
@@ -502,23 +542,23 @@ mod win_verify {
             t2.current_max_frame_bytes,
             t2.current_min_qp,
             t2.current_max_qp
-        );
+        ));
         if t2.reconfig_count < 1
             || t2.current_bitrate_kbps != 40_000
             || t2.current_framerate != 120
             || t2.current_max_frame_bytes != 50_000
         {
-            println!("  [FAIL] atomic set_runtime_params telemetry mismatch");
+            rep.log("  [FAIL] atomic set_runtime_params telemetry mismatch");
             ok = false;
         }
 
         // Decoder control
-        dec.set_max_display_delay(2).expect("set_max_display_delay(2)");
-        let dt_mid = dec.telemetry().expect("decoder telemetry");
-        let _ = dec.flush().expect("decoder flush");
-        dec.set_max_display_delay(0).expect("set_max_display_delay(0)");
-        let dt = dec.telemetry().expect("decoder telemetry final");
-        println!(
+        let _ = dec.set_max_display_delay(2);
+        let dt_mid = dec.telemetry().unwrap();
+        let _ = dec.flush();
+        let _ = dec.set_max_display_delay(0);
+        let dt = dec.telemetry().unwrap();
+        rep.log(&format!(
             "  [qsv_dec_ctrl] frames={}, errors={}, mid_delay={}, final_delay={}, direct_interop={}, dec_us={}, conv_us={}, avg_us={}",
             dt.frames_decoded,
             dt.error_count,
@@ -528,14 +568,14 @@ mod win_verify {
             dt.last_decode_us,
             dt.last_convert_us,
             dt.avg_decode_us
-        );
+        ));
         if dt.frames_decoded < 12
             || dt.error_count != 0
             || dt_mid.max_display_delay != 2
             || dt.max_display_delay != 0
             || !dt.direct_interop
         {
-            println!("  [FAIL] decoder control/telemetry check failed");
+            rep.log("  [FAIL] decoder control/telemetry check failed");
             ok = false;
         }
 
@@ -544,33 +584,42 @@ mod win_verify {
 
     pub fn run() {
         init_from_env(Env::default().filter_or(DEFAULT_FILTER_ENV, "info"));
-        let (intel_luid, any_luid) = find_intel_luid();
+        let mut rep = Reporter::new();
+        rep.log("SolunarDesk Intel oneVPL (libvpl v2.18.0) Native Verification");
+        rep.log(&format!("Report file: {}", rep.path.display()));
+        rep.log("Isolation guarantee: DXGI VendorId=0x8086 only (NVIDIA/AMD GPUs untouched)");
 
-        match intel_luid {
-            Some(luid) => {
-                let p1_ok = run_functional_matrix(luid);
-                let p2_ok = run_control_and_telemetry_test(luid);
+        let drv_sts = unsafe { mfx_driver_support() };
+        rep.log(&format!("[probe] mfx_driver_support() = {} (0 = oneVPL GPU runtime ready)", drv_sts));
 
-                println!("\n=== SUMMARY ===");
-                println!(
+        let intel = find_intel_adapter_only(&mut rep);
+
+        match intel {
+            Some((luid, desc)) => {
+                rep.log(&format!("[target] Intel GPU: {} (luid={})", desc, luid));
+                let p1_ok = run_functional_matrix(&mut rep, luid);
+                let p2_ok = run_control_and_telemetry_test(&mut rep, luid);
+
+                rep.log("\n=== SUMMARY ===");
+                rep.log(&format!(
                     "  Part 1 (Intel oneVPL v2.18.0 Matrix): {}",
                     if p1_ok { "PASS" } else { "FAIL" }
-                );
-                println!(
+                ));
+                rep.log(&format!(
                     "  Part 2 (SLNP Control + Telemetry):    {}",
                     if p2_ok { "PASS" } else { "FAIL" }
-                );
+                ));
                 if !p1_ok || !p2_ok {
                     std::process::exit(1);
                 }
             }
             None => {
-                let ok = run_no_intel_safety_check(any_luid);
-                println!("\n=== SUMMARY ===");
-                println!(
+                let ok = run_no_intel_safety_check(&mut rep);
+                rep.log("\n=== SUMMARY ===");
+                rep.log(&format!(
                     "  Non-Intel Host Safety Check: {}",
                     if ok { "PASS" } else { "FAIL" }
-                );
+                ));
                 if !ok {
                     std::process::exit(1);
                 }

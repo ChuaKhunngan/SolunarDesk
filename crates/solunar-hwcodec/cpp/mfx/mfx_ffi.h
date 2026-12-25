@@ -59,6 +59,7 @@ typedef struct QsvNativeDecTelemetry {
 } QsvNativeDecTelemetry;
 
 int mfx_driver_support();
+int64_t qsv_find_intel_adapter_luid(char *desc_buf, int desc_buf_len);
 
 void *qsv_enc_native_new_encoder(void *device, int64_t luid, int32_t dataFormat,
                                  int32_t width, int32_t height,
