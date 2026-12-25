@@ -23,6 +23,18 @@
 
 namespace {
 
+bool IsDirectDebugLogMode() {
+  using IsDebugFn = int (*)();
+  static IsDebugFn fn = []() -> IsDebugFn {
+    HMODULE mod = GetModuleHandleW(L"libsolunardesk.dll");
+    if (!mod) mod = GetModuleHandleW(nullptr);
+    if (!mod) return nullptr;
+    return reinterpret_cast<IsDebugFn>(
+        GetProcAddress(mod, "solunar_is_debug_mode"));
+  }();
+  return fn ? (fn() != 0) : false;
+}
+
 void EmitDirectLog(const std::string& line) {
   using LogStatsFn = void (*)(const char*);
   static LogStatsFn fn = []() -> LogStatsFn {
@@ -404,30 +416,58 @@ bool SameLuid(const LUID& a, const LUID& b) {
   return a.LowPart == b.LowPart && a.HighPart == b.HighPart;
 }
 
-bool QueryMonitorHdrForHwnd(HWND hwnd, IDXGIDevice* dxgi_dev) {
-  if (!hwnd || !dxgi_dev) return false;
+struct MonitorDxgiInfo {
+  bool has_hw_output = false;
+  bool is_hdr = false;
+  UINT adapter_vendor_id = 0;
+  UINT adapter_device_id = 0;
+};
+
+MonitorDxgiInfo QueryMonitorDxgiInfoForHwnd(HWND hwnd) {
+  MonitorDxgiInfo info{};
+  if (!hwnd) return info;
   HMONITOR mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
-  if (!mon) return false;
-  ComPtr<IDXGIAdapter> adapter;
-  if (FAILED(dxgi_dev->GetAdapter(&adapter)) || !adapter) return false;
-  for (UINT i = 0;; ++i) {
-    ComPtr<IDXGIOutput> output;
-    if (adapter->EnumOutputs(i, &output) == DXGI_ERROR_NOT_FOUND) break;
-    if (!output) continue;
-    DXGI_OUTPUT_DESC desc{};
-    if (SUCCEEDED(output->GetDesc(&desc)) && desc.Monitor == mon) {
-      ComPtr<IDXGIOutput6> output6;
-      if (SUCCEEDED(output.As(&output6)) && output6) {
-        DXGI_OUTPUT_DESC1 desc1{};
-        if (SUCCEEDED(output6->GetDesc1(&desc1))) {
-          return desc1.ColorSpace ==
-                 DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020;
+  if (!mon) return info;
+  ComPtr<IDXGIFactory1> factory;
+  if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&factory))) || !factory) {
+    info.has_hw_output = true;
+    return info;
+  }
+  for (UINT a = 0;; ++a) {
+    ComPtr<IDXGIAdapter1> adapter;
+    if (factory->EnumAdapters1(a, &adapter) == DXGI_ERROR_NOT_FOUND) break;
+    if (!adapter) continue;
+    DXGI_ADAPTER_DESC1 adesc{};
+    if (FAILED(adapter->GetDesc1(&adesc))) continue;
+    for (UINT o = 0;; ++o) {
+      ComPtr<IDXGIOutput> output;
+      if (adapter->EnumOutputs(o, &output) == DXGI_ERROR_NOT_FOUND) break;
+      if (!output) continue;
+      DXGI_OUTPUT_DESC odesc{};
+      if (SUCCEEDED(output->GetDesc(&odesc)) && odesc.Monitor == mon) {
+        info.adapter_vendor_id = adesc.VendorId;
+        info.adapter_device_id = adesc.DeviceId;
+        const bool is_sw =
+            ((adesc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) != 0) ||
+            (adesc.VendorId == 0x1414);
+        info.has_hw_output = !is_sw;
+        ComPtr<IDXGIOutput6> output6;
+        if (SUCCEEDED(output.As(&output6)) && output6) {
+          DXGI_OUTPUT_DESC1 desc1{};
+          if (SUCCEEDED(output6->GetDesc1(&desc1))) {
+            info.is_hdr =
+                (desc1.ColorSpace ==
+                 DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020);
+          }
         }
+        return info;
       }
-      break;
     }
   }
-  return false;
+  // No hardware DXGI adapter owns this HMONITOR (e.g. Microsoft Basic Display
+  // Driver 1414:008D when a MUX-wired dGPU is disabled): hardware DirectDComp
+  // scanout is unavailable and DWM runs in software WARP composition.
+  return info;
 }
 
 float QueryMonitorSdrWhiteNitsForHwnd(HWND hwnd) {
@@ -648,6 +688,19 @@ class HwndDirectPresenter {
       return false;
     }
 
+    auto qpc_ms = [](LARGE_INTEGER a, LARGE_INTEGER b) -> double {
+      static LARGE_INTEGER freq = []() {
+        LARGE_INTEGER f{};
+        QueryPerformanceFrequency(&f);
+        if (f.QuadPart <= 0) f.QuadPart = 1;
+        return f;
+      }();
+      return static_cast<double>(b.QuadPart - a.QuadPart) * 1000.0 /
+             static_cast<double>(freq.QuadPart);
+    };
+    LARGE_INTEGER t0{}, t1{}, t2{}, t3{}, t4{};
+    QueryPerformanceCounter(&t0);
+
     if (!EnsurePipeline(src_adapter.Get(), src_luid, target_w, target_h,
                         hdr_stream_active, max_cll, max_fall)) {
       if (DetachVisualOnly() && out_need_ui_sync) {
@@ -655,6 +708,7 @@ class HwndDirectPresenter {
       }
       return false;
     }
+    QueryPerformanceCounter(&t1);
 
     ComPtr<ID3D11Texture2D> back_buffer;
     if (FAILED(swap_chain_->GetBuffer(0, IID_PPV_ARGS(&back_buffer))) ||
@@ -670,6 +724,7 @@ class HwndDirectPresenter {
         !rtv) {
       return false;
     }
+    QueryPerformanceCounter(&t2);
 
     int drawn_count = 0;
     const float clear_black[4] = {0.0f, 0.0f, 0.0f, 1.0f};
@@ -694,6 +749,10 @@ class HwndDirectPresenter {
         sharpness_ >= 0.0f ? sharpness_ : fallback_sharpness;
     const LONG tw = static_cast<LONG>(target_w);
     const LONG th = static_cast<LONG>(target_h);
+    double open_total_ms = 0.0;
+    double fence_total_ms = 0.0;
+    double draw_total_ms = 0.0;
+    int fence_used = 0;
 
     for (const auto& p : pieces_) {
       auto oit = tex_to_output.find(p.texture_id);
@@ -702,14 +761,24 @@ class HwndDirectPresenter {
       if (tit == output_textures.end() || !tit->second.texture) continue;
 
       const OutputTextureEntry& tex_entry = tit->second;
+      LARGE_INTEGER tp0{}, tp1{}, tp2{}, tp3{};
+      QueryPerformanceCounter(&tp0);
       const CachedSharedTexture* cached =
           OpenOrGetCachedSharedTexture(tex_entry.texture.Get());
+      QueryPerformanceCounter(&tp1);
+      open_total_ms += qpc_ms(tp0, tp1);
       if (!cached || !cached->srv0 || cached->width == 0 ||
           cached->height == 0) {
         continue;
       }
+      if (tex_entry.fence_handle && tex_entry.fence_id != 0 &&
+          tex_entry.fence_value != 0) {
+        fence_used = 1;
+      }
       WaitOnProducerFence(tex_entry.fence_handle, tex_entry.fence_id,
                           tex_entry.fence_value);
+      QueryPerformanceCounter(&tp2);
+      fence_total_ms += qpc_ms(tp1, tp2);
 
       // Snap piece edges to shared integer pixel coordinates so adjacent
       // occlusion-culled sub-rectangles (e.g. bottom band below an overlaid
@@ -767,6 +836,8 @@ class HwndDirectPresenter {
       context_->RSSetScissorRects(1, &scissor);
       context_->PSSetShaderResources(0, 2, srvs);
       context_->Draw(3, 0);
+      QueryPerformanceCounter(&tp3);
+      draw_total_ms += qpc_ms(tp2, tp3);
       ++drawn_count;
     }
 
@@ -778,10 +849,27 @@ class HwndDirectPresenter {
       return false;
     }
 
+    QueryPerformanceCounter(&t3);
     // DXGI_SWAP_EFFECT_FLIP_DISCARD on a DirectComposition swapchain is always
     // non-blocking with sync_interval = 0; DWM/DComp latches the latest buffer
     // at hardware VBlank without stalling the VSync pacer or double-waiting.
     HRESULT hr = swap_chain_->Present(0u, 0u);
+    QueryPerformanceCounter(&t4);
+    const double total_ms = qpc_ms(t0, t4);
+    const ULONGLONG now_tick = GetTickCount64();
+    if (IsDirectDebugLogMode() &&
+        (total_ms > 20.0 || (now_tick - last_timing_log_ms_) >= 2000ULL) &&
+        (now_tick - last_timing_log_ms_) >= 500ULL) {
+      last_timing_log_ms_ = now_tick;
+      char tbuf[256];
+      std::snprintf(
+          tbuf, sizeof(tbuf),
+          "[DirectTiming] total=%.2f ensure=%.2f rtv=%.2f open=%.2f fence=%.2f(u=%d) draw=%.2f present=%.2f hr=0x%08lx",
+          total_ms, qpc_ms(t0, t1), qpc_ms(t1, t2), open_total_ms,
+          fence_total_ms, fence_used, draw_total_ms, qpc_ms(t3, t4),
+          static_cast<unsigned long>(hr));
+      EmitDirectLog(tbuf);
+    }
     if (FAILED(hr)) {
       ResetSwapChain();
       if (out_need_ui_sync) *out_need_ui_sync = true;
@@ -964,15 +1052,22 @@ class HwndDirectPresenter {
     return &inserted.first->second;
   }
 
-  void RefreshMonitorPropsCached(IDXGIDevice* dxgi_dev) {
+  void RefreshMonitorPropsCached() {
     HMONITOR mon = MonitorFromWindow(hwnd_, MONITOR_DEFAULTTONEAREST);
     const ULONGLONG now_ms = GetTickCount64();
     if (mon == cached_monitor_ && (now_ms - last_monitor_query_ms_) < 2000ULL) {
       return;
     }
+    if (mon != cached_monitor_) {
+      logged_sw_display_skip_ = false;
+    }
     cached_monitor_ = mon;
     last_monitor_query_ms_ = now_ms;
-    cached_monitor_hdr_ = QueryMonitorHdrForHwnd(hwnd_, dxgi_dev);
+    const MonitorDxgiInfo minfo = QueryMonitorDxgiInfoForHwnd(hwnd_);
+    cached_monitor_has_hw_output_ = minfo.has_hw_output;
+    cached_monitor_hdr_ = minfo.is_hdr;
+    cached_monitor_vendor_id_ = minfo.adapter_vendor_id;
+    cached_monitor_device_id_ = minfo.adapter_device_id;
     sdr_white_nits_ = QueryMonitorSdrWhiteNitsForHwnd(hwnd_);
   }
 
@@ -1035,15 +1130,39 @@ class HwndDirectPresenter {
       return false;
     }
 
-    if (device_ && has_adapter_luid_ && SameLuid(adapter_luid_, adapter_luid)) {
-      ComPtr<IDXGIDevice> existing_dxgi;
-      if (SUCCEEDED(device_.As(&existing_dxgi)) && existing_dxgi) {
-        RefreshMonitorPropsCached(existing_dxgi.Get());
-        const bool hdr_out = cached_monitor_hdr_ && hdr_stream_active;
-        if (swap_chain_ && sc_width_ == width && sc_height_ == height &&
-            output_is_hdr_ == hdr_out) {
-          return true;
-        }
+    RefreshMonitorPropsCached();
+    if (!cached_monitor_has_hw_output_) {
+      if (!logged_sw_display_skip_) {
+        logged_sw_display_skip_ = true;
+        char buf[192];
+        std::snprintf(
+            buf, sizeof(buf),
+            "[SolunarDirectDComp] skip: monitor on software/basic display driver (vendor=0x%04x device=0x%04x)",
+            cached_monitor_vendor_id_, cached_monitor_device_id_);
+        EmitDirectLog(buf);
+      }
+      if (swap_chain_) {
+        ResetSwapChain();
+      }
+      return false;
+    }
+
+    const bool hdr_out = cached_monitor_hdr_ && hdr_stream_active;
+    if (device_ && has_adapter_luid_ && SameLuid(adapter_luid_, adapter_luid) &&
+        swap_chain_ && output_is_hdr_ == hdr_out) {
+      if (sc_width_ == width && sc_height_ == height) {
+        return true;
+      }
+      // Fast in-place resize without tearing down D3D11Device / DComp / shaders.
+      if (context_) {
+        context_->OMSetRenderTargets(0, nullptr, nullptr);
+        context_->Flush();
+      }
+      if (SUCCEEDED(swap_chain_->ResizeBuffers(0, width, height,
+                                               DXGI_FORMAT_UNKNOWN, 0u))) {
+        sc_width_ = width;
+        sc_height_ = height;
+        return true;
       }
     }
 
@@ -1074,9 +1193,6 @@ class HwndDirectPresenter {
       ResetSwapChain();
       return false;
     }
-
-    RefreshMonitorPropsCached(dxgi_dev.Get());
-    const bool hdr_out = cached_monitor_hdr_ && hdr_stream_active;
     if (!EnsureShaders(device_.Get())) {
       ResetSwapChain();
       return false;
@@ -1195,7 +1311,12 @@ class HwndDirectPresenter {
 
   HMONITOR cached_monitor_ = nullptr;
   ULONGLONG last_monitor_query_ms_ = 0;
+  ULONGLONG last_timing_log_ms_ = 0;
+  bool cached_monitor_has_hw_output_ = true;
   bool cached_monitor_hdr_ = false;
+  bool logged_sw_display_skip_ = false;
+  UINT cached_monitor_vendor_id_ = 0;
+  UINT cached_monitor_device_id_ = 0;
   float sdr_white_nits_ = 203.0f;
 
   ComPtr<ID3D11Device> device_;
@@ -1277,10 +1398,37 @@ class SolunarWinDirectManager {
                 float sharpness) {
     if (!hwnd || !IsWindow(hwnd)) return 0;
 
+    // If the target monitor has no hardware DXGI output (e.g. Microsoft Basic
+    // Display Driver 1414:008D when a MUX-wired dGPU is disabled), hardware
+    // DirectComposition underlay scanout is unavailable and WCA_ACCENT_POLICY
+    // forces software DWM into a ~500ms/frame stall. Cleanly decline DirectDComp
+    // so Flutter renders normally at full framerate; real AMD / NVIDIA / Intel
+    // (including headless Intel + Virtual Display Adapter) all expose hardware
+    // DXGI outputs and stay on DirectDComp.
+    bool target_has_hw_output = true;
+    if (pieces && count > 0) {
+      const MonitorDxgiInfo minfo = QueryMonitorDxgiInfoForHwnd(hwnd);
+      target_has_hw_output = minfo.has_hw_output;
+      if (!target_has_hw_output) {
+        static std::atomic<ULONGLONG> last_skip_log_ms{0};
+        const ULONGLONG now_ms = GetTickCount64();
+        ULONGLONG prev_ms = last_skip_log_ms.load(std::memory_order_relaxed);
+        if (now_ms - prev_ms >= 5000ULL &&
+            last_skip_log_ms.compare_exchange_strong(prev_ms, now_ms)) {
+          char buf[192];
+          std::snprintf(
+              buf, sizeof(buf),
+              "[SolunarDirectDComp] skip: monitor on software/basic display driver (vendor=0x%04x device=0x%04x)",
+              minfo.adapter_vendor_id, minfo.adapter_device_id);
+          EmitDirectLog(buf);
+        }
+      }
+    }
+
     // 1. Check if we need to create the underlay HWND OUTSIDE mutex_ so
     // CreateWindowExW cannot deadlock on WM_ACTIVATE / WM_WINDOWPOSCHANGED.
     bool need_underlay = false;
-    if (pieces && count > 0) {
+    if (pieces && count > 0 && target_has_hw_output) {
       std::lock_guard<std::mutex> lock(mutex_);
       auto it = presenters_.find(hwnd);
       need_underlay = (it == presenters_.end() || !it->second ||
@@ -1299,7 +1447,7 @@ class SolunarWinDirectManager {
     {
       std::lock_guard<std::mutex> lock(mutex_);
       PruneDeadWindowsLocked(sync_actions);
-      if (!pieces || count <= 0) {
+      if (!pieces || count <= 0 || !target_has_hw_output) {
         auto it = presenters_.find(hwnd);
         if (it != presenters_.end() && it->second) {
           it->second->Clear();

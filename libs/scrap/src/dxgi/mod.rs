@@ -169,7 +169,8 @@ impl Capturer {
             }
         }
         let initial_hdr = !duplication.is_null()
-            && desc.ModeDesc.Format == DXGI_FORMAT_R16G16B16A16_FLOAT;
+            && desc.ModeDesc.Format == DXGI_FORMAT_R16G16B16A16_FLOAT
+            && unsafe { Self::is_output_hdr_colorspace(display.inner.0) };
         let rotate = Self::create_rotations(device.0, context.0, &display);
 
         Ok(Capturer {
@@ -205,6 +206,26 @@ impl Capturer {
     #[inline]
     pub fn set_hdr10_passthrough(&mut self, enable: bool) {
         self.hdr10_passthrough = enable;
+    }
+
+    /// Distinguishes true HDR (ST.2084 PQ + BT.2020) from Windows 11 ACM/WCG SDR
+    /// desktops, both of which compose into `DXGI_FORMAT_R16G16B16A16_FLOAT`.
+    unsafe fn is_output_hdr_colorspace(output: *mut IDXGIOutput1) -> bool {
+        if output.is_null() {
+            return false;
+        }
+        let mut output6: *mut IDXGIOutput6 = ptr::null_mut();
+        (*output).QueryInterface(
+            &IID_IDXGIOutput6,
+            &mut output6 as *mut *mut _ as *mut *mut _,
+        );
+        if output6.is_null() {
+            return false;
+        }
+        let output6 = ComPtr(output6);
+        let mut desc1: DXGI_OUTPUT_DESC1 = mem::zeroed();
+        (*output6.0).GetDesc1(&mut desc1) == S_OK
+            && desc1.ColorSpace == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020
     }
 
     // Asks for the float desktop that HDR mode composes so it can be tone-mapped;
@@ -649,10 +670,13 @@ impl Capturer {
 
             let mut frame_desc: D3D11_TEXTURE2D_DESC = mem::zeroed();
             (*self.texture.0).GetDesc(&mut frame_desc);
-            let is_hdr_surface = frame_desc.Format == DXGI_FORMAT_R16G16B16A16_FLOAT;
+            let is_fp16_surface = frame_desc.Format == DXGI_FORMAT_R16G16B16A16_FLOAT;
+            let is_hdr_surface =
+                is_fp16_surface && Self::is_output_hdr_colorspace(self.display.inner.0);
             self.is_hdr_surface = is_hdr_surface;
-            if is_hdr_surface {
-                let passthrough = self.hdr10_passthrough
+            if is_fp16_surface {
+                let passthrough = is_hdr_surface
+                    && self.hdr10_passthrough
                     && self.display.rotation() == DXGI_MODE_ROTATION_IDENTITY;
                 if !passthrough {
                     let converted = self.tonemap(self.texture.0, &frame_desc)?;

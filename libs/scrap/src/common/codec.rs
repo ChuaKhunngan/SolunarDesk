@@ -46,6 +46,7 @@ lazy_static::lazy_static! {
 }
 
 pub const ENCODE_NEED_SWITCH: &'static str = "ENCODE_NEED_SWITCH";
+pub const DECODE_NEED_IDR_KEYFRAME: &'static str = "DECODE_NEED_IDR_KEYFRAME";
 
 /// Viewer-requested opt-in (`OPTION_ALLOW_8BIT_FALLBACK_FIELD == 2`) allowing the host
 /// to automatically step down from 10-bit SDR (`P010`) to 8-bit SDR (`NV12`) when
@@ -183,6 +184,9 @@ pub struct Decoder {
     valid: bool,
     #[cfg(feature = "hwcodec")]
     i420: Vec<u8>,
+    awaiting_idr_until: Option<Instant>,
+    last_idr_request: Option<Instant>,
+    vram_consecutive_errors: u32,
 }
 
 #[derive(Debug, Clone)]
@@ -381,11 +385,16 @@ impl Encoder {
         // when the host has NVENC hardware 4:4:4 and peers support decoding it;
         // otherwise automatically switch to an I444-capable codec instead of
         // silently ignoring the I444 toggle.
+        // Exception: when HDR10 is requested AND an active host display is in HDR mode,
+        // HDR10 takes priority over 4:4:4 uniformly across NVIDIA, AMD, and Intel, so
+        // do not downgrade H.265/AV1 to VP9 4:4:4.
         let all_prefer_i444 = !decodings.is_empty()
             && decodings
                 .iter()
                 .all(|(_, s)| s.prefer_chroma == Chroma::I444.into());
-        if all_prefer_i444 {
+        let hdr10_takes_priority =
+            Self::hdr10_prioritized() && matches!(*format, CodecFormat::H265 | CodecFormat::AV1);
+        if all_prefer_i444 && !hdr10_takes_priority {
             let host_enc = Self::supported_encoding();
             let host_i444 = host_enc.i444.as_ref();
             let h265_i444 = h265_useable
@@ -437,6 +446,11 @@ impl Encoder {
             } else {
                 log::info!("i444 requested: keeping negotiated codec {:?} (I444)", *format);
             }
+        } else if all_prefer_i444 && hdr10_takes_priority {
+            log::info!(
+                "HDR10 active on host display: prioritizing {:?} HDR10 over I444",
+                *format
+            );
         }
         if decodings.len() > 0 {
             log::info!(
@@ -554,6 +568,28 @@ impl Encoder {
         if current != format {
             log::info!("codec fallback: {:?} -> {:?}", current, format);
             *ENCODE_CODEC_FORMAT.lock().unwrap() = format;
+        }
+    }
+
+    pub fn hdr10_prioritized() -> bool {
+        #[cfg(windows)]
+        {
+            crate::dxgi::hdr::HDR10_REQUESTED.load(std::sync::atomic::Ordering::Relaxed)
+                && !crate::dxgi::hdr::HDR10_ENCODE_UNSUPPORTED
+                    .load(std::sync::atomic::Ordering::Relaxed)
+                && crate::dxgi::hdr::probe_primary_display_hdr().0
+        }
+        #[cfg(target_os = "macos")]
+        {
+            crate::quartz::HDR10_REQUESTED.load(std::sync::atomic::Ordering::Relaxed)
+                && crate::quartz::VIEWER_HDR_CAPABLE.load(std::sync::atomic::Ordering::Relaxed)
+                && crate::quartz::HOST_DISPLAY_HDR_ACTIVE.load(std::sync::atomic::Ordering::Relaxed)
+                && !crate::quartz::HDR10_ENCODE_UNSUPPORTED
+                    .load(std::sync::atomic::Ordering::Relaxed)
+        }
+        #[cfg(not(any(windows, target_os = "macos")))]
+        {
+            false
         }
     }
 
@@ -810,6 +846,9 @@ impl Decoder {
             valid,
             #[cfg(feature = "hwcodec")]
             i420: vec![],
+            awaiting_idr_until: None,
+            last_idr_request: None,
+            vram_consecutive_errors: 0,
         }
     }
 
@@ -819,6 +858,36 @@ impl Decoder {
 
     pub fn valid(&self) -> bool {
         self.valid
+    }
+
+    pub fn is_awaiting_idr(&self) -> bool {
+        self.awaiting_idr_until
+            .map(|deadline| Instant::now() < deadline)
+            .unwrap_or(false)
+    }
+
+    fn mark_awaiting_idr(&mut self, window_ms: u64) {
+        self.awaiting_idr_until = Some(Instant::now() + std::time::Duration::from_millis(window_ms));
+    }
+
+    fn clear_awaiting_idr(&mut self) {
+        self.awaiting_idr_until = None;
+        self.last_idr_request = None;
+        self.vram_consecutive_errors = 0;
+    }
+
+    fn request_idr_throttled(&mut self, min_interval_ms: u64, reason: String) -> ResultType<bool> {
+        let now = Instant::now();
+        let should_request = self
+            .last_idr_request
+            .map(|t| now.duration_since(t) >= std::time::Duration::from_millis(min_interval_ms))
+            .unwrap_or(true);
+        if should_request {
+            self.last_idr_request = Some(now);
+            Err(anyhow!("{DECODE_NEED_IDR_KEYFRAME}: {reason}"))
+        } else {
+            Ok(false)
+        }
     }
 
     // rgb [in/out] fmt and stride must be set in ImageRgb
@@ -881,22 +950,64 @@ impl Decoder {
             #[cfg(any(feature = "hwcodec", feature = "vram"))]
             video_frame::Union::H264s(h264s) => {
                 *chroma = Some(Chroma::I420);
+                let mut fell_back_from_vram = false;
+                let has_keyframe = h264s.frames.iter().any(|f| f.key);
                 #[cfg(feature = "vram")]
                 if let Some(decoder) = &mut self.h264_vram {
                     match Decoder::handle_vram_video_frame(decoder, h264s, _texture) {
-                        Ok(res) => {
+                        Ok(true) => {
                             *_pixelbuffer = false;
-                            return Ok(res);
+                            self.clear_awaiting_idr();
+                            return Ok(true);
+                        }
+                        Ok(false) => {
+                            *_pixelbuffer = false;
+                            return Ok(false);
                         }
                         Err(e) => {
+                            let err_str = e.to_string();
+                            if err_str == "-2" {
+                                log::warn!(
+                                    "H264 VRAM missing reference ({}), keeping VRAM decoder and requesting IDR",
+                                    err_str
+                                );
+                                self.mark_awaiting_idr(1500);
+                                return self.request_idr_throttled(
+                                    250,
+                                    format!("H264 VRAM missing ref ({err_str})"),
+                                );
+                            }
+                            if self.is_awaiting_idr() && !has_keyframe {
+                                return self.request_idr_throttled(
+                                    300,
+                                    format!("H264 VRAM awaiting IDR ({err_str})"),
+                                );
+                            }
+                            self.vram_consecutive_errors =
+                                self.vram_consecutive_errors.saturating_add(1);
+                            if !has_keyframe && self.vram_consecutive_errors < 3 {
+                                log::warn!(
+                                    "H264 VRAM transient decode error #{} ({}), requesting IDR before fallback",
+                                    self.vram_consecutive_errors,
+                                    err_str
+                                );
+                                self.mark_awaiting_idr(1500);
+                                return self.request_idr_throttled(
+                                    250,
+                                    format!("H264 VRAM transient error ({err_str})"),
+                                );
+                            }
                             // D3D11VA VRAM decoder only supports NV12 (4:2:0).
-                            // When the host switches to H.264 4:4:4, fall back seamlessly
-                            // to HwRamDecoder (which handles YUV444P).
+                            // When the host switches to H.264 4:4:4 or keyframe decode fails,
+                            // fall back seamlessly to HwRamDecoder.
                             log::warn!(
                                 "H264 VRAM decode failed ({}), falling back to HwRamDecoder",
-                                e
+                                err_str
                             );
                             self.h264_vram = None;
+                            self.vram_consecutive_errors = 0;
+                            fell_back_from_vram = true;
+                            self.mark_awaiting_idr(1500);
                             #[cfg(feature = "hwcodec")]
                             if self.h264_ram.is_none() {
                                 self.h264_ram = HwRamDecoder::new(CodecFormat::H264).ok();
@@ -907,6 +1018,8 @@ impl Decoder {
                 #[cfg(feature = "hwcodec")]
                 if self.h264_ram.is_some() {
                     let was_hw = self.h264_ram.as_ref().map(|d| d.is_hw()).unwrap_or(false);
+                    let waiting_for_idr =
+                        fell_back_from_vram || (self.is_awaiting_idr() && !has_keyframe);
                     let res = Decoder::handle_hwram_video_frame(
                         self.h264_ram.as_mut().unwrap(),
                         h264s,
@@ -917,7 +1030,25 @@ impl Decoder {
                         chroma,
                     );
                     match res {
-                        Ok(v) => return Ok(v),
+                        Ok(true) => {
+                            self.clear_awaiting_idr();
+                            return Ok(true);
+                        }
+                        Ok(false) if waiting_for_idr => {
+                            return self.request_idr_throttled(
+                                300,
+                                "H264 RAM fallback awaiting IDR keyframe".to_owned(),
+                            );
+                        }
+                        Ok(false) => return Ok(false),
+                        Err(_) if waiting_for_idr => {
+                            // Brand-new or recovering RAM decoder cannot decode queued mid-GOP
+                            // P-frames before the requested IDR arrives; keep it alive.
+                            return self.request_idr_throttled(
+                                300,
+                                "H264 RAM fallback awaiting IDR keyframe".to_owned(),
+                            );
+                        }
                         Err(e) if was_hw => {
                             log::warn!(
                                 "H264 hardware RAM decode failed ({}), seamlessly falling back to software FFmpeg decoder",
@@ -925,6 +1056,7 @@ impl Decoder {
                             );
                             if let Ok(soft) = HwRamDecoder::new_soft(CodecFormat::H264) {
                                 self.h264_ram = Some(soft);
+                                self.mark_awaiting_idr(1500);
                                 return Decoder::handle_hwram_video_frame(
                                     self.h264_ram.as_mut().unwrap(),
                                     h264s,
@@ -945,22 +1077,68 @@ impl Decoder {
             #[cfg(any(feature = "hwcodec", feature = "vram"))]
             video_frame::Union::H265s(h265s) => {
                 *chroma = Some(Chroma::I420);
+                let mut fell_back_from_vram = false;
+                let has_keyframe = h265s.frames.iter().any(|f| f.key);
                 #[cfg(feature = "vram")]
                 if let Some(decoder) = &mut self.h265_vram {
                     match Decoder::handle_vram_video_frame(decoder, h265s, _texture) {
-                        Ok(res) => {
+                        Ok(true) => {
                             *_pixelbuffer = false;
-                            return Ok(res);
+                            self.clear_awaiting_idr();
+                            return Ok(true);
+                        }
+                        Ok(false) => {
+                            *_pixelbuffer = false;
+                            return Ok(false);
                         }
                         Err(e) => {
-                            // D3D11VA VRAM decoder only supports NV12 (4:2:0).
-                            // When the host switches to H.265 4:4:4, fall back seamlessly
-                            // to HwRamDecoder (which handles YUV444P).
+                            let err_str = e.to_string();
+                            if err_str == "-2" {
+                                // HWCODEC_ERR_HEVC_COULD_NOT_FIND_POC (-2): transient missing
+                                // reference after display refresh or packet loss. Keep VRAM
+                                // decoder alive and request an IDR keyframe instead of killing
+                                // DirectDComp.
+                                log::warn!(
+                                    "H265 VRAM missing reference ({}), keeping VRAM decoder and requesting IDR",
+                                    err_str
+                                );
+                                self.mark_awaiting_idr(1500);
+                                return self.request_idr_throttled(
+                                    250,
+                                    format!("H265 VRAM missing ref ({err_str})"),
+                                );
+                            }
+                            if self.is_awaiting_idr() && !has_keyframe {
+                                return self.request_idr_throttled(
+                                    300,
+                                    format!("H265 VRAM awaiting IDR ({err_str})"),
+                                );
+                            }
+                            self.vram_consecutive_errors =
+                                self.vram_consecutive_errors.saturating_add(1);
+                            if !has_keyframe && self.vram_consecutive_errors < 3 {
+                                log::warn!(
+                                    "H265 VRAM transient decode error #{} ({}), requesting IDR before fallback",
+                                    self.vram_consecutive_errors,
+                                    err_str
+                                );
+                                self.mark_awaiting_idr(1500);
+                                return self.request_idr_throttled(
+                                    250,
+                                    format!("H265 VRAM transient error ({err_str})"),
+                                );
+                            }
+                            // D3D11VA VRAM decoder only supports NV12/P010 (4:2:0).
+                            // When the host switches to H.265 4:4:4 or keyframe decode fails,
+                            // fall back seamlessly to HwRamDecoder.
                             log::warn!(
                                 "H265 VRAM decode failed ({}), falling back to HwRamDecoder",
-                                e
+                                err_str
                             );
                             self.h265_vram = None;
+                            self.vram_consecutive_errors = 0;
+                            fell_back_from_vram = true;
+                            self.mark_awaiting_idr(1500);
                             #[cfg(feature = "hwcodec")]
                             if self.h265_ram.is_none() {
                                 self.h265_ram = HwRamDecoder::new(CodecFormat::H265).ok();
@@ -971,6 +1149,8 @@ impl Decoder {
                 #[cfg(feature = "hwcodec")]
                 if self.h265_ram.is_some() {
                     let was_hw = self.h265_ram.as_ref().map(|d| d.is_hw()).unwrap_or(false);
+                    let waiting_for_idr =
+                        fell_back_from_vram || (self.is_awaiting_idr() && !has_keyframe);
                     let res = Decoder::handle_hwram_video_frame(
                         self.h265_ram.as_mut().unwrap(),
                         h265s,
@@ -981,7 +1161,25 @@ impl Decoder {
                         chroma,
                     );
                     match res {
-                        Ok(v) => return Ok(v),
+                        Ok(true) => {
+                            self.clear_awaiting_idr();
+                            return Ok(true);
+                        }
+                        Ok(false) if waiting_for_idr => {
+                            return self.request_idr_throttled(
+                                300,
+                                "H265 RAM fallback awaiting IDR keyframe".to_owned(),
+                            );
+                        }
+                        Ok(false) => return Ok(false),
+                        Err(_) if waiting_for_idr => {
+                            // Brand-new or recovering RAM decoder cannot decode queued mid-GOP
+                            // P-frames before the requested IDR arrives; keep it alive.
+                            return self.request_idr_throttled(
+                                300,
+                                "H265 RAM fallback awaiting IDR keyframe".to_owned(),
+                            );
+                        }
                         Err(e) if was_hw => {
                             log::warn!(
                                 "H265 hardware RAM decode failed ({}), seamlessly falling back to software FFmpeg decoder",
@@ -989,6 +1187,7 @@ impl Decoder {
                             );
                             if let Ok(soft) = HwRamDecoder::new_soft(CodecFormat::H265) {
                                 self.h265_ram = Some(soft);
+                                self.mark_awaiting_idr(1500);
                                 return Decoder::handle_hwram_video_frame(
                                     self.h265_ram.as_mut().unwrap(),
                                     h265s,

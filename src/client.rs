@@ -3455,8 +3455,17 @@ impl VideoHandler {
                     pixelbuffer,
                     chroma,
                 );
+                let is_idr_wait = res
+                    .as_ref()
+                    .err()
+                    .map(|e| e.to_string().contains(scrap::codec::DECODE_NEED_IDR_KEYFRAME))
+                    .unwrap_or(false)
+                    || (res.as_ref().is_ok_and(|x| !*x) && self.decoder.is_awaiting_idr());
                 if res.as_ref().is_ok_and(|x| *x) {
                     self.fail_counter = 0;
+                } else if is_idr_wait {
+                    // Transient wait for a requested IDR keyframe; do not poison fail_counter
+                    // or mark the codec unsupported.
                 } else {
                     if self.fail_counter < usize::MAX {
                         if self.first_frame && self.fail_counter < MAX_DECODE_FAIL_COUNTER {

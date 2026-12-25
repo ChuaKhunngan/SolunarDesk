@@ -29,6 +29,10 @@ pub fn is_solunar_vdd() -> bool {
     active_idd_impl() == IDD_IMPL_SOLUNAR_VDD
 }
 
+pub fn has_any_physical_display() -> bool {
+    windows::has_any_physical_display()
+}
+
 pub fn is_my_display(name: &str) -> bool {
     match active_idd_impl() {
         IDD_IMPL_SOLUNAR_VDD => solunar_vdd::is_my_display(name),
@@ -1236,7 +1240,6 @@ pub mod solunar_vdd {
     // CTL_CODE(FILE_DEVICE_UNKNOWN (0x22), func, METHOD_BUFFERED (0), FILE_ANY_ACCESS (0))
     const IOCTL_ADD_VIRTUAL_DISPLAY: u32 = 0x0022_2000;
     const IOCTL_REMOVE_VIRTUAL_DISPLAY: u32 = 0x0022_2004;
-    #[allow(dead_code)]
     const IOCTL_SET_RENDER_ADAPTER: u32 = 0x0022_2008;
     #[allow(dead_code)]
     const IOCTL_GET_WATCHDOG: u32 = 0x0022_200C;
@@ -1281,7 +1284,6 @@ pub mod solunar_vdd {
 
     #[repr(C)]
     #[derive(Clone, Copy, Debug, Default)]
-    #[allow(dead_code)]
     struct VirtualDisplaySetRenderAdapterParams {
         adapter_luid: Luid,
     }
@@ -1318,6 +1320,7 @@ pub mod solunar_vdd {
         monitors: Vec<TrackedMonitor>,
         next_index: u32,
         last_headless_plug_in: Option<Instant>,
+        last_gdi_self_heal: Option<Instant>,
     }
 
     static WATCHDOG_STARTED: AtomicBool = AtomicBool::new(false);
@@ -1757,8 +1760,108 @@ pub mod solunar_vdd {
         });
     }
 
+    /// Scores a DXGI adapter for SolunarVDD rendering.
+    /// Priority: Discrete NV > Discrete AMD > Discrete Intel > Other Discrete > iGPU AMD > iGPU Intel > Other iGPU.
+    /// Skips software/WARP adapters (Microsoft VendorId 0x1414 or DXGI_ADAPTER_FLAG_SOFTWARE 0x2).
+    fn score_dxgi_adapter(vendor_id: u32, dedicated_vram: usize, flags: u32) -> Option<(u8, usize)> {
+        if vendor_id == 0x1414 || (flags & 0x2) != 0 {
+            return None;
+        }
+        let is_discrete = dedicated_vram >= 512 * 1024 * 1024;
+        let rank = match (is_discrete, vendor_id) {
+            (true, 0x10DE) => 50,
+            (true, 0x1002) => 45,
+            (true, 0x8086) => 40,
+            (true, _) => 35,
+            (false, 0x1002) => 20,
+            (false, 0x8086) => 15,
+            (false, _) => 10,
+        };
+        Some((rank, dedicated_vram))
+    }
+
+    fn select_best_render_adapter() -> Option<(Luid, String, usize)> {
+        use ::windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1};
+
+        let factory: IDXGIFactory1 = unsafe { CreateDXGIFactory1().ok()? };
+        let mut best: Option<((u8, usize), Luid, String, usize)> = None;
+        let mut idx = 0u32;
+        loop {
+            let adapter = match unsafe { factory.EnumAdapters1(idx) } {
+                Ok(a) => a,
+                Err(_) => break,
+            };
+            idx += 1;
+            let Ok(desc) = (unsafe { adapter.GetDesc1() }) else {
+                continue;
+            };
+            let vram = desc.DedicatedVideoMemory;
+            let Some(score) = score_dxgi_adapter(desc.VendorId, vram, desc.Flags) else {
+                continue;
+            };
+            let name_len = desc
+                .Description
+                .iter()
+                .position(|&c| c == 0)
+                .unwrap_or(desc.Description.len());
+            let name = String::from_utf16_lossy(&desc.Description[..name_len]);
+            let luid = Luid {
+                low_part: desc.AdapterLuid.LowPart,
+                high_part: desc.AdapterLuid.HighPart,
+            };
+            if best.as_ref().map(|b| score > b.0).unwrap_or(true) {
+                best = Some((score, luid, name, vram));
+            }
+        }
+        best.map(|(_, luid, name, vram)| (luid, name, vram))
+    }
+
+    pub fn set_best_render_adapter() {
+        let Some((adapter_luid, name, vram)) = select_best_render_adapter() else {
+            log::debug!("SolunarVDD: no eligible DXGI hardware render adapter found");
+            return;
+        };
+        let params = VirtualDisplaySetRenderAdapterParams { adapter_luid };
+        let start = Instant::now();
+        let timeout = Duration::from_secs(3);
+        loop {
+            match send_ioctl(
+                IOCTL_SET_RENDER_ADAPTER,
+                unsafe { struct_as_bytes(&params) },
+                0,
+            ) {
+                Ok(_) => {
+                    log::info!(
+                        "SolunarVDD bound render adapter to '{}' ({} MB VRAM, LUID={:#x}:{:#x})",
+                        name,
+                        vram / (1024 * 1024),
+                        adapter_luid.high_part,
+                        adapter_luid.low_part
+                    );
+                    return;
+                }
+                Err(win_device::DeviceError::WinApiLastErr(_, e2))
+                    if e2.raw_os_error() == Some(ERROR_NO_MORE_ITEMS as _)
+                        && start.elapsed() < timeout =>
+                {
+                    std::thread::sleep(Duration::from_millis(100));
+                    continue;
+                }
+                Err(e) => {
+                    log::warn!(
+                        "SolunarVDD IOCTL_SET_RENDER_ADAPTER for '{}' failed: {}",
+                        name,
+                        e
+                    );
+                    return;
+                }
+            }
+        }
+    }
+
     fn add_virtual_display(width: u32, height: u32, refresh_rate: u32) -> ResultType<u32> {
         check_install_driver()?;
+        set_best_render_adapter();
         if get_monitor_count() >= VIRTUAL_DISPLAY_MAX_COUNT {
             bail!("There are already {VIRTUAL_DISPLAY_MAX_COUNT} monitors plugged in.");
         }
@@ -1871,7 +1974,7 @@ pub mod solunar_vdd {
         {
             let mut st = STATE.lock().unwrap();
             if let Some(tm) = st.last_headless_plug_in {
-                if tm.elapsed() < Duration::from_secs(3) {
+                if tm.elapsed() < Duration::from_secs(10) {
                     bail!("Plugging in too frequently.");
                 }
             }
@@ -1879,6 +1982,27 @@ pub mod solunar_vdd {
         }
         add_virtual_display(DEFAULT_WIDTH, DEFAULT_HEIGHT, DEFAULT_REFRESH_RATE)?;
         Ok(())
+    }
+
+    pub fn try_self_heal_on_gdi_fallback(reason: &str) -> ResultType<bool> {
+        if !is_available() || get_monitor_count() > 0 {
+            return Ok(false);
+        }
+        {
+            let mut st = STATE.lock().unwrap();
+            if let Some(tm) = st.last_gdi_self_heal {
+                if tm.elapsed() < Duration::from_secs(30) {
+                    return Ok(false);
+                }
+            }
+            st.last_gdi_self_heal = Some(Instant::now());
+        }
+        log::info!(
+            "Headless host degraded to GDI ({}), attaching SolunarVDD for self-healing",
+            reason
+        );
+        add_virtual_display(DEFAULT_WIDTH, DEFAULT_HEIGHT, DEFAULT_REFRESH_RATE)?;
+        Ok(true)
     }
 
     pub fn plug_in_monitor(modes: Vec<virtual_display::MonitorMode>) -> ResultType<()> {
@@ -1968,7 +2092,9 @@ pub mod solunar_vdd {
     pub fn reset_all() -> ResultType<()> {
         let _ = crate::privacy_mode::turn_off_privacy(0, None);
         let _ = plug_out_monitor(super::IDD_PLUG_OUT_ALL_INDEX, true, false);
-        STATE.lock().unwrap().last_headless_plug_in = None;
+        let mut st = STATE.lock().unwrap();
+        st.last_headless_plug_in = None;
+        st.last_gdi_self_heal = None;
         Ok(())
     }
 
@@ -2025,6 +2151,36 @@ pub mod solunar_vdd {
             assert_eq!(IOCTL_GET_WATCHDOG, ctl_code(0x22, 0x803, 0, 0));
             assert_eq!(IOCTL_DRIVER_PING, ctl_code(0x22, 0x888, 0, 0));
             assert_eq!(IOCTL_GET_PROTOCOL_VERSION, ctl_code(0x22, 0x8FF, 0, 0));
+        }
+
+        #[test]
+        fn dxgi_adapter_scoring_prefers_discrete_and_skips_warp() {
+            const GB: usize = 1024 * 1024 * 1024;
+            const MB: usize = 1024 * 1024;
+            assert_eq!(score_dxgi_adapter(0x1414, 0, 0), None);
+            assert_eq!(score_dxgi_adapter(0x10DE, 8 * GB, 0x2), None);
+
+            let nv_4090 = score_dxgi_adapter(0x10DE, 24 * GB, 0).unwrap();
+            let nv_4060 = score_dxgi_adapter(0x10DE, 8 * GB, 0).unwrap();
+            let amd_dgpu = score_dxgi_adapter(0x1002, 16 * GB, 0).unwrap();
+            let intel_arc = score_dxgi_adapter(0x8086, 8 * GB, 0).unwrap();
+            let amd_igpu = score_dxgi_adapter(0x1002, 256 * MB, 0).unwrap();
+            let intel_igpu = score_dxgi_adapter(0x8086, 128 * MB, 0).unwrap();
+
+            assert!(nv_4090 > nv_4060);
+            assert!(nv_4060 > amd_dgpu);
+            assert!(amd_dgpu > intel_arc);
+            assert!(intel_arc > amd_igpu);
+            assert!(amd_igpu > intel_igpu);
+        }
+
+        #[test]
+        fn indirect_and_virtual_output_technologies_classified_correctly() {
+            assert!(windows::is_indirect_or_virtual_output_technology(16));
+            assert!(windows::is_indirect_or_virtual_output_technology(17));
+            for physical in [0u32, 5, 10, 11] {
+                assert!(!windows::is_indirect_or_virtual_output_technology(physical));
+            }
         }
     }
 }
@@ -2267,6 +2423,124 @@ mod windows {
                 SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES | SDC_SAVE_TO_DATABASE,
             )
         }
+    }
+
+    /// DISPLAYCONFIG_OUTPUT_TECHNOLOGY_INDIRECT_WIRED (16) and INDIRECT_VIRTUAL (17).
+    #[inline]
+    pub(super) fn is_indirect_or_virtual_output_technology(tech: u32) -> bool {
+        matches!(tech, 16 | 17)
+    }
+
+    /// Returns `true` if Windows CCD reports at least one active non-IDD (physical) display path.
+    /// Fails safe to `true` on API errors so physical hosts are never misclassified as headless.
+    pub(super) fn has_any_physical_display() -> bool {
+        const QDC_ONLY_ACTIVE_PATHS: u32 = 0x0000_0002;
+        const ERROR_INSUFFICIENT_BUFFER: i32 = 122;
+
+        #[repr(C)]
+        #[derive(Clone, Copy, Default)]
+        struct CcdLuid {
+            low_part: u32,
+            high_part: i32,
+        }
+        #[repr(C)]
+        #[derive(Clone, Copy, Default)]
+        struct CcdRational {
+            numerator: u32,
+            denominator: u32,
+        }
+        #[repr(C)]
+        #[derive(Clone, Copy, Default)]
+        struct CcdPathSourceInfo {
+            adapter_id: CcdLuid,
+            id: u32,
+            mode_info_idx: u32,
+            status_flags: u32,
+        }
+        #[repr(C)]
+        #[derive(Clone, Copy, Default)]
+        struct CcdPathTargetInfo {
+            adapter_id: CcdLuid,
+            id: u32,
+            mode_info_idx: u32,
+            output_technology: u32,
+            rotation: u32,
+            scaling: u32,
+            refresh_rate: CcdRational,
+            scan_line_ordering: u32,
+            target_available: i32,
+            status_flags: u32,
+        }
+        #[repr(C)]
+        #[derive(Clone, Copy, Default)]
+        struct CcdPathInfo {
+            source_info: CcdPathSourceInfo,
+            target_info: CcdPathTargetInfo,
+            flags: u32,
+        }
+        #[repr(C)]
+        #[derive(Clone, Copy)]
+        struct CcdModeInfo {
+            _raw: [u8; 64],
+        }
+        const _: () = assert!(std::mem::size_of::<CcdPathInfo>() == 72);
+        const _: () = assert!(std::mem::size_of::<CcdModeInfo>() == 64);
+
+        #[link(name = "user32")]
+        extern "system" {
+            fn GetDisplayConfigBufferSizes(
+                flags: u32,
+                num_path_array_elements: *mut u32,
+                num_mode_info_array_elements: *mut u32,
+            ) -> i32;
+            fn QueryDisplayConfig(
+                flags: u32,
+                num_path_array_elements: *mut u32,
+                path_array: *mut CcdPathInfo,
+                num_mode_info_array_elements: *mut u32,
+                mode_info_array: *mut CcdModeInfo,
+                current_topology_id: *mut u32,
+            ) -> i32;
+        }
+
+        let mut paths: Vec<CcdPathInfo> = Vec::new();
+        let mut modes: Vec<CcdModeInfo> = Vec::new();
+        for _ in 0..3 {
+            let mut num_paths = 0u32;
+            let mut num_modes = 0u32;
+            let rc = unsafe {
+                GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &mut num_paths, &mut num_modes)
+            };
+            if rc != 0 {
+                return true;
+            }
+            if num_paths == 0 {
+                return false;
+            }
+            paths.resize(num_paths as usize, CcdPathInfo::default());
+            modes.resize(num_modes as usize, CcdModeInfo { _raw: [0u8; 64] });
+            let rc = unsafe {
+                QueryDisplayConfig(
+                    QDC_ONLY_ACTIVE_PATHS,
+                    &mut num_paths,
+                    paths.as_mut_ptr(),
+                    &mut num_modes,
+                    modes.as_mut_ptr(),
+                    null_mut(),
+                )
+            };
+            if rc == ERROR_INSUFFICIENT_BUFFER {
+                continue;
+            }
+            if rc != 0 {
+                return true;
+            }
+            paths.truncate(num_paths as usize);
+            return paths
+                .iter()
+                .any(|p| !is_indirect_or_virtual_output_technology(p.target_info.output_technology));
+        }
+        true
     }
 
     pub(super) fn get_device_names(device_string: Option<&str>) -> Vec<String> {

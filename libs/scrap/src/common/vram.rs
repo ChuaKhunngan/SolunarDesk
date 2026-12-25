@@ -436,6 +436,10 @@ impl VRamEncoder {
             }
             Some(v[0].clone())
         } else {
+            #[cfg(any(windows, target_os = "macos"))]
+            if device.luid != 0 {
+                let _ = crate::hwcodec::trigger_recheck_if_gpu_changed("unknown_vram_luid");
+            }
             None
         }
     }

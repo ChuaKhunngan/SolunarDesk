@@ -137,6 +137,7 @@ windows = { version = "0.61", features = [
     "Wdk_Storage_FileSystem",
     "Win32",
     "Win32_Foundation",
+    "Win32_Graphics_Dxgi",
     "Win32_Media_Audio",
     "Win32_Media_Audio_Endpoints",
     "Win32_Security",
@@ -270,10 +271,11 @@ webrtc-util = { git = "https://github.com/rustdesk-org/webrtc", rev = "49c89bd8d
 webrtc-sctp = { git = "https://github.com/rustdesk-org/webrtc", rev = "49c89bd8d30e6e62e4c1a96cee38fdc11f79ef63" }
 
 [package.metadata.winres]
-LegalCopyright = "Copyright © 2026 Purslane Tech Pte. Ltd. All rights reserved."
-ProductName = "RustDesk"
-FileDescription = "RustDesk Remote Desktop"
-OriginalFilename = "rustdesk.exe"
+CompanyName = "SolunarDesk"
+LegalCopyright = "Copyright © 2026 SolunarDesk. All rights reserved."
+ProductName = "SolunarDesk"
+FileDescription = "SolunarDesk Remote Desktop"
+OriginalFilename = "SolunarDesk.exe"
 
 [target.'cfg(target_os="windows")'.build-dependencies]
 winres = "0.1"
@@ -291,8 +293,8 @@ tokio = { version = "1.44", features = ["test-util"] }
 solunar-transport = { path = "crates/solunar-transport", features = ["test-utils"] }
 
 [package.metadata.bundle]
-name = "RustDesk"
-identifier = "com.carriez.rustdesk"
+name = "SolunarDesk"
+identifier = "com.solunardesk.SolunarDesk"
 icon = ["res/32x32.png", "res/128x128.png", "res/128x128@2x.png"]
 osx_minimum_system_version = "10.14"
 # View Camera needs NSCameraUsageDescription or macOS kills the process at the

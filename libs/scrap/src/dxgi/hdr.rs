@@ -305,7 +305,7 @@ impl HdrToSdr {
                      assuming 80 nits until it can"
                 );
             }
-            let rolloff_enabled = HDR_FILMIC_ROLLOFF.load(Ordering::Relaxed);
+            let rolloff_enabled = is_hdr && HDR_FILMIC_ROLLOFF.load(Ordering::Relaxed);
             let init = params_data(sdr_white_level, rolloff_enabled);
             let desc = D3D11_BUFFER_DESC {
                 ByteWidth: mem::size_of_val(&init) as _,
@@ -477,7 +477,7 @@ impl HdrToSdr {
         } else {
             None
         };
-        let rolloff_now = HDR_FILMIC_ROLLOFF.load(Ordering::Relaxed);
+        let rolloff_now = is_hdr && HDR_FILMIC_ROLLOFF.load(Ordering::Relaxed);
         // A transiently unreadable level keeps the last known one.
         if is_hdr == self.is_hdr
             && rolloff_now == self.rolloff_enabled

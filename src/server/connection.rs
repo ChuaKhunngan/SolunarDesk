@@ -5656,6 +5656,7 @@ impl Connection<'_> {
                 if hdr_rolloff {
                     virtual_display_manager::solunar_vdd::enable_hdr_on_all_monitors();
                 }
+                scrap::codec::Encoder::update(scrap::codec::EncodingUpdate::Check);
                 log::info!(
                     "Solunar HDR10 / filmic tone-mapping set to {} (conn {})",
                     hdr_rolloff,
@@ -5666,6 +5667,7 @@ impl Connection<'_> {
             if let Some(hdr10) = hdr10_opt {
                 scrap::quartz::HDR10_REQUESTED
                     .store(hdr10, std::sync::atomic::Ordering::Relaxed);
+                scrap::codec::Encoder::update(scrap::codec::EncodingUpdate::Check);
                 log::info!(
                     "Solunar macOS HDR10 requested set to {} (conn {})",
                     hdr10,

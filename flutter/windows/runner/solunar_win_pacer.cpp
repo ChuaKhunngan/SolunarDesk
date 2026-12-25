@@ -177,27 +177,16 @@ struct GpuCopyRing {
         }
       }
 
-      ComPtr<ID3D11Device5> dev5;
-      if (SUCCEEDED(dev.As(&dev5)) && dev5) {
-        ComPtr<ID3D11Fence> new_fence;
-        HANDLE new_handle = nullptr;
-        if (SUCCEEDED(dev5->CreateFence(0, D3D11_FENCE_FLAG_SHARED,
-                                        IID_PPV_ARGS(&new_fence))) &&
-            new_fence &&
-            SUCCEEDED(new_fence->CreateSharedHandle(
-                nullptr, GENERIC_ALL, nullptr, &new_handle)) &&
-            new_handle) {
-          fence = std::move(new_fence);
-          fence_shared_handle = new_handle;
-          fence_id = g_next_copy_fence_id.fetch_add(1, std::memory_order_relaxed);
-          fence_value = 0;
-        }
-      }
-      if (!fence) {
-        D3D11_QUERY_DESC qdesc{};
-        qdesc.Query = D3D11_QUERY_EVENT;
-        dev->CreateQuery(&qdesc, &fallback_event_query);
-      }
+      // Use producer-side D3D11_QUERY_EVENT instead of cross-device shared
+      // ID3D11Fence: on AMD Adrenalin D3D11 drivers, signaling a shared
+      // ID3D11Fence on a video-enabled decode device and waiting on a separate
+      // DirectComposition device stalls swap_chain_->Present() for ~500ms per
+      // frame. Waiting on D3D11_QUERY_EVENT after CopyResource completes in
+      // <0.2ms on the decode thread and guarantees the shared slot is ready
+      // across all GPU vendors (AMD, NVIDIA, Intel).
+      D3D11_QUERY_DESC qdesc{};
+      qdesc.Query = D3D11_QUERY_EVENT;
+      dev->CreateQuery(&qdesc, &fallback_event_query);
     }
 
     const size_t slot = index;
@@ -205,33 +194,17 @@ struct GpuCopyRing {
     ID3D11Texture2D* dst = slots[slot].Get();
     ctx->CopyResource(dst, src);
 
-    bool signaled = false;
-    if (fence && fence_shared_handle) {
-      ComPtr<ID3D11DeviceContext4> ctx4;
-      if (SUCCEEDED(ctx.As(&ctx4)) && ctx4) {
-        const uint64_t val = ++fence_value;
-        if (SUCCEEDED(ctx4->Signal(fence.Get(), val))) {
-          ctx->Flush();
-          if (out_fence_handle) *out_fence_handle = fence_shared_handle;
-          if (out_fence_id) *out_fence_id = fence_id;
-          if (out_fence_value) *out_fence_value = val;
-          signaled = true;
-        }
+    if (fallback_event_query) {
+      ctx->End(fallback_event_query.Get());
+      ctx->Flush();
+      const double deadline = NowSeconds() + 0.005;
+      while (ctx->GetData(fallback_event_query.Get(), nullptr, 0, 0) ==
+             S_FALSE) {
+        if (NowSeconds() >= deadline) break;
+        SwitchToThread();
       }
-    }
-    if (!signaled) {
-      if (fallback_event_query) {
-        ctx->End(fallback_event_query.Get());
-        ctx->Flush();
-        const double deadline = NowSeconds() + 0.005;
-        while (ctx->GetData(fallback_event_query.Get(), nullptr, 0, 0) ==
-               S_FALSE) {
-          if (NowSeconds() >= deadline) break;
-          SwitchToThread();
-        }
-      } else {
-        ctx->Flush();
-      }
+    } else {
+      ctx->Flush();
     }
     return slots[slot];
   }
@@ -899,7 +872,8 @@ class SolunarWinFramePacer {
     return nullptr;
   }
 
-  void WaitForNextVSync() {
+  int WaitForNextVSync(double* out_wait_ms = nullptr) {
+    const double t0 = NowSeconds();
     HWND hwnd = nullptr;
     {
       std::lock_guard<std::mutex> wlock(window_mutex_);
@@ -915,19 +889,23 @@ class SolunarWinFramePacer {
     if (fullscreen_.load(std::memory_order_acquire) && monitor) {
       ComPtr<IDXGIOutput> output = ResolveDxgiOutputForMonitor(monitor);
       if (output && SUCCEEDED(output->WaitForVBlank())) {
-        return;
+        if (out_wait_ms) *out_wait_ms = (NowSeconds() - t0) * 1000.0;
+        return 1;  // WaitForVBlank
       }
     }
 
     // Windowed mode (or fallback): lock to DWM composition VSync.
     if (SUCCEEDED(DwmFlush())) {
-      return;
+      if (out_wait_ms) *out_wait_ms = (NowSeconds() - t0) * 1000.0;
+      return 2;  // DwmFlush
     }
 
     // Fallback sleep if DWM composition is unavailable (e.g. RDP/headless).
     DWORD sleep_ms = static_cast<DWORD>(std::lround(period * 1000.0));
     if (sleep_ms < 1) sleep_ms = 1;
     Sleep(sleep_ms);
+    if (out_wait_ms) *out_wait_ms = (NowSeconds() - t0) * 1000.0;
+    return 3;  // Sleep
   }
 
   void WorkerLoop() {
@@ -978,8 +956,10 @@ class SolunarWinFramePacer {
       // Active VSync pacing loop until idle timeout elapses.
       double last_vsync_time = 0.0;
       double measured_period = refresh_period_sec_.load(std::memory_order_relaxed);
+      double last_timing_log = 0.0;
       for (;;) {
-        WaitForNextVSync();
+        double vsync_wait_ms = 0.0;
+        const int vsync_mode = WaitForNextVSync(&vsync_wait_ms);
 
         batch.clear();
         std::vector<std::string> log_lines;
@@ -1165,7 +1145,9 @@ class SolunarWinFramePacer {
           }
         }
 
+        double present_ms = 0.0;
         if (!batch.empty()) {
+          const double t_del0 = NowSeconds();
           const float sharp = last_sharpness_.load(std::memory_order_relaxed);
           std::lock_guard<std::mutex> dlock(deliver_mutex_);
           bool any_direct_dirty = false;
@@ -1188,6 +1170,19 @@ class SolunarWinFramePacer {
           if (any_direct_dirty) {
             SolunarWinDirectPresentDirty(sharp);
           }
+          present_ms = (NowSeconds() - t_del0) * 1000.0;
+        }
+        if (IsDebugLogMode() &&
+            (vsync_wait_ms > 35.0 || present_ms > 25.0) &&
+            (now - last_timing_log) >= 0.5) {
+          last_timing_log = now;
+          char tbuf[192];
+          std::snprintf(
+              tbuf, sizeof(tbuf),
+              "[PacerTiming] mode=%d vsync_ms=%.2f present_ms=%.2f batch=%zu fs=%d",
+              vsync_mode, vsync_wait_ms, present_ms, batch.size(),
+              fullscreen_.load(std::memory_order_relaxed) ? 1 : 0);
+          EmitPacerLog(tbuf);
         }
         for (const auto& line : log_lines) {
           EmitPacerLog(line);

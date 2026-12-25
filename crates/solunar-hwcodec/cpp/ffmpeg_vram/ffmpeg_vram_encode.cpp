@@ -1,5 +1,6 @@
 extern "C" {
 #include <libavcodec/avcodec.h>
+#include <libavcodec/bsf.h>
 #include <libavutil/hwcontext.h>
 #include <libavutil/imgutils.h>
 #include <libavutil/log.h>
@@ -70,6 +71,8 @@ public:
   // requires a new successful normal encode before repeating.
   bool repeat_ready_ = false;
   AVPacket *pkt_ = NULL;
+  AVBSFContext *vui_bsf_ = NULL;
+  AVPacket *bsf_pkt_ = NULL;
   std::unique_ptr<NativeDevice> native_ = nullptr;
   ID3D11Device *d3d11Device_ = NULL;
   ID3D11DeviceContext *d3d11DeviceContext_ = NULL;
@@ -217,6 +220,17 @@ public:
       return false;
     }
 
+    // Work around FFmpeg 7.x bug #11269: hevc_amf / av1_amf hardcode BT.2020 +
+    // SMPTE ST 2084 (PQ) VUI metadata whenever encoding 10-bit P010, ignoring
+    // avctx->color_primaries and avctx->color_trc. Rewrite the SPS/sequence VUI
+    // in-band back to BT.709 / sRGB / studio range so 10-bit SDR stays enabled
+    // on AMD GPUs without triggering false HDR10 PQ decode/tonemapping.
+    if (encoder_->driver_ == EncoderDriver::AMF && sdr10_) {
+      if (!init_amf_sdr10_vui_bsf()) {
+        return false;
+      }
+    }
+
     if (!(frame_ = av_frame_alloc())) {
       LOG_ERROR(std::string("Could not allocate video frame"));
       return false;
@@ -313,6 +327,10 @@ public:
         LOG_ERROR("encoder cleanup: unknown exception");
       }
     };
+    if (bsf_pkt_)
+      release([&] { av_packet_free(&bsf_pkt_); });
+    if (vui_bsf_)
+      release([&] { av_bsf_free(&vui_bsf_); });
     if (pkt_)
       release([&] { av_packet_free(&pkt_); });
 #ifdef _WIN32
@@ -451,14 +469,98 @@ private:
         LOG_ERROR(std::string("avcodec_receive_packet failed, pkt size is 0"));
         goto _exit;
       }
-      encoded = true;
-      if (callback)
-        callback(pkt_->data, pkt_->size, pkt_->flags & AV_PKT_FLAG_KEY, obj,
-                 pkt_->pts);
+      if (vui_bsf_ && bsf_pkt_) {
+        int bsf_ret = av_bsf_send_packet(vui_bsf_, pkt_);
+        if (bsf_ret < 0) {
+          LOG_ERROR(std::string("vui_bsf av_bsf_send_packet failed, ret = ") +
+                    av_err2str(bsf_ret));
+          goto _exit;
+        }
+        while ((bsf_ret = av_bsf_receive_packet(vui_bsf_, bsf_pkt_)) >= 0) {
+          if (bsf_pkt_->data && bsf_pkt_->size > 0) {
+            encoded = true;
+            if (callback)
+              callback(bsf_pkt_->data, bsf_pkt_->size,
+                       bsf_pkt_->flags & AV_PKT_FLAG_KEY, obj, bsf_pkt_->pts);
+          }
+          av_packet_unref(bsf_pkt_);
+        }
+        if (bsf_ret != AVERROR(EAGAIN) && bsf_ret != AVERROR_EOF) {
+          LOG_ERROR(std::string("vui_bsf av_bsf_receive_packet failed, ret = ") +
+                    av_err2str(bsf_ret));
+          goto _exit;
+        }
+      } else {
+        encoded = true;
+        if (callback)
+          callback(pkt_->data, pkt_->size, pkt_->flags & AV_PKT_FLAG_KEY, obj,
+                   pkt_->pts);
+      }
     }
   _exit:
+    if (bsf_pkt_)
+      av_packet_unref(bsf_pkt_);
     av_packet_unref(pkt_);
     return encoded ? 0 : -1;
+  }
+
+  bool init_amf_sdr10_vui_bsf() {
+    const char *bsf_name =
+        (dataFormat_ == H265) ? "hevc_metadata"
+                              : ((dataFormat_ == AV1) ? "av1_metadata" : nullptr);
+    if (!bsf_name) {
+      return true;
+    }
+    const AVBitStreamFilter *bsf = av_bsf_get_by_name(bsf_name);
+    if (!bsf) {
+      LOG_WARN(std::string("AMF 10-bit SDR VUI fix requires ") + bsf_name +
+               " BSF (unavailable in this FFmpeg build); rejecting sdr10 to fall back to 8-bit");
+      return false;
+    }
+    int ret = av_bsf_alloc(bsf, &vui_bsf_);
+    if (ret < 0 || !vui_bsf_) {
+      LOG_ERROR(std::string("av_bsf_alloc failed for ") + bsf_name);
+      return false;
+    }
+    ret = avcodec_parameters_from_context(vui_bsf_->par_in, c_);
+    if (ret < 0) {
+      LOG_ERROR(std::string("avcodec_parameters_from_context failed, ret = ") +
+                av_err2str(ret));
+      return false;
+    }
+    // hevc_amf can populate c_->extradata with partial Annex-B headers missing
+    // VPS id 0, causing hevc_metadata's av_bsf_init() to fail. Keyframe packets
+    // carry complete in-band VPS/SPS/PPS, so clear par_in->extradata before init.
+    if (vui_bsf_->par_in->extradata) {
+      av_freep(&vui_bsf_->par_in->extradata);
+      vui_bsf_->par_in->extradata_size = 0;
+    }
+    vui_bsf_->time_base_in = c_->time_base;
+    if (dataFormat_ == H265) {
+      av_opt_set_int(vui_bsf_->priv_data, "colour_primaries", AVCOL_PRI_BT709, 0);
+      av_opt_set_int(vui_bsf_->priv_data, "transfer_characteristics", AVCOL_TRC_IEC61966_2_1, 0);
+      av_opt_set_int(vui_bsf_->priv_data, "matrix_coefficients", AVCOL_SPC_BT709, 0);
+      av_opt_set_int(vui_bsf_->priv_data, "video_full_range_flag", 0, 0);
+    } else if (dataFormat_ == AV1) {
+      av_opt_set_int(vui_bsf_->priv_data, "color_primaries", AVCOL_PRI_BT709, 0);
+      av_opt_set_int(vui_bsf_->priv_data, "transfer_characteristics", AVCOL_TRC_IEC61966_2_1, 0);
+      av_opt_set_int(vui_bsf_->priv_data, "matrix_coefficients", AVCOL_SPC_BT709, 0);
+      av_opt_set(vui_bsf_->priv_data, "color_range", "tv", 0);
+    }
+    ret = av_bsf_init(vui_bsf_);
+    if (ret < 0) {
+      LOG_ERROR(std::string("av_bsf_init failed for ") + bsf_name + ", ret = " +
+                av_err2str(ret));
+      return false;
+    }
+    bsf_pkt_ = av_packet_alloc();
+    if (!bsf_pkt_) {
+      LOG_ERROR("Could not allocate bsf packet");
+      return false;
+    }
+    LOG_INFO(std::string("AMF 10-bit SDR VUI correction active via ") + bsf_name +
+             " (BT.709/sRGB/tv)");
+    return true;
   }
 
   bool convert(void *texture) {

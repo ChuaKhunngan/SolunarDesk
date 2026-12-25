@@ -1480,6 +1480,7 @@ impl HwCodecConfig {
         *CONFIG_SET_BY_IPC.lock().unwrap() = true;
         COOLDOWN.lock().unwrap().reset_all();
         LEARNED_BITRATE_CEILINGS.lock().unwrap().clear();
+        crate::codec::Encoder::update(crate::codec::EncodingUpdate::Check);
     }
 
     pub fn get() -> HwCodecConfig {
@@ -1559,7 +1560,7 @@ impl HwCodecConfig {
                         log::info!("try load cached hwcodec config");
                         let c = hbb_common::config::common_load::<HwCodecConfig2>("_hwcodec");
                         let c: HwCodecConfig = serde_json::from_str(&c.config).unwrap_or_default();
-                        let new_signature = hwcodec::common::get_gpu_signature() ^ 0x534F_4C55_0003;
+                        let new_signature = hwcodec::common::get_gpu_signature() ^ 0x534F_4C55_0004;
                         if c.signature == new_signature {
                             log::debug!("load cached hwcodec config: {c:?}");
                             *CONFIG.lock().unwrap() = Some(c.clone());
@@ -1699,22 +1700,66 @@ pub fn check_available_hwcodec() -> String {
         vram_encode: vram.0,
         #[cfg(feature = "vram")]
         vram_decode: vram.1,
-        signature: hwcodec::common::get_gpu_signature() ^ 0x534F_4C55_0003,
+        signature: hwcodec::common::get_gpu_signature() ^ 0x534F_4C55_0004,
     };
     log::debug!("{c:?}");
     serde_json::to_string(&c).unwrap_or_default()
 }
 
+#[cfg(any(windows, target_os = "macos"))]
+const GPU_SIGNATURE_SALT: u64 = 0x534F_4C55_0004;
+
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-pub fn start_check_process() {
-    if !enable_hwcodec_option() || HwCodecConfig::already_set() {
-        return;
+static CHECK_IN_PROGRESS: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+lazy_static::lazy_static! {
+    static ref LAST_CHECK_TRIGGERED: std::sync::Mutex<Option<std::time::Instant>> =
+        std::sync::Mutex::new(None);
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn spawn_check_process(force: bool) -> bool {
+    if !enable_hwcodec_option() {
+        return false;
     }
+    if !force && HwCodecConfig::already_set() {
+        return false;
+    }
+    {
+        let mut last = LAST_CHECK_TRIGGERED.lock().unwrap();
+        let now = std::time::Instant::now();
+        if let Some(prev) = *last {
+            if now.saturating_duration_since(prev) < std::time::Duration::from_secs(15) {
+                return false;
+            }
+        }
+        if CHECK_IN_PROGRESS
+            .compare_exchange(
+                false,
+                true,
+                std::sync::atomic::Ordering::AcqRel,
+                std::sync::atomic::Ordering::Acquire,
+            )
+            .is_err()
+        {
+            return false;
+        }
+        *last = Some(now);
+    }
+
     use hbb_common::allow_err;
-    use std::sync::Once;
-    let f = || {
+    std::thread::spawn(move || {
+        struct ResetGuard;
+        impl Drop for ResetGuard {
+            fn drop(&mut self) {
+                CHECK_IN_PROGRESS.store(false, std::sync::atomic::Ordering::Release);
+            }
+        }
+        let _guard = ResetGuard;
         if let Ok(exe) = std::env::current_exe() {
-            if let Some(_) = exe.file_name().to_owned() {
+            if exe.file_name().is_some() {
                 let arg = "--check-hwcodec-config";
                 if let Ok(mut child) = std::process::Command::new(exe).arg(arg).spawn() {
                     #[cfg(windows)]
@@ -1745,12 +1790,33 @@ pub fn start_check_process() {
                     }
                 }
             }
-        };
-    };
-    static ONCE: Once = Once::new();
-    ONCE.call_once(|| {
-        std::thread::spawn(f);
+        }
     });
+    true
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub fn start_check_process() {
+    let _ = spawn_check_process(false);
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+pub fn trigger_recheck_if_gpu_changed(reason: &str) -> bool {
+    if !enable_hwcodec_option() {
+        return false;
+    }
+    let live_sig = hwcodec::common::get_gpu_signature() ^ GPU_SIGNATURE_SALT;
+    let cached_sig = CONFIG.lock().unwrap().as_ref().map(|c| c.signature);
+    if cached_sig == Some(live_sig) {
+        return false;
+    }
+    log::info!(
+        "GPU signature changed at runtime ({:?} -> {}, reason={}); re-probing hwcodec config",
+        cached_sig,
+        live_sig,
+        reason
+    );
+    spawn_check_process(true)
 }
 
 #[cfg(all(test, not(target_os = "android")))]

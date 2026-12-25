@@ -330,7 +330,7 @@ showCmWindow({bool isStartup = false}) async {
       : kConnectionManagerWindowSizeClosedChat;
   if (isStartup) {
     WindowOptions windowOptions = getHiddenTitleBarWindowOptions(
-        size: targetSize, alwaysOnTop: true);
+        size: targetSize, alwaysOnTop: true, transparent: true);
     await windowManager.waitUntilReadyToShow(windowOptions, null);
     await windowManager.setMinimumSize(kConnectionManagerWindowSizeDocked);
     bind.mainHideDock();
@@ -380,7 +380,7 @@ showCmWindow({bool isStartup = false}) async {
 hideCmWindow({bool isStartup = false}) async {
   if (isStartup) {
     WindowOptions windowOptions = getHiddenTitleBarWindowOptions(
-        size: kConnectionManagerWindowSizeClosedChat);
+        size: kConnectionManagerWindowSizeClosedChat, transparent: true);
     if (!isWindows) {
       windowManager.setOpacity(0);
     }
@@ -455,16 +455,22 @@ WindowOptions getHiddenTitleBarWindowOptions(
     {bool isMainWindow = false,
     Size? size,
     bool center = false,
-    bool? alwaysOnTop}) {
+    bool? alwaysOnTop,
+    bool transparent = false}) {
   var defaultTitleBarStyle = TitleBarStyle.hidden;
   // we do not hide titlebar on win7 because of the frame overflow.
   if (kUseCompatibleUiMode) {
     defaultTitleBarStyle = TitleBarStyle.normal;
   }
+  final Color? bgColor = transparent
+      ? Colors.transparent
+      : (isWindows
+          ? null
+          : ((isMacOS && isMainWindow) ? null : Colors.transparent));
   return WindowOptions(
     size: size,
     center: center,
-    backgroundColor: (isMacOS && isMainWindow) ? null : Colors.transparent,
+    backgroundColor: bgColor,
     skipTaskbar: false,
     titleBarStyle: defaultTitleBarStyle,
     alwaysOnTop: alwaysOnTop,

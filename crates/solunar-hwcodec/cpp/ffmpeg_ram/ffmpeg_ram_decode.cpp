@@ -42,6 +42,7 @@ public:
   AVCodecContext *c_ = NULL;
   AVBufferRef *hw_device_ctx_ = NULL;
   AVFrame *sw_frame_ = NULL;
+  AVFrame *conv_frame_ = NULL;
   AVFrame *frame_ = NULL;
   AVPacket *pkt_ = NULL;
   bool hwaccel_ = true;
@@ -95,6 +96,8 @@ public:
       av_packet_free(&pkt_);
     if (sw_frame_)
       av_frame_free(&sw_frame_);
+    if (conv_frame_)
+      av_frame_free(&conv_frame_);
     if (c_)
       avcodec_free_context(&c_);
     if (hw_device_ctx_)
@@ -103,6 +106,7 @@ public:
     frame_ = NULL;
     pkt_ = NULL;
     sw_frame_ = NULL;
+    conv_frame_ = NULL;
     c_ = NULL;
     hw_device_ctx_ = NULL;
   }
@@ -148,6 +152,14 @@ public:
     if (hwaccel_) {
       ret =
           av_hwdevice_ctx_create(&hw_device_ctx_, device_type_, NULL, NULL, 0);
+#ifdef _WIN32
+      if (ret < 0 && device_type_ == AV_HWDEVICE_TYPE_D3D11VA) {
+        LOG_WARN(std::string("av_hwdevice_ctx_create(default) failed, trying explicit DXGI adapter enumeration: ") + av_err2str(ret));
+        if (create_d3d11va_ctx_explicit()) {
+          ret = 0;
+        }
+      }
+#endif
       if (ret < 0) {
         LOG_ERROR(std::string("av_hwdevice_ctx_create failed, ret = ") + av_err2str(ret));
         return -1;
@@ -428,9 +440,11 @@ private:
         if (!frame_->hw_frames_ctx) {
           if (frame_->format == AV_PIX_FMT_YUV420P ||
               frame_->format == AV_PIX_FMT_YUV444P ||
-              frame_->format == AV_PIX_FMT_NV12) {
+              frame_->format == AV_PIX_FMT_NV12 ||
+              frame_->format == AV_PIX_FMT_YUV420P10LE ||
+              frame_->format == AV_PIX_FMT_P010LE) {
             // FFmpeg fell back internally to software decoding (e.g. HEVC RExt 4:4:4
-            // on VideoToolbox/D3D11VA without HW 4:4:4 support). Deliver directly.
+            // or 10-bit Main10). Deliver directly (downconverting 10-bit below if needed).
             tmp_frame = frame_;
           } else {
             LOG_ERROR(std::string("hw_frames_ctx is NULL, pixfmt = ") +
@@ -454,6 +468,13 @@ private:
       } else {
         tmp_frame = frame_;
       }
+      if (tmp_frame->format == AV_PIX_FMT_YUV420P10LE ||
+          tmp_frame->format == AV_PIX_FMT_P010LE) {
+        AVFrame *converted = downconvert_10bit_to_8bit(tmp_frame);
+        if (converted) {
+          tmp_frame = converted;
+        }
+      }
       decoded = true;
 #ifdef CFG_PKG_TRACE
       out_++;
@@ -473,6 +494,125 @@ private:
     av_packet_unref(pkt_);
     return decoded ? 0 : -1;
   }
+
+  AVFrame *downconvert_10bit_to_8bit(AVFrame *src) {
+    if (!src || src->width <= 0 || src->height <= 0)
+      return NULL;
+    const AVPixelFormat dst_fmt =
+        (src->format == AV_PIX_FMT_P010LE) ? AV_PIX_FMT_NV12 : AV_PIX_FMT_YUV420P;
+    if (!conv_frame_) {
+      conv_frame_ = av_frame_alloc();
+      if (!conv_frame_)
+        return NULL;
+    }
+    if (conv_frame_->format != dst_fmt || conv_frame_->width != src->width ||
+        conv_frame_->height != src->height || !conv_frame_->data[0]) {
+      av_frame_unref(conv_frame_);
+      conv_frame_->format = dst_fmt;
+      conv_frame_->width = src->width;
+      conv_frame_->height = src->height;
+      if (av_frame_get_buffer(conv_frame_, 32) < 0) {
+        av_frame_unref(conv_frame_);
+        return NULL;
+      }
+    }
+    if (av_frame_make_writable(conv_frame_) < 0) {
+      return NULL;
+    }
+    const int w = src->width;
+    const int h = src->height;
+    const int cw = (w + 1) / 2;
+    const int ch = (h + 1) / 2;
+    if (src->format == AV_PIX_FMT_YUV420P10LE) {
+      for (int y = 0; y < h; ++y) {
+        const uint16_t *sy = (const uint16_t *)(src->data[0] + y * src->linesize[0]);
+        uint8_t *dy = conv_frame_->data[0] + y * conv_frame_->linesize[0];
+        for (int x = 0; x < w; ++x) {
+          dy[x] = (uint8_t)(sy[x] >> 2);
+        }
+      }
+      for (int p = 1; p <= 2; ++p) {
+        for (int y = 0; y < ch; ++y) {
+          const uint16_t *sc = (const uint16_t *)(src->data[p] + y * src->linesize[p]);
+          uint8_t *dc = conv_frame_->data[p] + y * conv_frame_->linesize[p];
+          for (int x = 0; x < cw; ++x) {
+            dc[x] = (uint8_t)(sc[x] >> 2);
+          }
+        }
+      }
+      return conv_frame_;
+    } else if (src->format == AV_PIX_FMT_P010LE) {
+      for (int y = 0; y < h; ++y) {
+        const uint16_t *sy = (const uint16_t *)(src->data[0] + y * src->linesize[0]);
+        uint8_t *dy = conv_frame_->data[0] + y * conv_frame_->linesize[0];
+        for (int x = 0; x < w; ++x) {
+          dy[x] = (uint8_t)(sy[x] >> 8);
+        }
+      }
+      for (int y = 0; y < ch; ++y) {
+        const uint16_t *suv = (const uint16_t *)(src->data[1] + y * src->linesize[1]);
+        uint8_t *duv = conv_frame_->data[1] + y * conv_frame_->linesize[1];
+        for (int x = 0; x < cw * 2; ++x) {
+          duv[x] = (uint8_t)(suv[x] >> 8);
+        }
+      }
+      return conv_frame_;
+    }
+    return NULL;
+  }
+
+#ifdef _WIN32
+  bool create_d3d11va_ctx_explicit() {
+    ComPtr<IDXGIFactory1> factory;
+    if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&factory))) || !factory) {
+      return false;
+    }
+    ComPtr<IDXGIAdapter1> adapter;
+    for (UINT i = 0;
+         factory->EnumAdapters1(i, adapter.ReleaseAndGetAddressOf()) != DXGI_ERROR_NOT_FOUND;
+         ++i) {
+      DXGI_ADAPTER_DESC1 desc = {};
+      if (FAILED(adapter->GetDesc1(&desc)))
+        continue;
+      if (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE)
+        continue;
+      ComPtr<ID3D11Device> dev;
+      ComPtr<ID3D11DeviceContext> ctx;
+      D3D_FEATURE_LEVEL levels[] = {D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0};
+      D3D_FEATURE_LEVEL obtained = D3D_FEATURE_LEVEL_11_0;
+      HRESULT hr = D3D11CreateDevice(
+          adapter.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr,
+          D3D11_CREATE_DEVICE_VIDEO_SUPPORT | D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+          levels, ARRAYSIZE(levels), D3D11_SDK_VERSION, &dev, &obtained, &ctx);
+      if (FAILED(hr) || !dev || !ctx)
+        continue;
+      ComPtr<ID3D10Multithread> mt;
+      if (SUCCEEDED(ctx.As(&mt)) && mt) {
+        mt->SetMultithreadProtected(TRUE);
+      }
+      std::unique_ptr<NativeDevice> native_ = std::make_unique<NativeDevice>();
+      if (!native_ || !native_->Init(0, dev.Get(), 0) ||
+          !native_->support_decode(data_format_)) {
+        continue;
+      }
+      AVBufferRef *hw_ctx = av_hwdevice_ctx_alloc(AV_HWDEVICE_TYPE_D3D11VA);
+      if (!hw_ctx)
+        continue;
+      AVHWDeviceContext *dev_ctx = (AVHWDeviceContext *)hw_ctx->data;
+      AVD3D11VADeviceContext *d3d_ctx = (AVD3D11VADeviceContext *)dev_ctx->hwctx;
+      d3d_ctx->device = dev.Detach();
+      if (av_hwdevice_ctx_init(hw_ctx) < 0) {
+        av_buffer_unref(&hw_ctx);
+        continue;
+      }
+      hw_device_ctx_ = hw_ctx;
+      LOG_INFO(std::string("D3D11VA RAM decoder initialized via explicit DXGI adapter index ") +
+               std::to_string(i));
+      return true;
+    }
+    return false;
+  }
+#endif
 
   bool check_support() {
 #ifdef _WIN32

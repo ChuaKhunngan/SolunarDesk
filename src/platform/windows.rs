@@ -2459,6 +2459,7 @@ pub fn bootstrap() -> bool {
     if let Ok(lic) = get_license_from_exe_name() {
         *config::EXE_RENDEZVOUS_SERVER.write().unwrap() = lic.host.clone();
     }
+    ensure_high_performance_gpu_preference();
 
     #[cfg(debug_assertions)]
     {
@@ -2472,6 +2473,33 @@ pub fn bootstrap() -> bool {
             set_safe_load_dll()
         } else {
             true
+        }
+    }
+}
+
+fn ensure_high_performance_gpu_preference() {
+    if is_root() || !is_win_10_or_greater() {
+        return;
+    }
+    let Ok(exe) = std::env::current_exe() else {
+        return;
+    };
+    let exe_str = exe.to_string_lossy().to_string();
+    if exe_str.is_empty() {
+        return;
+    }
+    let hkcu = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER);
+    let Ok((key, _)) = hkcu.create_subkey(r"Software\Microsoft\DirectX\UserGpuPreferences") else {
+        return;
+    };
+    if key.get_value::<String, _>(&exe_str).is_err() {
+        if let Err(e) = key.set_value(&exe_str, &"GpuPreference=2;") {
+            log::debug!("Failed to register High Performance GPU preference: {}", e);
+        } else {
+            log::info!(
+                "Registered High Performance GPU preference (GpuPreference=2) for {}",
+                exe_str
+            );
         }
     }
 }

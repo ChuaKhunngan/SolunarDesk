@@ -655,6 +655,30 @@ fn get_capturer(
     }
 }
 
+#[cfg(windows)]
+fn maybe_self_heal_gdi_fallback(source: VideoSource, reason: &str) -> bool {
+    if !source.is_monitor() {
+        return false;
+    }
+    if !crate::virtual_display_manager::is_solunar_vdd() {
+        return false;
+    }
+    if crate::virtual_display_manager::has_any_physical_display() {
+        return false;
+    }
+    match crate::virtual_display_manager::solunar_vdd::try_self_heal_on_gdi_fallback(reason) {
+        Ok(true) => {
+            let _ = crate::display_service::check_displays_changed();
+            true
+        }
+        Ok(false) => false,
+        Err(e) => {
+            log::warn!("SolunarVDD GDI self-heal ({reason}) failed: {e}");
+            false
+        }
+    }
+}
+
 fn run(vs: VideoService) -> ResultType<()> {
     let mut _raii = Raii::new(vs.idx, vs.sp.name());
     // Wayland only support one video capturer for now. It is ok to call ensure_inited() here.
@@ -710,6 +734,9 @@ fn run(vs: VideoService) -> ResultType<()> {
         .then(Instant::now);
     #[cfg(windows)]
     if dxgi_recovery_state.lock().unwrap().take_fallback_pending() {
+        if maybe_self_heal_gdi_fallback(vs.source, "dxgi_recovery_exhausted") {
+            bail!("SWITCH");
+        }
         c.set_gdi();
         log::info!("dxgi recovery exhausted, fall back to gdi");
     }
@@ -994,7 +1021,9 @@ fn run(vs: VideoService) -> ResultType<()> {
                 })
                 .unwrap_or(false);
         if Encoder::use_i444(&encoder_cfg) != use_i444
-            || (codec_format == CodecFormat::AV1 && Encoder::prefer_i444() != use_i444)
+            || (codec_format == CodecFormat::AV1
+                && !Encoder::hdr10_prioritized()
+                && Encoder::prefer_i444() != use_i444)
             || hw_444_switch_needed
         {
             log::info!("switch due to i444 changed");
@@ -1034,6 +1063,24 @@ fn run(vs: VideoService) -> ResultType<()> {
                     );
                     bail!("SWITCH");
                 }
+            }
+        }
+        #[cfg(all(windows, feature = "vram"))]
+        if !matches!(codec_format, CodecFormat::H265 | CodecFormat::AV1)
+            && scrap::dxgi::hdr::HDR10_REQUESTED.load(std::sync::atomic::Ordering::Relaxed)
+            && c.is_hdr_display()
+            && !scrap::dxgi::hdr::HDR10_ENCODE_UNSUPPORTED
+                .load(std::sync::atomic::Ordering::Relaxed)
+            && Encoder::prefer_i444()
+        {
+            Encoder::update(scrap::codec::EncodingUpdate::Check);
+            if codec_format != Encoder::negotiated_codec() {
+                log::info!(
+                    "switch due to HDR10 priority over I444 ({:?} -> {:?})",
+                    codec_format,
+                    Encoder::negotiated_codec()
+                );
+                bail!("SWITCH");
             }
         }
         #[cfg(all(target_os = "macos", feature = "hwcodec"))]
@@ -1247,6 +1294,10 @@ fn run(vs: VideoService) -> ResultType<()> {
                 {
                     if try_gdi > 0 && !c.is_gdi() {
                         if try_gdi > 3 && start.elapsed() >= time::Duration::from_millis(800) {
+                            #[cfg(windows)]
+                            if maybe_self_heal_gdi_fallback(vs.source, "dxgi_no_image_timeout") {
+                                bail!("SWITCH");
+                            }
                             c.set_gdi();
                             try_gdi = 0;
                             log::info!("No image, fall back to gdi");
@@ -1414,6 +1465,10 @@ fn run(vs: VideoService) -> ResultType<()> {
                         );
                         dxgi_recovery_state.lock().unwrap().take_fallback_pending();
                     }
+                    #[cfg(windows)]
+                    if maybe_self_heal_gdi_fallback(vs.source, "dxgi_error") {
+                        bail!("SWITCH");
+                    }
                     c.set_gdi();
                     log::info!("dxgi error, fall back to gdi: {:?}", err);
                     continue;
@@ -1565,7 +1620,20 @@ fn get_encoder_config(
             if let Some(feature) =
                 VRamEncoder::try_get_for_display(&name, &c.device(), negotiated_codec)
             {
-                if !Encoder::prefer_i444()
+                #[cfg(windows)]
+                let hdr10 = negotiated_codec == CodecFormat::H265
+                    && scrap::dxgi::hdr::HDR10_REQUESTED
+                        .load(std::sync::atomic::Ordering::Relaxed)
+                    && c.is_hdr_display()
+                    && !scrap::dxgi::hdr::HDR10_ENCODE_UNSUPPORTED
+                        .load(std::sync::atomic::Ordering::Relaxed);
+                #[cfg(not(windows))]
+                let hdr10 = false;
+                // HDR10 takes priority over 4:4:4 uniformly across NVIDIA, AMD, and Intel
+                // when the captured display is actively in Windows HDR mode.
+                if hdr10
+                    || !Encoder::prefer_i444()
+                    || Encoder::hdr10_prioritized()
                     || (feature.vendor == scrap::vram::Driver::NV
                         && scrap::vram::is_vram_cuda_i444_supported())
                 {
@@ -1576,14 +1644,6 @@ fn get_encoder_config(
                             qos.effective_max_bitrate_kbps(),
                         )
                     };
-                    #[cfg(windows)]
-                    let hdr10 = scrap::dxgi::hdr::HDR10_REQUESTED
-                        .load(std::sync::atomic::Ordering::Relaxed)
-                        && c.is_hdr_display()
-                        && !scrap::dxgi::hdr::HDR10_ENCODE_UNSUPPORTED
-                            .load(std::sync::atomic::Ordering::Relaxed);
-                    #[cfg(not(windows))]
-                    let hdr10 = false;
                     return EncoderCfg::VRAM(VRamEncoderConfig {
                         device: c.device(),
                         width: c.width,
@@ -1642,7 +1702,15 @@ fn get_encoder_config(
             keyframe_interval,
         }),
         CodecFormat::AV1 => {
-            if !Encoder::prefer_i444() {
+            #[cfg(windows)]
+            let av1_hdr10 = scrap::dxgi::hdr::HDR10_REQUESTED
+                .load(std::sync::atomic::Ordering::Relaxed)
+                && c.is_hdr_display()
+                && !scrap::dxgi::hdr::HDR10_ENCODE_UNSUPPORTED
+                    .load(std::sync::atomic::Ordering::Relaxed);
+            #[cfg(not(windows))]
+            let av1_hdr10 = false;
+            if av1_hdr10 || !Encoder::prefer_i444() || Encoder::hdr10_prioritized() {
                 #[cfg(feature = "vram")]
                 if let Some(feature) =
                     VRamEncoder::try_get_for_display(&name, &c.device(), CodecFormat::AV1)
@@ -1654,14 +1722,6 @@ fn get_encoder_config(
                             qos.effective_max_bitrate_kbps(),
                         )
                     };
-                    #[cfg(windows)]
-                    let hdr10 = scrap::dxgi::hdr::HDR10_REQUESTED
-                        .load(std::sync::atomic::Ordering::Relaxed)
-                        && c.is_hdr_display()
-                        && !scrap::dxgi::hdr::HDR10_ENCODE_UNSUPPORTED
-                            .load(std::sync::atomic::Ordering::Relaxed);
-                    #[cfg(not(windows))]
-                    let hdr10 = false;
                     return EncoderCfg::VRAM(VRamEncoderConfig {
                         device: c.device(),
                         width: c.width,
@@ -1671,7 +1731,7 @@ fn get_encoder_config(
                         keyframe_interval,
                         framerate: target_fps,
                         max_bitrate_kbps,
-                        hdr10,
+                        hdr10: av1_hdr10,
                     });
                 }
                 #[cfg(feature = "hwcodec")]

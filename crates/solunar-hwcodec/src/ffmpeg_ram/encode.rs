@@ -18,8 +18,105 @@ use std::{
 };
 
 use super::Priority;
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(any(windows, target_os = "linux", test))]
 use crate::common::Driver;
+
+#[cfg(any(windows, target_os = "linux", test))]
+fn build_hardware_encoder_candidates(
+    nv: bool,
+    amf: bool,
+    intel: bool,
+    is_windows: bool,
+    is_linux: bool,
+    mut contains: impl FnMut(Driver, DataFormat) -> bool,
+) -> Vec<CodecInfo> {
+    let mut codecs = Vec::new();
+    // Prioritize discrete GPU encoders (NVENC > AMF > Intel QSV) so an idle iGPU
+    // on a hybrid-GPU host never shadows a stronger discrete GPU during HWRAM probing.
+    if nv && contains(Driver::NV, H264) {
+        codecs.push(CodecInfo {
+            name: "h264_nvenc".to_owned(),
+            format: H264,
+            priority: Priority::Best as _,
+            ..Default::default()
+        });
+    }
+    if nv && contains(Driver::NV, H265) {
+        codecs.push(CodecInfo {
+            name: "hevc_nvenc".to_owned(),
+            format: H265,
+            priority: Priority::Best as _,
+            ..Default::default()
+        });
+    }
+    if nv && contains(Driver::NV, AV1) {
+        codecs.push(CodecInfo {
+            name: "av1_nvenc".to_owned(),
+            format: AV1,
+            priority: Priority::Best as _,
+            ..Default::default()
+        });
+    }
+    if amf && contains(Driver::AMF, H264) {
+        codecs.push(CodecInfo {
+            name: "h264_amf".to_owned(),
+            format: H264,
+            priority: Priority::Best as _,
+            ..Default::default()
+        });
+    }
+    if amf && contains(Driver::AMF, H265) {
+        codecs.push(CodecInfo {
+            name: "hevc_amf".to_owned(),
+            format: H265,
+            priority: Priority::Best as _,
+            ..Default::default()
+        });
+    }
+    if amf && contains(Driver::AMF, AV1) {
+        codecs.push(CodecInfo {
+            name: "av1_amf".to_owned(),
+            format: AV1,
+            priority: Priority::Best as _,
+            ..Default::default()
+        });
+    }
+    if is_windows {
+        if intel && contains(Driver::MFX, H264) {
+            codecs.push(CodecInfo {
+                name: "h264_qsv".to_owned(),
+                format: H264,
+                priority: Priority::Best as _,
+                ..Default::default()
+            });
+        }
+        if intel && contains(Driver::MFX, H265) {
+            codecs.push(CodecInfo {
+                name: "hevc_qsv".to_owned(),
+                format: H265,
+                priority: Priority::Best as _,
+                ..Default::default()
+            });
+        }
+        if intel && contains(Driver::MFX, AV1) {
+            codecs.push(CodecInfo {
+                name: "av1_qsv".to_owned(),
+                format: AV1,
+                priority: Priority::Best as _,
+                ..Default::default()
+            });
+        }
+    }
+    if is_linux {
+        codecs.push(CodecInfo {
+            name: "h264_vaapi".to_owned(),
+            format: H264,
+            priority: Priority::Good as _,
+            ..Default::default()
+        });
+    }
+    codecs
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct EncodeContext {
@@ -195,97 +292,14 @@ impl Encoder {
                 _nv, amf, _intel
             );
 
-            #[cfg(windows)]
-            if _intel && contains(Driver::MFX, H264) {
-                codecs.push(CodecInfo {
-                    name: "h264_qsv".to_owned(),
-                    format: H264,
-                    priority: Priority::Best as _,
-                    ..Default::default()
-                });
-            }
-            #[cfg(windows)]
-            if _intel && contains(Driver::MFX, H265) {
-                codecs.push(CodecInfo {
-                    name: "hevc_qsv".to_owned(),
-                    format: H265,
-                    priority: Priority::Best as _,
-                    ..Default::default()
-                });
-            }
-            #[cfg(windows)]
-            if _intel && contains(Driver::MFX, AV1) {
-                codecs.push(CodecInfo {
-                    name: "av1_qsv".to_owned(),
-                    format: AV1,
-                    priority: Priority::Best as _,
-                    ..Default::default()
-                });
-            }
-            if _nv && contains(Driver::NV, H264) {
-                codecs.push(CodecInfo {
-                    name: "h264_nvenc".to_owned(),
-                    format: H264,
-                    priority: Priority::Best as _,
-                    ..Default::default()
-                });
-            }
-            if _nv && contains(Driver::NV, H265) {
-                codecs.push(CodecInfo {
-                    name: "hevc_nvenc".to_owned(),
-                    format: H265,
-                    priority: Priority::Best as _,
-                    ..Default::default()
-                });
-            }
-            if _nv && contains(Driver::NV, AV1) {
-                codecs.push(CodecInfo {
-                    name: "av1_nvenc".to_owned(),
-                    format: AV1,
-                    priority: Priority::Best as _,
-                    ..Default::default()
-                });
-            }
-            if amf && contains(Driver::AMF, H264) {
-                codecs.push(CodecInfo {
-                    name: "h264_amf".to_owned(),
-                    format: H264,
-                    priority: Priority::Best as _,
-                    ..Default::default()
-                });
-            }
-            if amf && contains(Driver::AMF, H265) {
-                codecs.push(CodecInfo {
-                    name: "hevc_amf".to_owned(),
-                    format: H265,
-                    priority: Priority::Best as _,
-                    ..Default::default()
-                });
-            }
-            if amf && contains(Driver::AMF, AV1) {
-                codecs.push(CodecInfo {
-                    name: "av1_amf".to_owned(),
-                    format: AV1,
-                    priority: Priority::Best as _,
-                    ..Default::default()
-                });
-            }
-            #[cfg(target_os = "linux")]
-            {
-                codecs.push(CodecInfo {
-                    name: "h264_vaapi".to_owned(),
-                    format: H264,
-                    priority: Priority::Good as _,
-                    ..Default::default()
-                });
-                // remove because poor quality on one of my computer
-                // codecs.push(CodecInfo {
-                //     name: "hevc_vaapi".to_owned(),
-                //     format: H265,
-                //     priority: Priority::Good as _,
-                //     ..Default::default()
-                // });
-            }
+            codecs.extend(build_hardware_encoder_candidates(
+                _nv,
+                amf,
+                _intel,
+                cfg!(windows),
+                cfg!(target_os = "linux"),
+                contains,
+            ));
         }
 
         #[cfg(target_os = "macos")]
@@ -443,5 +457,47 @@ impl Drop for Encoder {
             let _ = Box::from_raw(self.frames);
             trace!("Encoder dropped");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hardware_encoder_priority_prefers_nvenc_then_amf_then_qsv() {
+        let codecs = build_hardware_encoder_candidates(true, true, true, true, false, |_, _| true);
+        let names: Vec<&str> = codecs.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(
+            names,
+            vec![
+                "h264_nvenc",
+                "hevc_nvenc",
+                "av1_nvenc",
+                "h264_amf",
+                "hevc_amf",
+                "av1_amf",
+                "h264_qsv",
+                "hevc_qsv",
+                "av1_qsv",
+            ]
+        );
+    }
+
+    #[test]
+    fn hardware_encoder_priority_prefers_amf_over_qsv_without_nvidia() {
+        let codecs = build_hardware_encoder_candidates(false, true, true, true, false, |_, _| true);
+        let names: Vec<&str> = codecs.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(
+            names,
+            vec![
+                "h264_amf",
+                "hevc_amf",
+                "av1_amf",
+                "h264_qsv",
+                "hevc_qsv",
+                "av1_qsv",
+            ]
+        );
     }
 }
