@@ -63,6 +63,12 @@ public:
       }
     }
 
+    if (!native_->support_decode(format_)) {
+      LOG_WARN("Intel adapter does not support hardware decode for format=" +
+               std::to_string(dataFormat));
+      return false;
+    }
+
     if (!vpl_.Load()) {
       LOG_WARN("Intel VPL GPU runtime DLL not found for decoder");
       return false;

@@ -190,6 +190,8 @@ pub struct Decoder {
     #[cfg(feature = "hwcodec")]
     h265_ram: Option<HwRamDecoder>,
     #[cfg(feature = "vram")]
+    av1_vram: Option<VRamDecoder>,
+    #[cfg(feature = "vram")]
     h264_vram: Option<VRamDecoder>,
     #[cfg(feature = "vram")]
     h265_vram: Option<VRamDecoder>,
@@ -572,6 +574,7 @@ impl Encoder {
             EncoderCfg::VRAM(vram) => match vram.feature.data_format {
                 hwcodec::common::DataFormat::H264 => CodecFormat::H264,
                 hwcodec::common::DataFormat::H265 => CodecFormat::H265,
+                hwcodec::common::DataFormat::AV1 => CodecFormat::AV1,
                 _ => {
                     log::error!(
                         "should not reach here, vram not support {:?}",
@@ -729,7 +732,7 @@ impl Decoder {
         #[cfg(feature = "hwcodec")]
         let (mut av1_ram, mut h264_ram, mut h265_ram) = (None, None, None);
         #[cfg(feature = "vram")]
-        let (mut h264_vram, mut h265_vram) = (None, None);
+        let (mut av1_vram, mut h264_vram, mut h265_vram) = (None, None, None);
         #[cfg(feature = "mediacodec")]
         let (mut h264_media_codec, mut h265_media_codec) = (None, None);
         let mut valid = false;
@@ -754,8 +757,22 @@ impl Decoder {
                 valid = vp9.is_some();
             }
             CodecFormat::AV1 => {
+                #[cfg(feature = "vram")]
+                if !valid && enable_vram_option(false) && _luid.clone().unwrap_or_default() != 0 {
+                    match VRamDecoder::new(format, _luid) {
+                        Ok(v) => {
+                            log::info!("AV1 VRAM hardware decoder active (native zero-copy)");
+                            av1_vram = Some(v);
+                        }
+                        Err(e) => log::warn!(
+                            "create AV1 vram decoder failed, falling back to RAM/AomDecoder: {}",
+                            e
+                        ),
+                    }
+                    valid = av1_vram.is_some();
+                }
                 #[cfg(feature = "hwcodec")]
-                if enable_hwcodec_option() && HwRamDecoder::try_get(format).is_some() {
+                if !valid && enable_hwcodec_option() && HwRamDecoder::try_get(format).is_some() {
                     match HwRamDecoder::new(format) {
                         Ok(v) => {
                             log::info!("AV1 hardware decoder active (VideoToolbox/FFmpeg)");
@@ -767,17 +784,19 @@ impl Decoder {
                         ),
                     }
                 }
-                match AomDecoder::new() {
-                    Ok(v) => av1 = Some(v),
-                    Err(e) => log::error!("create AV1 decoder failed: {}", e),
-                }
-                #[cfg(feature = "hwcodec")]
-                {
-                    valid = av1_ram.is_some() || av1.is_some();
-                }
-                #[cfg(not(feature = "hwcodec"))]
-                {
-                    valid = av1.is_some();
+                if !valid {
+                    match AomDecoder::new() {
+                        Ok(v) => av1 = Some(v),
+                        Err(e) => log::error!("create AV1 decoder failed: {}", e),
+                    }
+                    #[cfg(feature = "hwcodec")]
+                    {
+                        valid = av1_ram.is_some() || av1.is_some();
+                    }
+                    #[cfg(not(feature = "hwcodec"))]
+                    {
+                        valid = av1.is_some();
+                    }
                 }
             }
             CodecFormat::H264 => {
@@ -852,6 +871,8 @@ impl Decoder {
             #[cfg(feature = "hwcodec")]
             h265_ram,
             #[cfg(feature = "vram")]
+            av1_vram,
+            #[cfg(feature = "vram")]
             h264_vram,
             #[cfg(feature = "vram")]
             h265_vram,
@@ -881,6 +902,7 @@ impl Decoder {
     #[cfg(feature = "vram")]
     pub fn vram_telemetry(&self) -> Option<DecoderTelemetry> {
         match self.format {
+            CodecFormat::AV1 => self.av1_vram.as_ref().and_then(|d| d.telemetry()),
             CodecFormat::H264 => self.h264_vram.as_ref().and_then(|d| d.telemetry()),
             CodecFormat::H265 => self.h265_vram.as_ref().and_then(|d| d.telemetry()),
             _ => None,
@@ -891,6 +913,11 @@ impl Decoder {
     #[cfg(feature = "vram")]
     pub fn set_vram_max_display_delay(&mut self, max_delay: u32) -> ResultType<()> {
         match self.format {
+            CodecFormat::AV1 => {
+                if let Some(d) = self.av1_vram.as_mut() {
+                    d.set_max_display_delay(max_delay)?;
+                }
+            }
             CodecFormat::H264 => {
                 if let Some(d) = self.h264_vram.as_mut() {
                     d.set_max_display_delay(max_delay)?;
@@ -910,6 +937,7 @@ impl Decoder {
     #[cfg(feature = "vram")]
     pub fn is_native_nvdec(&self) -> bool {
         match self.format {
+            CodecFormat::AV1 => self.av1_vram.as_ref().map(|d| d.is_native_nvdec()).unwrap_or(false),
             CodecFormat::H264 => self.h264_vram.as_ref().map(|d| d.is_native_nvdec()).unwrap_or(false),
             CodecFormat::H265 => self.h265_vram.as_ref().map(|d| d.is_native_nvdec()).unwrap_or(false),
             _ => false,
@@ -921,6 +949,7 @@ impl Decoder {
     #[cfg(feature = "vram")]
     pub fn is_native_vram(&self) -> bool {
         match self.format {
+            CodecFormat::AV1 => self.av1_vram.as_ref().map(|d| d.is_native_vram()).unwrap_or(false),
             CodecFormat::H264 => self.h264_vram.as_ref().map(|d| d.is_native_vram()).unwrap_or(false),
             CodecFormat::H265 => self.h265_vram.as_ref().map(|d| d.is_native_vram()).unwrap_or(false),
             _ => false,
@@ -931,6 +960,11 @@ impl Decoder {
     #[cfg(feature = "vram")]
     pub fn vram_flush(&mut self) -> ResultType<()> {
         match self.format {
+            CodecFormat::AV1 => {
+                if let Some(d) = self.av1_vram.as_mut() {
+                    let _ = d.flush()?;
+                }
+            }
             CodecFormat::H264 => {
                 if let Some(d) = self.h264_vram.as_mut() {
                     let _ = d.flush()?;
@@ -950,6 +984,11 @@ impl Decoder {
     #[cfg(feature = "vram")]
     pub fn apply_vram_control(&mut self, params: &crate::vram::DecoderControlParams) -> ResultType<()> {
         match self.format {
+            CodecFormat::AV1 => {
+                if let Some(d) = self.av1_vram.as_mut() {
+                    let _ = d.apply_control(params)?;
+                }
+            }
             CodecFormat::H264 => {
                 if let Some(d) = self.h264_vram.as_mut() {
                     let _ = d.apply_control(params)?;
@@ -1020,6 +1059,73 @@ impl Decoder {
                 }
             }
             video_frame::Union::Av1s(av1s) => {
+                #[cfg(feature = "vram")]
+                if let Some(decoder) = &mut self.av1_vram {
+                    *chroma = Some(Chroma::I420);
+                    let has_keyframe = av1s.frames.iter().any(|f| f.key);
+                    match Decoder::handle_vram_video_frame(decoder, av1s, _texture) {
+                        Ok(true) => {
+                            *_pixelbuffer = false;
+                            self.clear_awaiting_idr();
+                            return Ok(true);
+                        }
+                        Ok(false) => {
+                            *_pixelbuffer = false;
+                            return Ok(false);
+                        }
+                        Err(e) => {
+                            let err_str = e.to_string();
+                            if err_str == "-2" {
+                                log::warn!(
+                                    "AV1 VRAM missing reference ({}), keeping VRAM decoder and requesting IDR",
+                                    err_str
+                                );
+                                self.mark_awaiting_idr(1500);
+                                return self.request_idr_throttled(
+                                    250,
+                                    format!("AV1 VRAM missing ref ({err_str})"),
+                                );
+                            }
+                            if self.is_awaiting_idr() && !has_keyframe {
+                                return self.request_idr_throttled(
+                                    300,
+                                    format!("AV1 VRAM awaiting IDR ({err_str})"),
+                                );
+                            }
+                            self.vram_consecutive_errors =
+                                self.vram_consecutive_errors.saturating_add(1);
+                            if !has_keyframe && self.vram_consecutive_errors < 3 {
+                                log::warn!(
+                                    "AV1 VRAM transient decode error #{} ({}), requesting IDR before fallback",
+                                    self.vram_consecutive_errors,
+                                    err_str
+                                );
+                                self.mark_awaiting_idr(1500);
+                                return self.request_idr_throttled(
+                                    250,
+                                    format!("AV1 VRAM transient error ({err_str})"),
+                                );
+                            }
+                            log::warn!(
+                                "AV1 VRAM decode failed ({}), falling back to RAM/AomDecoder",
+                                err_str
+                            );
+                            self.av1_vram = None;
+                            self.vram_consecutive_errors = 0;
+                            self.mark_awaiting_idr(1500);
+                            #[cfg(feature = "hwcodec")]
+                            if self.av1_ram.is_none()
+                                && enable_hwcodec_option()
+                                && HwRamDecoder::try_get(CodecFormat::AV1).is_some()
+                            {
+                                self.av1_ram = HwRamDecoder::new(CodecFormat::AV1).ok();
+                            }
+                            if self.av1.is_none() {
+                                self.av1 = AomDecoder::new().ok();
+                            }
+                        }
+                    }
+                }
                 #[cfg(feature = "hwcodec")]
                 if let Some(hw_av1) = &mut self.av1_ram {
                     match Decoder::handle_hwram_video_frame(
@@ -1035,6 +1141,7 @@ impl Decoder {
                             if chroma.is_none() {
                                 *chroma = Some(Chroma::I420);
                             }
+                            self.clear_awaiting_idr();
                             return Ok(res);
                         }
                         Err(e) => {
@@ -1043,6 +1150,9 @@ impl Decoder {
                                 e
                             );
                             self.av1_ram = None;
+                            if self.av1.is_none() {
+                                self.av1 = AomDecoder::new().ok();
+                            }
                         }
                     }
                 }

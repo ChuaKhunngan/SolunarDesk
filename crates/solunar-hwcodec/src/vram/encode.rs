@@ -737,6 +737,138 @@ impl Display for EncodeFrame {
 pub fn available(d: DynamicContext) -> Vec<FeatureContext> {
     use log::debug;
 
+    let mut outputs = Vec::<FeatureContext>::new();
+    let mut exclude_luid_formats = Vec::<(i64, i32)>::new();
+
+    #[cfg(windows)]
+    let mut need_ffmpeg_fallback = false;
+    #[cfg(not(windows))]
+    let need_ffmpeg_fallback = true;
+
+    #[cfg(windows)]
+    {
+        use crate::common::DataFormat::{AV1, H264, H265};
+
+        let nv_disabled = std::env::var("SOLUNAR_DISABLE_NVENC_NATIVE")
+            .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+            .unwrap_or(false);
+        let amf_disabled = std::env::var("SOLUNAR_DISABLE_AMF_NATIVE")
+            .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+            .unwrap_or(false);
+        let qsv_disabled = std::env::var("SOLUNAR_DISABLE_QSV_NATIVE")
+            .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+            .unwrap_or(false);
+
+        let adapters = crate::common::enum_dxgi_adapters();
+        if adapters.is_empty() {
+            need_ffmpeg_fallback = true;
+        }
+        let w = if d.width > 0 { d.width } else { 1280 };
+        let h = if d.height > 0 { d.height } else { 720 };
+        let kbps = if d.kbitrate > 0 { d.kbitrate } else { 5000 };
+        let fps = if d.framerate > 0 { d.framerate } else { 60 };
+        let gop = if d.gop > 0 { d.gop } else { crate::common::MAX_GOP as i32 };
+
+        for (luid, vendor) in adapters {
+            let vendor_disabled = match vendor {
+                NV => nv_disabled,
+                AMF => amf_disabled,
+                MFX => qsv_disabled,
+                _ => true,
+            };
+            if vendor_disabled {
+                need_ffmpeg_fallback = true;
+                continue;
+            }
+            for fmt in [H264, H265, AV1] {
+                let ok = unsafe {
+                    match vendor {
+                        NV => {
+                            let enc = nv::nvenc_native_new_encoder(
+                                std::ptr::null_mut(),
+                                luid,
+                                fmt as i32,
+                                w,
+                                h,
+                                kbps,
+                                fps,
+                                gop,
+                                0,
+                            );
+                            if !enc.is_null() {
+                                nv::nvenc_native_destroy_encoder(enc);
+                                true
+                            } else {
+                                false
+                            }
+                        }
+                        AMF => {
+                            let enc = amf::amf_enc_native_new_encoder(
+                                std::ptr::null_mut(),
+                                luid,
+                                fmt as i32,
+                                w,
+                                h,
+                                kbps,
+                                fps,
+                                gop,
+                                0,
+                            );
+                            if !enc.is_null() {
+                                amf::amf_enc_native_destroy_encoder(enc);
+                                true
+                            } else {
+                                false
+                            }
+                        }
+                        MFX => {
+                            let enc = mfx::qsv_enc_native_new_encoder(
+                                std::ptr::null_mut(),
+                                luid,
+                                fmt as i32,
+                                w,
+                                h,
+                                kbps,
+                                fps,
+                                gop,
+                                0,
+                            );
+                            if !enc.is_null() {
+                                mfx::qsv_enc_native_destroy_encoder(enc);
+                                true
+                            } else {
+                                false
+                            }
+                        }
+                        _ => false,
+                    }
+                };
+                if ok {
+                    info!(
+                        "Native VRAM encoder available: vendor={:?}, luid={}, format={:?}",
+                        vendor, luid, fmt
+                    );
+                    exclude_luid_formats.push((luid, fmt as i32));
+                    outputs.push(FeatureContext {
+                        driver: FFMPEG,
+                        vendor: vendor.clone(),
+                        data_format: fmt,
+                        luid,
+                    });
+                } else {
+                    debug!(
+                        "Native VRAM encoder probe skipped/unsupported: vendor={:?}, luid={}, format={:?}",
+                        vendor, luid, fmt
+                    );
+                }
+            }
+        }
+    }
+
+    if !need_ffmpeg_fallback {
+        return outputs;
+    }
+
     let mut natives: Vec<_> = vec![];
     natives.append(
         &mut ffmpeg::possible_support_encoders()
@@ -757,12 +889,9 @@ pub fn available(d: DynamicContext) -> Vec<FeatureContext> {
         })
         .collect();
 
-    let mut outputs = Vec::<EncodeContext>::new();
-    let mut exclude_luid_formats = Vec::<(i64, i32)>::new();
-
     for input in inputs {
         debug!(
-            "Testing vram encoder: driver={:?}, format={:?}",
+            "Testing vram encoder (FFmpeg fallback): driver={:?}, format={:?}",
             input.f.driver, input.f.data_format
         );
 
@@ -800,9 +929,9 @@ pub fn available(d: DynamicContext) -> Vec<FeatureContext> {
                     input.f.driver, desc_count
                 );
                 for i in 0..desc_count as usize {
-                    let mut input = input.clone();
-                    input.f.luid = luids[i];
-                    input.f.vendor = match vendors[i] {
+                    let mut f = input.f.clone();
+                    f.luid = luids[i];
+                    f.vendor = match vendors[i] {
                         0 => NV,
                         1 => AMF,
                         2 => MFX,
@@ -814,8 +943,8 @@ pub fn available(d: DynamicContext) -> Vec<FeatureContext> {
                             continue;
                         }
                     };
-                    exclude_luid_formats.push((luids[i], input.f.data_format as i32));
-                    outputs.push(input);
+                    exclude_luid_formats.push((luids[i], f.data_format as i32));
+                    outputs.push(f);
                 }
             }
         } else {
@@ -826,6 +955,5 @@ pub fn available(d: DynamicContext) -> Vec<FeatureContext> {
         }
     }
 
-    let result: Vec<_> = outputs.drain(..).map(|e| e.f).collect();
-    result
+    outputs
 }

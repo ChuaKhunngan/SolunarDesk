@@ -69,8 +69,8 @@ pub struct EncoderTelemetry {
     pub last_convert_us: u32,       // 最近一帧 D3D11 色域/缩放转换耗时（微秒）
     pub avg_encode_us: u32,         // last_encode_us 的指数滑动平均（EMA α=0.1，微秒）
     pub last_frame_bytes: u32,      // 最近一帧编码输出字节数
-    pub last_frame_qp: u32,         // 硬件回报帧均 QP（NVENC frameAvgQP / AMF STATISTICS_FEEDBACK）
-    pub last_frame_satd: u32,       // 硬件回报画面复杂度 SATD/SAD（NVENC frameSatd / AMF STATISTICS_FEEDBACK）
+    pub last_frame_qp: u32,         // 硬件回报帧均 QP（NVENC frameAvgQP / AMF STATISTICS_FEEDBACK；Intel oneVPL 不暴露，为 0）
+    pub last_frame_satd: u32,       // 硬件回报画面复杂度 SATD/SAD（NVENC frameSatd / AMF STATISTICS_FEEDBACK；Intel oneVPL 不暴露，为 0）
     pub last_frame_is_key: bool,    // 最近一帧是否为 IDR/I 帧
     pub current_bitrate_kbps: i32,  // 当前生效码率（kbps）
     pub current_framerate: i32,     // 当前生效帧率（fps）
@@ -93,7 +93,7 @@ pub struct EncoderTelemetry {
 - **AMD (AMF v1.5.3)**：`amf_enc_native_force_idr` / `amf_enc_native_set_runtime_params` / `amf_enc_native_get_telemetry` / `amf_enc_native_encode_repeat`
 - **Intel (oneVPL / libvpl v2.18.0)**：`qsv_enc_native_force_idr` / `qsv_enc_native_set_runtime_params` / `qsv_enc_native_get_telemetry` / `qsv_enc_native_encode_repeat`
   - 三家统一 sentinel 值：`kbitrate/framerate = 0` 保持；`vbv_window_ms = -1` 保持、`0` 自动、`>0` 显式 ms；`max_frame_bytes = 0` 保持、`-1` 清除、`>0` 启用；`min_qp/max_qp = -1` 保持、`-2` 关闭、`0..=51` 启用；EMA 统一 `α = 0.1`。
-  - AMD 硬件遥测通过 `AMF_VIDEO_ENCODER*_STATISTICS_FEEDBACK` 采集帧均 QP 与 SATD/SAD；Intel 编码侧通过 `MFXVideoENCODE_Reset` 执行原子热切（含 QP 边界自动剥离重试）。
+  - AMD 硬件遥测通过 `AMF_VIDEO_ENCODER*_STATISTICS_FEEDBACK` 采集帧均 QP 与 SATD/SAD；Intel 编码侧通过 `MFXVideoENCODE_Reset` 执行原子热切（含 QP 边界自动剥离重试）；因 Intel oneVPL `mfxBitstream` 不暴露逐帧 QP/SATD，上层 SLNP 控制器应对 `last_frame_qp == 0` 做自适应降级处理（仅依赖 `last_frame_bytes`、`last_encode_us` 与码率/网络反馈）。
 
 ---
 
@@ -149,7 +149,7 @@ pub struct DecoderTelemetry {
 - **NVIDIA (CUVID)**：`nvdec_native_flush` / `nvdec_native_set_max_display_delay` / `nvdec_native_get_telemetry`
 - **AMD (AMF v1.5.3)**：`amf_dec_native_flush` / `amf_dec_native_set_max_display_delay` / `amf_dec_native_get_telemetry`
 - **Intel (oneVPL / libvpl v2.18.0)**：`qsv_dec_native_flush` / `qsv_dec_native_set_max_display_delay` / `qsv_dec_native_get_telemetry`
-- **特殊返回码约定**：`nvdec_native_decode` / `amf_dec_native_decode` / `qsv_dec_native_decode` 返回 `-2` 表示缺少序列头/参考帧（如丢包或切屏后收到 P 帧），上层 `scrap::codec::Decoder` 会**保持 VRAM 零拷贝解码器存活**并节流请求远端发送 IDR，避免误杀硬解管线。
+- **特殊返回码约定**：`nvdec_native_decode` / `amf_dec_native_decode` / `qsv_dec_native_decode` 返回 `-2` 表示缺少序列头/参考帧（如丢包或切屏后收到 P 帧），上层 `scrap::codec::Decoder`（覆盖 H.264 / H.265 / AV1 全格式）会**保持 VRAM 零拷贝解码器存活**并节流请求远端发送 IDR，避免误杀硬解管线。
 
 ---
 
@@ -235,3 +235,18 @@ pub struct DecoderTelemetry {
 | **8-bit / 10-bit / HDR10 自动探测与热切** | 首包延迟调用 `MFXVideoDECODE_DecodeHeader` + `mfxExtVideoSignalInfo` | 自动识别 NV12 vs P010 及 BT.2020/PQ HDR10；流内触发 `MFX_WRN_VIDEO_PARAM_CHANGED` / `MFX_ERR_INCOMPATIBLE_VIDEO_PARAM` 时自动热重建解码器与表面池 |
 | **零拷贝 D3D11 输出** | `D3D11FrameAllocator` 分配真实 `ID3D11Texture2D` | 解码后直接通过 `D3D11VideoProcessor` 输出至 4 槽位 BGRA8 纹理环（`direct_interop = true`） |
 | **丢包 / 切屏缺少参考帧** | 首包非 IDR 或 `DecodeHeader` 尚未完成初始化 | 返回 `-2` → 保持原生 QSV 解码器存活并节流请求 IDR 恢复画面 |
+
+---
+
+## 7. 三家统一收口与能力探测（零 FFmpeg 热路径）
+
+1. **原生能力探测（零 FFmpeg）**：
+   - Windows 下 `hwcodec::vram::encode::available()` 与 `hwcodec::vram::decode::available()` 均通过只读 DXGI 枚举（`hwcodec_enum_dxgi_adapters`，零 D3D11 设备创建、自动过滤 WARP/软件适配器）列出全部硬件 GPU，并直接调用对应厂商原生初始化入口（`nvenc_native`/`amf_enc_native`/`qsv_enc_native` 与 `nvdec_native`/`amf_dec_native`/`qsv_dec_native`）按 `[H264, H265, AV1]` 探测可用能力。
+   - FFmpeg 探测仅在显式设置 `SOLUNAR_DISABLE_*_NATIVE=1` 或未枚举到硬件适配器时作为兜底触发。
+2. **AV1 全链路 VRAM 接入**：
+   - `scrap::codec::Encoder::set_fallback` 支持 `DataFormat::AV1`。
+   - `scrap::codec::Decoder` 完整接入 `av1_vram: Option<VRamDecoder>`，包含原生零拷贝解码、`-2` 缺参考帧保活请求 IDR、瞬时错误重试及失败自动无缝回退 `HwRamDecoder`/`AomDecoder`，且 `vram_telemetry` / `set_vram_max_display_delay` / `is_native_vram` / `vram_flush` / `apply_vram_control` 全量覆盖 AV1。
+3. **三家实机验证汇总**：
+   - **NVIDIA**（T6A `RTX 4060 Laptop GPU`）：NVENC 12.1 + CUVID 编码/解码（含 H.264 / H.265 / AV1、8-bit / 10-bit / HDR10 / 4:4:4）及 SLNP 控制遥测全项通过。
+   - **AMD**（T6A `AMD Radeon(TM) Graphics`）：AMF v1.5.3 编码/解码矩阵（H.265 8-bit/SDR10/HDR10、H.264 8-bit，AV1 干净跳过）及 SLNP 控制遥测（含硬件 QP/SATD）全项通过。
+   - **Intel**（无头实机 `Intel(R) UHD Graphics 770`，独显零干扰）：oneVPL `libvpl v2.18.0` 编码/解码矩阵（H.265 8-bit/SDR10/HDR10、H.264 8-bit，AV1 干净跳过）及 SLNP 控制遥测全项通过。

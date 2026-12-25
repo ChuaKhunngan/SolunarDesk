@@ -181,6 +181,9 @@ extern "C" void hwcodec_get_d3d11_texture_width_height(ID3D11Texture2D *texture,
 
 extern "C" int32_t hwcodec_query_adapter_is_uma(int64_t luid);
 
+extern "C" int32_t hwcodec_enum_dxgi_adapters(int64_t *luids, int32_t *vendors,
+                                              int32_t max_count);
+
 extern "C" int32_t add_process_to_new_job(DWORD process_id);
 
 #endif

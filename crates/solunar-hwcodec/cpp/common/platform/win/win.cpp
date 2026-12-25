@@ -1393,6 +1393,9 @@ AdapterVendor NativeDevice::GetVendor() {
 }
 
 bool NativeDevice::support_decode(DataFormat format) {
+  // D3D11_DECODER_PROFILE_AV1_VLD_PROFILE0 ({b8be4ccb-cf53-46ba-8d59-d6b8a6da5d2a})
+  static const GUID kAv1Profile0 = {
+      0xb8be4ccb, 0xcf53, 0x46ba, {0x8d, 0x59, 0xd6, 0xb8, 0xa6, 0xda, 0x5d, 0x2a}};
   const GUID *guid = nullptr;
   switch (format) {
   case H264:
@@ -1400,6 +1403,9 @@ bool NativeDevice::support_decode(DataFormat format) {
     break;
   case H265:
     guid = &D3D11_DECODER_PROFILE_HEVC_VLD_MAIN;
+    break;
+  case AV1:
+    guid = &kAv1Profile0;
     break;
   default:
     return false;
@@ -1658,6 +1664,62 @@ int32_t hwcodec_query_adapter_is_uma(int64_t luid) {
     return -1;
   }
   return arch.UMA ? 1 : 0;
+}
+
+int32_t hwcodec_enum_dxgi_adapters(int64_t *luids, int32_t *vendors,
+                                   int32_t max_count) {
+  if (!luids || !vendors || max_count <= 0) {
+    return 0;
+  }
+  ComPtr<IDXGIFactory1> factory1 = nullptr;
+  if (FAILED(CreateDXGIFactory1(
+          IID_IDXGIFactory1,
+          (void **)factory1.ReleaseAndGetAddressOf())) ||
+      !factory1) {
+    return 0;
+  }
+
+  int32_t count = 0;
+  ComPtr<IDXGIAdapter1> tmpAdapter = nullptr;
+  UINT i = 0;
+  while (count < max_count &&
+         SUCCEEDED(factory1->EnumAdapters1(
+             i, tmpAdapter.ReleaseAndGetAddressOf()))) {
+    i++;
+    DXGI_ADAPTER_DESC1 desc = {};
+    if (FAILED(tmpAdapter->GetDesc1(&desc))) {
+      continue;
+    }
+    if (desc.VendorId == 0x1414 ||
+        (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) != 0) {
+      continue;
+    }
+    int32_t vendor = -1;
+    if (desc.VendorId == ADAPTER_VENDOR_NVIDIA) {
+      vendor = 0;
+    } else if (desc.VendorId == ADAPTER_VENDOR_AMD) {
+      vendor = 1;
+    } else if (desc.VendorId == ADAPTER_VENDOR_INTEL) {
+      vendor = 2;
+    } else {
+      continue;
+    }
+    int64_t luid = LUID(desc);
+    bool dup = false;
+    for (int32_t j = 0; j < count; ++j) {
+      if (luids[j] == luid) {
+        dup = true;
+        break;
+      }
+    }
+    if (dup) {
+      continue;
+    }
+    luids[count] = luid;
+    vendors[count] = vendor;
+    count++;
+  }
+  return count;
 }
 
 int32_t add_process_to_new_job(DWORD process_id) {

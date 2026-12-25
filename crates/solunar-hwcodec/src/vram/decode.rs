@@ -496,6 +496,114 @@ pub struct DecodeFrame {
 pub fn available() -> Vec<DecodeContext> {
     use log::debug;
 
+    let mut outputs = Vec::<DecodeContext>::new();
+    let mut exclude_luid_formats = Vec::<(i64, i32)>::new();
+
+    #[cfg(windows)]
+    let mut need_ffmpeg_fallback = false;
+    #[cfg(not(windows))]
+    let need_ffmpeg_fallback = true;
+
+    #[cfg(windows)]
+    {
+        let nv_disabled = std::env::var("SOLUNAR_DISABLE_NVDEC_NATIVE")
+            .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+            .unwrap_or(false);
+        let amf_disabled = std::env::var("SOLUNAR_DISABLE_AMF_NATIVE")
+            .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+            .unwrap_or(false);
+        let qsv_disabled = std::env::var("SOLUNAR_DISABLE_QSV_NATIVE")
+            .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+            .unwrap_or(false);
+
+        let adapters = crate::common::enum_dxgi_adapters();
+        if adapters.is_empty() {
+            need_ffmpeg_fallback = true;
+        }
+
+        for (luid, vendor) in adapters {
+            let vendor_disabled = match vendor {
+                NV => nv_disabled,
+                AMF => amf_disabled,
+                MFX => qsv_disabled,
+                _ => true,
+            };
+            if vendor_disabled {
+                need_ffmpeg_fallback = true;
+                continue;
+            }
+            for fmt in [H264, H265, AV1] {
+                let ok = unsafe {
+                    match vendor {
+                        NV => {
+                            let dec = nv::nvdec_native_new_decoder(
+                                std::ptr::null_mut(),
+                                luid,
+                                fmt as i32,
+                            );
+                            if !dec.is_null() {
+                                nv::nvdec_native_destroy_decoder(dec);
+                                true
+                            } else {
+                                false
+                            }
+                        }
+                        AMF => {
+                            let dec = amf::amf_dec_native_new_decoder(
+                                std::ptr::null_mut(),
+                                luid,
+                                fmt as i32,
+                            );
+                            if !dec.is_null() {
+                                amf::amf_dec_native_destroy_decoder(dec);
+                                true
+                            } else {
+                                false
+                            }
+                        }
+                        MFX => {
+                            let dec = mfx::qsv_dec_native_new_decoder(
+                                std::ptr::null_mut(),
+                                luid,
+                                fmt as i32,
+                            );
+                            if !dec.is_null() {
+                                mfx::qsv_dec_native_destroy_decoder(dec);
+                                true
+                            } else {
+                                false
+                            }
+                        }
+                        _ => false,
+                    }
+                };
+                if ok {
+                    info!(
+                        "Native VRAM decoder available: vendor={:?}, luid={}, format={:?}",
+                        vendor, luid, fmt
+                    );
+                    exclude_luid_formats.push((luid, fmt as i32));
+                    outputs.push(DecodeContext {
+                        device: None,
+                        driver: FFMPEG,
+                        vendor: vendor.clone(),
+                        data_format: fmt,
+                        luid,
+                    });
+                } else {
+                    debug!(
+                        "Native VRAM decoder probe skipped/unsupported: vendor={:?}, luid={}, format={:?}",
+                        vendor, luid, fmt
+                    );
+                }
+            }
+        }
+    }
+
+    if !need_ffmpeg_fallback {
+        return outputs;
+    }
+
     let mut codecs: Vec<_> = vec![];
     codecs.append(
         &mut ffmpeg::possible_support_decoders()
@@ -515,14 +623,12 @@ pub fn available() -> Vec<DecodeContext> {
         })
         .collect();
 
-    let mut outputs = Vec::<DecodeContext>::new();
-    let mut exclude_luid_formats = Vec::<(i64, i32)>::new();
     let buf264 = &crate::common::DATA_H264_720P[..];
     let buf265 = &crate::common::DATA_H265_720P[..];
 
     for input in inputs {
         debug!(
-            "Testing vram decoder: driver={:?}, format={:?}",
+            "Testing vram decoder (FFmpeg fallback): driver={:?}, format={:?}",
             input.driver, input.data_format
         );
 

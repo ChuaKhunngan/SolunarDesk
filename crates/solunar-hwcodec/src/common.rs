@@ -130,6 +130,37 @@ pub fn query_adapter_is_uma(luid: i64) -> Option<bool> {
     }
 }
 
+/// Enumerates hardware DXGI adapters on Windows via read-only `EnumAdapters1`
+/// (zero D3D11 device creation, skips WARP/software adapters), returning
+/// `(luid, vendor)` pairs where `vendor` is `Driver::NV`, `Driver::AMF`, or `Driver::MFX`.
+#[cfg(windows)]
+pub(crate) fn enum_dxgi_adapters() -> Vec<(i64, Driver)> {
+    extern "C" {
+        fn hwcodec_enum_dxgi_adapters(luids: *mut i64, vendors: *mut i32, max_count: i32) -> i32;
+    }
+    const MAX_ADAPTERS: usize = 16;
+    let mut luids = [0i64; MAX_ADAPTERS];
+    let mut vendors = [0i32; MAX_ADAPTERS];
+    let count = unsafe {
+        hwcodec_enum_dxgi_adapters(luids.as_mut_ptr(), vendors.as_mut_ptr(), MAX_ADAPTERS as i32)
+    };
+    if count <= 0 {
+        return Vec::new();
+    }
+    let n = (count as usize).min(MAX_ADAPTERS);
+    let mut out = Vec::with_capacity(n);
+    for i in 0..n {
+        let vendor = match vendors[i] {
+            0 => Driver::NV,
+            1 => Driver::AMF,
+            2 => Driver::MFX,
+            _ => continue,
+        };
+        out.push((luids[i], vendor));
+    }
+    out
+}
+
 // called by child process
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub fn setup_parent_death_signal() {
