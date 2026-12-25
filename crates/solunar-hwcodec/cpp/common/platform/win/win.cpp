@@ -8,6 +8,7 @@
 #include <vector>
 
 #include <d3d11.h>
+#include <d3d12.h>
 #include <dxgi.h>
 
 #include "win.h"
@@ -1502,6 +1503,62 @@ void hwcodec_get_d3d11_texture_width_height(ID3D11Texture2D *texture, int *w,
   texture->GetDesc(&desc);
   *w = desc.Width;
   *h = desc.Height;
+}
+
+int32_t hwcodec_query_adapter_is_uma(int64_t luid) {
+  using PfnD3D12CreateDevice =
+      HRESULT(WINAPI *)(IUnknown *, D3D_FEATURE_LEVEL, REFIID, void **);
+  static PfnD3D12CreateDevice pD3D12CreateDevice = []() -> PfnD3D12CreateDevice {
+    HMODULE mod = LoadLibraryA("d3d12.dll");
+    if (!mod)
+      return nullptr;
+    return reinterpret_cast<PfnD3D12CreateDevice>(
+        GetProcAddress(mod, "D3D12CreateDevice"));
+  }();
+  if (!pD3D12CreateDevice) {
+    return -1;
+  }
+
+  ComPtr<IDXGIFactory1> factory1 = nullptr;
+  if (FAILED(CreateDXGIFactory1(
+          IID_IDXGIFactory1,
+          (void **)factory1.ReleaseAndGetAddressOf())) ||
+      !factory1) {
+    return -1;
+  }
+
+  ComPtr<IDXGIAdapter1> targetAdapter = nullptr;
+  ComPtr<IDXGIAdapter1> tmpAdapter = nullptr;
+  UINT i = 0;
+  while (SUCCEEDED(
+      factory1->EnumAdapters1(i, tmpAdapter.ReleaseAndGetAddressOf()))) {
+    i++;
+    DXGI_ADAPTER_DESC1 desc = {};
+    if (SUCCEEDED(tmpAdapter->GetDesc1(&desc)) && LUID(desc) == luid) {
+      targetAdapter.Swap(tmpAdapter);
+      break;
+    }
+  }
+  if (!targetAdapter) {
+    return -1;
+  }
+
+  ComPtr<ID3D12Device> d3d12Device = nullptr;
+  HRESULT hr = pD3D12CreateDevice(
+      targetAdapter.Get(), D3D_FEATURE_LEVEL_11_0, __uuidof(ID3D12Device),
+      reinterpret_cast<void **>(d3d12Device.ReleaseAndGetAddressOf()));
+  if (FAILED(hr) || !d3d12Device) {
+    return -1;
+  }
+
+  D3D12_FEATURE_DATA_ARCHITECTURE arch = {};
+  arch.NodeIndex = 0;
+  hr = d3d12Device->CheckFeatureSupport(D3D12_FEATURE_ARCHITECTURE, &arch,
+                                        sizeof(arch));
+  if (FAILED(hr)) {
+    return -1;
+  }
+  return arch.UMA ? 1 : 0;
 }
 
 int32_t add_process_to_new_job(DWORD process_id) {

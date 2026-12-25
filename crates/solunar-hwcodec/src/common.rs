@@ -108,6 +108,28 @@ pub fn get_gpu_signature() -> u64 {
     }
 }
 
+/// Returns `Some(true)` if the DXGI adapter with `luid` uses Unified Memory
+/// Architecture (integrated GPU), `Some(false)` if discrete, or `None` if
+/// unavailable on this platform or driver.
+pub fn query_adapter_is_uma(luid: i64) -> Option<bool> {
+    #[cfg(windows)]
+    {
+        extern "C" {
+            fn hwcodec_query_adapter_is_uma(luid: i64) -> i32;
+        }
+        match unsafe { hwcodec_query_adapter_is_uma(luid) } {
+            1 => Some(true),
+            0 => Some(false),
+            _ => None,
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = luid;
+        None
+    }
+}
+
 // called by child process
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub fn setup_parent_death_signal() {

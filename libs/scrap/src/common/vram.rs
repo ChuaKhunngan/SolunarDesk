@@ -35,6 +35,7 @@ mod repeat_tests;
 lazy_static::lazy_static! {
     static ref ENOCDE_NOT_USE: Arc<Mutex<HashMap<String, bool>>> = Default::default();
     static ref FALLBACK_GDI_DISPLAYS: Arc<Mutex<HashSet<String>>> = Default::default();
+    static ref ADAPTER_UMA_CACHE: Mutex<HashMap<i64, Option<bool>>> = Default::default();
 }
 
 static VRAM_CUDA_I444_UNSUPPORTED: std::sync::atomic::AtomicBool =
@@ -661,21 +662,32 @@ const DISCRETE_GPU_MIN_VRAM_BYTES: u64 = 512 * 1024 * 1024;
 struct AdapterVramInfo {
     dedicated_vram: u64,
     is_software: bool,
+    /// Authoritative D3D12 `D3D12_FEATURE_ARCHITECTURE::UMA` flag when available:
+    /// `Some(true)` = integrated / UMA GPU (even when BIOS allocates 512MB-4GB+ UMA),
+    /// `Some(false)` = discrete GPU, `None` = fall back to VRAM threshold heuristic.
+    is_uma: Option<bool>,
 }
 
 impl AdapterVramInfo {
     fn is_discrete(&self) -> bool {
-        !self.is_software && self.dedicated_vram >= DISCRETE_GPU_MIN_VRAM_BYTES
+        if self.is_software {
+            return false;
+        }
+        match self.is_uma {
+            Some(is_uma) => !is_uma,
+            None => self.dedicated_vram >= DISCRETE_GPU_MIN_VRAM_BYTES,
+        }
     }
 }
 
 /// Select the VRAM encoder feature for a display:
 /// - Default (strictly preserved): same-GPU zero-copy (`e.luid == capture_luid`).
 /// - Exception (hybrid-GPU laptops / dual-GPU hosts): when the capture display is
-///   driven by an integrated GPU (`dedicated_vram < 512MB`) and at least one
-///   discrete hardware GPU (`dedicated_vram >= 512MB`, non-software) supports
-///   encoding `format`, offload to the discrete GPU with the largest dedicated
-///   VRAM regardless of vendor (NVIDIA / AMD / Intel Arc treated equally).
+///   driven by an integrated GPU (D3D12 `UMA == true`, or fallback
+///   `dedicated_vram < 512MB` when D3D12 is unavailable) and at least one
+///   discrete hardware GPU supports encoding `format`, offload to the discrete
+///   GPU with the largest dedicated VRAM regardless of vendor (NVIDIA / AMD /
+///   Intel Arc treated equally).
 fn select_vram_feature_with_adapter_info(
     candidates: &[FeatureContext],
     capture_luid: i64,
@@ -730,6 +742,32 @@ fn select_vram_feature_with_adapter_info(
 }
 
 #[cfg(windows)]
+fn cached_adapter_is_uma(luid: i64, vendor_id: u32, dedicated_vram: u64) -> Option<bool> {
+    if let Ok(cache) = ADAPTER_UMA_CACHE.lock() {
+        if let Some(&cached) = cache.get(&luid) {
+            return cached;
+        }
+    }
+    let is_uma = hwcodec::common::query_adapter_is_uma(luid);
+    let discrete = match is_uma {
+        Some(uma) => !uma,
+        None => dedicated_vram >= DISCRETE_GPU_MIN_VRAM_BYTES,
+    };
+    log::info!(
+        "DXGI adapter classification: luid={}, vendor=0x{:04x}, dedicated_vram={}MB, uma={:?}, discrete={}",
+        luid,
+        vendor_id,
+        dedicated_vram / (1024 * 1024),
+        is_uma,
+        discrete
+    );
+    if let Ok(mut cache) = ADAPTER_UMA_CACHE.lock() {
+        cache.insert(luid, is_uma);
+    }
+    is_uma
+}
+
+#[cfg(windows)]
 fn query_dxgi_adapter_vram_info() -> HashMap<i64, AdapterVramInfo> {
     use winapi::shared::dxgi::{
         CreateDXGIFactory1, IDXGIAdapter1, IDXGIFactory1, DXGI_ADAPTER_DESC1,
@@ -761,11 +799,18 @@ fn query_dxgi_adapter_vram_info() -> HashMap<i64, AdapterVramInfo> {
                     | (desc.AdapterLuid.LowPart as i64);
                 let is_software = desc.VendorId == 0x1414
                     || (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) != 0;
+                let dedicated_vram = desc.DedicatedVideoMemory as u64;
+                let is_uma = if is_software {
+                    None
+                } else {
+                    cached_adapter_is_uma(luid, desc.VendorId, dedicated_vram)
+                };
                 map.insert(
                     luid,
                     AdapterVramInfo {
-                        dedicated_vram: desc.DedicatedVideoMemory as u64,
+                        dedicated_vram,
                         is_software,
+                        is_uma,
                     },
                 );
             }
@@ -810,6 +855,7 @@ mod cross_gpu_selection_tests {
             AdapterVramInfo {
                 dedicated_vram: 8 * 1024 * 1024 * 1024,
                 is_software: false,
+                is_uma: Some(false),
             },
         );
         adapters.insert(
@@ -817,6 +863,7 @@ mod cross_gpu_selection_tests {
             AdapterVramInfo {
                 dedicated_vram: 24 * 1024 * 1024 * 1024,
                 is_software: false,
+                is_uma: Some(false),
             },
         );
         let selected = select_vram_feature_with_adapter_info(&candidates, cap_luid, &adapters)
@@ -832,13 +879,45 @@ mod cross_gpu_selection_tests {
         adapters.insert(
             igpu,
             AdapterVramInfo {
-                dedicated_vram: 256 * 1024 * 1024,
+                dedicated_vram: 4 * 1024 * 1024 * 1024,
                 is_software: false,
+                is_uma: Some(true),
             },
         );
         let selected = select_vram_feature_with_adapter_info(&candidates, igpu, &adapters)
             .expect("should select igpu encoder");
         assert_eq!(selected.luid, igpu);
+    }
+
+    #[test]
+    fn large_uma_igpu_offloads_to_discrete_gpu() {
+        // Regression test: Ryzen / modern iGPUs often reserve 512MB-4GB UMA VRAM.
+        let igpu = 64500;
+        let nv_dgpu = 51337311;
+        let mut adapters = HashMap::new();
+        adapters.insert(
+            igpu,
+            AdapterVramInfo {
+                dedicated_vram: 4 * 1024 * 1024 * 1024,
+                is_software: false,
+                is_uma: Some(true),
+            },
+        );
+        adapters.insert(
+            nv_dgpu,
+            AdapterVramInfo {
+                dedicated_vram: 8 * 1024 * 1024 * 1024,
+                is_software: false,
+                is_uma: Some(false),
+            },
+        );
+        let candidates = vec![
+            make_feature(igpu, Vendor::AMD),
+            make_feature(nv_dgpu, Vendor::NV),
+        ];
+        let selected = select_vram_feature_with_adapter_info(&candidates, igpu, &adapters)
+            .expect("should offload 4GB UMA iGPU to discrete GPU");
+        assert_eq!(selected.luid, nv_dgpu);
     }
 
     #[test]
@@ -849,13 +928,14 @@ mod cross_gpu_selection_tests {
         let nv_dgpu = 400;
         let warp = 500;
 
-        // Case 1: AMD iGPU + NVIDIA dGPU -> offloads to NVIDIA
+        // Case 1: AMD iGPU + NVIDIA dGPU (fallback VRAM heuristic when UMA is None)
         let mut adapters = HashMap::new();
         adapters.insert(
             igpu,
             AdapterVramInfo {
                 dedicated_vram: 256 * 1024 * 1024,
                 is_software: false,
+                is_uma: None,
             },
         );
         adapters.insert(
@@ -863,6 +943,7 @@ mod cross_gpu_selection_tests {
             AdapterVramInfo {
                 dedicated_vram: 8 * 1024 * 1024 * 1024,
                 is_software: false,
+                is_uma: None,
             },
         );
         adapters.insert(
@@ -870,6 +951,7 @@ mod cross_gpu_selection_tests {
             AdapterVramInfo {
                 dedicated_vram: 16 * 1024 * 1024 * 1024,
                 is_software: true,
+                is_uma: Some(false),
             },
         );
         let candidates = vec![
@@ -888,6 +970,7 @@ mod cross_gpu_selection_tests {
             AdapterVramInfo {
                 dedicated_vram: 128 * 1024 * 1024,
                 is_software: false,
+                is_uma: Some(true),
             },
         );
         adapters2.insert(
@@ -895,6 +978,7 @@ mod cross_gpu_selection_tests {
             AdapterVramInfo {
                 dedicated_vram: 12 * 1024 * 1024 * 1024,
                 is_software: false,
+                is_uma: Some(false),
             },
         );
         let candidates2 = vec![
@@ -912,6 +996,7 @@ mod cross_gpu_selection_tests {
             AdapterVramInfo {
                 dedicated_vram: 256 * 1024 * 1024,
                 is_software: false,
+                is_uma: Some(true),
             },
         );
         adapters3.insert(
@@ -919,6 +1004,7 @@ mod cross_gpu_selection_tests {
             AdapterVramInfo {
                 dedicated_vram: 16 * 1024 * 1024 * 1024,
                 is_software: false,
+                is_uma: Some(false),
             },
         );
         let candidates3 = vec![

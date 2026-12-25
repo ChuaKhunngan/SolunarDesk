@@ -12,6 +12,7 @@ extern "C" {
 #include "cuda_d3d11_interop.h"
 #endif
 
+#include <algorithm>
 #include <memory>
 #include <stdbool.h>
 #include <stdio.h>
@@ -92,10 +93,17 @@ public:
 #ifdef _WIN32
   CudaD3D11Interop cuda_interop_;
   // Lossless native-format cross-GPU staging bridge (used only when capture
-  // texture lives on a different D3D11 device than the encode dGPU).
+  // texture lives on a different D3D11 device than the encode dGPU). Uses a
+  // double-buffered write-combined staging upload ring on the dGPU plus
+  // CopyResource DMA to avoid per-frame driver staging copies from
+  // UpdateSubresource while keeping zero extra frame latency.
+  static constexpr size_t kCrossUploadRingSize = 2;
   ComPtr<ID3D11Device> cross_src_device_ = nullptr;
+  ComPtr<ID3D11DeviceContext> cross_src_ctx_ = nullptr;
   ComPtr<ID3D11Texture2D> cross_src_staging_ = nullptr;
+  ComPtr<ID3D11Texture2D> cross_dst_staging_[kCrossUploadRingSize];
   ComPtr<ID3D11Texture2D> cross_dst_texture_ = nullptr;
+  size_t cross_upload_slot_ = 0;
   UINT cross_width_ = 0;
   UINT cross_height_ = 0;
   DXGI_FORMAT cross_format_ = DXGI_FORMAT_UNKNOWN;
@@ -345,8 +353,13 @@ public:
     release([&] { cuda_interop_.Destroy(); });
     release([&] {
       cross_src_staging_.Reset();
+      for (auto &slot : cross_dst_staging_) {
+        slot.Reset();
+      }
       cross_dst_texture_.Reset();
+      cross_src_ctx_.Reset();
       cross_src_device_.Reset();
+      cross_upload_slot_ = 0;
       cross_width_ = 0;
       cross_height_ = 0;
       cross_format_ = DXGI_FORMAT_UNKNOWN;
@@ -585,6 +598,22 @@ private:
   // iGPU capture -> dGPU encode), copy the raw native DXGI texture bit-for-bit
   // (preserving exact BGRA8 / FP16 scRGB format and full bit depth, with zero
   // intermediate color-space conversion) onto `d3d11Device_`.
+  static size_t bytes_per_pixel_for_dxgi_format(DXGI_FORMAT fmt) {
+    switch (fmt) {
+    case DXGI_FORMAT_R16G16B16A16_FLOAT:
+    case DXGI_FORMAT_R16G16B16A16_UNORM:
+      return 8;
+    case DXGI_FORMAT_B8G8R8A8_UNORM:
+    case DXGI_FORMAT_B8G8R8A8_UNORM_SRGB:
+    case DXGI_FORMAT_R8G8B8A8_UNORM:
+    case DXGI_FORMAT_R8G8B8A8_UNORM_SRGB:
+    case DXGI_FORMAT_R10G10B10A2_UNORM:
+      return 4;
+    default:
+      return 0;
+    }
+  }
+
   ID3D11Texture2D *stage_cross_gpu_texture(ID3D11Texture2D *srcTex) {
     if (!srcTex || !d3d11Device_ || !d3d11DeviceContext_) {
       return nullptr;
@@ -601,13 +630,24 @@ private:
         cross_width_ != srcDesc.Width ||
         cross_height_ != srcDesc.Height ||
         cross_format_ != srcDesc.Format ||
-        !cross_src_staging_ || !cross_dst_texture_) {
+        !cross_src_ctx_ || !cross_src_staging_ || !cross_dst_texture_) {
       cross_src_staging_.Reset();
+      for (auto &slot : cross_dst_staging_) {
+        slot.Reset();
+      }
       cross_dst_texture_.Reset();
+      cross_src_ctx_.Reset();
       cross_src_device_ = srcDev;
+      cross_upload_slot_ = 0;
       cross_width_ = srcDesc.Width;
       cross_height_ = srcDesc.Height;
       cross_format_ = srcDesc.Format;
+
+      srcDev->GetImmediateContext(&cross_src_ctx_);
+      if (!cross_src_ctx_) {
+        LOG_ERROR(std::string("stage_cross_gpu_texture: failed to get source immediate context"));
+        return nullptr;
+      }
 
       D3D11_TEXTURE2D_DESC stagingDesc{};
       stagingDesc.Width = srcDesc.Width;
@@ -623,9 +663,25 @@ private:
       stagingDesc.MiscFlags = 0;
       HRESULT hr = srcDev->CreateTexture2D(&stagingDesc, nullptr, &cross_src_staging_);
       if (FAILED(hr)) {
-        LOG_ERROR(std::string("stage_cross_gpu_texture: CreateTexture2D(staging) failed, fmt=") +
+        LOG_ERROR(std::string("stage_cross_gpu_texture: CreateTexture2D(src staging) failed, fmt=") +
                   std::to_string(srcDesc.Format));
         return nullptr;
+      }
+
+      D3D11_TEXTURE2D_DESC uploadDesc = stagingDesc;
+      uploadDesc.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+      bool uploadRingReady = true;
+      for (size_t i = 0; i < kCrossUploadRingSize; ++i) {
+        hr = d3d11Device_->CreateTexture2D(&uploadDesc, nullptr, &cross_dst_staging_[i]);
+        if (FAILED(hr)) {
+          uploadRingReady = false;
+          break;
+        }
+      }
+      if (!uploadRingReady) {
+        for (auto &slot : cross_dst_staging_) {
+          slot.Reset();
+        }
       }
 
       D3D11_TEXTURE2D_DESC dstDesc{};
@@ -645,29 +701,56 @@ private:
         LOG_ERROR(std::string("stage_cross_gpu_texture: CreateTexture2D(dst) failed, fmt=") +
                   std::to_string(srcDesc.Format));
         cross_src_staging_.Reset();
+        for (auto &slot : cross_dst_staging_) {
+          slot.Reset();
+        }
         return nullptr;
       }
       LOG_INFO(std::string("Cross-GPU native texture bridge initialized: ") +
                std::to_string(srcDesc.Width) + "x" + std::to_string(srcDesc.Height) +
-               ", dxgi_fmt=" + std::to_string(srcDesc.Format));
+               ", dxgi_fmt=" + std::to_string(srcDesc.Format) +
+               ", upload_ring=" + (uploadRingReady ? "dma_double_buffer" : "update_subresource"));
     }
 
-    ComPtr<ID3D11DeviceContext> srcCtx;
-    srcDev->GetImmediateContext(&srcCtx);
-    if (!srcCtx) {
-      LOG_ERROR(std::string("stage_cross_gpu_texture: failed to get source immediate context"));
-      return nullptr;
-    }
-    srcCtx->CopySubresourceRegion(cross_src_staging_.Get(), 0, 0, 0, 0, srcTex, 0, nullptr);
-    D3D11_MAPPED_SUBRESOURCE mapped{};
-    HRESULT hr = srcCtx->Map(cross_src_staging_.Get(), 0, D3D11_MAP_READ, 0, &mapped);
+    cross_src_ctx_->CopySubresourceRegion(cross_src_staging_.Get(), 0, 0, 0, 0, srcTex, 0, nullptr);
+    D3D11_MAPPED_SUBRESOURCE srcMapped{};
+    HRESULT hr = cross_src_ctx_->Map(cross_src_staging_.Get(), 0, D3D11_MAP_READ, 0, &srcMapped);
     if (FAILED(hr)) {
-      LOG_ERROR(std::string("stage_cross_gpu_texture: Map failed"));
+      LOG_ERROR(std::string("stage_cross_gpu_texture: src Map failed"));
       return nullptr;
     }
-    d3d11DeviceContext_->UpdateSubresource(
-        cross_dst_texture_.Get(), 0, nullptr, mapped.pData, mapped.RowPitch, 0);
-    srcCtx->Unmap(cross_src_staging_.Get(), 0);
+
+    ID3D11Texture2D *dstStaging = cross_dst_staging_[cross_upload_slot_].Get();
+    D3D11_MAPPED_SUBRESOURCE dstMapped{};
+    if (dstStaging &&
+        SUCCEEDED(d3d11DeviceContext_->Map(dstStaging, 0, D3D11_MAP_WRITE, 0, &dstMapped))) {
+      cross_upload_slot_ = (cross_upload_slot_ + 1) % kCrossUploadRingSize;
+      if (srcMapped.RowPitch == dstMapped.RowPitch) {
+        memcpy(dstMapped.pData, srcMapped.pData,
+               static_cast<size_t>(srcMapped.RowPitch) * cross_height_);
+      } else {
+        const size_t minPitch = (std::min)(
+            static_cast<size_t>(srcMapped.RowPitch),
+            static_cast<size_t>(dstMapped.RowPitch));
+        const size_t bpp = bytes_per_pixel_for_dxgi_format(cross_format_);
+        const size_t rowBytes =
+            bpp > 0 ? (std::min)(static_cast<size_t>(cross_width_) * bpp, minPitch) : minPitch;
+        const uint8_t *srcRow = static_cast<const uint8_t *>(srcMapped.pData);
+        uint8_t *dstRow = static_cast<uint8_t *>(dstMapped.pData);
+        for (UINT y = 0; y < cross_height_; ++y) {
+          memcpy(dstRow, srcRow, rowBytes);
+          srcRow += srcMapped.RowPitch;
+          dstRow += dstMapped.RowPitch;
+        }
+      }
+      d3d11DeviceContext_->Unmap(dstStaging, 0);
+      cross_src_ctx_->Unmap(cross_src_staging_.Get(), 0);
+      d3d11DeviceContext_->CopyResource(cross_dst_texture_.Get(), dstStaging);
+    } else {
+      d3d11DeviceContext_->UpdateSubresource(
+          cross_dst_texture_.Get(), 0, nullptr, srcMapped.pData, srcMapped.RowPitch, 0);
+      cross_src_ctx_->Unmap(cross_src_staging_.Get(), 0);
+    }
     return cross_dst_texture_.Get();
   }
 #endif

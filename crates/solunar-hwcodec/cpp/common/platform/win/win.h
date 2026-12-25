@@ -163,6 +163,8 @@ extern "C" uint64_t GetHwcodecGpuSignature();
 extern "C" void hwcodec_get_d3d11_texture_width_height(ID3D11Texture2D *texture, int *w,
                                              int *h);
 
+extern "C" int32_t hwcodec_query_adapter_is_uma(int64_t luid);
+
 extern "C" int32_t add_process_to_new_job(DWORD process_id);
 
 #endif
