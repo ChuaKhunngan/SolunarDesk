@@ -1221,7 +1221,7 @@ pub mod solunar_vdd {
         },
         time::{Duration, Instant},
     };
-    use winapi::shared::{guiddef::GUID, winerror::ERROR_NO_MORE_ITEMS};
+    use winapi::shared::guiddef::GUID;
 
     const INF_REL_PATH: &str = r#"solunar_vdd\SolunarVDD.inf"#;
     const CER_REL_PATH: &str = r#"solunar_vdd\SolunarVDD.cer"#;
@@ -1327,9 +1327,59 @@ pub mod solunar_vdd {
     static WATCHDOG_ACTIVE: AtomicBool = AtomicBool::new(false);
 
     lazy_static::lazy_static! {
+        static ref OP_LOCK: Arc<Mutex<()>> = Default::default();
         static ref INSTALL_LOCK: Arc<Mutex<()>> = Default::default();
         static ref IOCTL_LOCK: Arc<Mutex<()>> = Default::default();
         static ref STATE: Arc<Mutex<SolunarVddState>> = Arc::new(Mutex::new(SolunarVddState::default()));
+    }
+
+    /// Win32 error codes commonly returned while a newly installed UMDF2 / IddCx
+    /// driver is still completing PnP start and `IddCxAdapterInitAsync`.
+    fn is_transient_vdd_startup_error(err: &win_device::DeviceError) -> bool {
+        let win_device::DeviceError::WinApiLastErr(_, e2) = err else {
+            return false;
+        };
+        matches!(
+            e2.raw_os_error(),
+            Some(
+                1       // ERROR_INVALID_FUNCTION
+                | 2     // ERROR_FILE_NOT_FOUND
+                | 3     // ERROR_PATH_NOT_FOUND
+                | 21    // ERROR_NOT_READY
+                | 22    // ERROR_BAD_COMMAND
+                | 31    // ERROR_GEN_FAILURE
+                | 32    // ERROR_SHARING_VIOLATION
+                | 170   // ERROR_BUSY
+                | 259   // ERROR_NO_MORE_ITEMS
+                | 1167  // ERROR_DEVICE_NOT_CONNECTED
+            )
+        )
+    }
+
+    fn wait_for_driver_ready(timeout: Duration) {
+        let start = Instant::now();
+        loop {
+            match send_ioctl(IOCTL_DRIVER_PING, &[], 0) {
+                Ok(_) => {
+                    log::info!(
+                        "SolunarVDD device interface ready after {:?}",
+                        start.elapsed()
+                    );
+                    return;
+                }
+                Err(e) if is_transient_vdd_startup_error(&e) && start.elapsed() < timeout => {
+                    std::thread::sleep(Duration::from_millis(150));
+                }
+                Err(e) => {
+                    log::warn!(
+                        "SolunarVDD readiness wait ended after {:?}: {}",
+                        start.elapsed(),
+                        e
+                    );
+                    return;
+                }
+            }
+        }
     }
 
     #[inline]
@@ -1614,9 +1664,6 @@ pub mod solunar_vdd {
     }
 
     fn ensure_extended_topology(before_displays: usize, adapter_luid: Luid, target_id: u32) {
-        if before_displays == 0 {
-            return;
-        }
         let mut after_displays = scrap::Display::all().map(|d| d.len()).unwrap_or(0);
         if after_displays > before_displays {
             return;
@@ -1817,13 +1864,16 @@ pub mod solunar_vdd {
     }
 
     pub fn set_best_render_adapter() {
+        set_best_render_adapter_with_timeout(Duration::from_secs(3));
+    }
+
+    fn set_best_render_adapter_with_timeout(timeout: Duration) {
         let Some((adapter_luid, name, vram)) = select_best_render_adapter() else {
             log::debug!("SolunarVDD: no eligible DXGI hardware render adapter found");
             return;
         };
         let params = VirtualDisplaySetRenderAdapterParams { adapter_luid };
         let start = Instant::now();
-        let timeout = Duration::from_secs(3);
         loop {
             match send_ioctl(
                 IOCTL_SET_RENDER_ADAPTER,
@@ -1840,11 +1890,8 @@ pub mod solunar_vdd {
                     );
                     return;
                 }
-                Err(win_device::DeviceError::WinApiLastErr(_, e2))
-                    if e2.raw_os_error() == Some(ERROR_NO_MORE_ITEMS as _)
-                        && start.elapsed() < timeout =>
-                {
-                    std::thread::sleep(Duration::from_millis(100));
+                Err(e) if is_transient_vdd_startup_error(&e) && start.elapsed() < timeout => {
+                    std::thread::sleep(Duration::from_millis(150));
                     continue;
                 }
                 Err(e) => {
@@ -1860,8 +1907,16 @@ pub mod solunar_vdd {
     }
 
     fn add_virtual_display(width: u32, height: u32, refresh_rate: u32) -> ResultType<u32> {
-        check_install_driver()?;
-        set_best_render_adapter();
+        let _op = OP_LOCK.lock().unwrap();
+        let fresh_install = check_install_driver()?;
+        if fresh_install {
+            wait_for_driver_ready(Duration::from_secs(12));
+        }
+        set_best_render_adapter_with_timeout(if fresh_install {
+            Duration::from_secs(12)
+        } else {
+            Duration::from_secs(3)
+        });
         if get_monitor_count() >= VIRTUAL_DISPLAY_MAX_COUNT {
             bail!("There are already {VIRTUAL_DISPLAY_MAX_COUNT} monitors plugged in.");
         }
@@ -1892,7 +1947,11 @@ pub mod solunar_vdd {
         };
 
         let start = Instant::now();
-        let timeout = Duration::from_secs(5);
+        let timeout = if fresh_install {
+            Duration::from_secs(12)
+        } else {
+            Duration::from_secs(5)
+        };
         let out_bytes = loop {
             match send_ioctl(
                 IOCTL_ADD_VIRTUAL_DISPLAY,
@@ -1900,11 +1959,8 @@ pub mod solunar_vdd {
                 std::mem::size_of::<VirtualDisplayAddOut>(),
             ) {
                 Ok(bytes) => break bytes,
-                Err(win_device::DeviceError::WinApiLastErr(_, e2))
-                    if e2.raw_os_error() == Some(ERROR_NO_MORE_ITEMS as _)
-                        && start.elapsed() < timeout =>
-                {
-                    std::thread::sleep(Duration::from_millis(100));
+                Err(e) if is_transient_vdd_startup_error(&e) && start.elapsed() < timeout => {
+                    std::thread::sleep(Duration::from_millis(150));
                     continue;
                 }
                 Err(e) => return Err(e.into()),
@@ -1917,6 +1973,21 @@ pub mod solunar_vdd {
             VirtualDisplayAddOut::default()
         };
 
+        {
+            let mut st = STATE.lock().unwrap();
+            st.monitors.push(TrackedMonitor {
+                index: idx,
+                guid: monitor_guid,
+                adapter_luid: add_out.adapter_luid,
+                target_id: add_out.target_id,
+            });
+        }
+        // Start watchdog pings immediately BEFORE waiting/activating CCD so the
+        // driver's 3-second watchdog cannot auto-disconnect the newly attached
+        // monitor while first-time CCD activation is still running.
+        ensure_watchdog_thread();
+        let _ = ping_driver();
+
         // Wait briefly for Windows to auto-activate the newly attached virtual display.
         // If Windows leaves the first virtual monitor inactive/unextended, do not block
         // for 3s on DISPLAY_DEVICE_ACTIVE; invoke ensure_extended_topology promptly.
@@ -1928,17 +1999,6 @@ pub mod solunar_vdd {
             std::thread::sleep(Duration::from_millis(40));
         }
         ensure_extended_topology(before_displays, add_out.adapter_luid, add_out.target_id);
-
-        {
-            let mut st = STATE.lock().unwrap();
-            st.monitors.push(TrackedMonitor {
-                index: idx,
-                guid: monitor_guid,
-                adapter_luid: add_out.adapter_luid,
-                target_id: add_out.target_id,
-            });
-        }
-        ensure_watchdog_thread();
 
         if scrap::dxgi::hdr::HDR10_REQUESTED.load(Ordering::Relaxed) && add_out.target_id != 0 {
             let luid = add_out.adapter_luid;
@@ -2037,6 +2097,7 @@ pub mod solunar_vdd {
     }
 
     pub fn plug_out_monitor(index: i32, force_all: bool, _force_one: bool) -> ResultType<()> {
+        let _op = OP_LOCK.lock().unwrap();
         let all_count = windows::get_device_names(None).len();
         if all_count == 0 {
             return Ok(());

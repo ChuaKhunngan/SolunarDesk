@@ -687,37 +687,44 @@ class _SolunarDisplayPanelState extends State<SolunarDisplayPanel> {
   }
 
   bool _macVirtualDisplayRequested = false;
+  bool _addingVirtualDisplay = false;
 
   Future<void> _addVirtualDisplay() async {
+    if (_addingVirtualDisplay) return;
     if (_pi.isAmyuniIdd && _pi.amyuniVirtualDisplayCount >= 4) return;
-    MenuController.maybeOf(context)?.close();
-    if (_pi.isAmyuniIdd) {
-      await bind.sessionToggleVirtualDisplay(
-        sessionId: _sessionId,
-        index: 0,
-        on: true,
-      );
-    } else if (_pi.isRustDeskIdd) {
-      final used = _pi.RustDeskVirtualDisplays;
-      for (var i = 1; i <= kMaxVirtualDisplayCount; i++) {
-        if (!used.contains(i)) {
-          await bind.sessionToggleVirtualDisplay(
-            sessionId: _sessionId,
-            index: i,
-            on: true,
-          );
-          break;
+    setState(() => _addingVirtualDisplay = true);
+    try {
+      MenuController.maybeOf(context)?.close();
+      if (_pi.isAmyuniIdd) {
+        await bind.sessionToggleVirtualDisplay(
+          sessionId: _sessionId,
+          index: 0,
+          on: true,
+        );
+      } else if (_pi.isRustDeskIdd) {
+        final used = _pi.RustDeskVirtualDisplays;
+        for (var i = 1; i <= kMaxVirtualDisplayCount; i++) {
+          if (!used.contains(i)) {
+            await bind.sessionToggleVirtualDisplay(
+              sessionId: _sessionId,
+              index: i,
+              on: true,
+            );
+            break;
+          }
         }
+      } else if (_pi.platform == kPeerPlatformMacOS) {
+        await bind.sessionToggleVirtualDisplay(
+          sessionId: _sessionId,
+          index: 0,
+          on: true,
+        );
+        _macVirtualDisplayRequested = true;
       }
-    } else if (_pi.platform == kPeerPlatformMacOS) {
-      await bind.sessionToggleVirtualDisplay(
-        sessionId: _sessionId,
-        index: 0,
-        on: true,
-      );
-      _macVirtualDisplayRequested = true;
+    } finally {
+      _addingVirtualDisplay = false;
+      if (mounted) setState(() {});
     }
-    if (mounted) setState(() {});
   }
 
   Future<void> _removeVirtualDisplay() async {
@@ -821,13 +828,15 @@ class _SolunarDisplayPanelState extends State<SolunarDisplayPanel> {
                     : (_macVirtualDisplayRequested ? 1 : 0))
                 : 0));
 
+    final canAddVirtual =
+        canVirtualDisplay && virtualCount < 4 && !_addingVirtualDisplay;
     final addVirtualTile = _displayTile(
-      label: st('+ 虚拟显示器'),
+      label: _addingVirtualDisplay ? st('创建虚拟屏中...') : st('+ 虚拟显示器'),
       selected: virtualCount > 0,
-      enabled: canVirtualDisplay && virtualCount < 4,
+      enabled: canAddVirtual,
       badge: virtualCount > 0 ? '+$virtualCount' : null,
       accent: accent,
-      onTap: canVirtualDisplay && virtualCount < 4 ? _addVirtualDisplay : null,
+      onTap: canAddVirtual ? _addVirtualDisplay : null,
     );
     gridTiles.add(privacyBlocksVirtualDisplay
         ? Tooltip(

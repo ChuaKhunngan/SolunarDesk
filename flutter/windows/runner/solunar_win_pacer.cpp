@@ -1200,7 +1200,7 @@ class SolunarWinFramePacer {
     }
   }
 
-  std::atomic<bool> enabled_{true};
+  std::atomic<bool> enabled_{false};
   std::atomic<bool> fullscreen_{false};
   std::atomic<size_t> active_stream_count_{0};
   std::atomic<double> refresh_period_sec_{1.0 / 60.0};

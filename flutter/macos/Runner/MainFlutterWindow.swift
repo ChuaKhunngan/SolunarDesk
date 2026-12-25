@@ -1753,7 +1753,7 @@ final class SolunarFramePacer {
     }
 
     private static var globalLock = os_unfair_lock_s()
-    private static var _globalEnabled: Bool = true
+    private static var _globalEnabled: Bool = false
 
     static var globalEnabled: Bool {
         os_unfair_lock_lock(&globalLock)

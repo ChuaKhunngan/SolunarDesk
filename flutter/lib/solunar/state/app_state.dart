@@ -380,7 +380,7 @@ class SolunarAppState extends ChangeNotifier {
     unawaited(SolunarDirectMetalBridge.setSharpness(gpuSharpeningEnabled ? 0.35 : 0.0));
     final pacingRaw = await backend.readSetting('solunar-frame-pacing');
     if (pacingRaw != null) {
-      framePacingEnabled = _decodeBoolOption(pacingRaw, defaultTrue: true);
+      framePacingEnabled = _decodeBoolOption(pacingRaw, defaultTrue: false);
     }
     unawaited(SolunarDirectMetalBridge.setFramePacing(framePacingEnabled));
     final debugRaw = await backend.readSetting('solunar-debug-mode');
@@ -795,7 +795,7 @@ class SolunarAppState extends ChangeNotifier {
   String appLanguage = SolunarI18n.displayName;
   bool hwCodecEnabled = true;
   bool gpuSharpeningEnabled = true;
-  bool framePacingEnabled = true;
+  bool framePacingEnabled = false;
   bool debugModeEnabled = false;
   String defaultScenePolicy = StreamSceneRegistry.defaultSceneId;
   bool defaultHdr10 = false;
@@ -867,7 +867,7 @@ class SolunarAppState extends ChangeNotifier {
   };
 
   // Display Settings
-  String defaultViewStyle = '原始比例';
+  String defaultViewStyle = '自适应比例';
   String defaultScrollStyle = 'ScrollAuto';
   String defaultQuality = '均衡';
   String defaultFpsModeSetting = '随场景自动';
@@ -1660,7 +1660,7 @@ class SolunarAppState extends ChangeNotifier {
     );
     backend.syncSetting(
       'solunar-frame-pacing',
-      _encodeBoolOption(spec.framePacing, defaultTrue: true),
+      _encodeBoolOption(spec.framePacing, defaultTrue: false),
     );
     unawaited(
         SolunarDirectMetalBridge.setSharpness(spec.gpuSharpening ? 0.35 : 0.0));
@@ -2132,7 +2132,7 @@ class SolunarAppState extends ChangeNotifier {
     if (val != activeSceneSpec.framePacing) _disableAutoModeOnManualChange();
     backend.syncSetting(
       'solunar-frame-pacing',
-      _encodeBoolOption(val, defaultTrue: true),
+      _encodeBoolOption(val, defaultTrue: false),
     );
     unawaited(SolunarDirectMetalBridge.setFramePacing(val));
     notifyListeners();

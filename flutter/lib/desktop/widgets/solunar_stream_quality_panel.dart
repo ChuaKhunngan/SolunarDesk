@@ -127,10 +127,13 @@ class _SolunarStreamQualityPanelState extends State<SolunarStreamQualityPanel> {
       final allow8bitFallback =
           allow8bitRaw == 'Y' || allow8bitRaw.toLowerCase() == 'true';
       if (!SolunarDirectMetalBridge.framePacingInitialized) {
-        final pacingRaw = await bind.mainGetOption(key: 'solunar-frame-pacing');
-        final pacing = pacingRaw == null || pacingRaw.isEmpty
-            ? true
-            : (pacingRaw != 'N' && pacingRaw.toLowerCase() != 'false');
+        final localPacing =
+            bind.mainGetLocalOption(key: 'solunar-frame-pacing');
+        final pacingRaw = localPacing.isNotEmpty
+            ? localPacing
+            : (await bind.mainGetOption(key: 'solunar-frame-pacing') ?? '');
+        final pacing =
+            pacingRaw == 'Y' || pacingRaw.toLowerCase() == 'true';
         await SolunarDirectMetalBridge.setFramePacing(pacing);
       }
       final framePacing = SolunarDirectMetalBridge.framePacingEnabled;
@@ -313,7 +316,7 @@ class _SolunarStreamQualityPanelState extends State<SolunarStreamQualityPanel> {
     setState(() => _framePacing = value);
     widget.ffi.qualityMonitorModel.setFramePacing(value);
     await SolunarDirectMetalBridge.setFramePacing(value);
-    await bind.mainSetOption(
+    await bind.mainSetLocalOption(
       key: 'solunar-frame-pacing',
       value: value ? 'Y' : 'N',
     );

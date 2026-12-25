@@ -4331,10 +4331,13 @@ class QualityMonitorModel with ChangeNotifier {
     final i444 = bind.sessionGetToggleOptionSync(
         sessionId: sessionId, arg: 'i444');
     if (!SolunarDirectMetalBridge.framePacingInitialized) {
-      final rawPacing = await bind.mainGetOption(key: 'solunar-frame-pacing');
-      final pacing = rawPacing == null || rawPacing.isEmpty
-          ? true
-          : (rawPacing != 'N' && rawPacing.toLowerCase() != 'false');
+      final localPacing =
+          bind.mainGetLocalOption(key: 'solunar-frame-pacing');
+      final rawPacing = localPacing.isNotEmpty
+          ? localPacing
+          : (await bind.mainGetOption(key: 'solunar-frame-pacing') ?? '');
+      final pacing =
+          rawPacing == 'Y' || rawPacing.toLowerCase() == 'true';
       await SolunarDirectMetalBridge.setFramePacing(pacing);
     }
     final pacing = SolunarDirectMetalBridge.framePacingEnabled;

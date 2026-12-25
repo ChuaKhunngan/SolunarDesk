@@ -776,10 +776,10 @@ impl<T: InvokeUiSession> Session<T> {
             msg_out.set_misc(misc);
             self.send(Data::Message(msg_out));
         } else if k == "solunar-frame-pacing" {
-            let pacing_val: u64 = if v == "N" || v.eq_ignore_ascii_case("false") {
-                1
-            } else {
+            let pacing_val: u64 = if v == "Y" || v.eq_ignore_ascii_case("true") {
                 2
+            } else {
+                1
             };
             let mut option = OptionMessage::new();
             option

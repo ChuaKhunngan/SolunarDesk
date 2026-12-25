@@ -106,7 +106,7 @@ class SettingsRegistry {
     SettingSpec(key: 'allow-auto-record-outgoing', layer: SettingStorageLayer.localL2),
     SettingSpec(key: 'allow-terminal-clipboard-write', layer: SettingStorageLayer.localL2),
     SettingSpec(key: 'solunar-gpu-sharpening', layer: SettingStorageLayer.localL2, defaultTrue: true, autoManaged: true),
-    SettingSpec(key: 'solunar-frame-pacing', layer: SettingStorageLayer.localL2, defaultTrue: true, autoManaged: true),
+    SettingSpec(key: 'solunar-frame-pacing', layer: SettingStorageLayer.localL2, defaultTrue: false, autoManaged: true),
 
     // --- Dual L1 + L3 ---
     SettingSpec(key: 'custom-fps', layer: SettingStorageLayer.dualL1AndL3, autoManaged: true),
@@ -217,7 +217,7 @@ class StreamSceneRegistry {
     hdr10: false,
     abr: true,
     gpuSharpening: true,
-    framePacing: true,
+    framePacing: false,
   );
 
   static const StreamSceneSpec balanced = StreamSceneSpec(
@@ -233,7 +233,7 @@ class StreamSceneRegistry {
     hdr10: false,
     abr: true,
     gpuSharpening: true,
-    framePacing: true,
+    framePacing: false,
   );
 
   static const StreamSceneSpec editing = StreamSceneSpec(
@@ -249,7 +249,7 @@ class StreamSceneRegistry {
     hdr10: true,
     abr: true,
     gpuSharpening: false,
-    framePacing: true,
+    framePacing: false,
   );
 
   static const StreamSceneSpec gaming = StreamSceneSpec(

@@ -2641,10 +2641,7 @@ impl UserDefaultConfig {
 
     pub fn get(&self, key: &str) -> String {
         match key {
-            #[cfg(any(target_os = "android", target_os = "ios"))]
             keys::OPTION_VIEW_STYLE => self.get_string(key, "adaptive", vec!["original"]),
-            #[cfg(not(any(target_os = "android", target_os = "ios")))]
-            keys::OPTION_VIEW_STYLE => self.get_string(key, "original", vec!["adaptive"]),
             keys::OPTION_KEYBOARD_MODE => {
                 self.get_string(key, "map", vec!["legacy", "translate"])
             }
@@ -4001,6 +3998,15 @@ mod tests {
         assert_eq!(
             UserDefaultConfig::default().get(keys::OPTION_KEYBOARD_MODE),
             "map"
+        );
+    }
+
+    #[test]
+    fn view_style_defaults_to_adaptive() {
+        let _guard = CONFIG_STATE_TEST_LOCK.lock().unwrap();
+        assert_eq!(
+            UserDefaultConfig::default().get(keys::OPTION_VIEW_STYLE),
+            "adaptive"
         );
     }
 

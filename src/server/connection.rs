@@ -5372,6 +5372,7 @@ impl Connection<'_> {
                 } else {
                     #[cfg(windows)]
                     crate::privacy_mode::win_exclude_from_capture::refresh_overlays();
+                    display_service::force_resync_displays();
                 }
             }
         } else {
@@ -5391,6 +5392,7 @@ impl Connection<'_> {
             } else {
                 #[cfg(windows)]
                 crate::privacy_mode::win_exclude_from_capture::refresh_overlays();
+                display_service::force_resync_displays();
             }
         }
     }

@@ -470,7 +470,9 @@ impl Default for VideoRenderer {
             let opt = LocalConfig::get_option("solunar-gpu-sharpening");
             set_win_cas_sharpness(if opt == "N" { 0.0 } else { 0.35 });
             let pacing_opt = LocalConfig::get_option("solunar-frame-pacing");
-            set_win_frame_pacing(pacing_opt != "N");
+            set_win_frame_pacing(
+                pacing_opt == "Y" || pacing_opt.eq_ignore_ascii_case("true"),
+            );
             match &*SELF_EXE_LIB {
                 Ok(lib) => {
                     let cas = match unsafe {
