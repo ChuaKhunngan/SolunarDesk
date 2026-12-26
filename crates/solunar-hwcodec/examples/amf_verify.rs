@@ -489,17 +489,102 @@ mod win_verify {
         ok
     }
 
+    fn run_high_res_and_resize_test(luid: i64) -> bool {
+        println!("\n=== PART 3: High-Res (>1080p) & Dynamic Resolution Change (3024x1964 -> 2560x1600) ===");
+        std::env::remove_var("SOLUNAR_DISABLE_AMF_NATIVE");
+
+        let mut tool = Tool::new(luid).expect("Tool::new failed");
+        let dec_ctx = DecodeContext {
+            device: Some(tool.device()),
+            driver: Driver::FFMPEG,
+            vendor: Driver::AMF,
+            data_format: DataFormat::H265,
+            luid,
+        };
+        let mut dec = Decoder::new(dec_ctx).expect("dec init");
+        assert!(dec.is_native_amf());
+
+        let stages = [(3024usize, 1964usize, true), (2560usize, 1600usize, false)];
+        for (w, h, sdr10) in stages {
+            let tex = tool.get_texture(w as i32, h as i32);
+            assert!(!tex.is_null(), "tool.get_texture({w}x{h}) returned null");
+            let mut pat = vec![0u8; w * h * 4];
+            let enc_ctx = EncodeContext {
+                f: FeatureContext {
+                    driver: Driver::FFMPEG,
+                    vendor: Driver::AMF,
+                    data_format: DataFormat::H265,
+                    luid,
+                },
+                d: DynamicContext {
+                    device: Some(tool.device()),
+                    width: w as i32,
+                    height: h as i32,
+                    kbitrate: 30_000,
+                    framerate: 60,
+                    gop: MAX_GOP as i32,
+                },
+            };
+            let mut enc = Encoder::new_with_mode(enc_ctx, false, false, sdr10)
+                .expect("high-res enc init failed");
+
+            let mut decoded = 0usize;
+            for i in 0..8usize {
+                fill_animated_bgra(&mut pat, w, h, i * 5);
+                unsafe {
+                    tool_texture_write_bgra(tex, pat.as_ptr(), w as i32, h as i32);
+                }
+                let pkts = enc.encode(tex, (i as i64) * 16).expect("high-res encode failed");
+                for p in pkts.iter() {
+                    match dec.decode(&p.data) {
+                        Ok(out) => {
+                            for f in out.iter() {
+                                if f.width != w as i32 || f.height != h as i32 {
+                                    println!(
+                                        "  [FAIL] {}x{} decoded unexpected dims {}x{}",
+                                        w, h, f.width, f.height
+                                    );
+                                    return false;
+                                }
+                            }
+                            decoded += out.len();
+                        }
+                        Err(e) => {
+                            println!("  [FAIL] {}x{} decode err={}", w, h, e);
+                            return false;
+                        }
+                    }
+                }
+            }
+            if let Ok(flushed) = dec.flush() {
+                decoded += flushed.len();
+            }
+            let t = dec.telemetry().expect("telemetry missing");
+            println!(
+                "  [PASS] {}x{} (sdr10={}) decoded={}/8, {}bit, reconfigs={}, dec_us={}, conv_us={}",
+                w, h, sdr10, decoded, t.bit_depth, t.reconfig_count, t.last_decode_us, t.last_convert_us
+            );
+            if decoded < 8 || t.width != w as i32 || t.height != h as i32 {
+                println!("  [FAIL] {}x{} decoded={} telemetry={}x{}", w, h, decoded, t.width, t.height);
+                return false;
+            }
+        }
+        true
+    }
+
     pub fn run() {
         init_from_env(Env::default().filter_or(DEFAULT_FILTER_ENV, "info"));
         let luid = find_amd_luid();
 
         let p1_ok = run_functional_matrix(luid);
         let p2_ok = run_control_and_telemetry_test(luid);
+        let p3_ok = run_high_res_and_resize_test(luid);
 
         println!("\n=== SUMMARY ===");
         println!("  Part 1 (AMF v1.5.3 Matrix):          {}", if p1_ok { "PASS" } else { "FAIL" });
         println!("  Part 2 (SLNP Control + Telemetry):   {}", if p2_ok { "PASS" } else { "FAIL" });
-        if !p1_ok || !p2_ok {
+        println!("  Part 3 (High-Res 3024x1964 Resize):  {}", if p3_ok { "PASS" } else { "FAIL" });
+        if !p1_ok || !p2_ok || !p3_ok {
             std::process::exit(1);
         }
     }

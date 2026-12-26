@@ -39,6 +39,8 @@ namespace {
 constexpr int kOutputPoolSize = 4;
 constexpr int kInitialAllocWidth = 1920;
 constexpr int kInitialAllocHeight = 1088;
+constexpr int kFallbackLargeWidth = 3840;
+constexpr int kFallbackLargeHeight = 2160;
 
 static inline uint64_t qpc_now() {
   LARGE_INTEGER t;
@@ -172,7 +174,8 @@ public:
       return false;
     }
     if (format_ != H265) {
-      if (!InitDecoderComponent(amf::AMF_SURFACE_NV12)) {
+      if (!InitDecoderComponent(amf::AMF_SURFACE_NV12, kInitialAllocWidth,
+                                kInitialAllocHeight)) {
         return false;
       }
     }
@@ -196,10 +199,10 @@ public:
       if (!decoder_inited_) {
         amf::AMF_SURFACE_FORMAT target_fmt =
             want_10bit ? amf::AMF_SURFACE_P010 : amf::AMF_SURFACE_NV12;
-        if (!InitDecoderComponent(target_fmt)) {
+        if (!InitDecoderComponent(target_fmt, alloc_w_, alloc_h_)) {
           // Fallback to NV12 if a low-tier GPU rejects P010.
           if (target_fmt == amf::AMF_SURFACE_P010 &&
-              InitDecoderComponent(amf::AMF_SURFACE_NV12)) {
+              InitDecoderComponent(amf::AMF_SURFACE_NV12, alloc_w_, alloc_h_)) {
             LOG_WARN("AMF decoder rejected P010; stepped down to NV12");
           } else {
             error_count_++;
@@ -211,10 +214,8 @@ public:
             want_10bit ? amf::AMF_SURFACE_P010 : amf::AMF_SURFACE_NV12;
         if (target_fmt != active_init_fmt_) {
           LOG_INFO("AMF HEVC bit-depth change detected; reinitializing decoder");
-          decoder_->Terminate();
-          decoder_ = nullptr;
-          decoder_inited_ = false;
-          if (!CreateDecoderComponent() || !InitDecoderComponent(target_fmt)) {
+          if (!ReinitDecoder(target_fmt, alloc_w_, alloc_h_, callback, obj,
+                             qpc_now())) {
             error_count_++;
             return -1;
           }
@@ -236,8 +237,11 @@ public:
     buffer->SetPts(static_cast<amf_pts>(++packet_index_));
 
     bool submitted = false;
+    AMF_RESULT last_res = AMF_OK;
+    int res_change_retries = 0;
     for (int attempt = 0; attempt < 16; ++attempt) {
       res = decoder_->SubmitInput(buffer);
+      last_res = res;
       if (res == AMF_OK || res == AMF_NEED_MORE_INPUT) {
         submitted = true;
         break;
@@ -248,8 +252,15 @@ public:
         continue;
       }
       if (res == AMF_RESOLUTION_CHANGED || res == AMF_RESOLUTION_UPDATED) {
-        reconfig_count_++;
-        DrainReadyOutputs(callback, obj, t_start);
+        if (++res_change_retries > 3) {
+          LOG_WARN("AMF decoder repeated resolution change in SubmitInput (res=" +
+                   std::to_string(res) + ")");
+          break;
+        }
+        if (!HandleResolutionChange(res, callback, obj, t_start)) {
+          error_count_++;
+          return -1;
+        }
         continue;
       }
       error_count_++;
@@ -259,15 +270,39 @@ public:
 
     if (!submitted) {
       error_count_++;
+      LOG_WARN("AMF decoder SubmitInput did not accept packet (last_res=" +
+               std::to_string(last_res) + ", alloc=" + std::to_string(alloc_w_) +
+               "x" + std::to_string(alloc_h_) + ")");
       return -2;
     }
 
-    int emitted = DrainReadyOutputs(callback, obj, t_start);
+    bool needs_resubmit = false;
+    int emitted = DrainReadyOutputs(callback, obj, t_start, &needs_resubmit);
+
+    if (needs_resubmit) {
+      // QueryOutput signaled AMF_RESOLUTION_CHANGED and we reinitialized the
+      // decoder with the new stream dimensions; resubmit this keyframe packet
+      // immediately so it decodes without waiting for another IDR.
+      res = decoder_->SubmitInput(buffer);
+      if (res == AMF_OK || res == AMF_NEED_MORE_INPUT) {
+        emitted += DrainReadyOutputs(callback, obj, t_start);
+      } else {
+        LOG_WARN("AMF decoder resubmit after QueryOutput resolution change returned " +
+                 std::to_string(res));
+      }
+    }
 
     if (emitted == 0 && max_display_delay_ == 0) {
       for (int poll = 0; poll < 40 && emitted == 0; ++poll) {
         Sleep(1);
-        emitted += DrainReadyOutputs(callback, obj, t_start);
+        bool poll_resubmit = false;
+        emitted += DrainReadyOutputs(callback, obj, t_start, &poll_resubmit);
+        if (poll_resubmit) {
+          AMF_RESULT r2 = decoder_->SubmitInput(buffer);
+          if (r2 == AMF_OK || r2 == AMF_NEED_MORE_INPUT) {
+            emitted += DrainReadyOutputs(callback, obj, t_start);
+          }
+        }
       }
     }
 
@@ -395,7 +430,10 @@ private:
     return true;
   }
 
-  bool InitDecoderComponent(amf::AMF_SURFACE_FORMAT surf_fmt) {
+  bool InitDecoderComponent(amf::AMF_SURFACE_FORMAT surf_fmt, int32_t init_w,
+                            int32_t init_h) {
+    int32_t w = std::max<int32_t>(init_w, kInitialAllocWidth);
+    int32_t h = std::max<int32_t>(init_h, kInitialAllocHeight);
     bool low_lat = (max_display_delay_ == 0);
     decoder_->SetProperty(AMF_TIMESTAMP_MODE,
                           static_cast<amf_int64>(AMF_TS_DECODE));
@@ -406,24 +444,24 @@ private:
         static_cast<amf_int64>(low_lat ? AMF_VIDEO_DECODER_MODE_LOW_LATENCY
                                        : AMF_VIDEO_DECODER_MODE_REGULAR));
     decoder_->SetProperty(AMF_VIDEO_DECODER_ADAPTIVE_RESOLUTION_CHANGE, true);
-    decoder_->SetProperty(
-        AMF_VIDEO_DECODER_ALLOC_SIZE,
-        AMFConstructSize(kInitialAllocWidth, kInitialAllocHeight));
+    decoder_->SetProperty(AMF_VIDEO_DECODER_ALLOC_SIZE, AMFConstructSize(w, h));
 
     const amf_int64 pool_candidates[] = {12, 8, 0};
     for (amf_int64 pool : pool_candidates) {
       if (pool > 0) {
         decoder_->SetProperty(AMF_VIDEO_DECODER_SURFACE_POOL_SIZE, pool);
       }
-      AMF_RESULT res =
-          decoder_->Init(surf_fmt, kInitialAllocWidth, kInitialAllocHeight);
+      AMF_RESULT res = decoder_->Init(surf_fmt, w, h);
       if (res == AMF_OK) {
         dpb_surfaces_ = static_cast<int32_t>(pool > 0 ? pool : 8);
         active_init_fmt_ = surf_fmt;
+        alloc_w_ = w;
+        alloc_h_ = h;
         decoder_inited_ = true;
         return true;
       }
       LOG_WARN("AMF decoder Init failed (fmt=" + std::to_string(surf_fmt) +
+               ", size=" + std::to_string(w) + "x" + std::to_string(h) +
                ", pool=" + std::to_string(pool) + "): " + std::to_string(res));
     }
 
@@ -432,8 +470,103 @@ private:
     return false;
   }
 
+  bool ReinitDecoder(amf::AMF_SURFACE_FORMAT target_fmt, int32_t new_w,
+                     int32_t new_h, AmfNativeDecodeCallback callback, void *obj,
+                     uint64_t t_start) {
+    if (decoder_ && decoder_inited_) {
+      decoder_->Drain();
+      for (int i = 0; i < 16; ++i) {
+        amf::AMFDataPtr out;
+        AMF_RESULT dres = decoder_->QueryOutput(&out);
+        if (dres == AMF_OK && out) {
+          if (callback) {
+            EmitSurface(out, callback, obj, t_start);
+          }
+          continue;
+        }
+        if (dres == AMF_REPEAT) {
+          Sleep(1);
+          continue;
+        }
+        break;
+      }
+      decoder_->Terminate();
+      decoder_ = nullptr;
+      decoder_inited_ = false;
+    }
+    if (!CreateDecoderComponent()) {
+      return false;
+    }
+    if (!InitDecoderComponent(target_fmt, new_w, new_h)) {
+      if (target_fmt == amf::AMF_SURFACE_P010 &&
+          InitDecoderComponent(amf::AMF_SURFACE_NV12, new_w, new_h)) {
+        LOG_WARN("AMF decoder Reinit rejected P010; stepped down to NV12");
+        return true;
+      }
+      return false;
+    }
+    return true;
+  }
+
+  bool HandleResolutionChange(AMF_RESULT reason,
+                              AmfNativeDecodeCallback callback, void *obj,
+                              uint64_t t_start) {
+    AMFSize cur_size = AMFConstructSize(0, 0);
+    if (decoder_) {
+      decoder_->GetProperty(AMF_VIDEO_DECODER_CURRENT_SIZE, &cur_size);
+    }
+    amf::AMF_SURFACE_FORMAT target_fmt = active_init_fmt_;
+    if (target_fmt == amf::AMF_SURFACE_UNKNOWN) {
+      target_fmt = amf::AMF_SURFACE_NV12;
+    }
+    if (decoder_) {
+      amf_int64 detected_fmt = amf::AMF_SURFACE_UNKNOWN;
+      if (decoder_->GetProperty(AMF_VIDEO_DECODER_OUTPUT_FORMAT,
+                                &detected_fmt) == AMF_OK &&
+          (detected_fmt == amf::AMF_SURFACE_P010 ||
+           detected_fmt == amf::AMF_SURFACE_NV12)) {
+        target_fmt = static_cast<amf::AMF_SURFACE_FORMAT>(detected_fmt);
+      }
+    }
+
+    int32_t new_w = static_cast<int32_t>(cur_size.width);
+    int32_t new_h = static_cast<int32_t>(cur_size.height);
+    if (new_w <= 0 || new_h <= 0) {
+      new_w = std::max<int32_t>(alloc_w_, kFallbackLargeWidth);
+      new_h = std::max<int32_t>(alloc_h_, kFallbackLargeHeight);
+    }
+    // Grow allocation ceiling monotonically so subsequent smaller/larger swings
+    // reuse surfaces without thrashing.
+    int32_t target_w = std::max<int32_t>(new_w, alloc_w_);
+    int32_t target_h = std::max<int32_t>(new_h, alloc_h_);
+
+    reconfig_count_++;
+
+    // Per AMF Result.h: AMF_RESOLUTION_UPDATED can use ReInit if it fits within
+    // the current allocation, whereas AMF_RESOLUTION_CHANGED requires full
+    // Drain/Terminate/Init with the larger surface allocation.
+    if (reason == AMF_RESOLUTION_UPDATED && decoder_ && new_w <= alloc_w_ &&
+        new_h <= alloc_h_ && target_fmt == active_init_fmt_) {
+      AMF_RESULT r = decoder_->ReInit(new_w, new_h);
+      if (r == AMF_OK) {
+        LOG_INFO("AMF decoder ReInit (AMF_RESOLUTION_UPDATED) -> " +
+                 std::to_string(new_w) + "x" + std::to_string(new_h));
+        return true;
+      }
+      LOG_WARN("AMF decoder ReInit failed (" + std::to_string(r) +
+               "); performing full Terminate/Init");
+    }
+
+    LOG_INFO("AMF decoder resolution/format change (res=" +
+             std::to_string(reason) + "): reinitializing to " +
+             std::to_string(target_w) + "x" + std::to_string(target_h) +
+             " fmt=" + std::to_string(target_fmt));
+    return ReinitDecoder(target_fmt, target_w, target_h, callback, obj,
+                         t_start);
+  }
+
   int DrainReadyOutputs(AmfNativeDecodeCallback callback, void *obj,
-                        uint64_t t_start) {
+                        uint64_t t_start, bool *needs_resubmit = nullptr) {
     int count = 0;
     for (int i = 0; i < 8; ++i) {
       amf::AMFDataPtr data;
@@ -445,8 +578,12 @@ private:
         continue;
       }
       if (res == AMF_RESOLUTION_CHANGED || res == AMF_RESOLUTION_UPDATED) {
-        reconfig_count_++;
-        continue;
+        if (HandleResolutionChange(res, callback, obj, t_start)) {
+          if (needs_resubmit) {
+            *needs_resubmit = true;
+          }
+        }
+        break;
       }
       break;
     }
@@ -585,6 +722,8 @@ private:
   DataFormat format_ = H265;
   amf::AMF_SURFACE_FORMAT active_init_fmt_ = amf::AMF_SURFACE_UNKNOWN;
   bool decoder_inited_ = false;
+  int32_t alloc_w_ = kInitialAllocWidth;
+  int32_t alloc_h_ = kInitialAllocHeight;
   int32_t width_ = 0;
   int32_t height_ = 0;
   int32_t bit_depth_ = 8;
