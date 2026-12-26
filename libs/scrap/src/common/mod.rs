@@ -61,6 +61,19 @@ pub fn query_adapter_is_uma(luid: i64) -> Option<bool> {
         None
     }
 }
+
+#[cfg(windows)]
+pub fn is_physical_render_adapter(luid: i64) -> bool {
+    #[cfg(any(feature = "hwcodec", feature = "vram"))]
+    {
+        ::hwcodec::common::is_physical_render_adapter(luid)
+    }
+    #[cfg(not(any(feature = "hwcodec", feature = "vram")))]
+    {
+        let _ = luid;
+        true
+    }
+}
 pub const STRIDE_ALIGN: usize = 64; // commonly used in libvpx vpx_img_alloc caller
 pub const HW_STRIDE_ALIGN: usize = 0; // recommended by av_frame_get_buffer
 

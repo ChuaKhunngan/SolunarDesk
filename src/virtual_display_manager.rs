@@ -1855,6 +1855,9 @@ pub mod solunar_vdd {
             let vram = desc.DedicatedVideoMemory;
             let luid_i64 = ((desc.AdapterLuid.HighPart as i64) << 32)
                 | (desc.AdapterLuid.LowPart as u32 as i64);
+            if !scrap::is_physical_render_adapter(luid_i64) {
+                continue;
+            }
             let is_uma = scrap::query_adapter_is_uma(luid_i64);
             let Some(score) = score_dxgi_adapter(desc.VendorId, vram, desc.Flags, is_uma) else {
                 continue;

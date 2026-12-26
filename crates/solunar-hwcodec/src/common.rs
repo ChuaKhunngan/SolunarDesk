@@ -217,6 +217,25 @@ pub fn query_adapter_is_uma(luid: i64) -> Option<bool> {
     }
 }
 
+/// Returns `true` if `luid` corresponds to a physical hardware render/compute
+/// GPU (excluding Indirect Display / virtual display proxy adapters such as
+/// SolunarVDD / usbmmidd / ParsecVDA and software adapters). Multiple identical
+/// physical GPUs each have distinct LUIDs and all return `true`.
+pub fn is_physical_render_adapter(luid: i64) -> bool {
+    #[cfg(windows)]
+    {
+        extern "C" {
+            fn hwcodec_is_physical_render_adapter(luid: i64) -> i32;
+        }
+        unsafe { hwcodec_is_physical_render_adapter(luid) != 0 }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = luid;
+        true
+    }
+}
+
 /// Enumerates hardware DXGI adapters on Windows via read-only `EnumAdapters1`
 /// (zero D3D11 device creation, skips WARP/software adapters), returning
 /// `(luid, vendor)` pairs where `vendor` is `Driver::NV`, `Driver::AMF`, or `Driver::MFX`.

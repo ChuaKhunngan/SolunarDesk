@@ -1841,7 +1841,11 @@ pub fn local_hardware_profile_json() -> String {
                             || (desc.Flags & (DXGI_ADAPTER_FLAG_SOFTWARE | DXGI_ADAPTER_FLAG_REMOTE)) != 0;
                         let luid_i64 = ((desc.AdapterLuid.HighPart as i64) << 32)
                             | (desc.AdapterLuid.LowPart as u32 as i64);
-                        if !is_sw && (luid_i64 == 0 || seen_luids.insert(luid_i64)) {
+                        if !is_sw
+                            && (luid_i64 == 0
+                                || (crate::is_physical_render_adapter(luid_i64)
+                                    && seen_luids.insert(luid_i64)))
+                        {
                             let name_len = desc.Description.iter().position(|&c| c == 0).unwrap_or(desc.Description.len());
                             let name = String::from_utf16_lossy(&desc.Description[..name_len]);
                             let vendor = match desc.VendorId {

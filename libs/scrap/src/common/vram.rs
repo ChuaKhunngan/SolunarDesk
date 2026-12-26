@@ -874,7 +874,8 @@ fn query_dxgi_adapter_vram_info() -> HashMap<i64, AdapterVramInfo> {
                 let luid = ((desc.AdapterLuid.HighPart as i64) << 32)
                     | (desc.AdapterLuid.LowPart as i64);
                 let is_software = desc.VendorId == 0x1414
-                    || (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) != 0;
+                    || (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) != 0
+                    || !hwcodec::common::is_physical_render_adapter(luid);
                 let dedicated_vram = desc.DedicatedVideoMemory as u64;
                 let is_uma = if is_software {
                     None

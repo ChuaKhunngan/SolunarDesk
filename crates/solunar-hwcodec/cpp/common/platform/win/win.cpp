@@ -1582,9 +1582,10 @@ uint64_t GetHwcodecGpuSignature() {
     i++;
     DXGI_ADAPTER_DESC1 desc = {0};
     if (SUCCEEDED(tmpAdapter->GetDesc1(&desc))) {
-      if (desc.VendorId == ADAPTER_VENDOR_NVIDIA ||
-          desc.VendorId == ADAPTER_VENDOR_AMD ||
-          desc.VendorId == ADAPTER_VENDOR_INTEL) {
+      if ((desc.VendorId == ADAPTER_VENDOR_NVIDIA ||
+           desc.VendorId == ADAPTER_VENDOR_AMD ||
+           desc.VendorId == ADAPTER_VENDOR_INTEL) &&
+          hwcodec_is_physical_render_adapter(LUID(desc)) != 0) {
         // hardware
         signature += desc.VendorId;
         signature += desc.DeviceId;
@@ -1666,6 +1667,88 @@ int32_t hwcodec_query_adapter_is_uma(int64_t luid) {
   return arch.UMA ? 1 : 0;
 }
 
+int32_t hwcodec_is_physical_render_adapter(int64_t luid) {
+  if (luid == 0) {
+    return 1;
+  }
+  struct SolunarLuid {
+    DWORD LowPart;
+    LONG HighPart;
+  };
+  struct SolunarD3dkmtOpenAdapterFromLuid {
+    SolunarLuid AdapterLuid;
+    UINT hAdapter;
+  };
+  struct SolunarD3dkmtCloseAdapter {
+    UINT hAdapter;
+  };
+  struct SolunarD3dkmtQueryAdapterInfo {
+    UINT hAdapter;
+    UINT Type;
+    VOID *pPrivateDriverData;
+    UINT PrivateDriverDataSize;
+  };
+  using PfnOpenFromLuid = LONG(WINAPI *)(SolunarD3dkmtOpenAdapterFromLuid *);
+  using PfnCloseAdapter = LONG(WINAPI *)(const SolunarD3dkmtCloseAdapter *);
+  using PfnQueryInfo = LONG(WINAPI *)(const SolunarD3dkmtQueryAdapterInfo *);
+
+  struct D3dkmtProcs {
+    PfnOpenFromLuid open_from_luid = nullptr;
+    PfnCloseAdapter close_adapter = nullptr;
+    PfnQueryInfo query_info = nullptr;
+  };
+  static const D3dkmtProcs procs = []() -> D3dkmtProcs {
+    D3dkmtProcs p;
+    HMODULE mod = GetModuleHandleA("gdi32.dll");
+    if (!mod) {
+      mod = LoadLibraryA("gdi32.dll");
+    }
+    if (mod) {
+      p.open_from_luid = reinterpret_cast<PfnOpenFromLuid>(
+          GetProcAddress(mod, "D3DKMTOpenAdapterFromLuid"));
+      p.close_adapter = reinterpret_cast<PfnCloseAdapter>(
+          GetProcAddress(mod, "D3DKMTCloseAdapter"));
+      p.query_info = reinterpret_cast<PfnQueryInfo>(
+          GetProcAddress(mod, "D3DKMTQueryAdapterInfo"));
+    }
+    return p;
+  }();
+
+  if (!procs.open_from_luid || !procs.close_adapter || !procs.query_info) {
+    return 1;
+  }
+
+  SolunarD3dkmtOpenAdapterFromLuid open_req = {};
+  open_req.AdapterLuid.LowPart = static_cast<DWORD>(static_cast<uint64_t>(luid) & 0xFFFFFFFFULL);
+  open_req.AdapterLuid.HighPart = static_cast<LONG>(static_cast<uint64_t>(luid) >> 32);
+  if (procs.open_from_luid(&open_req) != 0 || open_req.hAdapter == 0) {
+    return 1;
+  }
+
+  // KMTQAITYPE_ADAPTERTYPE = 15 (returns 32-bit D3DKMT_ADAPTERTYPE bitfield)
+  // bit 0: RenderSupported, bit 2: SoftwareDevice,
+  // bit 6: IndirectDisplayDevice (IDD / virtual display), bit 11: ComputeOnly
+  uint32_t adapter_type = 0;
+  SolunarD3dkmtQueryAdapterInfo query_req = {};
+  query_req.hAdapter = open_req.hAdapter;
+  query_req.Type = 15;
+  query_req.pPrivateDriverData = &adapter_type;
+  query_req.PrivateDriverDataSize = sizeof(adapter_type);
+  LONG qst = procs.query_info(&query_req);
+
+  SolunarD3dkmtCloseAdapter close_req = {open_req.hAdapter};
+  procs.close_adapter(&close_req);
+
+  if (qst != 0) {
+    return 1;
+  }
+  const bool render_supported = (adapter_type & (1u << 0)) != 0;
+  const bool software_device = (adapter_type & (1u << 2)) != 0;
+  const bool indirect_display = (adapter_type & (1u << 6)) != 0;
+  const bool compute_only = (adapter_type & (1u << 11)) != 0;
+  return ((render_supported || compute_only) && !software_device && !indirect_display) ? 1 : 0;
+}
+
 int32_t hwcodec_enum_dxgi_adapters(int64_t *luids, int32_t *vendors,
                                    int32_t max_count) {
   if (!luids || !vendors || max_count <= 0) {
@@ -1691,7 +1774,8 @@ int32_t hwcodec_enum_dxgi_adapters(int64_t *luids, int32_t *vendors,
       continue;
     }
     if (desc.VendorId == 0x1414 ||
-        (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) != 0) {
+        (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) != 0 ||
+        hwcodec_is_physical_render_adapter(LUID(desc)) == 0) {
       continue;
     }
     int32_t vendor = -1;
