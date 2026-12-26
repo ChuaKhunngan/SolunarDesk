@@ -1,12 +1,12 @@
 # solunar-hwcodec (`hwcodec` v1.0.0)
 
-Native GPU zero-copy hardware video encode/decode engine for **SolunarDesk**, with unified 3-vendor Windows D3D11 backends, macOS VideoToolbox + Metal live hardware probing, and **`solunar-cadence` v1.0.0** (SLNP × AFP closed-loop codec control & telemetry API).
+Native GPU zero-copy hardware video encode/decode engine for **SolunarDesk**, with unified 3-vendor Windows D3D11 backends, macOS VideoToolbox + Metal live hardware probing, and **`solunar-phase` v1.0.0** (end-to-end frame-to-eye phase control & telemetry API).
 
 ## Architecture & Backends
 
 ### Windows (Native D3D11 Zero-Copy VRAM Pipeline)
 
-| GPU Vendor | Native Zero-Copy Encode | Native Zero-Copy Decode | Runtime Control & Telemetry (`solunar-cadence 1.0.0`) |
+| GPU Vendor | Native Zero-Copy Encode | Native Zero-Copy Decode | Runtime Control & Telemetry (`solunar-phase 1.0.0`) |
 | :--- | :--- | :--- | :--- |
 | **NVIDIA** | Native D3D11 + **NVENC 12.1** (`nvenc_native.cpp`) | Native D3D11 + **CUVID NVDEC** (`nvdec_native.cpp`) | Dynamic bitrate / FPS / VBV / QP / IDR + per-frame `encode_us` / `QP` / `SATD` / `decode_us` |
 | **AMD** | Native D3D11 + **AMF SDK v1.5.3** (`amf_enc_native.cpp`) | Native D3D11 + **AMF SDK v1.5.3** (`amf_dec_native.cpp`) | Dynamic bitrate / FPS / VBV / QP / IDR + per-frame telemetry |

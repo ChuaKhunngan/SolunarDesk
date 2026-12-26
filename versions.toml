@@ -11,7 +11,7 @@ rustdesk_base = "1.5.4"
 
 [modules]
 solunar_hwcodec = "1.0.0"
-solunar_cadence = "1.0.0"
+solunar_phase = "1.0.0"
 scrap = "0.5.2"
 solunar_canvas = "1.0.1"
 solunar_pulse = "1.7.7"

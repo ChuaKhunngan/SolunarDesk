@@ -9,7 +9,7 @@ Reads `versions.toml` at the repository root and synchronizes (or checks):
   - Rust crates:
       Cargo.toml (upstream base version check)
       crates/solunar-hwcodec/Cargo.toml
-      crates/solunar-hwcodec/src/vram/control.rs (solunar-cadence)
+      crates/solunar-hwcodec/src/vram/control.rs (solunar-phase)
       crates/solunar-pulse/Cargo.toml
       crates/solunar-protocol/Cargo.toml
       crates/solunar-transport/Cargo.toml
@@ -208,8 +208,8 @@ def main() -> int:
     # 3. Embedded Rust & Dart module version constants
     replace_regex(
         "crates/solunar-hwcodec/src/vram/control.rs",
-        r'(pub const SOLUNAR_CADENCE_VERSION: &str = ")[^"]+(";)',
-        rf'\g<1>{mods["solunar_cadence"]}\g<2>',
+        r'(pub const SOLUNAR_PHASE_VERSION: &str = ")[^"]+(";)',
+        rf'\g<1>{mods["solunar_phase"]}\g<2>',
         changes=changes,
         check_only=args.check,
     )
@@ -248,7 +248,7 @@ def main() -> int:
     readme_rows = [
         ("SolunarDesk Client", f"`{app_ver}` *(base `{base_ver}`)*"),
         ("solunar-hwcodec", f"`{mods['solunar_hwcodec']}`"),
-        ("solunar-cadence", f"`{mods['solunar_cadence']}`"),
+        ("solunar-phase", f"`{mods['solunar_phase']}`"),
         ("scrap", f"`{mods['scrap']}`"),
         ("solunar-canvas", f"`{mods['solunar_canvas']}`"),
         ("solunar-pulse", f"`{mods['solunar_pulse']}`"),
@@ -282,7 +282,7 @@ def main() -> int:
         print(
             f"OK: all versions aligned with versions.toml "
             f"(app={app_ver}+{build_num}, hwcodec={mods['solunar_hwcodec']}, "
-            f"cadence={mods['solunar_cadence']}, scrap={mods['scrap']}, "
+            f"phase={mods['solunar_phase']}, scrap={mods['scrap']}, "
             f"canvas={mods['solunar_canvas']})"
         )
         return 0
