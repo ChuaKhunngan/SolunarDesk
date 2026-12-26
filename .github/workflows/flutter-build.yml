@@ -64,7 +64,7 @@ env:
   VCPKG_CMAKE_VERSION: "4.3.0"
   VERSION: "1.5.4"
   # Fallback only; each job dynamically overrides APP_VERSION from flutter/pubspec.yaml after checkout.
-  APP_VERSION: "0.6.13"
+  APP_VERSION: "0.6.12"
   MACOS_P12_BASE64: "${{ secrets.MACOS_P12_BASE64 }}"
   UPLOAD_ARTIFACT: "${{ inputs.upload-artifact }}"
   EXPERIMENTAL_DIRECT_TRANSPORT: "${{ inputs.experimental-direct-transport }}"
@@ -123,10 +123,11 @@ jobs:
           persist-credentials: false
           submodules: recursive
 
-      - name: Resolve SolunarDesk app version
+      - name: Verify version manifest & resolve SolunarDesk app version
         shell: bash
         run: |
           set -euo pipefail
+          python3 scripts/sync_versions.py --check
           PUBSPEC_VER=$(sed -nE 's/^version:[[:space:]]*([0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.]+)?).*/\1/p' flutter/pubspec.yaml | head -n 1)
           if [ -z "$PUBSPEC_VER" ]; then
             echo "::error::Failed to parse SolunarDesk version from flutter/pubspec.yaml"
@@ -699,10 +700,11 @@ jobs:
           persist-credentials: false
           submodules: recursive
 
-      - name: Resolve SolunarDesk app version
+      - name: Verify version manifest & resolve SolunarDesk app version
         shell: bash
         run: |
           set -euo pipefail
+          python3 scripts/sync_versions.py --check
           PUBSPEC_VER=$(sed -nE 's/^version:[[:space:]]*([0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.]+)?).*/\1/p' flutter/pubspec.yaml | head -n 1)
           if [ -z "$PUBSPEC_VER" ]; then
             echo "::error::Failed to parse SolunarDesk version from flutter/pubspec.yaml"
@@ -1140,10 +1142,11 @@ jobs:
           persist-credentials: false
           submodules: recursive
 
-      - name: Resolve SolunarDesk app version
+      - name: Verify version manifest & resolve SolunarDesk app version
         shell: bash
         run: |
           set -euo pipefail
+          python3 scripts/sync_versions.py --check
           PUBSPEC_VER=$(sed -nE 's/^version:[[:space:]]*([0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.]+)?).*/\1/p' flutter/pubspec.yaml | head -n 1)
           if [ -z "$PUBSPEC_VER" ]; then
             echo "::error::Failed to parse SolunarDesk version from flutter/pubspec.yaml"
