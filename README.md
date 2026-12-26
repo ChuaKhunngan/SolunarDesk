@@ -60,10 +60,16 @@ Install from the [**Microsoft Store**](https://apps.microsoft.com/detail/9pd71br
    ```
    *(Subsequent updates install **in-place** directly inside the app — SolunarDesk extracts, clears quarantine attributes, atomically replaces the bundle, and relaunches automatically.)*
 
-### Quick Setup Tips
-- **Zero-config start**: Ships with a built-in default signaling server and **Smart Auto Mode** enabled out of the box.
-- **Using Clash / Mihomo / Surge TUN**: P2P traffic automatically bypasses proxy TUN adapters to keep direct connections fast. If you connect over **Tailscale / WireGuard** virtual IPs, disable **Settings → Network → Bypass Proxy TUN for P2P**.
-- **Self-Hosting Your Own Server (Linux)**: Want full control over signaling and relay traffic? Follow the step-by-step [**Self-Hosting Server Guide (`deploy/README.md`)**](deploy/README.md) to deploy `solunar-signal` and `solunar-relay` in minutes with the interactive one-click script.
+### Ready Out of the Box
+- **Zero setup required**: Just install, enter your partner's Device ID and password, and connect — SolunarDesk comes with a built-in server and **Smart Auto Mode** enabled by default (automatically tuning hardware encoding, frame pacing, and color accuracy).
+
+<details>
+<summary><strong>Advanced: Proxy TUN / VPN &amp; Self-Hosting (Optional)</strong></summary>
+
+- **Using Clash / Mihomo / Surge TUN or Tailscale / WireGuard**: Proxy TUN bypass is enabled automatically to keep direct P2P fast. If you connect specifically over **Tailscale / WireGuard** virtual IPs, turn off **Settings → Network → Bypass Proxy TUN for P2P**.
+- **Self-Hosting Your Own Server (Linux)**: Prefer full control over signaling and relay traffic? Follow the [**Self-Hosting Server Guide (`deploy/README.md`)**](deploy/README.md) to deploy `solunar-signal` and `solunar-relay` with the one-click script.
+
+</details>
 
 > [!NOTE]
 > Legacy 32-bit Windows and Intel x86 macOS are intentionally unsupported so the entire pipeline can target modern GPU zero-copy and high-refresh APIs. Modern Linux and Android viewer clients are planned for **v0.7**.
