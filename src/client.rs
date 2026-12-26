@@ -3463,9 +3463,15 @@ impl VideoHandler {
                     || (res.as_ref().is_ok_and(|x| !*x) && self.decoder.is_awaiting_idr());
                 if res.as_ref().is_ok_and(|x| *x) {
                     self.fail_counter = 0;
+                    self.first_frame = false;
                 } else if is_idr_wait {
                     // Transient wait for a requested IDR keyframe; do not poison fail_counter
                     // or mark the codec unsupported.
+                } else if res.as_ref().is_ok_and(|x| !*x) {
+                    // Valid non-error decode call that did not emit a frame yet
+                    // (e.g. initial decoder buffering, parameter-set-only packet, or
+                    // resolution reinitialization). Do not treat as a hard decode
+                    // failure or immediately mark the codec unsupported on first_frame.
                 } else {
                     if self.fail_counter < usize::MAX {
                         if self.first_frame && self.fail_counter < MAX_DECODE_FAIL_COUNTER {
@@ -3479,8 +3485,8 @@ impl VideoHandler {
                             self.fail_counter
                         );
                     }
+                    self.first_frame = false;
                 }
-                self.first_frame = false;
                 if self.record {
                     self.recorder.lock().unwrap().as_mut().map(|r| {
                         let (w, h) = if *pixelbuffer {

@@ -61,13 +61,107 @@ static inline uint32_t qpc_diff_us(uint64_t start, uint64_t end) {
   return static_cast<uint32_t>(((end - start) * 1000000ULL) / freq);
 }
 
-// Lightweight HEVC Annex-B SPS probe: detects Main10 (10-bit) so AMF decoder
-// initializes directly with AMF_SURFACE_P010 instead of truncating to 8-bit NV12.
-static bool ProbeHevcIs10Bit(const uint8_t *data, int32_t len,
-                             bool &found_sps) {
-  found_sps = false;
+struct BitReader {
+  const uint8_t *data = nullptr;
+  size_t size = 0;
+  size_t bit_pos = 0;
+
+  bool read_bit(uint32_t &out) {
+    if (bit_pos >= size * 8)
+      return false;
+    out = (data[bit_pos >> 3] >> (7 - (bit_pos & 7))) & 1u;
+    bit_pos++;
+    return true;
+  }
+
+  bool read_bits(int n, uint32_t &out) {
+    if (n <= 0 || n > 32 || bit_pos + static_cast<size_t>(n) > size * 8)
+      return false;
+    uint32_t v = 0;
+    for (int i = 0; i < n; ++i) {
+      v = (v << 1) | ((data[bit_pos >> 3] >> (7 - (bit_pos & 7))) & 1u);
+      bit_pos++;
+    }
+    out = v;
+    return true;
+  }
+
+  bool skip_bits(size_t n) {
+    if (bit_pos + n > size * 8)
+      return false;
+    bit_pos += n;
+    return true;
+  }
+
+  bool read_ue(uint32_t &out) {
+    int leading_zeros = 0;
+    uint32_t bit = 0;
+    while (read_bit(bit) && bit == 0) {
+      leading_zeros++;
+      if (leading_zeros > 30)
+        return false;
+    }
+    if (bit == 0)
+      return false;
+    if (leading_zeros == 0) {
+      out = 0;
+      return true;
+    }
+    uint32_t suffix = 0;
+    if (!read_bits(leading_zeros, suffix))
+      return false;
+    out = ((1u << leading_zeros) - 1u) + suffix;
+    return true;
+  }
+
+  bool read_se(int32_t &out) {
+    uint32_t ue = 0;
+    if (!read_ue(ue))
+      return false;
+    int32_t mag = static_cast<int32_t>((ue + 1u) >> 1);
+    out = (ue & 1u) ? mag : -mag;
+    return true;
+  }
+};
+
+static std::vector<uint8_t> ExtractRbsp(const uint8_t *nal, int32_t max_len,
+                                        size_t limit_bytes) {
+  std::vector<uint8_t> rbsp;
+  rbsp.reserve(std::min<size_t>(static_cast<size_t>(max_len), limit_bytes));
+  int zero_count = 0;
+  for (int32_t p = 0; p < max_len && rbsp.size() < limit_bytes; ++p) {
+    uint8_t b = nal[p];
+    if (zero_count == 2 && b == 3) {
+      zero_count = 0;
+      continue;
+    }
+    if (zero_count >= 2 && b == 1) {
+      while (!rbsp.empty() && rbsp.back() == 0) {
+        rbsp.pop_back();
+      }
+      break;
+    }
+    rbsp.push_back(b);
+    zero_count = (b == 0) ? (zero_count + 1) : 0;
+  }
+  return rbsp;
+}
+
+struct SpsProbeResult {
+  bool found_sps = false;
+  bool is_10bit = false;
+  int32_t width = 0;
+  int32_t height = 0;
+};
+
+// Lightweight HEVC Annex-B SPS probe: extracts bit depth (8-bit NV12 vs 10-bit
+// P010) and coded dimensions (pic_width_in_luma_samples x
+// pic_height_in_luma_samples) so AMF initializes directly at the exact stream
+// size without triggering an AMF_RESOLUTION_CHANGED reinit on frame 1.
+static SpsProbeResult ProbeHevcSps(const uint8_t *data, int32_t len) {
+  SpsProbeResult out{};
   if (!data || len < 8)
-    return false;
+    return out;
 
   for (int32_t i = 0; i + 5 < len; ++i) {
     int32_t sc_len = 0;
@@ -80,40 +174,185 @@ static bool ProbeHevcIs10Bit(const uint8_t *data, int32_t len,
       continue;
     }
     int32_t nal_start = i + sc_len;
-    if (nal_start + 5 >= len)
+    if (nal_start + 4 >= len)
       break;
     uint8_t nal_type = (data[nal_start] >> 1) & 0x3F;
     if (nal_type == 33) { // HEVC SPS
-      found_sps = true;
-      // Strip emulation prevention bytes (00 00 03 -> 00 00) for the first 16 bytes
-      // after the 2-byte NAL header.
-      std::vector<uint8_t> rbsp;
-      rbsp.reserve(16);
-      int zero_count = 0;
-      for (int32_t p = nal_start + 2; p < len && rbsp.size() < 16; ++p) {
-        uint8_t b = data[p];
-        if (zero_count == 2 && b == 3) {
-          zero_count = 0;
-          continue;
-        }
-        rbsp.push_back(b);
-        zero_count = (b == 0) ? (zero_count + 1) : 0;
+      out.found_sps = true;
+      auto rbsp = ExtractRbsp(data + nal_start + 2, len - (nal_start + 2), 128);
+      BitReader br{rbsp.data(), rbsp.size(), 0};
+      uint32_t vps_id = 0, max_sub_layers_minus1 = 0, temporal_nesting = 0;
+      uint32_t profile_space = 0, tier_flag = 0, profile_idc = 0;
+      if (!br.read_bits(4, vps_id) ||
+          !br.read_bits(3, max_sub_layers_minus1) ||
+          !br.read_bits(1, temporal_nesting) ||
+          !br.read_bits(2, profile_space) || !br.read_bits(1, tier_flag) ||
+          !br.read_bits(5, profile_idc)) {
+        return out;
       }
-      // HEVC SPS RBSP layout:
-      // byte 0: sps_video_parameter_set_id(4) | sps_max_sub_layers_minus1(3) | sps_temporal_id_nesting_flag(1)
-      // byte 1: general_profile_space(2) | general_tier_flag(1) | general_profile_idc(5)
-      if (rbsp.size() >= 2) {
-        uint8_t profile_idc = rbsp[1] & 0x1F;
-        // profile_idc == 2 -> Main 10; profile_idc == 4 -> Format Range Extensions (10-bit+)
-        if (profile_idc == 2 || profile_idc == 4) {
-          return true;
+      if (profile_idc == 2 || profile_idc == 4) {
+        out.is_10bit = true;
+      }
+      // Skip general_profile_compatibility_flag[32] (32) +
+      // general_constraint_indicator_flags (48) + general_level_idc (8) = 88.
+      if (!br.skip_bits(88) || max_sub_layers_minus1 > 6) {
+        return out;
+      }
+      bool sub_profile_present[7] = {};
+      bool sub_level_present[7] = {};
+      for (uint32_t s = 0; s < max_sub_layers_minus1; ++s) {
+        uint32_t p = 0, l = 0;
+        if (!br.read_bit(p) || !br.read_bit(l))
+          return out;
+        sub_profile_present[s] = (p != 0);
+        sub_level_present[s] = (l != 0);
+      }
+      if (max_sub_layers_minus1 > 0) {
+        for (uint32_t s = max_sub_layers_minus1; s < 8; ++s) {
+          if (!br.skip_bits(2))
+            return out;
         }
       }
-      return false;
+      for (uint32_t s = 0; s < max_sub_layers_minus1; ++s) {
+        if (sub_profile_present[s] && !br.skip_bits(88))
+          return out;
+        if (sub_level_present[s] && !br.skip_bits(8))
+          return out;
+      }
+      uint32_t sps_id = 0, chroma_format_idc = 0, pic_w = 0, pic_h = 0;
+      if (!br.read_ue(sps_id) || !br.read_ue(chroma_format_idc))
+        return out;
+      if (chroma_format_idc == 3 && !br.skip_bits(1))
+        return out;
+      if (!br.read_ue(pic_w) || !br.read_ue(pic_h))
+        return out;
+      if (pic_w >= 64 && pic_w <= 8192 && pic_h >= 64 && pic_h <= 8192) {
+        out.width = static_cast<int32_t>(pic_w);
+        out.height = static_cast<int32_t>(pic_h);
+      }
+      uint32_t conf_win = 0;
+      if (br.read_bit(conf_win)) {
+        bool ok = true;
+        if (conf_win) {
+          uint32_t dummy = 0;
+          ok = br.read_ue(dummy) && br.read_ue(dummy) && br.read_ue(dummy) &&
+               br.read_ue(dummy);
+        }
+        uint32_t bit_depth_luma_minus8 = 0;
+        if (ok && br.read_ue(bit_depth_luma_minus8) &&
+            bit_depth_luma_minus8 > 0) {
+          out.is_10bit = true;
+        }
+      }
+      return out;
     }
     i = nal_start;
   }
-  return false;
+  return out;
+}
+
+// Lightweight H.264 Annex-B SPS probe: extracts coded dimensions so AMF
+// initializes directly at the exact stream size without a first-frame reinit.
+static SpsProbeResult ProbeH264Sps(const uint8_t *data, int32_t len) {
+  SpsProbeResult out{};
+  if (!data || len < 8)
+    return out;
+
+  for (int32_t i = 0; i + 4 < len; ++i) {
+    int32_t sc_len = 0;
+    if (data[i] == 0 && data[i + 1] == 0 && data[i + 2] == 1) {
+      sc_len = 3;
+    } else if (data[i] == 0 && data[i + 1] == 0 && data[i + 2] == 0 &&
+               data[i + 3] == 1) {
+      sc_len = 4;
+    } else {
+      continue;
+    }
+    int32_t nal_start = i + sc_len;
+    if (nal_start + 3 >= len)
+      break;
+    uint8_t nal_type = data[nal_start] & 0x1F;
+    if (nal_type == 7) { // H.264 SPS
+      out.found_sps = true;
+      auto rbsp = ExtractRbsp(data + nal_start + 1, len - (nal_start + 1), 128);
+      BitReader br{rbsp.data(), rbsp.size(), 0};
+      uint32_t profile_idc = 0, flags = 0, level_idc = 0, sps_id = 0;
+      if (!br.read_bits(8, profile_idc) || !br.read_bits(8, flags) ||
+          !br.read_bits(8, level_idc) || !br.read_ue(sps_id)) {
+        return out;
+      }
+      if (profile_idc == 100 || profile_idc == 110 || profile_idc == 122 ||
+          profile_idc == 244 || profile_idc == 44 || profile_idc == 83 ||
+          profile_idc == 86 || profile_idc == 118 || profile_idc == 128 ||
+          profile_idc == 138 || profile_idc == 139 || profile_idc == 134 ||
+          profile_idc == 135) {
+        uint32_t chroma_format_idc = 0, bd_luma = 0, bd_chroma = 0,
+                 qpprime = 0, scaling_present = 0;
+        if (!br.read_ue(chroma_format_idc))
+          return out;
+        if (chroma_format_idc == 3 && !br.skip_bits(1))
+          return out;
+        if (!br.read_ue(bd_luma) || !br.read_ue(bd_chroma) ||
+            !br.read_bit(qpprime) || !br.read_bit(scaling_present))
+          return out;
+        if (scaling_present) {
+          int count = (chroma_format_idc != 3) ? 8 : 12;
+          for (int k = 0; k < count; ++k) {
+            uint32_t list_present = 0;
+            if (!br.read_bit(list_present))
+              return out;
+            if (list_present) {
+              int list_sz = (k < 6) ? 16 : 64;
+              int last_scale = 8, next_scale = 8;
+              for (int j = 0; j < list_sz; ++j) {
+                if (next_scale != 0) {
+                  int32_t delta = 0;
+                  if (!br.read_se(delta))
+                    return out;
+                  next_scale = (last_scale + delta + 256) % 256;
+                }
+                last_scale = (next_scale == 0) ? last_scale : next_scale;
+              }
+            }
+          }
+        }
+      }
+      uint32_t log2_max_frame_num = 0, poc_type = 0;
+      if (!br.read_ue(log2_max_frame_num) || !br.read_ue(poc_type))
+        return out;
+      if (poc_type == 0) {
+        uint32_t dummy = 0;
+        if (!br.read_ue(dummy))
+          return out;
+      } else if (poc_type == 1) {
+        uint32_t dummy_u = 0, cycle = 0;
+        int32_t dummy_s = 0;
+        if (!br.read_bit(dummy_u) || !br.read_se(dummy_s) ||
+            !br.read_se(dummy_s) || !br.read_ue(cycle))
+          return out;
+        for (uint32_t c = 0; c < cycle; ++c) {
+          if (!br.read_se(dummy_s))
+            return out;
+        }
+      }
+      uint32_t max_ref = 0, gaps = 0, w_mbs_m1 = 0, h_units_m1 = 0,
+               frame_mbs_only = 0;
+      if (!br.read_ue(max_ref) || !br.read_bit(gaps) ||
+          !br.read_ue(w_mbs_m1) || !br.read_ue(h_units_m1) ||
+          !br.read_bit(frame_mbs_only)) {
+        return out;
+      }
+      uint32_t pic_w = (w_mbs_m1 + 1u) * 16u;
+      uint32_t pic_h = (2u - frame_mbs_only) * (h_units_m1 + 1u) * 16u;
+      if (pic_w >= 64 && pic_w <= 8192 && pic_h >= 64 && pic_h <= 8192) {
+        out.width = static_cast<int32_t>(pic_w);
+        out.height = static_cast<int32_t>(pic_h);
+      }
+      return out;
+    }
+    i = nal_start;
+  }
+  return out;
 }
 
 class AmfNativeDecoder {
@@ -155,6 +394,16 @@ public:
     }
     factory_inited_ = true;
 
+    amf_uint64 amf_ver = factory_.AMFQueryVersion();
+    amf_uint64 ver_major = AMF_GET_MAJOR_VERSION(amf_ver);
+    amf_uint64 ver_minor = AMF_GET_MINOR_VERSION(amf_ver);
+    amf_uint64 ver_sub = AMF_GET_SUBMINOR_VERSION(amf_ver);
+    // Matches FFmpeg libavcodec/amfdec.c: AMF >= 1.4.36 supports dynamic
+    // 8/10-bit detection directly inside AMFVideoDecoderHW_H265_HEVC with
+    // AMF_SURFACE_UNKNOWN; AMFVideoDecoderHW_H265_MAIN10 is deprecated.
+    legacy_no_bitness_detect_ =
+        (ver_major <= 1 && ver_minor <= 4 && ver_sub < 36);
+
     res = factory_.GetFactory()->CreateContext(&context_);
     if (res != AMF_OK || !context_) {
       LOG_ERROR("AMF CreateContext failed: " + std::to_string(res));
@@ -168,12 +417,13 @@ public:
     }
 
     // Create AMF decoder component now to validate codec support on this GPU.
-    // For H.265, defer decoder_->Init() until the first packet arrives so we
-    // can select AMFVideoDecoderHW_H265_MAIN10 + P010 vs HEVC + NV12 from SPS.
+    // For H.264 and H.265, defer decoder_->Init() until the first packet
+    // arrives so we can probe SPS resolution and 8-bit/10-bit format upfront
+    // and avoid an AMF_RESOLUTION_CHANGED reinit on the very first keyframe.
     if (!CreateDecoderComponent(false)) {
       return false;
     }
-    if (format_ != H265) {
+    if (format_ != H265 && format_ != H264) {
       if (!InitDecoderComponent(amf::AMF_SURFACE_NV12, kInitialAllocWidth,
                                 kInitialAllocHeight)) {
         return false;
@@ -181,7 +431,9 @@ public:
     }
 
     LOG_INFO("Native AMF v1.5.3 decoder ready: codec=" +
-             std::to_string(dataFormat) +
+             std::to_string(dataFormat) + " runtime=" +
+             std::to_string(ver_major) + "." + std::to_string(ver_minor) +
+             "." + std::to_string(ver_sub) +
              " low_latency=" + std::to_string(max_display_delay_ == 0 ? 1 : 0));
     return true;
   }
@@ -192,14 +444,23 @@ public:
       return -1;
     }
 
-    // Lazy init (or 8-bit <-> 10-bit reinit) on HEVC SPS detection.
-    if (format_ == H265) {
-      bool found_sps = false;
-      bool want_10bit = ProbeHevcIs10Bit(data, len, found_sps);
+    // Lazy init (or resolution / bit-depth reinit) from Annex-B SPS upfront.
+    if (format_ == H265 || format_ == H264) {
+      SpsProbeResult sps = (format_ == H265) ? ProbeHevcSps(data, len)
+                                             : ProbeH264Sps(data, len);
+      int32_t probed_w = (sps.width > 0) ? sps.width : alloc_w_;
+      int32_t probed_h = (sps.height > 0) ? sps.height : alloc_h_;
+      amf::AMF_SURFACE_FORMAT target_fmt =
+          (format_ == H265 && sps.is_10bit) ? amf::AMF_SURFACE_P010
+                                            : amf::AMF_SURFACE_NV12;
+      amf::AMF_SURFACE_FORMAT init_fmt =
+          (format_ == H265 && !legacy_no_bitness_detect_)
+              ? amf::AMF_SURFACE_UNKNOWN
+              : target_fmt;
+
       if (!decoder_inited_) {
-        amf::AMF_SURFACE_FORMAT target_fmt =
-            want_10bit ? amf::AMF_SURFACE_P010 : amf::AMF_SURFACE_NV12;
-        if (want_10bit && !using_main10_component_) {
+        if (format_ == H265 && sps.is_10bit && legacy_no_bitness_detect_ &&
+            !using_main10_component_) {
           decoder_->Terminate();
           decoder_ = nullptr;
           if (!CreateDecoderComponent(true)) {
@@ -207,22 +468,40 @@ public:
             return -1;
           }
         }
-        if (!InitDecoderComponent(target_fmt, alloc_w_, alloc_h_)) {
-          // Fallback to NV12 if a low-tier GPU rejects P010.
-          if (target_fmt == amf::AMF_SURFACE_P010 &&
-              InitDecoderComponent(amf::AMF_SURFACE_NV12, alloc_w_, alloc_h_)) {
-            LOG_WARN("AMF decoder rejected P010; stepped down to NV12");
+        int32_t init_w = std::max<int32_t>(probed_w, kInitialAllocWidth);
+        int32_t init_h = std::max<int32_t>(probed_h, kInitialAllocHeight);
+        if (!InitDecoderComponent(init_fmt, init_w, init_h)) {
+          // Fallback to explicit target_fmt or NV12 if driver rejects UNKNOWN/P010.
+          if ((init_fmt == amf::AMF_SURFACE_UNKNOWN &&
+               InitDecoderComponent(target_fmt, init_w, init_h)) ||
+              (target_fmt == amf::AMF_SURFACE_P010 &&
+               InitDecoderComponent(amf::AMF_SURFACE_NV12, init_w, init_h))) {
+            LOG_WARN("AMF decoder fell back to fmt=" +
+                     std::to_string(active_init_fmt_));
           } else {
             error_count_++;
             return -1;
           }
         }
-      } else if (found_sps) {
-        amf::AMF_SURFACE_FORMAT target_fmt =
-            want_10bit ? amf::AMF_SURFACE_P010 : amf::AMF_SURFACE_NV12;
-        if (target_fmt != active_init_fmt_) {
-          LOG_INFO("AMF HEVC bit-depth change detected; reinitializing decoder");
-          if (!ReinitDecoder(target_fmt, alloc_w_, alloc_h_, callback, obj,
+        if (sps.width > 0 && sps.height > 0) {
+          LOG_INFO("AMF decoder initialized directly from SPS: " +
+                   std::to_string(sps.width) + "x" +
+                   std::to_string(sps.height) +
+                   " fmt=" + std::to_string(active_init_fmt_) +
+                   " 10bit=" + std::to_string(sps.is_10bit ? 1 : 0));
+        }
+      } else if (sps.found_sps) {
+        bool fmt_changed =
+            (format_ == H265 && active_init_fmt_ != amf::AMF_SURFACE_UNKNOWN &&
+             target_fmt != active_init_fmt_);
+        bool size_grew = (sps.width > alloc_w_ || sps.height > alloc_h_);
+        if (fmt_changed || size_grew) {
+          int32_t target_w = std::max<int32_t>(probed_w, alloc_w_);
+          int32_t target_h = std::max<int32_t>(probed_h, alloc_h_);
+          LOG_INFO("AMF SPS change detected; reinitializing to " +
+                   std::to_string(target_w) + "x" + std::to_string(target_h) +
+                   " fmt=" + std::to_string(target_fmt));
+          if (!ReinitDecoder(target_fmt, target_w, target_h, callback, obj,
                              qpc_now())) {
             error_count_++;
             return -1;
@@ -233,22 +512,19 @@ public:
     }
 
     uint64_t t_start = qpc_now();
+    amf_pts pkt_pts = static_cast<amf_pts>(++packet_index_);
 
     amf::AMFBufferPtr buffer;
-    AMF_RESULT res = context_->AllocBuffer(amf::AMF_MEMORY_HOST,
-                                           static_cast<amf_size>(len), &buffer);
-    if (res != AMF_OK || !buffer) {
+    if (!AllocInputBuffer(data, len, pkt_pts, buffer)) {
       error_count_++;
       return -1;
     }
-    std::memcpy(buffer->GetNative(), data, static_cast<size_t>(len));
-    buffer->SetPts(static_cast<amf_pts>(++packet_index_));
 
     bool submitted = false;
     AMF_RESULT last_res = AMF_OK;
     int res_change_retries = 0;
     for (int attempt = 0; attempt < 16; ++attempt) {
-      res = decoder_->SubmitInput(buffer);
+      AMF_RESULT res = decoder_->SubmitInput(buffer);
       last_res = res;
       if (res == AMF_OK || res == AMF_NEED_MORE_INPUT) {
         submitted = true;
@@ -266,6 +542,10 @@ public:
           break;
         }
         if (!HandleResolutionChange(res, callback, obj, t_start)) {
+          error_count_++;
+          return -1;
+        }
+        if (!AllocInputBuffer(data, len, pkt_pts, buffer)) {
           error_count_++;
           return -1;
         }
@@ -289,26 +569,35 @@ public:
 
     if (needs_resubmit) {
       // QueryOutput signaled AMF_RESOLUTION_CHANGED and we reinitialized the
-      // decoder with the new stream dimensions; resubmit this keyframe packet
-      // immediately so it decodes without waiting for another IDR.
-      res = decoder_->SubmitInput(buffer);
-      if (res == AMF_OK || res == AMF_NEED_MORE_INPUT) {
-        emitted += DrainReadyOutputs(callback, obj, t_start);
-      } else {
-        LOG_WARN("AMF decoder resubmit after QueryOutput resolution change returned " +
-                 std::to_string(res));
+      // decoder with the new stream dimensions; resubmit a fresh copy of this
+      // keyframe packet immediately so it decodes without waiting for an IDR.
+      amf::AMFBufferPtr fresh_buf;
+      if (AllocInputBuffer(data, len, pkt_pts, fresh_buf)) {
+        AMF_RESULT r2 = decoder_->SubmitInput(fresh_buf);
+        if (r2 == AMF_OK || r2 == AMF_NEED_MORE_INPUT) {
+          emitted += DrainReadyOutputs(callback, obj, t_start);
+        } else {
+          LOG_WARN("AMF decoder resubmit after QueryOutput resolution change returned " +
+                   std::to_string(r2));
+        }
       }
     }
 
     if (emitted == 0 && max_display_delay_ == 0) {
+      bool resubmitted_in_poll = false;
       for (int poll = 0; poll < 40 && emitted == 0; ++poll) {
         Sleep(1);
         bool poll_resubmit = false;
         emitted += DrainReadyOutputs(callback, obj, t_start, &poll_resubmit);
-        if (poll_resubmit) {
-          AMF_RESULT r2 = decoder_->SubmitInput(buffer);
-          if (r2 == AMF_OK || r2 == AMF_NEED_MORE_INPUT) {
-            emitted += DrainReadyOutputs(callback, obj, t_start);
+        if (poll_resubmit && !resubmitted_in_poll) {
+          resubmitted_in_poll = true;
+          amf::AMFBufferPtr fresh_buf;
+          if (AllocInputBuffer(data, len, pkt_pts, fresh_buf)) {
+            AMF_RESULT r2 = decoder_->SubmitInput(fresh_buf);
+            if (r2 == AMF_OK || r2 == AMF_NEED_MORE_INPUT) {
+              emitted += DrainReadyOutputs(callback, obj, t_start);
+              poll = 0;
+            }
           }
         }
       }
@@ -317,6 +606,12 @@ public:
     if (emitted == 0) {
       consecutive_empty_packets_++;
       if (frames_decoded_ == 0 && consecutive_empty_packets_ >= 3) {
+        LOG_WARN("AMF decoder emitted 0 frames after 3 packets (last_query_res=" +
+                 std::to_string(last_query_res_) + ", fmt=" +
+                 std::to_string(active_init_fmt_) + ", alloc=" +
+                 std::to_string(alloc_w_) + "x" + std::to_string(alloc_h_) +
+                 ", main10_comp=" +
+                 std::to_string(using_main10_component_ ? 1 : 0) + ")");
         consecutive_empty_packets_ = 0;
         return -2;
       }
@@ -412,16 +707,37 @@ public:
   }
 
 private:
+  bool AllocInputBuffer(const uint8_t *data, int32_t len, amf_pts pts,
+                        amf::AMFBufferPtr &out) {
+    if (!context_ || !data || len <= 0)
+      return false;
+    constexpr amf_size kPadding = 64;
+    amf::AMFBufferPtr buf;
+    AMF_RESULT res = context_->AllocBuffer(
+        amf::AMF_MEMORY_HOST, static_cast<amf_size>(len) + kPadding, &buf);
+    if (res != AMF_OK || !buf)
+      return false;
+    auto *dst = static_cast<uint8_t *>(buf->GetNative());
+    if (!dst)
+      return false;
+    std::memcpy(dst, data, static_cast<size_t>(len));
+    std::memset(dst + len, 0, kPadding);
+    buf->SetSize(static_cast<amf_size>(len));
+    buf->SetPts(pts);
+    out = buf;
+    return true;
+  }
   bool CreateDecoderComponent(bool want_main10) {
     const wchar_t *comp_id = nullptr;
     using_main10_component_ = false;
+    const bool use_legacy_main10 = (want_main10 && legacy_no_bitness_detect_);
     switch (format_) {
     case H264:
       comp_id = AMFVideoDecoderUVD_H264_AVC;
       break;
     case H265:
-      comp_id = want_main10 ? AMFVideoDecoderHW_H265_MAIN10
-                            : AMFVideoDecoderHW_H265_HEVC;
+      comp_id = use_legacy_main10 ? AMFVideoDecoderHW_H265_MAIN10
+                                  : AMFVideoDecoderHW_H265_HEVC;
       break;
     case AV1:
       comp_id = AMFVideoDecoderHW_AV1;
@@ -432,19 +748,19 @@ private:
 
     AMF_RESULT res =
         factory_.GetFactory()->CreateComponent(context_, comp_id, &decoder_);
-    if ((res != AMF_OK || !decoder_) && format_ == H265 && want_main10) {
+    if ((res != AMF_OK || !decoder_) && format_ == H265 && use_legacy_main10) {
       LOG_WARN("AMFVideoDecoderHW_H265_MAIN10 unavailable (" +
                std::to_string(res) + "); falling back to H265_HEVC");
       res = factory_.GetFactory()->CreateComponent(
           context_, AMFVideoDecoderHW_H265_HEVC, &decoder_);
-      want_main10 = false;
     }
     if (res != AMF_OK || !decoder_) {
       LOG_ERROR("AMF CreateComponent failed for decoder codec " +
                 std::to_string(format_) + ": " + std::to_string(res));
       return false;
     }
-    using_main10_component_ = (format_ == H265 && want_main10);
+    using_main10_component_ =
+        (format_ == H265 && comp_id == AMFVideoDecoderHW_H265_MAIN10);
     return true;
   }
 
@@ -456,9 +772,14 @@ private:
     decoder_->SetProperty(AMF_TIMESTAMP_MODE,
                           static_cast<amf_int64>(AMF_TS_DECODE));
     // Copy decoded frames out of the DPB inside AMF's synchronized DX11
-    // pipeline so low-latency 120fps decode never exposes in-flight/reused
-    // DPB surfaces to downstream VideoProcessorBlt.
-    decoder_->SetProperty(AMF_VIDEO_DECODER_SURFACE_COPY, true);
+    // pipeline for 8-bit NV12 streams. On 10-bit P010 (and dynamic-bitness
+    // AMF_SURFACE_UNKNOWN / H265_MAIN10), AMD AMF's internal SURFACE_COPY
+    // CreateTexture2D fails with E_INVALIDARG (0x80070057 -> AMF_DIRECTX_FAILED
+    // 18) in QueryOutput; keep SURFACE_COPY=false there and rely on holding
+    // AMFSurfacePtr alive across AMFDX11Locker + VideoProcessorBlt + Query().
+    const bool use_surface_copy =
+        (surf_fmt == amf::AMF_SURFACE_NV12 && !using_main10_component_);
+    decoder_->SetProperty(AMF_VIDEO_DECODER_SURFACE_COPY, use_surface_copy);
     decoder_->SetProperty(AMF_VIDEO_DECODER_LOW_LATENCY, low_lat);
     decoder_->SetProperty(
         AMF_VIDEO_DECODER_REORDER_MODE,
@@ -518,10 +839,17 @@ private:
     if (!CreateDecoderComponent(target_fmt == amf::AMF_SURFACE_P010)) {
       return false;
     }
-    if (!InitDecoderComponent(target_fmt, new_w, new_h)) {
-      if (target_fmt == amf::AMF_SURFACE_P010 &&
-          InitDecoderComponent(amf::AMF_SURFACE_NV12, new_w, new_h)) {
-        LOG_WARN("AMF decoder Reinit rejected P010; stepped down to NV12");
+    amf::AMF_SURFACE_FORMAT init_fmt =
+        (format_ == H265 && !legacy_no_bitness_detect_)
+            ? amf::AMF_SURFACE_UNKNOWN
+            : target_fmt;
+    if (!InitDecoderComponent(init_fmt, new_w, new_h)) {
+      if ((init_fmt == amf::AMF_SURFACE_UNKNOWN &&
+           InitDecoderComponent(target_fmt, new_w, new_h)) ||
+          (target_fmt == amf::AMF_SURFACE_P010 &&
+           InitDecoderComponent(amf::AMF_SURFACE_NV12, new_w, new_h))) {
+        LOG_WARN("AMF decoder Reinit fell back to fmt=" +
+                 std::to_string(active_init_fmt_));
         return true;
       }
       return false;
@@ -592,6 +920,7 @@ private:
     for (int i = 0; i < 8; ++i) {
       amf::AMFDataPtr data;
       AMF_RESULT res = decoder_->QueryOutput(&data);
+      last_query_res_ = res;
       if (res == AMF_OK && data) {
         if (EmitSurface(data, callback, obj, t_start)) {
           count++;
@@ -606,6 +935,9 @@ private:
         }
         break;
       }
+      if (res != AMF_REPEAT && res != AMF_OK) {
+        LOG_WARN("AMF decoder QueryOutput returned " + std::to_string(res));
+      }
       break;
     }
     return count;
@@ -616,11 +948,15 @@ private:
                    uint64_t t_start) {
     amf::AMFSurfacePtr surface(data);
     if (!surface) {
+      LOG_WARN("AMF EmitSurface: QueryOutput data is not an AMFSurface");
       return false;
     }
 
     if (surface->GetMemoryType() != amf::AMF_MEMORY_DX11) {
-      if (surface->Convert(amf::AMF_MEMORY_DX11) != AMF_OK) {
+      AMF_RESULT cres = surface->Convert(amf::AMF_MEMORY_DX11);
+      if (cres != AMF_OK) {
+        LOG_WARN("AMF EmitSurface: Convert(DX11) failed: " +
+                 std::to_string(cres));
         error_count_++;
         return false;
       }
@@ -631,10 +967,12 @@ private:
 
     amf::AMFPlane *plane0 = surface->GetPlaneAt(0);
     if (!plane0) {
+      LOG_WARN("AMF EmitSurface: GetPlaneAt(0) returned null");
       return false;
     }
     auto *src_tex = static_cast<ID3D11Texture2D *>(plane0->GetNative());
     if (!src_tex) {
+      LOG_WARN("AMF EmitSurface: plane0 GetNative() returned null");
       return false;
     }
 
@@ -759,6 +1097,7 @@ private:
   amf::AMF_SURFACE_FORMAT active_init_fmt_ = amf::AMF_SURFACE_UNKNOWN;
   bool decoder_inited_ = false;
   bool using_main10_component_ = false;
+  bool legacy_no_bitness_detect_ = false;
   int32_t alloc_w_ = kInitialAllocWidth;
   int32_t alloc_h_ = kInitialAllocHeight;
   int32_t width_ = 0;
@@ -778,6 +1117,7 @@ private:
   uint32_t last_convert_us_ = 0;
   uint32_t avg_decode_us_ = 0;
   int consecutive_empty_packets_ = 0;
+  AMF_RESULT last_query_res_ = AMF_OK;
 
   std::unique_ptr<NativeDevice> native_;
   AMFFactoryHelper factory_;
