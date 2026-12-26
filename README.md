@@ -55,11 +55,6 @@ Install from the [**Microsoft Store**](https://apps.microsoft.com/detail/9pd71br
 ### macOS (Apple Silicon)
 1. Download the `.dmg` disk image and drag **`SolunarDesk.app`** into `/Applications`.
 2. On first launch, grant **Screen Recording** and **Accessibility** permissions in **System Settings → Privacy &amp; Security**.
-3. If macOS Gatekeeper flags the initial unsigned download, run once:
-   ```bash
-   xattr -cr /Applications/SolunarDesk.app
-   ```
-   *(Subsequent updates install **in-place** directly inside the app — SolunarDesk extracts, clears quarantine attributes, atomically replaces the bundle, and relaunches automatically.)*
 
 ### Ready Out of the Box
 - **Zero setup required**: Just install, enter your partner's Device ID and password, and connect — SolunarDesk comes with a built-in server and **Smart Auto Mode** enabled by default (automatically tuning hardware encoding, frame pacing, and color accuracy).
