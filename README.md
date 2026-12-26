@@ -24,6 +24,7 @@
   <a href="#installation">Installation</a> &nbsp;·&nbsp;
   <a href="#interface">Interface</a> &nbsp;·&nbsp;
   <a href="#why-solunardesk">Why SolunarDesk</a> &nbsp;·&nbsp;
+  <a href="#solunar-canvas">SolunarCanvas</a> &nbsp;·&nbsp;
   <a href="#color-management">Color Management</a> &nbsp;·&nbsp;
   <a href="#features">Features</a> &nbsp;·&nbsp;
   <a href="#codec--hardware-matrix">Codec Matrix</a> &nbsp;·&nbsp;
@@ -135,6 +136,25 @@ First, huge thanks to the **RustDesk** team and open-source community — Soluna
 | **🎛️ Scene-Aware QoS** | • Single 3-second bitrate staircase | • 4 end-to-end **Scene Policies** (`Office Eco`, `Balanced`, `Editing 4:4:4`, `Gaming`)<br/>• **4Hz (250 ms)** predictive Pulse congestion closed-loop, jitter-free rate-control throttling (≥5% / ≥500 ms), host `TestDelay` telemetry &amp; hardware **`encode_ms`** protection<br/>• **5 ms Low-Delay Gaming Opus** audio framing (channel-aware) + VFR idle text sharpening (`StaticRefresh`) |
 | **🔊 Audio, Peripherals &amp; Privacy** | • Muting host speakers silences remote audio<br/>• No surround audio / raw input / gamepad rumble | • **End-to-End 5.1 / 7.1 Opus Multistream Surround Audio** (Win &amp; Mac): discrete 6ch/8ch on surround endpoints, ITU-R BS.775-1 stereo downmix, &amp; graceful 192 kbps HD Stereo fallback preserving **Windows Process Loopback** / **macOS 14.2+ CoreAudio Process Tap** speaker-mute isolation<br/>• **Direct-to-Rust Fullscreen Raw Mouse Input** (`NSEvent` / `WM_INPUT`), **125 Hz XInput / DualSense Gamepad Passthrough** with **Haptic Rumble &amp; macOS Gyro** (`LANE_INPUT` → ViGEmBus / CoreHaptics / `GCMotion`), &amp; **Unattended Local Mic Redirection**<br/>• **Privacy Screen** (built-in ambient wallpaper on Win &amp; macOS or custom wallpaper, **zero-exposure virtual display coexistence**), **Lock on Disconnect** &amp; **Auto-Start** |
 | **🎨 Workspace** | • Multi-window clutter<br/>• Legacy host popup dialogs | • **SolunarCanvas Multi-Display Orchestration** (physical-space arrangement, freeform overlapping/Z-order, clean Fullscreen vs. Windowed decoupling restoring native 1:1 multi-monitor windows) + unified top-tab workspace (Desktop, full-speed SolunarUI File Transfer with 3-tier speed selector, Terminal, Camera)<br/>• **Modernized Settings Architecture**: pinned core cards, 3-card visual theme previews, collapsible drawers with live enabled counts, unified **Auto Mode** banners across Security / Network / Streaming, &amp; runtime Debug IPC hot-reload<br/>• **Edge-Docked Host Security Drawer (`--cm`)** with invisible-when-idle proximity **Sunrise Aura**, 5-state alerts &amp; live theme sync<br/>• Clean **Service System Tray / Menu Bar** (live status, Start on boot toggle, Disconnect All, Stop service)<br/>• Responsive dark-glass floating toolbar, **Auto Mode**, &amp; automatic Win ↔ macOS `Ctrl ↔ Command` + reverse scroll wheel linkage<br/>• **True in-place auto-updater** (with rendered Markdown release notes) + auto-relaunch &amp; 6 languages |
+
+---
+
+<h2 id="solunar-canvas">🖼️ SolunarCanvas — Physical-Space Multi-Display Orchestration</h2>
+
+<div align="center">
+  <img src="docs/screenshots/09-solunar-canvas.png" alt="SolunarCanvas — Physical-Space Multi-Display Arrangement, Z-Order Layering &amp; Virtual Display Studio" width="100%" />
+  <br />
+  <sub>📐 Arrange physical and virtual remote displays in real millimeter space — with freeform cross-screen spanning, Z-order stacking, live virtual display presets &amp; 90° rotation, monitor calibration, and per-window native direct scanout.</sub>
+</div>
+
+<br />
+
+**SolunarCanvas (`solunar-canvas 1.0.1`)** replaces rigid "one-window-per-monitor" remote desktop layouts with a physical-space multi-display studio built directly into the session cockpit:
+
+- **Physical-Millimeter Spatial Stage &amp; Monitor Calibration**: Maps your local monitors by real physical dimensions (`mm` / `PPI`) so remote windows align seamlessly across mixed laptop and external displays, with a built-in **Calibrate Monitors** mode for exact bezel and size matching.
+- **Freeform Spanning, Overlapping &amp; Z-Order Layering**: Drag, resize, snap-to-fit, or span any remote display across multiple local screens — or stack overlapping layers with explicit **Layer Order** (`Top` receives pointer/keyboard input) and **Precision Size** aspect-locked controls.
+- **Live Virtual Display Studio**: Add or remove remote virtual displays (`SolunarVDD` on Windows / `CGVirtualDisplay` on macOS) right from the bottom dock, switch between **16:9**, **16:10 Retina**, and **Ultrawide** native resolutions, or **Rotate Orientation (90°)** between landscape and portrait mid-session.
+- **Per-Window Native Direct Scanout &amp; Independent Pacing**: Each local monitor renders through its own native scanout surface (**macOS per-`NSWindow` `CAMetalLayer`** with independent per-screen `CVDisplayLink` pacing so `120 Hz + 60 Hz` monitors never throttle each other; **Windows per-`HWND` multi-piece DirectComposition** with isolated D3D11 devices &amp; shared `ID3D11Fence`), while cleanly decoupling Fullscreen from Windowed 1:1 multi-monitor layouts.
 
 ---
 
