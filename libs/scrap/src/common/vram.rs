@@ -153,7 +153,7 @@ impl EncoderApi for VRamEncoder {
                     )
                     && !crate::dxgi::hdr::SDR10_ENCODE_UNSUPPORTED
                         .load(std::sync::atomic::Ordering::Relaxed)
-                    && !crate::codec::sdr10_perf_downgraded();
+                    && crate::codec::prefer_10bit_sdr();
                 #[cfg(not(windows))]
                 let want_sdr10 = false;
 

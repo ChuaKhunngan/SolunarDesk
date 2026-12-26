@@ -392,7 +392,7 @@ class SolunarAppState extends ChangeNotifier {
     }
     final allow8bitRaw = await backend.readSetting('solunar-allow-8bit-fallback');
     if (allow8bitRaw != null) {
-      allow8bitFallback = _decodeBoolOption(allow8bitRaw, defaultTrue: false);
+      prefer10bitSdr = !_decodeBoolOption(allow8bitRaw, defaultTrue: false);
     }
     final adaptiveResRaw = await backend.readSetting('solunar-adaptive-resolution');
     if (adaptiveResRaw != null) {
@@ -793,7 +793,7 @@ class SolunarAppState extends ChangeNotifier {
   bool debugModeEnabled = false;
   String defaultScenePolicy = StreamSceneRegistry.defaultSceneId;
   bool defaultHdr10 = false;
-  bool allow8bitFallback = false;
+  bool prefer10bitSdr = true;
   bool defaultAdaptiveResolution = true;
   String audioOutputDevice = '系统默认输出';
   /// 'stereo' | 'stereo-hd' | 'surround-5.1' | 'surround-7.1'
@@ -2122,13 +2122,13 @@ class SolunarAppState extends ChangeNotifier {
     showToast(st(val ? '已开启默认 HDR10' : '已关闭默认 HDR10'));
   }
 
-  void setAllow8bitFallback(bool val) {
-    allow8bitFallback = val;
-    backend.syncSetting('solunar-allow-8bit-fallback', val ? 'Y' : 'N');
+  void setPrefer10bitSdr(bool val) {
+    prefer10bitSdr = val;
+    backend.syncSetting('solunar-allow-8bit-fallback', val ? 'N' : 'Y');
     notifyListeners();
     showToast(st(val
-        ? '已开启多屏性能不足时自动降级 8-bit (SDR)'
-        : '已关闭 8-bit 降级（始终保持 10-bit 自动协商）'));
+        ? '已开启 10-bit 色深 (SDR)'
+        : '已切换为 8-bit 色深 (SDR)'));
   }
 
   void setDefaultAdaptiveResolution(bool val) {
@@ -2182,7 +2182,7 @@ class SolunarAppState extends ChangeNotifier {
       'codec-preference': defaultCodec.toLowerCase(),
       'i444': i444On ? 'Y' : '',
       'solunar-hdr10': defaultHdr10 ? 'Y' : 'N',
-      'solunar-allow-8bit-fallback': allow8bitFallback ? 'Y' : 'N',
+      'solunar-allow-8bit-fallback': prefer10bitSdr ? 'N' : 'Y',
       'solunar-adaptive-resolution': defaultAdaptiveResolution ? 'Y' : 'N',
     });
     if (res.isError) {

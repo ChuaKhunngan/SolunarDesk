@@ -3040,34 +3040,34 @@ class SolunarI18n {
       '적용 중...',
       'Aplicando...',
     ],
-    // ── Multi-Display, 8-bit Fallback, Raw Input & Audio Modes (v0.6.11) ──
-    '允许性能不足时降级 8-bit (SDR)': [
-      '允許效能不足時降級 8-bit (SDR)',
-      'Allow 8-bit (SDR) fallback under load',
-      '負荷時に 8-bit (SDR) へ自動フォールバック',
-      '성능 부족 시 8-bit (SDR) 자동 전환 허용',
-      'Permitir cambio a 8-bit (SDR) bajo carga',
+    // ── Multi-Display, 10-bit/8-bit SDR, Raw Input & Audio Modes ──
+    '10-bit 色深 (SDR)': [
+      '10-bit 色深 (SDR)',
+      '10-bit color depth (SDR)',
+      '10-bit 色深度 (SDR)',
+      '10-bit 색 심도 (SDR)',
+      'Profundidad de color de 10-bit (SDR)',
     ],
-    '默认保持 10-bit 自动协商；开启后多屏高刷编码吃紧时自动降级 8-bit 稳帧，切回单屏后自动恢复': [
-      '預設保持 10-bit 自動協商；開啟後多螢幕高刷編碼吃緊時自動降級 8-bit 穩幀，切回單螢幕後自動恢復',
-      'Keeps 10-bit auto-negotiation by default; when enabled, drops to 8-bit to hold FPS under heavy multi-display load and restores 10-bit on single display',
-      '既定は 10-bit 自動ネゴシエーション。オンにするとマルチ画面・高リフレッシュの高負荷時に 8-bit へ自動切替してフレームを安定させ、単画面で復元します',
-      '기본값은 10-bit 자동 협상입니다. 켜면 멀티 디스플레이 고주사율 인코딩 부하 시 8-bit로 자동 전환해 프레임을 유지하고 단일 화면 복귀 시 원복합니다',
-      'Mantiene 10-bit por defecto; al activarlo, baja a 8-bit bajo carga multipantalla para estabilizar FPS y vuelve a 10-bit con una sola pantalla',
+    '默认开启 10-bit 色彩输出；关闭后强制使用 8-bit (NV12)，可降低核显/集显编码负载（HDR10 激活时不受影响）': [
+      '預設開啟 10-bit 色彩輸出；關閉後強制使用 8-bit (NV12)，可降低內顯編碼負載（HDR10 啟用時不受影響）',
+      'Enables 10-bit color output by default; turn off to force 8-bit (NV12) and reduce integrated GPU encoding load (does not affect active HDR10)',
+      '既定で 10-bit カラー出力を有効にします。オフにすると 8-bit (NV12) を強制し、内蔵 GPU のエンコード負荷を軽減します（HDR10 有効時は影響しません）',
+      '기본으로 10-bit 색상 출력을 사용합니다. 끄면 8-bit (NV12)로 강제 전환해 내장 GPU 인코딩 부하를 줄입니다(HDR10 활성 시 영향 없음)',
+      'Activa salida de color de 10-bit por defecto; desactívalo para forzar 8-bit (NV12) y reducir la carga de la GPU integrada (no afecta a HDR10 activo)',
     ],
-    '已开启多屏性能不足时自动降级 8-bit (SDR)': [
-      '已開啟多螢幕效能不足時自動降級 8-bit (SDR)',
-      'Auto 8-bit (SDR) fallback under multi-display load enabled',
-      'マルチ画面高負荷時の 8-bit (SDR) 自動フォールバックを有効化',
-      '멀티 디스플레이 성능 부족 시 8-bit (SDR) 자동 전환 켜짐',
-      'Cambio automático a 8-bit (SDR) bajo carga multipantalla activado',
+    '已开启 10-bit 色深 (SDR)': [
+      '已開啟 10-bit 色深 (SDR)',
+      '10-bit color depth (SDR) enabled',
+      '10-bit 色深度 (SDR) を有効化しました',
+      '10-bit 색 심도 (SDR) 켜짐',
+      'Profundidad de color de 10-bit (SDR) activada',
     ],
-    '已关闭 8-bit 降级（始终保持 10-bit 自动协商）': [
-      '已關閉 8-bit 降級（始終保持 10-bit 自動協商）',
-      '8-bit fallback disabled (always keeps 10-bit auto-negotiation)',
-      '8-bit フォールバックを無効化（常に 10-bit 自動ネゴシエーションを維持）',
-      '8-bit 자동 전환 꺼짐 (항상 10-bit 자동 협상 유지)',
-      'Cambio a 8-bit desactivado (siempre mantiene negociación 10-bit)',
+    '已切换为 8-bit 色深 (SDR)': [
+      '已切換為 8-bit 色深 (SDR)',
+      'Switched to 8-bit color depth (SDR)',
+      '8-bit 色深度 (SDR) に切り替えました',
+      '8-bit 색 심도 (SDR)로 전환됨',
+      'Cambiado a profundidad de color de 8-bit (SDR)',
     ],
     '物理': [
       '實體',

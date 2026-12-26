@@ -2277,12 +2277,12 @@ class _StreamPaneState extends State<_StreamPane> {
                     ),
                   ),
                   _SettingRow(
-                    title: '允许性能不足时降级 8-bit (SDR)',
-                    hint: '默认保持 10-bit 自动协商；开启后多屏高刷编码吃紧时自动降级 8-bit 稳帧，切回单屏后自动恢复',
+                    title: '10-bit 色深 (SDR)',
+                    hint: '默认开启 10-bit 色彩输出；关闭后强制使用 8-bit (NV12)，可降低核显/集显编码负载（HDR10 激活时不受影响）',
                     autoManaged: false,
                     trailing: SolunarSwitch(
-                      value: state.allow8bitFallback,
-                      onChanged: state.setAllow8bitFallback,
+                      value: state.prefer10bitSdr,
+                      onChanged: state.setPrefer10bitSdr,
                     ),
                   ),
                   _SettingRow(

@@ -80,7 +80,7 @@ class _SolunarStreamQualityPanelState extends State<SolunarStreamQualityPanel> {
   };
   bool _i444 = false;
   bool _hdr10 = true;
-  bool _allow8bitFallback = false;
+  bool _sdr10bit = true;
   bool _framePacing = SolunarDirectMetalBridge.framePacingEnabled;
 
   SessionID get _sessionId => widget.ffi.sessionId;
@@ -124,8 +124,9 @@ class _SolunarStreamQualityPanelState extends State<SolunarStreamQualityPanel> {
       final allow8bitRaw = (peerAllow8bit != null && peerAllow8bit.isNotEmpty)
           ? peerAllow8bit
           : await bind.mainGetOption(key: 'solunar-allow-8bit-fallback');
-      final allow8bitFallback =
+      final force8bit =
           allow8bitRaw == 'Y' || allow8bitRaw.toLowerCase() == 'true';
+      final sdr10bit = !force8bit;
       if (!SolunarDirectMetalBridge.framePacingInitialized) {
         final localPacing =
             bind.mainGetLocalOption(key: 'solunar-frame-pacing');
@@ -173,7 +174,7 @@ class _SolunarStreamQualityPanelState extends State<SolunarStreamQualityPanel> {
         _codecSupport = support;
         _i444 = i444;
         _hdr10 = hdr10;
-        _allow8bitFallback = allow8bitFallback;
+        _sdr10bit = sdr10bit;
         _framePacing = framePacing;
         _loaded = true;
       });
@@ -293,12 +294,12 @@ class _SolunarStreamQualityPanelState extends State<SolunarStreamQualityPanel> {
     );
   }
 
-  Future<void> _toggleAllow8bitFallback(bool value) async {
-    setState(() => _allow8bitFallback = value);
+  Future<void> _toggleSdr10bit(bool value) async {
+    setState(() => _sdr10bit = value);
     await bind.sessionPeerOption(
       sessionId: _sessionId,
       name: 'solunar-allow-8bit-fallback',
-      value: value ? 'Y' : 'N',
+      value: value ? 'N' : 'Y',
     );
   }
 
@@ -536,10 +537,10 @@ class _SolunarStreamQualityPanelState extends State<SolunarStreamQualityPanel> {
                   accent: accent,
                 ),
                 _toggleRow(
-                  label: st('允许性能不足时降级 8-bit (SDR)'),
-                  value: _allow8bitFallback,
+                  label: st('10-bit 色深 (SDR)'),
+                  value: _sdr10bit,
                   enabled: true,
-                  onChanged: _toggleAllow8bitFallback,
+                  onChanged: _toggleSdr10bit,
                   accent: accent,
                 ),
                 _toggleRow(

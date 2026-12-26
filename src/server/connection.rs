@@ -5641,11 +5641,12 @@ impl Connection<'_> {
                     }
                 }
             }
-            if let Some(allow_8bit) = allow_8bit_fallback_opt {
-                scrap::codec::set_allow_8bit_fallback(allow_8bit);
+            if let Some(force_8bit) = allow_8bit_fallback_opt {
+                scrap::codec::set_allow_8bit_fallback(force_8bit);
                 log::info!(
-                    "Solunar allow 8-bit SDR fallback set to {} (conn {})",
-                    allow_8bit,
+                    "Solunar 10-bit SDR color depth set to {} (force_8bit={}, conn {})",
+                    !force_8bit,
+                    force_8bit,
                     self.inner.id()
                 );
             }
