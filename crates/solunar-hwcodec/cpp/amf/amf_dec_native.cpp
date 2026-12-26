@@ -365,7 +365,10 @@ public:
       return 0;
     }
     bool low_lat = (max_display_delay_ == 0);
-    decoder_->SetProperty(AMF_VIDEO_DECODER_LOW_LATENCY, low_lat);
+    // Keep zero-frame reorder delay via REORDER_MODE while leaving
+    // AMF_VIDEO_DECODER_LOW_LATENCY disabled (matching FFmpeg amfdec defaults)
+    // so VCN does not hand out in-flight DPB surfaces during bitrate spikes.
+    decoder_->SetProperty(AMF_VIDEO_DECODER_LOW_LATENCY, false);
     decoder_->SetProperty(
         AMF_VIDEO_DECODER_REORDER_MODE,
         static_cast<amf_int64>(low_lat ? AMF_VIDEO_DECODER_MODE_LOW_LATENCY
@@ -456,7 +459,10 @@ private:
     decoder_->SetProperty(AMF_TIMESTAMP_MODE,
                           static_cast<amf_int64>(AMF_TS_DECODE));
     decoder_->SetProperty(AMF_VIDEO_DECODER_SURFACE_COPY, false);
-    decoder_->SetProperty(AMF_VIDEO_DECODER_LOW_LATENCY, low_lat);
+    // Use REORDER_MODE_LOW_LATENCY for 0-frame reorder delay without enabling
+    // LowLatencyDecode (which can expose in-flight DPB surfaces under high
+    // bitrate bursts on VCN iGPUs; matches FFmpeg libavcodec/amfdec.c).
+    decoder_->SetProperty(AMF_VIDEO_DECODER_LOW_LATENCY, false);
     decoder_->SetProperty(
         AMF_VIDEO_DECODER_REORDER_MODE,
         static_cast<amf_int64>(low_lat ? AMF_VIDEO_DECODER_MODE_LOW_LATENCY
@@ -464,14 +470,14 @@ private:
     decoder_->SetProperty(AMF_VIDEO_DECODER_ADAPTIVE_RESOLUTION_CHANGE, true);
     decoder_->SetProperty(AMF_VIDEO_DECODER_ALLOC_SIZE, AMFConstructSize(w, h));
 
-    const amf_int64 pool_candidates[] = {12, 8, 0};
+    // Provide sufficient DPB + transit headroom for high-FPS 10-bit HEVC
+    // streams, stepping down gracefully on tighter VRAM budgets (0 = AMF auto).
+    const amf_int64 pool_candidates[] = {24, 16, 0};
     for (amf_int64 pool : pool_candidates) {
-      if (pool > 0) {
-        decoder_->SetProperty(AMF_VIDEO_DECODER_SURFACE_POOL_SIZE, pool);
-      }
+      decoder_->SetProperty(AMF_VIDEO_DECODER_SURFACE_POOL_SIZE, pool);
       AMF_RESULT res = decoder_->Init(surf_fmt, w, h);
       if (res == AMF_OK) {
-        dpb_surfaces_ = static_cast<int32_t>(pool > 0 ? pool : 8);
+        dpb_surfaces_ = static_cast<int32_t>(pool > 0 ? pool : 16);
         active_init_fmt_ = surf_fmt;
         alloc_w_ = w;
         alloc_h_ = h;
@@ -655,17 +661,6 @@ private:
       height_ = h;
     }
 
-    if (!native_->EnsureTexture(w, h)) {
-      error_count_++;
-      return false;
-    }
-    native_->next();
-    ID3D11Texture2D *dst_bgra = native_->GetCurrentTexture();
-    if (!dst_bgra) {
-      error_count_++;
-      return false;
-    }
-
     amf::AMF_SURFACE_FORMAT sfmt = surface->GetFormat();
     D3D11_TEXTURE2D_DESC src_desc{};
     src_tex->GetDesc(&src_desc);
@@ -693,41 +688,58 @@ private:
     uint64_t t_dec_done = qpc_now();
     uint32_t dec_us = qpc_diff_us(t_start, t_dec_done);
 
-    bool converted = false;
-    if (!is_p010 && src_desc.Format == DXGI_FORMAT_NV12) {
-      converted = native_->Nv12ToBgra(w, h, src_tex, dst_bgra, 0);
-    }
-    if (!converted) {
-      D3D11_VIDEO_PROCESSOR_CONTENT_DESC cdesc{};
-      cdesc.InputFrameFormat = D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE;
-      cdesc.InputWidth = static_cast<UINT>(w);
-      cdesc.InputHeight = static_cast<UINT>(h);
-      cdesc.OutputWidth = static_cast<UINT>(w);
-      cdesc.OutputHeight = static_cast<UINT>(h);
-      cdesc.Usage = D3D11_VIDEO_USAGE_PLAYBACK_NORMAL;
+    ID3D11Texture2D *dst_bgra = nullptr;
+    {
+      // Serialize immediate-context work with AMF's internal DX11 decode
+      // worker per AMFContext::InitDX11 contract, and wait for GPU conversion
+      // to complete before releasing the AMF DPB surface.
+      amf::AMFContext::AMFDX11Locker dx11_lock(context_);
 
-      DXGI_COLOR_SPACE_TYPE cs_in =
-          is_hdr10_ ? DXGI_COLOR_SPACE_YCBCR_STUDIO_G2084_LEFT_P2020
-                    : DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P709;
-      DXGI_COLOR_SPACE_TYPE cs_out = DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709;
-      converted = native_->Process(src_tex, dst_bgra, w, h, cdesc, cs_in,
-                                   cs_out, 0);
-    }
+      if (!native_->EnsureTexture(w, h)) {
+        error_count_++;
+        return false;
+      }
+      native_->next();
+      dst_bgra = native_->GetCurrentTexture();
+      if (!dst_bgra) {
+        error_count_++;
+        return false;
+      }
 
-    if (!converted) {
-      error_count_++;
-      LOG_ERROR("AMF decoder GPU YUV->BGRA conversion failed");
-      return false;
-    }
+      bool converted = false;
+      if (!is_p010 && src_desc.Format == DXGI_FORMAT_NV12) {
+        converted = native_->Nv12ToBgra(w, h, src_tex, dst_bgra, 0);
+      }
+      if (!converted) {
+        D3D11_VIDEO_PROCESSOR_CONTENT_DESC cdesc{};
+        cdesc.InputFrameFormat = D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE;
+        cdesc.InputWidth = static_cast<UINT>(w);
+        cdesc.InputHeight = static_cast<UINT>(h);
+        cdesc.OutputWidth = static_cast<UINT>(w);
+        cdesc.OutputHeight = static_cast<UINT>(h);
+        cdesc.Usage = D3D11_VIDEO_USAGE_PLAYBACK_NORMAL;
 
-    // Ensure GPU conversion completes before releasing the AMF DPB surface
-    // and handing dst_bgra to downstream consumers / cross-device presenters.
-    native_->context_->Flush();
-    native_->EndQuery();
-    if (!native_->Query()) {
-      error_count_++;
-      LOG_ERROR("AMF decoder GPU conversion query timed out");
-      return false;
+        DXGI_COLOR_SPACE_TYPE cs_in =
+            is_hdr10_ ? DXGI_COLOR_SPACE_YCBCR_STUDIO_G2084_LEFT_P2020
+                      : DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P709;
+        DXGI_COLOR_SPACE_TYPE cs_out = DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709;
+        converted = native_->Process(src_tex, dst_bgra, w, h, cdesc, cs_in,
+                                     cs_out, 0);
+      }
+
+      if (!converted) {
+        error_count_++;
+        LOG_ERROR("AMF decoder GPU YUV->BGRA conversion failed");
+        return false;
+      }
+
+      native_->context_->Flush();
+      native_->EndQuery();
+      if (!native_->Query()) {
+        error_count_++;
+        LOG_ERROR("AMF decoder GPU conversion query timed out");
+        return false;
+      }
     }
 
     uint64_t t_conv_done = qpc_now();
