@@ -3,7 +3,7 @@ import 'package:flutter/widgets.dart';
 /// Independent cross-platform multi-display canvas & rendering orchestrator.
 /// Analogous to `solunar-pulse` (network) and `SolunarVDD` (virtual display).
 const String kSolunarCanvasName = 'solunar-canvas';
-const String kSolunarCanvasVersion = '1.0.0';
+const String kSolunarCanvasVersion = '1.0.1';
 
 /// Operating system identity for host or controller endpoints.
 enum CanvasPlatform {

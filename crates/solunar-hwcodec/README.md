@@ -1,78 +1,35 @@
-# A real-time hardware codec library for [RustDesk](https://github.com/rustdesk/rustdesk) based on FFmpeg
+# solunar-hwcodec (`hwcodec` v1.0.0)
 
+Native GPU zero-copy hardware video encode/decode engine for **SolunarDesk**, with unified 3-vendor Windows D3D11 backends, macOS VideoToolbox + Metal live hardware probing, and the **`solunar-codec-control` v1.0.0** SLNP runtime control & telemetry API.
 
-## Codec
+## Architecture & Backends
 
-### Windows
+### Windows (Native D3D11 Zero-Copy VRAM Pipeline)
 
-| GPU           | FFmpeg ram        | FFmpeg vram |
-| ------------- | ----------------  | ----------- |
-| intel encode  | qsv               | qsv |
-| intel decode  | d3d11             | d3d11 |
-| nvidia encode | nvenc(nv12->d3d11)| nvenc(d3d11) |
-| nvidia decode | d3d11             | d3d11 |
-| amd encode    | amf               | amf |
-| amd decode    | d3d11             | d3d11 |
+| GPU Vendor | Native Zero-Copy Encode | Native Zero-Copy Decode | Runtime Control & Telemetry (`solunar-codec-control 1.0.0`) |
+| :--- | :--- | :--- | :--- |
+| **NVIDIA** | Native D3D11 + **NVENC 12.1** (`nvenc_native.cpp`) | Native D3D11 + **CUVID NVDEC** (`nvdec_native.cpp`) | Dynamic bitrate / FPS / VBV / QP / IDR + per-frame `encode_us` / `QP` / `SATD` / `decode_us` |
+| **AMD** | Native D3D11 + **AMF SDK v1.5.3** (`amf_enc_native.cpp`) | Native D3D11 + **AMF SDK v1.5.3** (`amf_dec_native.cpp`) | Dynamic bitrate / FPS / VBV / QP / IDR + per-frame telemetry |
+| **Intel** | Native D3D11 + **oneVPL v2.18.0** (`qsv_enc_native.cpp`) | Native D3D11 + **oneVPL v2.18.0** (`qsv_dec_native.cpp`) | Dynamic bitrate / FPS / IDR + 4-step runtime reset ladder + telemetry |
 
-#### Notes
+- Supports **H.264**, **H.265 (HEVC)**, **AV1**, **10-bit `P010` SDR / PQ HDR10**, and **CUDA–D3D11 `4:4:4`** zero-copy paths.
+- Legacy FFmpeg HWRAM paths are retained strictly as fallback when VRAM zero-copy is unavailable.
 
-* The reason for discarding the codecs using Cucontext is discussed in the following forum thread: https://forums.developer.nvidia.com/t/cuctxdestroy-causing-system-freeze-and-black-screen/290542/1.
-Based on the information above, there are several optimizations and changes made to the codec:
-  - FFmpeg encoding AV_PIX_FMT_NV12 directly: The codec is modified to transfer AV_PIX_FMT_NV12 to AV_PIX_FMT_D3D11. This is done because FFmpeg doesn't use Cucontext if the device type is AV_HWDEVICE_TYPE_D3D11VA.
-  - FFmpeg decoding with AV_HWDEVICE_TYPE_CUDA acceleration: This functionality is disabled and replaced with AV_HWDEVICE_TYPE_D3D11VA. The decoding process now utilizes D3D11VA acceleration instead of CUDA.
+### macOS (Apple Silicon)
 
-* VRAM encoding and decoding use FFmpeg only. SDK code is retained only for driver availability checks.
+- **Encode**: Callback-driven async-push zero-copy **VideoToolbox (`VT_ZC`)** from `ScreenCaptureKit` `IOSurface` (`H.264`, `HEVC` 8-bit / 10-bit SDR / `P010` HDR10, explicit `sRGB` / `Display P3` / `BT.2020 PQ` NCLC tagging).
+- **Decode**: Native **VideoToolbox** hardware decode (`H.264`, `HEVC`, `AV1` on M3+, `4:4:4` zero-copy `CVPixelBuffer` → Metal).
+- **Dynamic Hardware Probing**: Live GPU enumeration via Metal (`MTLCopyAllDevices`) and live VideoToolbox codec/profile capability queries (`mac.mm`).
 
 ### Linux
 
-| GPU           | FFmpeg ram     |
-| ------------- | -------------- |
-| intel encode  | vaapi          |
-| intel decode  | vaapi          |
-| nvidia encode | vaapi, nvnec   |
-| nvidia decode | vaapi, nvdec   |
-| amd encode    | vaapi, amf     |
-| amd decode    | vaapi          |
+| GPU | Backend |
+| :--- | :--- |
+| Intel / AMD / NVIDIA | VA-API / NVENC / NVDEC (FFmpeg RAM fallback) |
 
-#### Issue
+## System Requirements
 
-* vaapi: only tested on intel with `va-driver-all`, and hevc_vaapi encoding not supported on my pc
-* remove hevc_vaapi because of possible poor quality
-* amf: not tested, https://github.com/GPUOpen-LibrariesAndSDKs/AMF/issues/378
-
-### MacOS
-
-| FFmpeg ram encode   | FFmpeg ram decode   |
-| ------------------  | ------------------  |
-| h265 only           | Y                   |
-
-### Android
-
-| FFmpeg ram encode   |
-| ------------------  |
-| Y                   |
-
-## System requirements
-
-* intel
-
-  Windows Intel(r) graphics driver since 27.20.100.8935 version. 
-
-  [Hardware Platforms Supported by the Intel(R) Media SDK GPU Runtime](https://www.intel.com/content/www/us/en/docs/onevpl/upgrade-from-msdk/2023-1/onevpl-hardware-support-details.html#HARDWARE-PLATFORMS-SUPPORTED-BY-THE-INTEL-R-MEDIA-SDK-GPU-RUNTIME)
-
-  https://www.intel.com/content/www/us/en/docs/onevpl/developer-reference-media-intel-hardware/1-1/overview.html
-
-* AMD
-
-  AMD Radeon Software Adrenalin Edition 23.1.2 (22.40.01.34) or newer
-
-  https://github.com/GPUOpen-LibrariesAndSDKs/AMF
-
-* nvidia
-
-  Windows: Driver version 471.41 or higher
-
-  https://docs.nvidia.com/video-technologies/video-codec-sdk/11.1/read-me/index.html
-
-  https://developer.nvidia.com/video-encode-and-decode-gpu-support-matrix-new?ncid=em-prod-816193
-
+- **NVIDIA (Windows)**: Driver 531+ (NVENC SDK 12.1+)
+- **AMD (Windows)**: Adrenalin 23.1.2+ (AMF SDK v1.5.3)
+- **Intel (Windows)**: Intel Graphics Driver with oneVPL runtime (v2.18.0)
+- **Apple Silicon (macOS)**: macOS 12.3+ (`ScreenCaptureKit` + VideoToolbox + Metal); macOS 15+ for native `P010` HDR10 capture

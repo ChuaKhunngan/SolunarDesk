@@ -3696,7 +3696,7 @@ checksum = "5971ac85611da7067dbfcabef3c70ebb5606018acd9e2a3903a0da507521e0d5"
 
 [[package]]
 name = "hbb_common"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "async-recursion",
@@ -3909,7 +3909,7 @@ checksum = "9a3a5bfb195931eeb336b2a7b4d761daec841b97f947d34394601737a7bba5e4"
 
 [[package]]
 name = "hwcodec"
-version = "0.9.7"
+version = "1.0.0"
 dependencies = [
  "bindgen 0.59.2",
  "capture",
@@ -7324,7 +7324,7 @@ checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
 
 [[package]]
 name = "scrap"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "android_logger",
  "base",

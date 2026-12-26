@@ -1,5 +1,10 @@
 use serde_derive::{Deserialize, Serialize};
 
+/// Module identity & contract version for the vendor-agnostic SLNP Codec Control
+/// and Telemetry API (NVENC/CUVID, AMD AMF v1.5.3, Intel oneVPL v2.18.0, VideoToolbox).
+pub const SLNP_CODEC_CONTROL_NAME: &str = "solunar-codec-control";
+pub const SLNP_CODEC_CONTROL_VERSION: &str = "1.0.0";
+
 /// Runtime encoder control parameters reserved for upper-layer closed-loop
 /// controllers (adaptive frame pacing + SLNP).
 ///
