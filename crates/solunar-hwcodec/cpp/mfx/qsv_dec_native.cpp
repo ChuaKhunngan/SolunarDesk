@@ -470,6 +470,16 @@ private:
       return false;
     }
 
+    // Ensure GPU conversion completes before returning the decoder surface
+    // to the pool and handing dst_bgra to downstream consumers.
+    native_->context_->Flush();
+    native_->EndQuery();
+    if (!native_->Query()) {
+      error_count_++;
+      LOG_ERROR("QSV decoder GPU conversion query timed out");
+      return false;
+    }
+
     uint64_t t_conv_done = qsv_vpl::qpc_now();
     uint32_t conv_us = qsv_vpl::qpc_diff_us(t_dec_done, t_conv_done);
     uint32_t total_us = dec_us + conv_us;

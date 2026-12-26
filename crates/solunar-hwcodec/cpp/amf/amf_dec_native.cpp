@@ -720,6 +720,16 @@ private:
       return false;
     }
 
+    // Ensure GPU conversion completes before releasing the AMF DPB surface
+    // and handing dst_bgra to downstream consumers / cross-device presenters.
+    native_->context_->Flush();
+    native_->EndQuery();
+    if (!native_->Query()) {
+      error_count_++;
+      LOG_ERROR("AMF decoder GPU conversion query timed out");
+      return false;
+    }
+
     uint64_t t_conv_done = qpc_now();
     uint32_t conv_us = qpc_diff_us(t_dec_done, t_conv_done);
     uint32_t total_us = dec_us + conv_us;

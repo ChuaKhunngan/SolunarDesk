@@ -1530,6 +1530,8 @@ private:
           CopyDeviceBgraToRegisteredResource(stagingReg_)) {
         native_.context_->CopyResource(dstTex, stagingTex_.Get());
         native_.context_->Flush();
+        native_.EndQuery();
+        native_.Query();
         return true;
       }
       // CUDA-D3D11 interop unavailable (e.g. Windows Session 0 or cross-GPU
@@ -1558,6 +1560,8 @@ private:
     native_.context_->UpdateSubresource(dstTex, 0, nullptr, hostBgra_.data(),
                                         static_cast<UINT>(bgraPitch_), 0);
     native_.context_->Flush();
+    native_.EndQuery();
+    native_.Query();
     return true;
   }
 

@@ -196,7 +196,7 @@ struct GpuCopyRing {
     if (fallback_event_query) {
       ctx->End(fallback_event_query.Get());
       ctx->Flush();
-      const double deadline = NowSeconds() + 0.005;
+      const double deadline = NowSeconds() + 0.050;
       while (ctx->GetData(fallback_event_query.Get(), nullptr, 0, 0) ==
              S_FALSE) {
         if (NowSeconds() >= deadline) break;
