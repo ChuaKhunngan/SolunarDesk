@@ -365,10 +365,7 @@ public:
       return 0;
     }
     bool low_lat = (max_display_delay_ == 0);
-    // Keep zero-frame reorder delay via REORDER_MODE while leaving
-    // AMF_VIDEO_DECODER_LOW_LATENCY disabled (matching FFmpeg amfdec defaults)
-    // so VCN does not hand out in-flight DPB surfaces during bitrate spikes.
-    decoder_->SetProperty(AMF_VIDEO_DECODER_LOW_LATENCY, false);
+    decoder_->SetProperty(AMF_VIDEO_DECODER_LOW_LATENCY, low_lat);
     decoder_->SetProperty(
         AMF_VIDEO_DECODER_REORDER_MODE,
         static_cast<amf_int64>(low_lat ? AMF_VIDEO_DECODER_MODE_LOW_LATENCY
@@ -458,11 +455,11 @@ private:
     bool low_lat = (max_display_delay_ == 0);
     decoder_->SetProperty(AMF_TIMESTAMP_MODE,
                           static_cast<amf_int64>(AMF_TS_DECODE));
-    decoder_->SetProperty(AMF_VIDEO_DECODER_SURFACE_COPY, false);
-    // Use REORDER_MODE_LOW_LATENCY for 0-frame reorder delay without enabling
-    // LowLatencyDecode (which can expose in-flight DPB surfaces under high
-    // bitrate bursts on VCN iGPUs; matches FFmpeg libavcodec/amfdec.c).
-    decoder_->SetProperty(AMF_VIDEO_DECODER_LOW_LATENCY, false);
+    // Copy decoded frames out of the DPB inside AMF's synchronized DX11
+    // pipeline so low-latency 120fps decode never exposes in-flight/reused
+    // DPB surfaces to downstream VideoProcessorBlt.
+    decoder_->SetProperty(AMF_VIDEO_DECODER_SURFACE_COPY, true);
+    decoder_->SetProperty(AMF_VIDEO_DECODER_LOW_LATENCY, low_lat);
     decoder_->SetProperty(
         AMF_VIDEO_DECODER_REORDER_MODE,
         static_cast<amf_int64>(low_lat ? AMF_VIDEO_DECODER_MODE_LOW_LATENCY
@@ -690,9 +687,8 @@ private:
 
     ID3D11Texture2D *dst_bgra = nullptr;
     {
-      // Serialize immediate-context work with AMF's internal DX11 decode
-      // worker per AMFContext::InitDX11 contract, and wait for GPU conversion
-      // to complete before releasing the AMF DPB surface.
+      // Hold AMF's DX11 lock only while submitting immediate-context commands
+      // so AMF's internal decode thread is not stalled during GPU query wait.
       amf::AMFContext::AMFDX11Locker dx11_lock(context_);
 
       if (!native_->EnsureTexture(w, h)) {
@@ -735,11 +731,11 @@ private:
 
       native_->context_->Flush();
       native_->EndQuery();
-      if (!native_->Query()) {
-        error_count_++;
-        LOG_ERROR("AMF decoder GPU conversion query timed out");
-        return false;
-      }
+    }
+    if (!native_->Query()) {
+      error_count_++;
+      LOG_ERROR("AMF decoder GPU conversion query timed out");
+      return false;
     }
 
     uint64_t t_conv_done = qpc_now();
