@@ -2311,12 +2311,12 @@ class SolunarI18n {
       '수동 설정 중 · 활성화하면 권장 Solunar P2P 커널과 직접 연결 정책을 복원합니다',
       'Modo manual · Actívalo para restaurar el núcleo Solunar P2P recomendado y la estrategia directa',
     ],
-    '当前场景：{scene} · 托管帧率、码率、硬件加速与跨平台键鼠自适应': [
-      '目前場景：{scene} · 託管幀率、碼率、硬體加速與跨平台鍵鼠自適應',
-      'Scene: {scene} · Manages FPS, bitrate, HW acceleration & cross-OS input',
-      'シーン：{scene} · FPS・ビットレート・HW加速・OS間入力を自動管理',
-      '현재 장면: {scene} · FPS·비트레이트·HW 가속 및 크로스 OS 입력 자동 관리',
-      'Escena: {scene} · Gestiona FPS, bitrate, aceleración HW y entrada entre sistemas',
+    '当前场景：{scene} · 托管帧率、码率、硬件加速、稳帧与跨平台键鼠自适应': [
+      '目前場景：{scene} · 託管幀率、碼率、硬體加速、穩幀與跨平台鍵鼠自適應',
+      'Scene: {scene} · Manages FPS, bitrate, HW acceleration, frame pacing & cross-OS input',
+      'シーン：{scene} · FPS・ビットレート・HW加速・フレームペーシング・OS間入力を自動管理',
+      '현재 장면: {scene} · FPS·비트레이트·HW 가속·프레임 페이싱 및 크로스 OS 입력 자동 관리',
+      'Escena: {scene} · Gestiona FPS, bitrate, aceleración HW, sincronización y entrada entre sistemas',
     ],
     '当前为手动配置 · 开启后将按当前场景（{scene}）恢复推荐画质、渲染与跨平台键鼠预设': [
       '目前為手動設定 · 開啟後將依目前場景（{scene}）恢復推薦畫質、算繪與跨平台鍵鼠預設',
@@ -2325,12 +2325,12 @@ class SolunarI18n {
       '수동 설정 중 · 활성화하면 현재 장면({scene})의 권장 화질·렌더링·크로스 OS 입력 프리셋을 복원합니다',
       'Modo manual · Actívalo para restaurar calidad, renderizado y entrada entre sistemas para {scene}',
     ],
-    '自动模式已开启 · 切换场景将自动应用该场景的帧率、码率与画质预设': [
-      '自動模式已開啟 · 切換場景將自動套用該場景的幀率、碼率與畫質預設',
-      'Auto Mode is on · Switching scenes applies that scene\'s FPS, bitrate & quality defaults',
-      '自動モード有効 · シーン切替で FPS・ビットレート・画質プリセットを自動適用',
-      '자동 모드 켜짐 · 장면을 바꾸면 해당 장면의 FPS·비트레이트·화질 프리셋이 자동 적용됩니다',
-      'Modo automático activo · Cambiar de escena aplica FPS, bitrate y calidad recomendados',
+    '自动模式已开启 · 切换场景将自动应用该场景的帧率、码率与稳帧预设': [
+      '自動模式已開啟 · 切換場景將自動套用該場景的幀率、碼率與穩幀預設',
+      'Auto Mode is on · Switching scenes applies that scene\'s FPS, bitrate & frame pacing defaults',
+      '自動モード有効 · シーン切替で FPS・ビットレート・フレームペーシングを自動適用',
+      '자동 모드 켜짐 · 장면을 바꾸면 해당 장면의 FPS·비트레이트·프레임 페이싱이 자동 적용됩니다',
+      'Modo automático activo · Cambiar de escena aplica FPS, bitrate y sincronización recomendados',
     ],
     '本机硬件能力': ['本機硬體能力', 'Local Hardware Capabilities', 'ローカルハードウェア機能', '로컬 하드웨어 기능', 'Capacidades de hardware local'],
     '暂未获取到硬件能力信息': ['暫未取得硬體能力資訊', 'Hardware capability info unavailable', 'ハードウェア情報を取得できませんでした', '하드웨어 정보를 가져올 수 없습니다', 'Información de hardware no disponible'],

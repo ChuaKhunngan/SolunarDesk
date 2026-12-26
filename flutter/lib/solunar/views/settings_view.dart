@@ -2067,7 +2067,7 @@ class _StreamPaneState extends State<_StreamPane> {
         _AutoModeBanner(
           state: state,
           onSubtitle: st(
-            '当前场景：{scene} · 托管帧率、码率、硬件加速与跨平台键鼠自适应',
+            '当前场景：{scene} · 托管帧率、码率、硬件加速、稳帧与跨平台键鼠自适应',
             {'scene': st(activeScene.title)},
           ),
           offSubtitle: st(
@@ -2082,7 +2082,7 @@ class _StreamPaneState extends State<_StreamPane> {
             _SettingRow(
               title: '新会话默认场景',
               hint: autoOn
-                  ? st('自动模式已开启 · 切换场景将自动应用该场景的帧率、码率与画质预设')
+                  ? st('自动模式已开启 · 切换场景将自动应用该场景的帧率、码率与稳帧预设')
                   : st('为新连接选择默认场景预设，会话中仍可在悬浮窗随时单独覆写'),
               showDivider: false,
               trailing: Row(
@@ -2298,10 +2298,19 @@ class _StreamPaneState extends State<_StreamPane> {
                     title: '自适应远程分辨率',
                     hint: '连接时自动匹配本机窗口比例与分辨率',
                     autoManaged: autoOn,
-                    showDivider: false,
                     trailing: SolunarSwitch(
                       value: state.defaultAdaptiveResolution,
                       onChanged: state.setDefaultAdaptiveResolution,
+                    ),
+                  ),
+                  _SettingRow(
+                    title: '自适应帧步调稳帧 (Frame Pacer)',
+                    hint: 'VSync 锁相平滑帧间隔抖动，消除 120Hz+ 波动顿挫（默认开启，竞技低延迟可关）',
+                    autoManaged: autoOn,
+                    showDivider: false,
+                    trailing: SolunarSwitch(
+                      value: state.framePacingEnabled,
+                      onChanged: state.setFramePacing,
                     ),
                   ),
                 ],

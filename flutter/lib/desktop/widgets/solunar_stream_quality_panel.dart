@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/consts.dart';
+import 'package:flutter_hbb/models/desktop_render_texture.dart';
 import 'package:flutter_hbb/models/model.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:flutter_hbb/solunar/i18n/solunar_i18n.dart';
@@ -80,6 +81,7 @@ class _SolunarStreamQualityPanelState extends State<SolunarStreamQualityPanel> {
   bool _i444 = false;
   bool _hdr10 = true;
   bool _allow8bitFallback = false;
+  bool _framePacing = SolunarDirectMetalBridge.framePacingEnabled;
 
   SessionID get _sessionId => widget.ffi.sessionId;
 
@@ -124,6 +126,18 @@ class _SolunarStreamQualityPanelState extends State<SolunarStreamQualityPanel> {
           : await bind.mainGetOption(key: 'solunar-allow-8bit-fallback');
       final allow8bitFallback =
           allow8bitRaw == 'Y' || allow8bitRaw.toLowerCase() == 'true';
+      if (!SolunarDirectMetalBridge.framePacingInitialized) {
+        final localPacing =
+            bind.mainGetLocalOption(key: 'solunar-frame-pacing');
+        final pacingRaw = localPacing.isNotEmpty
+            ? localPacing
+            : (await bind.mainGetOption(key: 'solunar-frame-pacing') ?? '');
+        final pacing =
+            pacingRaw == 'Y' || pacingRaw.toLowerCase() == 'true';
+        await SolunarDirectMetalBridge.setFramePacing(pacing);
+      }
+      final framePacing = SolunarDirectMetalBridge.framePacingEnabled;
+      widget.ffi.qualityMonitorModel.setFramePacing(framePacing);
 
       final parsedFps = int.tryParse(fpsRaw ?? '') ?? 60;
       final snappedFps = _snapFps(parsedFps);
@@ -160,6 +174,7 @@ class _SolunarStreamQualityPanelState extends State<SolunarStreamQualityPanel> {
         _i444 = i444;
         _hdr10 = hdr10;
         _allow8bitFallback = allow8bitFallback;
+        _framePacing = framePacing;
         _loaded = true;
       });
     } catch (_) {
@@ -206,6 +221,7 @@ class _SolunarStreamQualityPanelState extends State<SolunarStreamQualityPanel> {
       _bitrateMbps = spec.bitrateMbps;
       _i444 = spec.i444;
       _hdr10 = spec.hdr10;
+      _framePacing = spec.framePacing;
       _codec = wantCodec;
     });
 
@@ -227,6 +243,10 @@ class _SolunarStreamQualityPanelState extends State<SolunarStreamQualityPanel> {
         sessionId: _sessionId,
         name: 'solunar-hdr10',
         value: spec.hdr10 ? 'Y' : 'N');
+    // Apply scene's rendering pipeline defaults (Frame Pacer) live
+    // for the current session without altering global Auto mode.
+    SolunarDirectMetalBridge.setFramePacing(spec.framePacing);
+    widget.ffi.qualityMonitorModel.setFramePacing(spec.framePacing);
     if (needToggleI444) {
       await bind.sessionToggleOption(sessionId: _sessionId, value: 'i444');
       widget.ffi.qualityMonitorModel.setI444(spec.i444);
@@ -288,6 +308,17 @@ class _SolunarStreamQualityPanelState extends State<SolunarStreamQualityPanel> {
     widget.ffi.qualityMonitorModel.setI444(value);
     await bind.sessionToggleOption(sessionId: _sessionId, value: 'i444');
     await bind.sessionChangePreferCodec(sessionId: _sessionId);
+  }
+
+  Future<void> _toggleFramePacing(bool value) async {
+    if (_framePacing == value) return;
+    setState(() => _framePacing = value);
+    widget.ffi.qualityMonitorModel.setFramePacing(value);
+    await SolunarDirectMetalBridge.setFramePacing(value);
+    await bind.mainSetLocalOption(
+      key: 'solunar-frame-pacing',
+      value: value ? 'Y' : 'N',
+    );
   }
 
   @override
@@ -530,6 +561,13 @@ class _SolunarStreamQualityPanelState extends State<SolunarStreamQualityPanel> {
                       ),
                     ),
                   ),
+                _toggleRow(
+                  label: st('自适应帧步调稳帧 (Frame Pacer)'),
+                  value: _framePacing,
+                  enabled: true,
+                  onChanged: _toggleFramePacing,
+                  accent: accent,
+                ),
               ],
             ),
     );

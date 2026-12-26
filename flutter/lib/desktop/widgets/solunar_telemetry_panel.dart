@@ -358,6 +358,12 @@ class _SolunarTelemetryPanelState extends State<SolunarTelemetryPanel> {
                   mutedText: mutedText,
                 ),
                 _infoRow(
+                  label: st('自适应帧步调 (AFP)'),
+                  value: qm.framePacingDetailLabel,
+                  valueColor: qm.framePacingActive ? green : mutedText,
+                  mutedText: mutedText,
+                ),
+                _infoRow(
                   label: st('分辨率 / 码率上限'),
                   value: '$res · $capLabel',
                   valueColor: primaryText,
