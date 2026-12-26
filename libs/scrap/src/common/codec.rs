@@ -1815,8 +1815,12 @@ pub fn local_hardware_profile_json() -> String {
     #[cfg(target_os = "windows")]
     {
         let mut gpus = Vec::new();
+        let mut seen_luids = std::collections::HashSet::<i64>::new();
         unsafe {
-            use winapi::shared::dxgi::{CreateDXGIFactory1, IDXGIFactory1, DXGI_ADAPTER_DESC1, DXGI_ADAPTER_FLAG_SOFTWARE};
+            use winapi::shared::dxgi::{
+                CreateDXGIFactory1, IDXGIFactory1, DXGI_ADAPTER_DESC1,
+                DXGI_ADAPTER_FLAG_REMOTE, DXGI_ADAPTER_FLAG_SOFTWARE,
+            };
             use winapi::Interface;
             let mut factory_ptr: *mut IDXGIFactory1 = std::ptr::null_mut();
             if CreateDXGIFactory1(&IDXGIFactory1::uuidof(), &mut factory_ptr as *mut _ as *mut _) >= 0
@@ -1833,8 +1837,11 @@ pub fn local_hardware_profile_json() -> String {
                     let adapter = &*adapter_ptr;
                     let mut desc: DXGI_ADAPTER_DESC1 = std::mem::zeroed();
                     if adapter.GetDesc1(&mut desc) >= 0 {
-                        let is_sw = desc.VendorId == 0x1414 || (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) != 0;
-                        if !is_sw {
+                        let is_sw = desc.VendorId == 0x1414
+                            || (desc.Flags & (DXGI_ADAPTER_FLAG_SOFTWARE | DXGI_ADAPTER_FLAG_REMOTE)) != 0;
+                        let luid_i64 = ((desc.AdapterLuid.HighPart as i64) << 32)
+                            | (desc.AdapterLuid.LowPart as u32 as i64);
+                        if !is_sw && (luid_i64 == 0 || seen_luids.insert(luid_i64)) {
                             let name_len = desc.Description.iter().position(|&c| c == 0).unwrap_or(desc.Description.len());
                             let name = String::from_utf16_lossy(&desc.Description[..name_len]);
                             let vendor = match desc.VendorId {
@@ -1843,8 +1850,6 @@ pub fn local_hardware_profile_json() -> String {
                                 0x8086 => "Intel",
                                 _ => "Other",
                             };
-                            let luid_i64 = ((desc.AdapterLuid.HighPart as i64) << 32)
-                                | (desc.AdapterLuid.LowPart as u32 as i64);
                             let is_uma = crate::query_adapter_is_uma(luid_i64);
                             let vram_mb = (desc.DedicatedVideoMemory as u64) / (1024 * 1024);
                             gpus.push(json!({
@@ -1884,15 +1889,30 @@ pub fn local_hardware_profile_json() -> String {
                 .any(|c| c.vendor == crate::vram::Driver::NV);
             enc_hdr10 = enc_h265 || enc_av1;
 
-            let v_d264 = VRamDecoder::available(CodecFormat::H264, None);
-            let v_d265 = VRamDecoder::available(CodecFormat::H265, None);
-            let v_dav1 = VRamDecoder::available(CodecFormat::AV1, None);
-            dec_h264 = !v_d264.is_empty();
-            dec_h265 = !v_d265.is_empty();
-            dec_av1 = !v_dav1.is_empty();
+            let vram_decodes = crate::hwcodec::HwCodecConfig::get().vram_decode;
+            dec_h264 = vram_decodes.iter().any(|d| {
+                d.driver == crate::vram::Driver::FFMPEG
+                    && d.luid != 0
+                    && d.data_format == hwcodec::common::DataFormat::H264
+            });
+            dec_h265 = vram_decodes.iter().any(|d| {
+                d.driver == crate::vram::Driver::FFMPEG
+                    && d.luid != 0
+                    && d.data_format == hwcodec::common::DataFormat::H265
+            });
+            dec_av1 = vram_decodes.iter().any(|d| {
+                d.driver == crate::vram::Driver::FFMPEG
+                    && d.luid != 0
+                    && d.data_format == hwcodec::common::DataFormat::AV1
+            });
             dec_hdr10 = dec_h265 || dec_av1;
 
-            for drv in v_e265.iter().chain(v_e264.iter()).map(|c| &c.vendor) {
+            for drv in v_e265
+                .iter()
+                .chain(v_e264.iter())
+                .chain(v_eav1.iter())
+                .map(|c| &c.vendor)
+            {
                 let label = match drv {
                     crate::vram::Driver::NV => "NVENC/NVDEC",
                     crate::vram::Driver::AMF => "AMD AMF",
