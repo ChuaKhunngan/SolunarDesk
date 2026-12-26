@@ -94,6 +94,93 @@ pub fn get_video_toolbox_av1_decode_support() -> bool {
     unsafe { checkVideoToolboxAv1DecodeSupport() == 1 }
 }
 
+#[cfg(target_os = "macos")]
+#[derive(Debug, Clone)]
+pub struct MacGpuInfo {
+    pub name: String,
+    pub vram_mb: u64,
+    pub is_uma: bool,
+}
+
+#[cfg(target_os = "macos")]
+#[derive(Debug, Clone)]
+pub struct MacHardwareProfile {
+    pub gpus: Vec<MacGpuInfo>,
+    pub enc_h264: bool,
+    pub enc_h265: bool,
+    pub enc_av1: bool,
+    pub enc_hdr10: bool,
+    pub enc_i444: bool,
+    pub dec_h264: bool,
+    pub dec_h265: bool,
+    pub dec_av1: bool,
+    pub dec_hdr10: bool,
+    pub dec_i444: bool,
+}
+
+#[cfg(target_os = "macos")]
+pub fn query_macos_hardware_profile() -> MacHardwareProfile {
+    #[repr(C)]
+    struct MacGpuInfoFFI {
+        name: [std::os::raw::c_char; 128],
+        vram_mb: u64,
+        is_uma: i32,
+    }
+
+    #[repr(C)]
+    struct MacHardwareProfileFFI {
+        gpu_count: i32,
+        gpus: [MacGpuInfoFFI; 4],
+        enc_h264: i32,
+        enc_h265: i32,
+        enc_av1: i32,
+        enc_hdr10: i32,
+        enc_i444: i32,
+        dec_h264: i32,
+        dec_h265: i32,
+        dec_av1: i32,
+        dec_hdr10: i32,
+        dec_i444: i32,
+    }
+
+    extern "C" {
+        fn hwcodec_macos_query_hardware_profile(out: *mut MacHardwareProfileFFI);
+    }
+
+    let mut raw: MacHardwareProfileFFI = unsafe { std::mem::zeroed() };
+    unsafe {
+        hwcodec_macos_query_hardware_profile(&mut raw as *mut _);
+    }
+
+    let count = (raw.gpu_count.max(0) as usize).min(4);
+    let mut gpus = Vec::with_capacity(count);
+    for i in 0..count {
+        let cstr = unsafe { std::ffi::CStr::from_ptr(raw.gpus[i].name.as_ptr()) };
+        let name = cstr.to_string_lossy().trim().to_string();
+        if !name.is_empty() {
+            gpus.push(MacGpuInfo {
+                name,
+                vram_mb: raw.gpus[i].vram_mb,
+                is_uma: raw.gpus[i].is_uma != 0,
+            });
+        }
+    }
+
+    MacHardwareProfile {
+        gpus,
+        enc_h264: raw.enc_h264 != 0,
+        enc_h265: raw.enc_h265 != 0,
+        enc_av1: raw.enc_av1 != 0,
+        enc_hdr10: raw.enc_hdr10 != 0,
+        enc_i444: raw.enc_i444 != 0,
+        dec_h264: raw.dec_h264 != 0,
+        dec_h265: raw.dec_h265 != 0,
+        dec_av1: raw.dec_av1 != 0,
+        dec_hdr10: raw.dec_hdr10 != 0,
+        dec_i444: raw.dec_i444 != 0,
+    }
+}
+
 pub fn get_gpu_signature() -> u64 {
     #[cfg(any(windows, target_os = "macos"))]
     {

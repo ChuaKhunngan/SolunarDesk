@@ -1954,50 +1954,76 @@ pub fn local_hardware_profile_json() -> String {
 
     #[cfg(target_os = "macos")]
     {
-        #[allow(unused_mut)]
-        let (mut enc_h264, mut enc_h265, mut dec_h264, mut dec_h265, mut dec_av1) =
-            (false, false, false, false, false);
         #[cfg(feature = "hwcodec")]
         {
-            let (eh264, eh265, dh264, dh265) = ::hwcodec::common::get_video_toolbox_codec_support();
-            enc_h264 = eh264;
-            enc_h265 = eh265;
-            dec_h264 = dh264;
-            dec_h265 = dh265;
-            dec_av1 = ::hwcodec::common::get_video_toolbox_av1_decode_support();
+            let p = ::hwcodec::common::query_macos_hardware_profile();
+            let gpus: Vec<_> = p
+                .gpus
+                .into_iter()
+                .map(|g| {
+                    let vendor = if g.name.contains("Apple") {
+                        "Apple"
+                    } else if g.name.contains("AMD") || g.name.contains("Radeon") {
+                        "AMD"
+                    } else if g.name.contains("Intel") {
+                        "Intel"
+                    } else {
+                        "Metal"
+                    };
+                    json!({
+                        "name": g.name,
+                        "vendor": vendor,
+                        "vram_mb": g.vram_mb,
+                        "is_uma": g.is_uma,
+                    })
+                })
+                .collect();
+            return json!({
+                "platform": "macos",
+                "render_backend": "Direct Metal (CVPixelBuffer Zero-Copy)",
+                "engine": "Apple VideoToolbox (Zero-Copy)",
+                "gpus": gpus,
+                "encode": {
+                    "h264": p.enc_h264,
+                    "h265": p.enc_h265,
+                    "av1": p.enc_av1,
+                    "hdr10": p.enc_hdr10,
+                    "i444": p.enc_i444,
+                },
+                "decode": {
+                    "h264": p.dec_h264,
+                    "h265": p.dec_h265,
+                    "av1": p.dec_av1,
+                    "hdr10": p.dec_hdr10,
+                    "i444": p.dec_i444,
+                },
+            })
+            .to_string();
         }
-        let is_apple_silicon = cfg!(target_arch = "aarch64");
-        let gpu_name = if is_apple_silicon {
-            "Apple Silicon GPU (Unified Memory)"
-        } else {
-            "macOS Metal GPU"
-        };
-        return json!({
-            "platform": "macos",
-            "render_backend": "Direct Metal (CVPixelBuffer Zero-Copy)",
-            "engine": "Apple VideoToolbox (Zero-Copy)",
-            "gpus": [{
-                "name": gpu_name,
-                "vendor": "Apple",
-                "vram_mb": 0,
-                "is_uma": is_apple_silicon,
-            }],
-            "encode": {
-                "h264": enc_h264,
-                "h265": enc_h265,
-                "av1": false,
-                "hdr10": enc_h265 && is_apple_silicon,
-                "i444": false,
-            },
-            "decode": {
-                "h264": dec_h264,
-                "h265": dec_h265,
-                "av1": dec_av1,
-                "hdr10": dec_h265,
-                "i444": dec_h264 || dec_h265,
-            },
-        })
-        .to_string();
+        #[cfg(not(feature = "hwcodec"))]
+        {
+            return json!({
+                "platform": "macos",
+                "render_backend": "Direct Metal (CVPixelBuffer Zero-Copy)",
+                "engine": "Software Fallback",
+                "gpus": [],
+                "encode": {
+                    "h264": false,
+                    "h265": false,
+                    "av1": false,
+                    "hdr10": false,
+                    "i444": false,
+                },
+                "decode": {
+                    "h264": false,
+                    "h265": false,
+                    "av1": false,
+                    "hdr10": false,
+                    "i444": false,
+                },
+            })
+            .to_string();
+        }
     }
 
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]

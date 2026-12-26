@@ -2,8 +2,11 @@
 #include <CoreFoundation/CoreFoundation.h>
 #include <CoreMedia/CoreMedia.h>
 #include <MacTypes.h>
+#import <Metal/Metal.h>
 #include <VideoToolbox/VideoToolbox.h>
+#include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <pthread.h>
 #include <ratio>
 #include <sys/_types/_int32_t.h>
@@ -15,12 +18,11 @@
 #include <TargetConditionals.h>
 #endif
 
-// ---------------------- Core: More Robust Hardware Encoder Detection ----------------------
-static int32_t hasHardwareEncoder(bool h265) {
-    CMVideoCodecType codecType = h265 ? kCMVideoCodecType_HEVC : kCMVideoCodecType_H264;
+static const CMVideoCodecType kSolunarCodecAV1 = (CMVideoCodecType)0x61763031; // 'av01'
 
+// ---------------------- Core: More Robust Hardware Encoder Detection ----------------------
+static int32_t hasHardwareEncoderForCodec(CMVideoCodecType codecType) {
     // ---------- Path A: Quick Query with Enable + Require ----------
-    // Note: Require implies Enable, but setting both here makes it easier to bypass the strategy on some models that default to a software encoder.
     CFMutableDictionaryRef spec = CFDictionaryCreateMutable(kCFAllocatorDefault, 0,
                                                             &kCFTypeDictionaryKeyCallBacks,
                                                             &kCFTypeDictionaryValueCallBacks);
@@ -38,11 +40,8 @@ static int32_t hasHardwareEncoder(bool h265) {
     if (spec) CFRelease(spec);
 
     if (result == noErr) {
-        // Explicitly found an encoder that meets the "hardware-only" specification.
         return 1;
     }
-    // Reaching here means either no encoder satisfying Require was found (common), or another error occurred.
-    // For all failure cases, continue with the safer "session-level confirmation" path to avoid misjudgment.
 
     // ---------- Path B: Create Session and Read UsingHardwareAcceleratedVideoEncoder ----------
     CFMutableDictionaryRef enableOnly = CFDictionaryCreateMutable(kCFAllocatorDefault, 0,
@@ -51,7 +50,6 @@ static int32_t hasHardwareEncoder(bool h265) {
     CFDictionarySetValue(enableOnly, kVTVideoEncoderSpecification_EnableHardwareAcceleratedVideoEncoder, kCFBooleanTrue);
 
     VTCompressionSessionRef session = NULL;
-    // Also use 1280x720 to reduce profile/level interference
     OSStatus st = VTCompressionSessionCreate(kCFAllocatorDefault,
                                              1280, 720, codecType,
                                              enableOnly,      /* encoderSpecification */
@@ -63,11 +61,9 @@ static int32_t hasHardwareEncoder(bool h265) {
     if (enableOnly) CFRelease(enableOnly);
 
     if (st != noErr || !session) {
-        // Creation failed, considered no hardware available.
         return 0;
     }
 
-    // First, explicitly prepare the encoding process to give VideoToolbox a chance to choose between software/hardware.
     OSStatus prepareStatus = VTCompressionSessionPrepareToEncodeFrames(session);
     if (prepareStatus != noErr) {
         VTCompressionSessionInvalidate(session);
@@ -75,7 +71,6 @@ static int32_t hasHardwareEncoder(bool h265) {
         return 0;
     }
 
-    // Query the session's read-only property: whether it is using a hardware encoder.
     CFBooleanRef usingHW = NULL;
     st = VTSessionCopyProperty(session,
                                kVTCompressionPropertyKey_UsingHardwareAcceleratedVideoEncoder,
@@ -88,6 +83,58 @@ static int32_t hasHardwareEncoder(bool h265) {
     VTCompressionSessionInvalidate(session);
     CFRelease(session);
 
+    return isHW ? 1 : 0;
+}
+
+static int32_t hasHardwareEncoder(bool h265) {
+    return hasHardwareEncoderForCodec(h265 ? kCMVideoCodecType_HEVC : kCMVideoCodecType_H264);
+}
+
+// Dynamically probes whether a specific hardware-accelerated VideoToolbox profile
+// (e.g. HEVC Main10 for HDR10, or HEVC Main 4:4:4) is supported by the active Media Engine.
+static int32_t hasHardwareEncoderProfile(CMVideoCodecType codecType, CFStringRef profileLevel) {
+    if (!profileLevel) return 0;
+    CFMutableDictionaryRef spec = CFDictionaryCreateMutable(kCFAllocatorDefault, 0,
+                                                            &kCFTypeDictionaryKeyCallBacks,
+                                                            &kCFTypeDictionaryValueCallBacks);
+    CFDictionarySetValue(spec, kVTVideoEncoderSpecification_EnableHardwareAcceleratedVideoEncoder, kCFBooleanTrue);
+    CFDictionarySetValue(spec, kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder, kCFBooleanTrue);
+
+    VTCompressionSessionRef session = NULL;
+    OSStatus st = VTCompressionSessionCreate(kCFAllocatorDefault,
+                                             1280, 720, codecType,
+                                             spec,
+                                             NULL,
+                                             NULL,
+                                             NULL,
+                                             NULL,
+                                             &session);
+    if (spec) CFRelease(spec);
+    if (st != noErr || !session) {
+        return 0;
+    }
+
+    st = VTSessionSetProperty(session, kVTCompressionPropertyKey_ProfileLevel, profileLevel);
+    if (st != noErr) {
+        VTCompressionSessionInvalidate(session);
+        CFRelease(session);
+        return 0;
+    }
+
+    OSStatus prep = VTCompressionSessionPrepareToEncodeFrames(session);
+    Boolean isHW = false;
+    if (prep == noErr) {
+        CFBooleanRef usingHW = NULL;
+        OSStatus propSt = VTSessionCopyProperty(session,
+                                                kVTCompressionPropertyKey_UsingHardwareAcceleratedVideoEncoder,
+                                                kCFAllocatorDefault,
+                                                (void **)&usingHW);
+        isHW = (propSt == noErr && usingHW && CFBooleanGetValue(usingHW));
+        if (usingHW) CFRelease(usingHW);
+    }
+
+    VTCompressionSessionInvalidate(session);
+    CFRelease(session);
     return isHW ? 1 : 0;
 }
 
@@ -104,8 +151,79 @@ extern "C" void checkVideoToolboxSupport(int32_t *h264Encoder, int32_t *h265Enco
 }
 
 extern "C" int32_t checkVideoToolboxAv1DecodeSupport() {
-    // kCMVideoCodecType_AV1 = 'av01' (0x61763031); M3/M4 returns 1, M1/M2 returns 0.
-    return VTIsHardwareDecodeSupported((CMVideoCodecType)0x61763031) ? 1 : 0;
+    // kCMVideoCodecType_AV1 = 'av01' (0x61763031); M3/M4/M5+ returns 1, M1/M2 returns 0.
+    return VTIsHardwareDecodeSupported(kSolunarCodecAV1) ? 1 : 0;
+}
+
+extern "C" int32_t checkVideoToolboxAv1EncodeSupport() {
+    // Dynamically probes VideoToolbox hardware AV1 encoding (future-proof for M5/M6+).
+    return hasHardwareEncoderForCodec(kSolunarCodecAV1);
+}
+
+typedef struct MacGpuInfoFFI {
+    char name[128];
+    uint64_t vram_mb;
+    int32_t is_uma;
+} MacGpuInfoFFI;
+
+typedef struct MacHardwareProfileFFI {
+    int32_t gpu_count;
+    MacGpuInfoFFI gpus[4];
+    int32_t enc_h264;
+    int32_t enc_h265;
+    int32_t enc_av1;
+    int32_t enc_hdr10;
+    int32_t enc_i444;
+    int32_t dec_h264;
+    int32_t dec_h265;
+    int32_t dec_av1;
+    int32_t dec_hdr10;
+    int32_t dec_i444;
+} MacHardwareProfileFFI;
+
+extern "C" void hwcodec_macos_query_hardware_profile(MacHardwareProfileFFI *out) {
+    if (!out) return;
+    memset(out, 0, sizeof(MacHardwareProfileFFI));
+
+    @autoreleasepool {
+        NSArray<id<MTLDevice>> *devices = MTLCopyAllDevices();
+        if (devices.count == 0) {
+            id<MTLDevice> def = MTLCreateSystemDefaultDevice();
+            if (def) {
+                devices = @[ def ];
+            }
+        }
+        int32_t count = 0;
+        for (id<MTLDevice> dev in devices) {
+            if (count >= 4) break;
+            if (!dev) continue;
+            NSString *devName = dev.name ?: @"Metal GPU";
+            const char *utf8 = [devName UTF8String];
+            if (utf8) {
+                snprintf(out->gpus[count].name, sizeof(out->gpus[count].name), "%s", utf8);
+            }
+            out->gpus[count].vram_mb = (uint64_t)(dev.recommendedMaxWorkingSetSize / (1024ULL * 1024ULL));
+            out->gpus[count].is_uma = dev.hasUnifiedMemory ? 1 : 0;
+            count++;
+        }
+        out->gpu_count = count;
+    }
+
+    out->enc_h264 = hasHardwareEncoderForCodec(kCMVideoCodecType_H264);
+    out->enc_h265 = hasHardwareEncoderForCodec(kCMVideoCodecType_HEVC);
+    out->enc_av1 = hasHardwareEncoderForCodec(kSolunarCodecAV1);
+    out->enc_hdr10 = (out->enc_h265 && hasHardwareEncoderProfile(kCMVideoCodecType_HEVC, kVTProfileLevel_HEVC_Main10_AutoLevel)) ? 1 : 0;
+    out->enc_i444 = (out->enc_h265 && (
+        hasHardwareEncoderProfile(kCMVideoCodecType_HEVC, CFSTR("HEVC_Main444_AutoLevel")) ||
+        hasHardwareEncoderProfile(kCMVideoCodecType_HEVC, CFSTR("HEVC_Main44410_AutoLevel"))
+    )) ? 1 : 0;
+
+    out->dec_h264 = VTIsHardwareDecodeSupported(kCMVideoCodecType_H264) ? 1 : 0;
+    out->dec_h265 = VTIsHardwareDecodeSupported(kCMVideoCodecType_HEVC) ? 1 : 0;
+    out->dec_av1 = VTIsHardwareDecodeSupported(kSolunarCodecAV1) ? 1 : 0;
+    // VideoToolbox HEVC Main10 and AV1 hardware decoders natively output 10-bit P010 HDR10.
+    out->dec_hdr10 = (out->dec_h265 || out->dec_av1) ? 1 : 0;
+    out->dec_i444 = out->enc_i444;
 }
 
 extern "C" uint64_t GetHwcodecGpuSignature() {
@@ -115,7 +233,8 @@ extern "C" uint64_t GetHwcodecGpuSignature() {
     int32_t h265Decoder = 0;
     checkVideoToolboxSupport(&h264Encoder, &h265Encoder, &h264Decoder, &h265Decoder);
     int32_t av1Decoder = checkVideoToolboxAv1DecodeSupport();
-    return ((uint64_t)av1Decoder << 32) | ((uint64_t)h264Encoder << 24) | ((uint64_t)h265Encoder << 16) | ((uint64_t)h264Decoder << 8) | (uint64_t)h265Decoder;
+    int32_t av1Encoder = checkVideoToolboxAv1EncodeSupport();
+    return ((uint64_t)av1Encoder << 40) | ((uint64_t)av1Decoder << 32) | ((uint64_t)h264Encoder << 24) | ((uint64_t)h265Encoder << 16) | ((uint64_t)h264Decoder << 8) | (uint64_t)h265Decoder;
 }
 
 static void *parent_death_monitor_thread(void *arg) {
