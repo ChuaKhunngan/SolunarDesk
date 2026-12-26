@@ -169,8 +169,8 @@ public:
 
     // Create AMF decoder component now to validate codec support on this GPU.
     // For H.265, defer decoder_->Init() until the first packet arrives so we
-    // can select native P010 vs NV12 from the SPS without 8-bit truncation.
-    if (!CreateDecoderComponent()) {
+    // can select AMFVideoDecoderHW_H265_MAIN10 + P010 vs HEVC + NV12 from SPS.
+    if (!CreateDecoderComponent(false)) {
       return false;
     }
     if (format_ != H265) {
@@ -199,6 +199,14 @@ public:
       if (!decoder_inited_) {
         amf::AMF_SURFACE_FORMAT target_fmt =
             want_10bit ? amf::AMF_SURFACE_P010 : amf::AMF_SURFACE_NV12;
+        if (want_10bit && !using_main10_component_) {
+          decoder_->Terminate();
+          decoder_ = nullptr;
+          if (!CreateDecoderComponent(true)) {
+            error_count_++;
+            return -1;
+          }
+        }
         if (!InitDecoderComponent(target_fmt, alloc_w_, alloc_h_)) {
           // Fallback to NV12 if a low-tier GPU rejects P010.
           if (target_fmt == amf::AMF_SURFACE_P010 &&
@@ -404,14 +412,16 @@ public:
   }
 
 private:
-  bool CreateDecoderComponent() {
+  bool CreateDecoderComponent(bool want_main10) {
     const wchar_t *comp_id = nullptr;
+    using_main10_component_ = false;
     switch (format_) {
     case H264:
       comp_id = AMFVideoDecoderUVD_H264_AVC;
       break;
     case H265:
-      comp_id = AMFVideoDecoderHW_H265_HEVC;
+      comp_id = want_main10 ? AMFVideoDecoderHW_H265_MAIN10
+                            : AMFVideoDecoderHW_H265_HEVC;
       break;
     case AV1:
       comp_id = AMFVideoDecoderHW_AV1;
@@ -422,11 +432,19 @@ private:
 
     AMF_RESULT res =
         factory_.GetFactory()->CreateComponent(context_, comp_id, &decoder_);
+    if ((res != AMF_OK || !decoder_) && format_ == H265 && want_main10) {
+      LOG_WARN("AMFVideoDecoderHW_H265_MAIN10 unavailable (" +
+               std::to_string(res) + "); falling back to H265_HEVC");
+      res = factory_.GetFactory()->CreateComponent(
+          context_, AMFVideoDecoderHW_H265_HEVC, &decoder_);
+      want_main10 = false;
+    }
     if (res != AMF_OK || !decoder_) {
       LOG_ERROR("AMF CreateComponent failed for decoder codec " +
                 std::to_string(format_) + ": " + std::to_string(res));
       return false;
     }
+    using_main10_component_ = (format_ == H265 && want_main10);
     return true;
   }
 
@@ -494,7 +512,7 @@ private:
       decoder_ = nullptr;
       decoder_inited_ = false;
     }
-    if (!CreateDecoderComponent()) {
+    if (!CreateDecoderComponent(target_fmt == amf::AMF_SURFACE_P010)) {
       return false;
     }
     if (!InitDecoderComponent(target_fmt, new_w, new_h)) {
@@ -722,6 +740,7 @@ private:
   DataFormat format_ = H265;
   amf::AMF_SURFACE_FORMAT active_init_fmt_ = amf::AMF_SURFACE_UNKNOWN;
   bool decoder_inited_ = false;
+  bool using_main10_component_ = false;
   int32_t alloc_w_ = kInitialAllocWidth;
   int32_t alloc_h_ = kInitialAllocHeight;
   int32_t width_ = 0;

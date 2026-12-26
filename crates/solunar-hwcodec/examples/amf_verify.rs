@@ -27,6 +27,12 @@ mod win_verify {
             width: i32,
             height: i32,
         ) -> i32;
+        fn tool_texture_read_bgra(
+            texture: *mut c_void,
+            pixels: *mut u8,
+            width: i32,
+            height: i32,
+        ) -> i32;
     }
 
     struct ModeSpec {
@@ -572,6 +578,168 @@ mod win_verify {
         true
     }
 
+    fn fill_quadrant_colors_bgra(buf: &mut [u8], w: usize, h: usize) {
+        // 4 solid quadrants in RGB:
+        // TL: Red   (220, 40, 40)
+        // TR: Green (40, 200, 40)
+        // BL: Blue  (40, 80, 220)
+        // BR: Gray  (210, 210, 210)
+        for y in 0..h {
+            let row = &mut buf[y * w * 4..(y + 1) * w * 4];
+            let bottom = y >= h / 2;
+            for x in 0..w {
+                let right = x >= w / 2;
+                let (r, g, b) = match (bottom, right) {
+                    (false, false) => (220u8, 40u8, 40u8),
+                    (false, true) => (40u8, 200u8, 40u8),
+                    (true, false) => (40u8, 80u8, 220u8),
+                    (true, true) => (210u8, 210u8, 210u8),
+                };
+                let off = x * 4;
+                row[off] = b;
+                row[off + 1] = g;
+                row[off + 2] = r;
+                row[off + 3] = 255;
+            }
+        }
+    }
+
+    fn sample_quadrant_avg_rgb(buf: &[u8], w: usize, h: usize, cx: usize, cy: usize) -> (i32, i32, i32) {
+        let mut sr = 0i64;
+        let mut sg = 0i64;
+        let mut sb = 0i64;
+        let mut n = 0i64;
+        for dy in 0..16 {
+            for dx in 0..16 {
+                let x = (cx + dx).min(w - 1);
+                let y = (cy + dy).min(h - 1);
+                let off = (y * w + x) * 4;
+                sb += buf[off] as i64;
+                sg += buf[off + 1] as i64;
+                sr += buf[off + 2] as i64;
+                n += 1;
+            }
+        }
+        ((sr / n) as i32, (sg / n) as i32, (sb / n) as i32)
+    }
+
+    fn run_pixel_color_accuracy_test(luid: i64) -> bool {
+        println!("\n=== PART 4: Pixel Color Accuracy Verification (BGRA Readback) ===");
+        std::env::remove_var("SOLUNAR_DISABLE_AMF_NATIVE");
+
+        let cases = [
+            ("1080p_SDR8",   1920usize, 1080usize, false),
+            ("1080p_SDR10",  1920usize, 1080usize, true),
+            ("1600p_SDR8",   2560usize, 1600usize, false),
+            ("1600p_SDR10",  2560usize, 1600usize, true),
+            ("Retina_SDR10", 3024usize, 1964usize, true),
+        ];
+
+        let expected = [
+            ("TL_Red",   (220, 40, 40)),
+            ("TR_Green", (40, 200, 40)),
+            ("BL_Blue",  (40, 80, 220)),
+            ("BR_White", (210, 210, 210)),
+        ];
+
+        let mut all_ok = true;
+        for (name, w, h, sdr10) in cases {
+            let mut tool = Tool::new(luid).expect("Tool::new failed");
+            let tex = tool.get_texture(w as i32, h as i32);
+            let mut src_buf = vec![0u8; w * h * 4];
+            fill_quadrant_colors_bgra(&mut src_buf, w, h);
+
+            let enc_ctx = EncodeContext {
+                f: FeatureContext {
+                    driver: Driver::FFMPEG,
+                    vendor: Driver::AMF,
+                    data_format: DataFormat::H265,
+                    luid,
+                },
+                d: DynamicContext {
+                    device: Some(tool.device()),
+                    width: w as i32,
+                    height: h as i32,
+                    kbitrate: 30_000,
+                    framerate: 60,
+                    gop: MAX_GOP as i32,
+                },
+            };
+            let mut enc = Encoder::new_with_mode(enc_ctx, false, false, sdr10)
+                .expect("pixel test enc init");
+            let dec_ctx = DecodeContext {
+                device: Some(tool.device()),
+                driver: Driver::FFMPEG,
+                vendor: Driver::AMF,
+                data_format: DataFormat::H265,
+                luid,
+            };
+            let mut dec = Decoder::new(dec_ctx).expect("pixel test dec init");
+
+            let mut readback = vec![0u8; w * h * 4];
+            let mut got_frame = false;
+            for i in 0..4usize {
+                unsafe {
+                    tool_texture_write_bgra(tex, src_buf.as_ptr(), w as i32, h as i32);
+                }
+                let pkts = enc.encode(tex, (i as i64) * 16).expect("pixel test encode");
+                for p in pkts.iter() {
+                    if let Ok(out) = dec.decode(&p.data) {
+                        for f in out.iter() {
+                            if !f.texture.is_null() && f.width == w as i32 && f.height == h as i32 {
+                                let hr = unsafe {
+                                    tool_texture_read_bgra(f.texture, readback.as_mut_ptr(), w as i32, h as i32)
+                                };
+                                if hr == 0 {
+                                    got_frame = true;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if !got_frame {
+                println!("  [FAIL] {:14} no decoded frame read back", name);
+                all_ok = false;
+                continue;
+            }
+
+            let pts = [
+                (w / 4, h / 4),
+                (3 * w / 4, h / 4),
+                (w / 4, 3 * h / 4),
+                (3 * w / 4, 3 * h / 4),
+            ];
+            let mut max_err = 0i32;
+            let mut detail = String::new();
+            for idx in 0..4 {
+                let (ar, ag, ab) = sample_quadrant_avg_rgb(&readback, w, h, pts[idx].0, pts[idx].1);
+                let (er, eg, eb) = expected[idx].1;
+                let err = (ar - er).abs().max((ag - eg).abs()).max((ab - eb).abs());
+                max_err = max_err.max(err);
+                detail.push_str(&format!(
+                    "{}=({},{},{})[exp {},{},{}] ",
+                    expected[idx].0, ar, ag, ab, er, eg, eb
+                ));
+            }
+            let tol = if sdr10 { 12 } else { 35 };
+            let pass = max_err <= tol;
+            println!(
+                "  [{}] {:14} max_err={:3} (tol={:2}) | {}",
+                if pass { "PASS" } else { "FAIL" },
+                name,
+                max_err,
+                tol,
+                detail
+            );
+            if !pass {
+                all_ok = false;
+            }
+        }
+        all_ok
+    }
+
     pub fn run() {
         init_from_env(Env::default().filter_or(DEFAULT_FILTER_ENV, "info"));
         let luid = find_amd_luid();
@@ -579,12 +747,14 @@ mod win_verify {
         let p1_ok = run_functional_matrix(luid);
         let p2_ok = run_control_and_telemetry_test(luid);
         let p3_ok = run_high_res_and_resize_test(luid);
+        let p4_ok = run_pixel_color_accuracy_test(luid);
 
         println!("\n=== SUMMARY ===");
         println!("  Part 1 (AMF v1.5.3 Matrix):          {}", if p1_ok { "PASS" } else { "FAIL" });
         println!("  Part 2 (SLNP Control + Telemetry):   {}", if p2_ok { "PASS" } else { "FAIL" });
         println!("  Part 3 (High-Res 3024x1964 Resize):  {}", if p3_ok { "PASS" } else { "FAIL" });
-        if !p1_ok || !p2_ok || !p3_ok {
+        println!("  Part 4 (Pixel Color Accuracy):       {}", if p4_ok { "PASS" } else { "FAIL" });
+        if !p1_ok || !p2_ok || !p3_ok || !p4_ok {
             std::process::exit(1);
         }
     }
