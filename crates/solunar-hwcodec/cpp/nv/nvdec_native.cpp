@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2026 SolunarDesk Contributors (ChuaKhunngan/SolunarDesk)
+
 // Native Direct3D11 + NVDEC (nvcuda.dll + nvcuvid.dll) zero-copy decoder for
 // Windows NVIDIA GPUs. Bypasses FFmpeg entirely on the hot path while supporting
 // H.264 / H.265 (HEVC) / AV1, 8-bit NV12, 10-bit P016 (SDR BT.709 & HDR10

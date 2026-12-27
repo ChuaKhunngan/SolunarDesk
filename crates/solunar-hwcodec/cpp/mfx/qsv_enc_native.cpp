@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2026 SolunarDesk Contributors (ChuaKhunngan/SolunarDesk)
+
 // Native D3D11 + Intel oneVPL (libvpl v2.18.0) zero-copy hardware encoder for
 // Windows. Eliminates FFmpeg from the Intel encoding hot path while preserving
 // full modern Intel GPU capabilities (Gen12 Xe / Iris Xe / Arc Alchemist /

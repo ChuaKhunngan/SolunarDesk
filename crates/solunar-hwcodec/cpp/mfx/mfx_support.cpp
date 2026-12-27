@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Originally based on RustDesk hwcodec; modified and extended by SolunarDesk Contributors (2026).
+
 #if defined(_M_IX86) || defined(_M_X64)
 #include "qsv_vpl_common.h"
 

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2026 SolunarDesk Contributors (ChuaKhunngan/SolunarDesk)
+
 // Native D3D11 + AMD AMF v1.5.3 zero-copy hardware encoder for Windows.
 // Eliminates FFmpeg from the AMD encoding hot path while preserving full
 // modern AMD GPU capabilities (H.265 / H.264 / AV1, 8-bit NV12, 10-bit P010

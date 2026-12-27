@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Originally based on RustDesk hwcodec; modified and extended by SolunarDesk Contributors (2026).
+
 /// Compile-time module version embedded inside `solunar-hwcodec` (`hwcodec`).
 pub const MODULE_VERSION: &str = env!("CARGO_PKG_VERSION");
 

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2026 SolunarDesk Contributors (ChuaKhunngan/SolunarDesk)
+
 // Native D3D11 + Intel oneVPL (libvpl v2.18.0) zero-copy hardware decoder for
 // Windows. Eliminates FFmpeg from the Intel decoding hot path while supporting
 // H.264, H.265, AV1, 8-bit NV12, 10-bit P010 SDR & HDR10, dynamic resolution /

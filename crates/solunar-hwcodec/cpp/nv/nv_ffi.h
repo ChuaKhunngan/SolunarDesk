@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Originally based on RustDesk hwcodec; modified and extended by SolunarDesk Contributors (2026).
+
 #ifndef NV_FFI_H
 #define NV_FFI_H
 

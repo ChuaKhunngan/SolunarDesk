@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Originally based on RustDesk hwcodec; modified and extended by SolunarDesk Contributors (2026).
+
 #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
 use super::Priority;
 use crate::common::TEST_TIMEOUT_MS;

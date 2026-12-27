@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2026 SolunarDesk Contributors (ChuaKhunngan/SolunarDesk)
+
 // Native Direct3D11 + NVENC 12.1 zero-copy encoder for Windows NVIDIA GPUs.
 // Bypasses FFmpeg entirely on the hot path while supporting H.265 / H.264 / AV1,
 // 10-bit SDR (Main10 + BT.709/sRGB VUI), 10-bit HDR10 (Main10 + BT.2020/PQ VUI),

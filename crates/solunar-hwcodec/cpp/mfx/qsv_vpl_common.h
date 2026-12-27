@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2026 SolunarDesk Contributors (ChuaKhunngan/SolunarDesk)
+
 #ifndef QSV_VPL_COMMON_H
 #define QSV_VPL_COMMON_H
 
