@@ -8,7 +8,7 @@
 
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::{
-    atomic::{AtomicI64, AtomicU32, AtomicU64, Ordering},
+    atomic::{AtomicI64, AtomicU32, AtomicU64, AtomicU8, Ordering},
     Arc, Mutex as StdMutex,
 };
 use std::time::{Duration, Instant};
@@ -22,14 +22,17 @@ use tokio::runtime::Runtime;
 use tokio::sync::{mpsc, oneshot};
 
 use crate::bbr::PulseBbrState;
+use crate::crypto::{
+    Direction, PqcClientHandshake, PqcServerHandshake, SessionKeyMaterial, StatelessExplicitCipher,
+};
 use crate::gf256::{FecParityPacket, RlncDecoder, RlncEncoder};
 use crate::protocol::{
     decode_pong_phase_feedback, encode_pong_phase_feedback, SackPayload, SlnpHeader,
-    ACK_FLAG_EXT_SACK, DATA_FLAG_DISCARDABLE, DATA_FLAG_KEYFRAME, HELLO_FLAGS_V20,
-    HELLO_FLAG_AUDIO_LANE, HELLO_FLAG_EXT_SACK, HELLO_FLAG_PHASE_FEEDBACK, HELLO_FLAG_VIDEO_LANE,
-    LANE_AUDIO, LANE_INPUT, LANE_PRIMARY, LANE_VIDEO, PKT_ACK, PKT_DATA, PKT_FEC, PKT_HELLO,
-    PKT_HELLO_ACK, PKT_LANE_OPEN, PKT_LANE_OPEN_ACK, PKT_NACK, PKT_PING, PKT_PONG,
-    SLNP_MAX_PAYLOAD,
+    ACK_FLAG_EXT_SACK, DATA_FLAG_DISCARDABLE, DATA_FLAG_EXPLICIT_NONCE, DATA_FLAG_KEYFRAME,
+    HELLO_FLAGS_V20, HELLO_FLAG_AUDIO_LANE, HELLO_FLAG_EXT_SACK, HELLO_FLAG_PHASE_FEEDBACK,
+    HELLO_FLAG_PQC_HYBRID, HELLO_FLAG_VIDEO_LANE, LANE_AUDIO, LANE_INPUT, LANE_PRIMARY,
+    LANE_VIDEO, PKT_ACK, PKT_DATA, PKT_FEC, PKT_HELLO, PKT_HELLO_ACK, PKT_LANE_OPEN,
+    PKT_LANE_OPEN_ACK, PKT_NACK, PKT_PING, PKT_PONG, SLNP_MAX_PAYLOAD,
 };
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -47,6 +50,7 @@ pub struct PulseStatsSnapshot {
     pub rx_fec_recovered: u64,
     pub rtprop_us: u32,
     pub btlbw_kbps: u32,
+    pub pqc_suite: u8,
 }
 
 #[derive(Default)]
@@ -65,6 +69,7 @@ pub struct PulseAtomicStats {
     pub rtprop_us: AtomicU32,
     pub btlbw_kbps: AtomicU32,
     pub last_rx_ms: AtomicI64,
+    pub pqc_suite: AtomicU8,
 }
 
 impl PulseAtomicStats {
@@ -83,6 +88,7 @@ impl PulseAtomicStats {
             rx_fec_recovered: self.rx_fec_recovered.load(Ordering::Relaxed),
             rtprop_us: self.rtprop_us.load(Ordering::Relaxed),
             btlbw_kbps: self.btlbw_kbps.load(Ordering::Relaxed),
+            pqc_suite: self.pqc_suite.load(Ordering::Relaxed),
         }
     }
 }
@@ -96,6 +102,7 @@ struct InflightPkt {
 
 struct PendingMsg {
     frag_cnt: usize,
+    flags: u8,
     frags: Vec<Option<Vec<u8>>>,
     received: usize,
 }
@@ -111,8 +118,8 @@ struct LaneRxState {
     assembling: BTreeMap<u32, PendingMsg>,
     /// Strictly ordered message delivery cursor (preserves host NaCl nonce ordering).
     next_deliver_msg_id: u32,
-    /// Completed messages waiting for an earlier `msg_id`.
-    ready_msgs: BTreeMap<u32, Vec<u8>>,
+    /// Completed messages waiting for an earlier `msg_id`: `msg_id -> (flags, bytes)`.
+    ready_msgs: BTreeMap<u32, (u8, Vec<u8>)>,
     /// Sliding-window RLNC FEC decoder (primary lane).
     fec_dec: RlncDecoder,
     /// Tracking ACK cadence.
@@ -232,18 +239,20 @@ impl LaneRxState {
         }
     }
 
-    fn ingest_fragment(&mut self, hdr: SlnpHeader, payload: &[u8]) -> Vec<Bytes> {
+    fn ingest_fragment(&mut self, hdr: SlnpHeader, payload: &[u8]) -> Vec<(u32, u8, Bytes)> {
         let msg_diff = hdr.msg_id.wrapping_sub(self.next_deliver_msg_id) as i32;
         if msg_diff < 0 || hdr.frag_cnt == 0 || hdr.frag_idx >= hdr.frag_cnt {
             return Vec::new();
         }
         let mut completed_msg_id: Option<u32> = None;
         if hdr.frag_cnt == 1 {
-            self.ready_msgs.insert(hdr.msg_id, payload.to_vec());
+            self.ready_msgs
+                .insert(hdr.msg_id, (hdr.flags, payload.to_vec()));
             completed_msg_id = Some(hdr.msg_id);
         } else {
             let entry = self.assembling.entry(hdr.msg_id).or_insert_with(|| PendingMsg {
                 frag_cnt: hdr.frag_cnt as usize,
+                flags: hdr.flags,
                 frags: vec![None; hdr.frag_cnt as usize],
                 received: 0,
             });
@@ -259,7 +268,7 @@ impl LaneRxState {
                     for f in done.frags.into_iter().flatten() {
                         full.extend_from_slice(&f);
                     }
-                    self.ready_msgs.insert(hdr.msg_id, full);
+                    self.ready_msgs.insert(hdr.msg_id, (done.flags, full));
                     completed_msg_id = Some(hdr.msg_id);
                 }
             }
@@ -278,9 +287,10 @@ impl LaneRxState {
             }
         }
         let mut out = Vec::new();
-        while let Some(msg) = self.ready_msgs.remove(&self.next_deliver_msg_id) {
+        while let Some((flags, msg)) = self.ready_msgs.remove(&self.next_deliver_msg_id) {
+            let delivered_id = self.next_deliver_msg_id;
             self.next_deliver_msg_id = self.next_deliver_msg_id.wrapping_add(1);
-            out.push(Bytes::from(msg));
+            out.push((delivered_id, flags, Bytes::from(msg)));
         }
         out
     }
@@ -453,6 +463,55 @@ impl InputCipher {
     }
 }
 
+/// Active lane cipher for `LANE_INPUT` and `LANE_AUDIO`:
+/// - `Pqc`: FIPS 203 (`X25519 + ML-KEM-768`) + upper-layer PSK bound via HKDF-SHA256
+///   into single-pass stateless explicit-nonce AES-256-GCM.
+/// - `Legacy`: backward-compatible `InputCipher` when connected to a pre-PQC peer.
+enum LaneCipher {
+    Legacy(InputCipher),
+    Pqc {
+        tx: StatelessExplicitCipher,
+        rx: StatelessExplicitCipher,
+    },
+}
+
+impl LaneCipher {
+    fn from_pqc(km: &SessionKeyMaterial, lane_id: u8, key_32: &[u8; 32], is_server: bool) -> Self {
+        let lane_km = km.mix_lane_psk(lane_id, key_32);
+        let (tx_dir, rx_dir) = if is_server {
+            (Direction::ServerToClient, Direction::ClientToServer)
+        } else {
+            (Direction::ClientToServer, Direction::ServerToClient)
+        };
+        Self::Pqc {
+            tx: lane_km.cipher_for(tx_dir),
+            rx: lane_km.cipher_for(rx_dir),
+        }
+    }
+
+    fn seal(&mut self, lane_id: u8, msg_id: u64, plaintext: &[u8]) -> Option<(u8, Vec<u8>)> {
+        match self {
+            Self::Legacy(c) => c.encrypt(plaintext).map(|ct| (0, ct)),
+            Self::Pqc { tx, .. } => tx
+                .seal(lane_id, msg_id, DATA_FLAG_EXPLICIT_NONCE, plaintext)
+                .ok()
+                .map(|ct| (DATA_FLAG_EXPLICIT_NONCE, ct)),
+        }
+    }
+
+    fn open(&mut self, lane_id: u8, msg_id: u64, flags: u8, ciphertext: &[u8]) -> Option<Vec<u8>> {
+        match self {
+            Self::Legacy(c) => c.decrypt(ciphertext),
+            Self::Pqc { rx, .. } => {
+                if (flags & DATA_FLAG_EXPLICIT_NONCE) == 0 {
+                    return None;
+                }
+                rx.open(lane_id, msg_id, flags, ciphertext).ok()
+            }
+        }
+    }
+}
+
 pub enum EngineCmd {
     Handshake {
         is_server: bool,
@@ -597,9 +656,17 @@ impl PulseSession {
 
             let mut primary_out_tx: Option<mpsc::Sender<Option<Bytes>>> = None;
             let mut input_out_tx: Option<mpsc::Sender<Option<Bytes>>> = None;
-            let mut input_cipher: Option<InputCipher> = None;
+            let mut input_cipher: Option<LaneCipher> = None;
             let mut audio_out_tx: Option<mpsc::Sender<Option<Bytes>>> = None;
-            let mut audio_cipher: Option<InputCipher> = None;
+            let mut audio_cipher: Option<LaneCipher> = None;
+
+            // NIST FIPS 203 (X25519 + ML-KEM-768) hybrid handshake & data-plane state.
+            // Falls back transparently to legacy mode when talking to pre-PQC peers.
+            let mut pqc_client_hs: Option<PqcClientHandshake> = None;
+            let mut pqc_server_cache: Option<(Vec<u8>, Vec<u8>)> = None;
+            let mut pqc_session: Option<SessionKeyMaterial> = None;
+            let mut primary_pqc_tx: Option<StatelessExplicitCipher> = None;
+            let mut primary_pqc_rx: Option<StatelessExplicitCipher> = None;
 
             let mut handshake_done = false;
             let mut is_server_role = false;
@@ -756,23 +823,35 @@ impl PulseSession {
                             } else {
                                 pending_handshake = Some(reply);
                                 if !is_server {
+                                    if pqc_client_hs.is_none() {
+                                        pqc_client_hs = PqcClientHandshake::new().ok();
+                                    }
+                                    let (hello_flags, hello_payload) = match pqc_client_hs.as_ref() {
+                                        Some(hs) => (HELLO_FLAGS_V20, hs.client_hello()),
+                                        None => (HELLO_FLAGS_V20 & !HELLO_FLAG_PQC_HYBRID, &[][..]),
+                                    };
                                     let hdr = SlnpHeader {
                                         pkt_type: PKT_HELLO,
                                         lane_id: LANE_PRIMARY,
-                                        flags: HELLO_FLAGS_V20,
+                                        flags: hello_flags,
                                         seq: 0,
                                         msg_id: 0,
                                         frag_idx: 0,
                                         frag_cnt: 0,
                                         ts_us: now_us(epoch),
                                     };
-                                    let _ = send_datagram(&hdr.encode_with_payload(&[]));
+                                    let _ = send_datagram(&hdr.encode_with_payload(hello_payload));
                                     last_hello_at = Instant::now();
                                 }
                             }
                         }
                         Some(EngineCmd::OpenInputLane { key_32, dial, reply }) => {
-                            input_cipher = Some(InputCipher::new(key_32, dial));
+                            input_cipher = Some(match pqc_session.as_ref() {
+                                Some(km) => {
+                                    LaneCipher::from_pqc(km, LANE_INPUT, &key_32, is_server_role)
+                                }
+                                None => LaneCipher::Legacy(InputCipher::new(key_32, dial)),
+                            });
                             let hdr = SlnpHeader {
                                 pkt_type: if peer_input_open { PKT_LANE_OPEN_ACK } else { PKT_LANE_OPEN },
                                 lane_id: LANE_INPUT,
@@ -798,7 +877,14 @@ impl PulseSession {
                                 let _ = reply.send(Err(()));
                             } else {
                                 // Domain offset 2 -> tx_dir/rx_dir = 3/4, strictly disjoint from LANE_INPUT (1/2).
-                                audio_cipher = Some(InputCipher::with_domain(key_32, dial, 2));
+                                audio_cipher = Some(match pqc_session.as_ref() {
+                                    Some(km) => {
+                                        LaneCipher::from_pqc(km, LANE_AUDIO, &key_32, is_server_role)
+                                    }
+                                    None => {
+                                        LaneCipher::Legacy(InputCipher::with_domain(key_32, dial, 2))
+                                    }
+                                });
                                 let hdr = SlnpHeader {
                                     pkt_type: if peer_audio_open { PKT_LANE_OPEN_ACK } else { PKT_LANE_OPEN },
                                     lane_id: LANE_AUDIO,
@@ -821,14 +907,15 @@ impl PulseSession {
                             }
                         }
                         Some(EngineCmd::SendAudio(data)) => {
-                            let enc = match audio_cipher.as_mut() {
-                                Some(c) => match c.encrypt(&data) {
-                                    Some(ct) => ct,
+                            let msg_id = audio_tx.next_msg_id as u64;
+                            let (flags, enc) = match audio_cipher.as_mut() {
+                                Some(c) => match c.seal(LANE_AUDIO, msg_id, &data) {
+                                    Some(v) => v,
                                     None => continue,
                                 },
-                                None => data.to_vec(),
+                                None => (0, data.to_vec()),
                             };
-                            audio_tx.enqueue_message(LANE_AUDIO, &enc);
+                            audio_tx.enqueue_message_with_flags(LANE_AUDIO, &enc, flags);
                             // Priority-1 immediate unpaced flush for LANE_AUDIO (zero video HoL!).
                             let now = Instant::now();
                             while let Some((mut hdr, pay)) = audio_tx.pending_frags.pop_front() {
@@ -850,14 +937,15 @@ impl PulseSession {
                             }
                         }
                         Some(EngineCmd::SendInput(data)) => {
-                            let enc = match input_cipher.as_mut() {
-                                Some(c) => match c.encrypt(&data) {
-                                    Some(ct) => ct,
+                            let msg_id = input_tx.next_msg_id as u64;
+                            let (flags, enc) = match input_cipher.as_mut() {
+                                Some(c) => match c.seal(LANE_INPUT, msg_id, &data) {
+                                    Some(v) => v,
                                     None => continue,
                                 },
-                                None => data.to_vec(),
+                                None => (0, data.to_vec()),
                             };
-                            input_tx.enqueue_message(LANE_INPUT, &enc);
+                            input_tx.enqueue_message_with_flags(LANE_INPUT, &enc, flags);
                             // Immediate zero-timer-wait flush for LANE_INPUT!
                             let now = Instant::now();
                             let dup_input = bbr_shared.lock().map(|b| b.should_duplicate_input()).unwrap_or(false);
@@ -888,8 +976,25 @@ impl PulseSession {
                     // only accepts the next frame once pending_frags is drained, then IMMEDIATELY transmits!
                     maybe_frame = primary_in_rx.recv(), if handshake_done && primary_tx.pending_frags.is_empty() => {
                         if let Some(data) = maybe_frame {
-                            primary_tx.enqueue_message(LANE_PRIMARY, &data);
-                            flush_primary_tx(&mut primary_tx, &mut last_fec_flush_at, peer_ext_sack, Instant::now());
+                            if let Some(ref tx_cipher) = primary_pqc_tx {
+                                let msg_id = primary_tx.next_msg_id as u64;
+                                if let Ok(ct) = tx_cipher.seal(
+                                    LANE_PRIMARY,
+                                    msg_id,
+                                    DATA_FLAG_EXPLICIT_NONCE,
+                                    &data,
+                                ) {
+                                    primary_tx.enqueue_message_with_flags(
+                                        LANE_PRIMARY,
+                                        &ct,
+                                        DATA_FLAG_EXPLICIT_NONCE,
+                                    );
+                                    flush_primary_tx(&mut primary_tx, &mut last_fec_flush_at, peer_ext_sack, Instant::now());
+                                }
+                            } else {
+                                primary_tx.enqueue_message(LANE_PRIMARY, &data);
+                                flush_primary_tx(&mut primary_tx, &mut last_fec_flush_at, peer_ext_sack, Instant::now());
+                            }
                         }
                     },
 
@@ -912,17 +1017,43 @@ impl PulseSession {
                                 peer_audio_cap = (hdr.flags & HELLO_FLAG_AUDIO_LANE) != 0;
                                 _peer_video_cap = (hdr.flags & HELLO_FLAG_VIDEO_LANE) != 0;
                                 peer_phase_feedback = (hdr.flags & HELLO_FLAG_PHASE_FEEDBACK) != 0;
+                                let mut ack_flags = hdr.flags & HELLO_FLAGS_V20;
+                                let mut ack_payload: Vec<u8> = Vec::new();
+                                if (hdr.flags & HELLO_FLAG_PQC_HYBRID) != 0 && !payload.is_empty() {
+                                    if let Some((ref cached_cli, ref cached_srv)) = pqc_server_cache {
+                                        if cached_cli.as_slice() == payload {
+                                            ack_payload = cached_srv.clone();
+                                        }
+                                    }
+                                    if ack_payload.is_empty() && pqc_session.is_none() {
+                                        if let Ok((srv_hello, km)) = PqcServerHandshake::respond(payload) {
+                                            stats_c.pqc_suite.store(km.suite.as_u8(), Ordering::Relaxed);
+                                            primary_pqc_tx = Some(km.cipher_for(Direction::ServerToClient));
+                                            primary_pqc_rx = Some(km.cipher_for(Direction::ClientToServer));
+                                            pqc_session = Some(km);
+                                            pqc_server_cache = Some((payload.to_vec(), srv_hello.clone()));
+                                            ack_payload = srv_hello;
+                                        } else {
+                                            ack_flags &= !HELLO_FLAG_PQC_HYBRID;
+                                        }
+                                    } else if ack_payload.is_empty() {
+                                        ack_flags &= !HELLO_FLAG_PQC_HYBRID;
+                                    }
+                                } else {
+                                    // Legacy peer (empty PKT_HELLO payload) -> negotiate classic fallback cleanly.
+                                    ack_flags &= !HELLO_FLAG_PQC_HYBRID;
+                                }
                                 let ack = SlnpHeader {
                                     pkt_type: PKT_HELLO_ACK,
                                     lane_id: LANE_PRIMARY,
-                                    flags: hdr.flags & HELLO_FLAGS_V20,
+                                    flags: ack_flags,
                                     seq: 0,
                                     msg_id: 0,
                                     frag_idx: 0,
                                     frag_cnt: 0,
                                     ts_us: hdr.ts_us,
                                 };
-                                let _ = send_datagram(&ack.encode_with_payload(&[]));
+                                let _ = send_datagram(&ack.encode_with_payload(&ack_payload));
                                 if !handshake_done {
                                     handshake_done = true;
                                     if let Some(reply) = pending_handshake.take() {
@@ -943,11 +1074,35 @@ impl PulseSession {
                                     stats_c.rtprop_us.store(bbr.rtprop_us, Ordering::Relaxed);
                                 }
                                 if !handshake_done {
-                                    handshake_done = true;
-                                    if let Some(reply) = pending_handshake.take() {
-                                        let (tx, rx) = mpsc::channel(256);
-                                        primary_out_tx = Some(tx);
-                                        let _ = reply.send(Ok(make_primary_handle(rx)));
+                                    let mut pqc_ok = true;
+                                    if (hdr.flags & HELLO_FLAG_PQC_HYBRID) != 0 && !payload.is_empty() {
+                                        if let Some(ref hs) = pqc_client_hs {
+                                            match hs.finish(payload) {
+                                                Ok(km) => {
+                                                    stats_c.pqc_suite.store(km.suite.as_u8(), Ordering::Relaxed);
+                                                    primary_pqc_tx = Some(km.cipher_for(Direction::ClientToServer));
+                                                    primary_pqc_rx = Some(km.cipher_for(Direction::ServerToClient));
+                                                    pqc_session = Some(km);
+                                                    pqc_client_hs = None;
+                                                }
+                                                Err(()) => {
+                                                    pqc_ok = false;
+                                                }
+                                            }
+                                        }
+                                    } else {
+                                        // Peer is pre-PQC (empty PKT_HELLO_ACK payload) -> fall back transparently.
+                                        pqc_client_hs = None;
+                                        pqc_session = None;
+                                        stats_c.pqc_suite.store(0, Ordering::Relaxed);
+                                    }
+                                    if pqc_ok {
+                                        handshake_done = true;
+                                        if let Some(reply) = pending_handshake.take() {
+                                            let (tx, rx) = mpsc::channel(256);
+                                            primary_out_tx = Some(tx);
+                                            let _ = reply.send(Ok(make_primary_handle(rx)));
+                                        }
                                     }
                                 }
                             }
@@ -1145,9 +1300,9 @@ impl PulseSession {
                                 }
                                 if is_input {
                                     if let Some(ref tx) = input_out_tx {
-                                        for msg in delivered {
+                                        for (msg_id, flags, msg) in delivered {
                                             let plain = match input_cipher.as_mut() {
-                                                Some(c) => match c.decrypt(&msg) {
+                                                Some(c) => match c.open(LANE_INPUT, msg_id as u64, flags, &msg) {
                                                     Some(pt) => Bytes::from(pt),
                                                     None => continue,
                                                 },
@@ -1158,9 +1313,9 @@ impl PulseSession {
                                     }
                                 } else if is_audio {
                                     if let Some(ref tx) = audio_out_tx {
-                                        for msg in delivered {
+                                        for (msg_id, flags, msg) in delivered {
                                             let plain = match audio_cipher.as_mut() {
-                                                Some(c) => match c.decrypt(&msg) {
+                                                Some(c) => match c.open(LANE_AUDIO, msg_id as u64, flags, &msg) {
                                                     Some(pt) => Bytes::from(pt),
                                                     None => continue,
                                                 },
@@ -1170,8 +1325,20 @@ impl PulseSession {
                                         }
                                     }
                                 } else if let Some(ref tx) = primary_out_tx {
-                                    for msg in delivered {
-                                        let _ = tx.send(Some(msg)).await;
+                                    for (msg_id, flags, msg) in delivered {
+                                        let plain = match primary_pqc_rx.as_ref() {
+                                            Some(c) => {
+                                                if (flags & DATA_FLAG_EXPLICIT_NONCE) == 0 {
+                                                    continue;
+                                                }
+                                                match c.open(LANE_PRIMARY, msg_id as u64, flags, &msg) {
+                                                    Ok(pt) => Bytes::from(pt),
+                                                    Err(()) => continue,
+                                                }
+                                            }
+                                            None => msg,
+                                        };
+                                        let _ = tx.send(Some(plain)).await;
                                     }
                                 }
                             }
@@ -1205,8 +1372,20 @@ impl PulseSession {
                                             primary_rx.unacked_pkts = 0;
                                             primary_rx.last_ack_at = now;
                                             if let Some(ref tx) = primary_out_tx {
-                                                for msg in delivered {
-                                                    let _ = tx.send(Some(msg)).await;
+                                                for (msg_id, flags, msg) in delivered {
+                                                    let plain = match primary_pqc_rx.as_ref() {
+                                                        Some(c) => {
+                                                            if (flags & DATA_FLAG_EXPLICIT_NONCE) == 0 {
+                                                                continue;
+                                                            }
+                                                            match c.open(LANE_PRIMARY, msg_id as u64, flags, &msg) {
+                                                                Ok(pt) => Bytes::from(pt),
+                                                                Err(()) => continue,
+                                                            }
+                                                        }
+                                                        None => msg,
+                                                    };
+                                                    let _ = tx.send(Some(plain)).await;
                                                 }
                                             }
                                         }
@@ -1219,21 +1398,25 @@ impl PulseSession {
 
                     _ = tick.tick() => {
                         let now = Instant::now();
-                        // Retry HELLO until handshake completes (client side).
+                        // Retry HELLO until handshake completes (client side), reusing cached ephemeral PQC keys.
                         if !handshake_done && !is_server_role && pending_handshake.is_some()
                             && now.duration_since(last_hello_at) >= Duration::from_millis(50)
                         {
+                            let (hello_flags, hello_payload) = match pqc_client_hs.as_ref() {
+                                Some(hs) => (HELLO_FLAGS_V20, hs.client_hello()),
+                                None => (HELLO_FLAGS_V20 & !HELLO_FLAG_PQC_HYBRID, &[][..]),
+                            };
                             let hdr = SlnpHeader {
                                 pkt_type: PKT_HELLO,
                                 lane_id: LANE_PRIMARY,
-                                flags: HELLO_FLAGS_V20,
+                                flags: hello_flags,
                                 seq: 0,
                                 msg_id: 0,
                                 frag_idx: 0,
                                 frag_cnt: 0,
                                 ts_us: now_us(epoch),
                             };
-                            let _ = send_datagram(&hdr.encode_with_payload(&[]));
+                            let _ = send_datagram(&hdr.encode_with_payload(hello_payload));
                             last_hello_at = now;
                         }
                         if !handshake_done {
@@ -1615,7 +1798,7 @@ mod tests {
             b"idr-0",
         );
         assert_eq!(out0.len(), 1);
-        assert_eq!(&out0[0][..], b"idr-0");
+        assert_eq!(&out0[0].2[..], b"idr-0");
 
         // msg 1 (P-frame) loses frag 1 of 2 -> stalled in `assembling`
         let out1 = video_rx.ingest_fragment(
@@ -1648,7 +1831,7 @@ mod tests {
             b"idr-2",
         );
         assert_eq!(out2.len(), 1);
-        assert_eq!(&out2[0][..], b"idr-2");
+        assert_eq!(&out2[0].2[..], b"idr-2");
         assert!(video_rx.assembling.is_empty());
 
         // Verify LANE_PRIMARY still enforces strict ordering (never skips for NaCl compat).
@@ -1680,5 +1863,358 @@ mod tests {
         assert_eq!(tx.pending_frags.len(), 1);
         assert_eq!(tx.pending_frags[0].0.flags, DATA_FLAG_KEYFRAME);
         assert_eq!(tx.pending_frags[0].0.lane_id, LANE_VIDEO);
+    }
+
+    #[test]
+    fn fips203_pqc_session_negotiates_and_encrypts_all_lanes() {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+
+        let captured_wire = Arc::new(StdMutex::new(Vec::<Vec<u8>>::new()));
+        let srv_in_slot: Arc<StdMutex<Option<mpsc::UnboundedSender<Bytes>>>> =
+            Arc::new(StdMutex::new(None));
+        let cli_in_slot: Arc<StdMutex<Option<mpsc::UnboundedSender<Bytes>>>> =
+            Arc::new(StdMutex::new(None));
+
+        let srv_in_for_cli = srv_in_slot.clone();
+        let wire_for_cli = captured_wire.clone();
+        let cli_sess = PulseSession::spawn(
+            &rt,
+            None,
+            Arc::new(StdMutex::new(PulseBbrState::new(25_000))),
+            move |pkt| {
+                wire_for_cli.lock().unwrap().push(pkt.to_vec());
+                srv_in_for_cli
+                    .lock()
+                    .unwrap()
+                    .as_ref()
+                    .map(|tx| tx.send(Bytes::copy_from_slice(pkt)).is_ok())
+                    .unwrap_or(false)
+            },
+        );
+        *cli_in_slot.lock().unwrap() = Some(cli_sess.datagram_in.clone());
+
+        let cli_in_for_srv = cli_in_slot.clone();
+        let srv_sess = PulseSession::spawn(
+            &rt,
+            None,
+            Arc::new(StdMutex::new(PulseBbrState::new(25_000))),
+            move |pkt| {
+                cli_in_for_srv
+                    .lock()
+                    .unwrap()
+                    .as_ref()
+                    .map(|tx| tx.send(Bytes::copy_from_slice(pkt)).is_ok())
+                    .unwrap_or(false)
+            },
+        );
+        *srv_in_slot.lock().unwrap() = Some(srv_sess.datagram_in.clone());
+
+        let (srv_tx, srv_rx) = oneshot::channel();
+        let (cli_tx, cli_rx) = oneshot::channel();
+        srv_sess
+            .cmd_tx
+            .send(EngineCmd::Handshake {
+                is_server: true,
+                reply: srv_tx,
+            })
+            .unwrap();
+        cli_sess
+            .cmd_tx
+            .send(EngineCmd::Handshake {
+                is_server: false,
+                reply: cli_tx,
+            })
+            .unwrap();
+
+        let (cli_primary, srv_primary) = rt.block_on(async {
+            let c = tokio::time::timeout(Duration::from_secs(3), cli_rx)
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+            let s = tokio::time::timeout(Duration::from_secs(3), srv_rx)
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+            (c, s)
+        });
+
+        // Both peers MUST negotiate NIST FIPS 203 (X25519 + ML-KEM-768 = 0x02).
+        assert_eq!(cli_sess.stats.snapshot().pqc_suite, 0x02);
+        assert_eq!(srv_sess.stats.snapshot().pqc_suite, 0x02);
+
+        // Primary lane: verify plaintext is encrypted on the wire and decrypts cleanly.
+        let secret_msg = b"TOP-SECRET-SOLUNAR-FRAME-PAYLOAD-1234567890";
+        assert!(cli_primary.send(Bytes::from_static(secret_msg)));
+        let got_primary = rt
+            .block_on(async {
+                tokio::time::timeout(Duration::from_secs(2), srv_primary.rx.lock().unwrap().recv())
+                    .await
+            })
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(&got_primary[..], secret_msg);
+        assert!(
+            !captured_wire
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|pkt| pkt.windows(secret_msg.len()).any(|w| w == secret_msg)),
+            "plaintext must never appear on the wire when FIPS 203 is active"
+        );
+
+        // Input & Audio lanes: open with shared PSK and verify PQC+PSK roundtrip.
+        let psk = [0x42u8; 32];
+        let (ci_tx, ci_rx) = oneshot::channel();
+        let (si_tx, si_rx) = oneshot::channel();
+        cli_sess
+            .cmd_tx
+            .send(EngineCmd::OpenInputLane {
+                key_32: psk,
+                dial: true,
+                reply: ci_tx,
+            })
+            .unwrap();
+        srv_sess
+            .cmd_tx
+            .send(EngineCmd::OpenInputLane {
+                key_32: psk,
+                dial: false,
+                reply: si_tx,
+            })
+            .unwrap();
+        let (cli_input, srv_input) = rt.block_on(async {
+            (
+                ci_rx.await.unwrap().unwrap(),
+                si_rx.await.unwrap().unwrap(),
+            )
+        });
+        assert!(cli_input.send(Bytes::from_static(b"mouse-move-pqc")));
+        let got_input = rt
+            .block_on(async {
+                tokio::time::timeout(Duration::from_secs(2), srv_input.rx.lock().unwrap().recv())
+                    .await
+            })
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(&got_input[..], b"mouse-move-pqc");
+
+        let (ca_tx, ca_rx) = oneshot::channel();
+        let (sa_tx, sa_rx) = oneshot::channel();
+        cli_sess
+            .cmd_tx
+            .send(EngineCmd::OpenAudioLane {
+                key_32: psk,
+                dial: true,
+                reply: ca_tx,
+            })
+            .unwrap();
+        srv_sess
+            .cmd_tx
+            .send(EngineCmd::OpenAudioLane {
+                key_32: psk,
+                dial: false,
+                reply: sa_tx,
+            })
+            .unwrap();
+        let (cli_audio, srv_audio) = rt.block_on(async {
+            (
+                ca_rx.await.unwrap().unwrap(),
+                sa_rx.await.unwrap().unwrap(),
+            )
+        });
+        assert!(srv_audio.send(Bytes::from_static(b"opus-frame-pqc")));
+        let got_audio = rt
+            .block_on(async {
+                tokio::time::timeout(Duration::from_secs(2), cli_audio.rx.lock().unwrap().recv())
+                    .await
+            })
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(&got_audio[..], b"opus-frame-pqc");
+
+        let _ = cli_sess.cmd_tx.send(EngineCmd::Shutdown);
+        let _ = srv_sess.cmd_tx.send(EngineCmd::Shutdown);
+    }
+
+    #[test]
+    fn pqc_client_falls_back_cleanly_to_legacy_server() {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+
+        let cli_in_slot: Arc<StdMutex<Option<mpsc::UnboundedSender<Bytes>>>> =
+            Arc::new(StdMutex::new(None));
+        let cli_in_for_mock = cli_in_slot.clone();
+
+        // Simulate a legacy pre-PQC server that replies to PKT_HELLO with an empty PKT_HELLO_ACK
+        // and echoes PKT_DATA payloads back in plaintext.
+        let cli_sess = PulseSession::spawn(
+            &rt,
+            None,
+            Arc::new(StdMutex::new(PulseBbrState::new(25_000))),
+            move |pkt| {
+                let Some((hdr, _pay)) = SlnpHeader::decode(pkt) else {
+                    return true;
+                };
+                if hdr.pkt_type == PKT_HELLO {
+                    let ack = SlnpHeader {
+                        pkt_type: PKT_HELLO_ACK,
+                        lane_id: LANE_PRIMARY,
+                        flags: hdr.flags & HELLO_FLAGS_V20, // even if legacy v0.7.0 echoes flags, payload is empty!
+                        seq: 0,
+                        msg_id: 0,
+                        frag_idx: 0,
+                        frag_cnt: 0,
+                        ts_us: hdr.ts_us,
+                    };
+                    if let Some(tx) = cli_in_for_mock.lock().unwrap().as_ref() {
+                        let _ = tx.send(Bytes::from(ack.encode_with_payload(&[])));
+                    }
+                }
+                true
+            },
+        );
+        *cli_in_slot.lock().unwrap() = Some(cli_sess.datagram_in.clone());
+
+        let (cli_tx, cli_rx) = oneshot::channel();
+        cli_sess
+            .cmd_tx
+            .send(EngineCmd::Handshake {
+                is_server: false,
+                reply: cli_tx,
+            })
+            .unwrap();
+
+        let cli_primary = rt
+            .block_on(async { tokio::time::timeout(Duration::from_secs(2), cli_rx).await })
+            .unwrap()
+            .unwrap()
+            .unwrap();
+
+        // Must gracefully fall back to legacy (pqc_suite == 0).
+        assert_eq!(cli_sess.stats.snapshot().pqc_suite, 0);
+
+        // Deliver a legacy unencrypted PKT_DATA from mock server -> must succeed.
+        let data_hdr = SlnpHeader {
+            pkt_type: PKT_DATA,
+            lane_id: LANE_PRIMARY,
+            flags: 0,
+            seq: 0,
+            msg_id: 0,
+            frag_idx: 0,
+            frag_cnt: 1,
+            ts_us: 1,
+        };
+        let _ = cli_sess
+            .datagram_in
+            .send(Bytes::from(data_hdr.encode_with_payload(b"legacy-hello")));
+        let got = rt
+            .block_on(async {
+                tokio::time::timeout(Duration::from_secs(2), cli_primary.rx.lock().unwrap().recv())
+                    .await
+            })
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(&got[..], b"legacy-hello");
+        let _ = cli_sess.cmd_tx.send(EngineCmd::Shutdown);
+    }
+
+    #[test]
+    fn pqc_server_falls_back_cleanly_to_legacy_client() {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+
+        let ack_flags_seen = Arc::new(AtomicU8::new(0xFF));
+        let ack_flags_c = ack_flags_seen.clone();
+        let srv_sess = PulseSession::spawn(
+            &rt,
+            None,
+            Arc::new(StdMutex::new(PulseBbrState::new(25_000))),
+            move |pkt| {
+                if let Some((hdr, pay)) = SlnpHeader::decode(pkt) {
+                    if hdr.pkt_type == PKT_HELLO_ACK {
+                        assert!(pay.is_empty(), "legacy client must receive empty HELLO_ACK");
+                        ack_flags_c.store(hdr.flags, Ordering::Relaxed);
+                    }
+                }
+                true
+            },
+        );
+
+        let (srv_tx, srv_rx) = oneshot::channel();
+        srv_sess
+            .cmd_tx
+            .send(EngineCmd::Handshake {
+                is_server: true,
+                reply: srv_tx,
+            })
+            .unwrap();
+
+        // Simulate legacy client sending empty PKT_HELLO.
+        let hello = SlnpHeader {
+            pkt_type: PKT_HELLO,
+            lane_id: LANE_PRIMARY,
+            flags: HELLO_FLAGS_V20,
+            seq: 0,
+            msg_id: 0,
+            frag_idx: 0,
+            frag_cnt: 0,
+            ts_us: 42,
+        };
+        let _ = srv_sess
+            .datagram_in
+            .send(Bytes::from(hello.encode_with_payload(&[])));
+
+        let srv_primary = rt
+            .block_on(async { tokio::time::timeout(Duration::from_secs(2), srv_rx).await })
+            .unwrap()
+            .unwrap()
+            .unwrap();
+
+        assert_eq!(srv_sess.stats.snapshot().pqc_suite, 0);
+        assert_eq!(
+            ack_flags_seen.load(Ordering::Relaxed) & HELLO_FLAG_PQC_HYBRID,
+            0,
+            "server must clear PQC flag when replying to legacy empty HELLO"
+        );
+
+        let data_hdr = SlnpHeader {
+            pkt_type: PKT_DATA,
+            lane_id: LANE_PRIMARY,
+            flags: 0,
+            seq: 0,
+            msg_id: 0,
+            frag_idx: 0,
+            frag_cnt: 1,
+            ts_us: 1,
+        };
+        let _ = srv_sess
+            .datagram_in
+            .send(Bytes::from(data_hdr.encode_with_payload(b"legacy-client-msg")));
+        let got = rt
+            .block_on(async {
+                tokio::time::timeout(Duration::from_secs(2), srv_primary.rx.lock().unwrap().recv())
+                    .await
+            })
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(&got[..], b"legacy-client-msg");
+        let _ = srv_sess.cmd_tx.send(EngineCmd::Shutdown);
     }
 }

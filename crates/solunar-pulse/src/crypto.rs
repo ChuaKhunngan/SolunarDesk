@@ -17,8 +17,20 @@ use aes_gcm::{
     aead::{Aead, KeyInit, Payload},
     Aes256Gcm, Nonce,
 };
+use fips203::ml_kem_768;
+use fips203::traits::{Decaps, Encaps, KeyGen, SerDes};
 use hkdf::Hkdf;
+use rand_core::OsRng;
 use sha2::{Digest, Sha256};
+use x25519_dalek::{PublicKey as X25519PublicKey, StaticSecret as X25519Secret};
+
+/// Wire length of `PKT_HELLO` hybrid PQC payload:
+/// `[suite(1) | x25519_pk(32) | ml_kem_768_ek(1184)] = 1217 bytes` (fits in 1320B SLNP MTU).
+pub const PQC_CLIENT_HELLO_MLKEM768_LEN: usize = 1 + 32 + ml_kem_768::EK_LEN;
+
+/// Wire length of `PKT_HELLO_ACK` hybrid PQC payload:
+/// `[suite(1) | x25519_pk(32) | ml_kem_768_ct(1088)] = 1121 bytes` (fits in 1320B SLNP MTU).
+pub const PQC_SERVER_HELLO_MLKEM768_LEN: usize = 1 + 32 + ml_kem_768::CT_LEN;
 
 /// Negotiated Key Encapsulation Mechanism suite for SLNP handshakes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -159,6 +171,180 @@ impl SessionKeyMaterial {
                 StatelessExplicitCipher::new(&self.s2c_key, self.s2c_salt, direction, self.epoch)
             }
         }
+    }
+
+    /// Derives a lane-isolated `SessionKeyMaterial` that cryptographically binds
+    /// both this PQC hybrid session secret and an authenticated upper-layer 32-byte
+    /// pre-shared key (`key_32` from the session auth handshake) in a single HKDF pass.
+    pub fn mix_lane_psk(&self, lane_id: u8, psk_32: &[u8; 32]) -> Self {
+        let mut salt_hasher = Sha256::new();
+        salt_hasher.update(b"SLNP-v2-lane-psk");
+        salt_hasher.update(self.suite.label());
+        salt_hasher.update([self.epoch, lane_id]);
+        salt_hasher.update(psk_32);
+        let salt = salt_hasher.finalize();
+
+        let mut ikm = [0u8; 96];
+        ikm[0..32].copy_from_slice(&self.c2s_key);
+        ikm[32..64].copy_from_slice(&self.s2c_key);
+        ikm[64..96].copy_from_slice(psk_32);
+
+        let hk = Hkdf::<Sha256>::new(Some(&salt), &ikm);
+        let mut okm = [0u8; 72];
+        let info = [b"SLNP-v2-lane|".as_slice(), &[lane_id, self.epoch]].concat();
+        hk.expand(&info, &mut okm)
+            .expect("HKDF-SHA256 72-byte lane expand cannot fail");
+
+        let mut c2s_key = [0u8; 32];
+        let mut c2s_salt = [0u8; 4];
+        let mut s2c_key = [0u8; 32];
+        let mut s2c_salt = [0u8; 4];
+        c2s_key.copy_from_slice(&okm[0..32]);
+        c2s_salt.copy_from_slice(&okm[32..36]);
+        s2c_key.copy_from_slice(&okm[36..68]);
+        s2c_salt.copy_from_slice(&okm[68..72]);
+
+        Self {
+            suite: self.suite,
+            epoch: self.epoch,
+            c2s_key,
+            c2s_salt,
+            s2c_key,
+            s2c_salt,
+        }
+    }
+}
+
+#[inline]
+fn compute_handshake_transcript(client_hello: &[u8], server_hello: &[u8]) -> [u8; 32] {
+    let mut hasher = Sha256::new();
+    hasher.update(b"SLNP-v2-PQC-HANDSHAKE");
+    hasher.update((client_hello.len() as u32).to_le_bytes());
+    hasher.update(client_hello);
+    hasher.update((server_hello.len() as u32).to_le_bytes());
+    hasher.update(server_hello);
+    let digest = hasher.finalize();
+    let mut out = [0u8; 32];
+    out.copy_from_slice(&digest);
+    out
+}
+
+/// Client-side ephemeral hybrid handshake state (`X25519 + ML-KEM-768`, NIST FIPS 203).
+///
+/// Generated once per SLNP session so UDP `PKT_HELLO` retries reuse the exact same
+/// ephemeral public keys and remain idempotent.
+pub struct PqcClientHandshake {
+    x25519_sk: X25519Secret,
+    mlkem_dk: ml_kem_768::DecapsKey,
+    client_hello_bytes: Vec<u8>,
+}
+
+impl PqcClientHandshake {
+    pub fn new() -> Result<Self, ()> {
+        let x25519_sk = X25519Secret::random_from_rng(OsRng);
+        let x25519_pk = X25519PublicKey::from(&x25519_sk);
+        let (mlkem_ek, mlkem_dk) = ml_kem_768::KG::try_keygen().map_err(|_| ())?;
+        let mlkem_ek_bytes = mlkem_ek.into_bytes();
+
+        let mut client_hello_bytes = Vec::with_capacity(PQC_CLIENT_HELLO_MLKEM768_LEN);
+        client_hello_bytes.push(KemSuite::X25519MlKem768.as_u8());
+        client_hello_bytes.extend_from_slice(x25519_pk.as_bytes());
+        client_hello_bytes.extend_from_slice(&mlkem_ek_bytes);
+
+        Ok(Self {
+            x25519_sk,
+            mlkem_dk,
+            client_hello_bytes,
+        })
+    }
+
+    /// Cached 1217-byte payload to embed in `PKT_HELLO`.
+    #[inline]
+    pub fn client_hello(&self) -> &[u8] {
+        &self.client_hello_bytes
+    }
+
+    /// Completes the hybrid key exchange using the server's 1121-byte `PKT_HELLO_ACK` payload.
+    pub fn finish(&self, server_hello: &[u8]) -> Result<SessionKeyMaterial, ()> {
+        if server_hello.len() != PQC_SERVER_HELLO_MLKEM768_LEN {
+            return Err(());
+        }
+        if server_hello[0] != KemSuite::X25519MlKem768.as_u8() {
+            return Err(());
+        }
+
+        let mut peer_x25519_bytes = [0u8; 32];
+        peer_x25519_bytes.copy_from_slice(&server_hello[1..33]);
+        let peer_x25519_pk = X25519PublicKey::from(peer_x25519_bytes);
+        let x25519_ss = self.x25519_sk.diffie_hellman(&peer_x25519_pk);
+        if !x25519_ss.was_contributory() {
+            return Err(());
+        }
+
+        let mut ct_bytes = [0u8; ml_kem_768::CT_LEN];
+        ct_bytes.copy_from_slice(&server_hello[33..PQC_SERVER_HELLO_MLKEM768_LEN]);
+        let ct = ml_kem_768::CipherText::try_from_bytes(ct_bytes).map_err(|_| ())?;
+        let mlkem_ss = self.mlkem_dk.try_decaps(&ct).map_err(|_| ())?;
+        let mlkem_ss_bytes = mlkem_ss.into_bytes();
+
+        let mut ikm = [0u8; 64];
+        ikm[0..32].copy_from_slice(x25519_ss.as_bytes());
+        ikm[32..64].copy_from_slice(&mlkem_ss_bytes);
+
+        let transcript = compute_handshake_transcript(&self.client_hello_bytes, server_hello);
+        Ok(SessionKeyMaterial::derive(
+            KemSuite::X25519MlKem768,
+            &ikm,
+            &transcript,
+        ))
+    }
+}
+
+/// Server-side hybrid handshake responder (`X25519 + ML-KEM-768`, NIST FIPS 203).
+pub struct PqcServerHandshake;
+
+impl PqcServerHandshake {
+    /// Parses the client's 1217-byte `PKT_HELLO` payload, performs ephemeral X25519 +
+    /// ML-KEM-768 encapsulation, and returns `(server_hello_bytes_1121B, SessionKeyMaterial)`.
+    pub fn respond(client_hello: &[u8]) -> Result<(Vec<u8>, SessionKeyMaterial), ()> {
+        if client_hello.len() != PQC_CLIENT_HELLO_MLKEM768_LEN {
+            return Err(());
+        }
+        if client_hello[0] != KemSuite::X25519MlKem768.as_u8() {
+            return Err(());
+        }
+
+        let mut peer_x25519_bytes = [0u8; 32];
+        peer_x25519_bytes.copy_from_slice(&client_hello[1..33]);
+        let peer_x25519_pk = X25519PublicKey::from(peer_x25519_bytes);
+
+        let mut ek_bytes = [0u8; ml_kem_768::EK_LEN];
+        ek_bytes.copy_from_slice(&client_hello[33..PQC_CLIENT_HELLO_MLKEM768_LEN]);
+        let ek = ml_kem_768::EncapsKey::try_from_bytes(ek_bytes).map_err(|_| ())?;
+
+        let server_x25519_sk = X25519Secret::random_from_rng(OsRng);
+        let server_x25519_pk = X25519PublicKey::from(&server_x25519_sk);
+        let x25519_ss = server_x25519_sk.diffie_hellman(&peer_x25519_pk);
+        if !x25519_ss.was_contributory() {
+            return Err(());
+        }
+
+        let (mlkem_ss, ct) = ek.try_encaps().map_err(|_| ())?;
+        let mlkem_ss_bytes = mlkem_ss.into_bytes();
+        let ct_bytes = ct.into_bytes();
+
+        let mut server_hello = Vec::with_capacity(PQC_SERVER_HELLO_MLKEM768_LEN);
+        server_hello.push(KemSuite::X25519MlKem768.as_u8());
+        server_hello.extend_from_slice(server_x25519_pk.as_bytes());
+        server_hello.extend_from_slice(&ct_bytes);
+
+        let mut ikm = [0u8; 64];
+        ikm[0..32].copy_from_slice(x25519_ss.as_bytes());
+        ikm[32..64].copy_from_slice(&mlkem_ss_bytes);
+
+        let transcript = compute_handshake_transcript(client_hello, &server_hello);
+        let km = SessionKeyMaterial::derive(KemSuite::X25519MlKem768, &ikm, &transcript);
+        Ok((server_hello, km))
     }
 }
 
@@ -336,5 +522,43 @@ mod tests {
         let ct0 = c0.seal(3, 1, 0x05, b"epoch-0").unwrap();
         assert!(c1.open(3, 1, 0x05, &ct0).is_err());
         assert_eq!(c0.open(3, 1, 0x05, &ct0).unwrap(), b"epoch-0");
+    }
+
+    #[test]
+    fn fips203_hybrid_handshake_roundtrip_and_tamper_rejection() {
+        assert_eq!(PQC_CLIENT_HELLO_MLKEM768_LEN, 1217);
+        assert_eq!(PQC_SERVER_HELLO_MLKEM768_LEN, 1121);
+
+        let cli = PqcClientHandshake::new().expect("client keygen");
+        let (srv_hello, srv_km) =
+            PqcServerHandshake::respond(cli.client_hello()).expect("server encaps");
+        let cli_km = cli.finish(&srv_hello).expect("client decaps");
+
+        assert_eq!(cli_km, srv_km);
+        assert_eq!(cli_km.suite, KemSuite::X25519MlKem768);
+
+        // Verify data-plane roundtrip both directions
+        let c2s_tx = cli_km.cipher_for(Direction::ClientToServer);
+        let c2s_rx = srv_km.cipher_for(Direction::ClientToServer);
+        let ct = c2s_tx.seal(0, 7, 0x04, b"solunar-pqc-frame").unwrap();
+        assert_eq!(c2s_rx.open(0, 7, 0x04, &ct).unwrap(), b"solunar-pqc-frame");
+
+        // Tampered server ciphertext must derive a different shared secret (implicit rejection)
+        // and therefore fail AEAD decryption.
+        let mut tampered = srv_hello.clone();
+        tampered[40] ^= 0x55;
+        let bad_cli_km = cli.finish(&tampered).expect("implicit rejection decaps");
+        assert_ne!(bad_cli_km.c2s_key, srv_km.c2s_key);
+        let bad_rx = bad_cli_km.cipher_for(Direction::ClientToServer);
+        assert!(bad_rx.open(0, 7, 0x04, &ct).is_err());
+
+        // Lane PSK mixing isolates input vs audio lanes while remaining deterministic
+        let psk = [0xABu8; 32];
+        let input_cli = cli_km.mix_lane_psk(1, &psk);
+        let input_srv = srv_km.mix_lane_psk(1, &psk);
+        let audio_cli = cli_km.mix_lane_psk(2, &psk);
+        assert_eq!(input_cli, input_srv);
+        assert_ne!(input_cli.c2s_key, audio_cli.c2s_key);
+        assert_ne!(input_cli.c2s_key, cli_km.c2s_key);
     }
 }
