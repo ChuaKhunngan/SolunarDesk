@@ -429,6 +429,7 @@ pub struct Connection<'a> {
     // by peer
     disable_audio: bool,
     remote_speakers_muted: bool,
+    host_speakers_muted_before_session: Option<bool>,
     // by peer
     #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
     enable_file_transfer: bool,
@@ -677,6 +678,7 @@ impl Connection<'_> {
             ip: "".to_owned(),
             disable_audio: false,
             remote_speakers_muted: false,
+            host_speakers_muted_before_session: None,
             #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
             enable_file_transfer: false,
             disable_clipboard: false,
@@ -5687,15 +5689,19 @@ impl Connection<'_> {
             #[cfg(not(any(windows, target_os = "macos")))]
             let _ = hdr10_opt;
             if let Some(mute) = mute_speakers_opt {
-                // Host OS mute state is the single source of truth; always apply
-                // user-initiated toggles even if the host OS was toggled locally.
+                // Snapshot the host's pre-session OS mute state once before our
+                // first session-level override so Drop restores whatever the host
+                // had prior to this remote session.
+                self.host_speakers_muted_before_session
+                    .get_or_insert_with(|| get_host_speakers_muted().unwrap_or(false));
                 set_host_speakers_muted(mute);
                 let actual = get_host_speakers_muted().unwrap_or(mute);
                 self.remote_speakers_muted = actual;
                 log::info!(
-                    "Solunar remote host speakers mute requested={} actual={} (conn {})",
+                    "Solunar remote host speakers mute requested={} actual={} pre_session={:?} (conn {})",
                     mute,
                     actual,
+                    self.host_speakers_muted_before_session,
                     self.inner.id()
                 );
             }
@@ -7774,8 +7780,17 @@ impl Drop for Connection<'_> {
         #[cfg(target_os = "macos")]
         update_viewer_wide_gamut_p3(self.inner.id(), None);
         update_viewer_hdr_capability(self.inner.id(), None);
-        // Leave host OS mute state untouched on disconnect: the host OS mute
-        // button is the single source of truth mirrored by the viewer toggle.
+        // Restore the host's pre-session OS mute state if this session modified it.
+        if let Some(was_muted) = self.host_speakers_muted_before_session {
+            if get_host_speakers_muted() != Some(was_muted) {
+                set_host_speakers_muted(was_muted);
+                log::info!(
+                    "Solunar restored host speakers mute to pre-session state {} (conn {})",
+                    was_muted,
+                    self.inner.id()
+                );
+            }
+        }
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         self.release_pressed_modifiers();
 

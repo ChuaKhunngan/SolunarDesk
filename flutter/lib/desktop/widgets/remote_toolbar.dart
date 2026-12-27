@@ -4465,6 +4465,7 @@ class _RemoteSpeakerToggleButtonState
 
   Future<void> _toggle() async {
     final next = !_mutedState.value;
+    widget.ffi.qualityMonitorModel.expectHostMute(next);
     _mutedState.value = next;
     await bind.sessionPeerOption(
       sessionId: widget.ffi.sessionId,

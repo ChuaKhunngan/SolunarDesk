@@ -4533,10 +4533,27 @@ class QualityMonitorModel with ChangeNotifier {
           (evt['host_speakers_muted'] as String).isNotEmpty) {
         final peerId = parent.target?.id;
         if (peerId != null && peerId.isNotEmpty) {
-          try {
-            PeerBoolOption.find(peerId, 'solunar-mute-remote-speakers').value =
-                evt['host_speakers_muted'] == 'true';
-          } catch (_) {}
+          final hostMuted = evt['host_speakers_muted'] == 'true';
+          var applyTelemetry = true;
+          if (_pendingHostMuteTarget != null && _pendingHostMuteUntil != null) {
+            if (hostMuted == _pendingHostMuteTarget) {
+              _pendingHostMuteTarget = null;
+              _pendingHostMuteUntil = null;
+            } else if (DateTime.now().isBefore(_pendingHostMuteUntil!)) {
+              // Ignore stale in-flight TestDelay telemetry while our
+              // newly-sent mute option is still being applied on the host.
+              applyTelemetry = false;
+            } else {
+              _pendingHostMuteTarget = null;
+              _pendingHostMuteUntil = null;
+            }
+          }
+          if (applyTelemetry) {
+            try {
+              PeerBoolOption.find(peerId, 'solunar-mute-remote-speakers')
+                  .value = hostMuted;
+            } catch (_) {}
+          }
         }
       }
       notifyListeners();
@@ -4544,6 +4561,15 @@ class QualityMonitorModel with ChangeNotifier {
     } catch (e) {
       //
     }
+  }
+
+  bool? _pendingHostMuteTarget;
+  DateTime? _pendingHostMuteUntil;
+
+  void expectHostMute(bool muted,
+      {Duration window = const Duration(milliseconds: 2500)}) {
+    _pendingHostMuteTarget = muted;
+    _pendingHostMuteUntil = DateTime.now().add(window);
   }
 }
 

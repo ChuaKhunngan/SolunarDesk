@@ -254,9 +254,30 @@ class _RemotePageState extends State<RemotePage>
           await bind.sessionTogglePrivacyMode(
               sessionId: _ffi.sessionId, implKey: targetImplKey, on: true);
         });
-        // Host OS speaker mute state is the single source of truth and is
-        // synced live from Host -> Viewer via TestDelay telemetry; do not
-        // overwrite the host's real OS mute state with stale local options.
+        // Re-apply the viewer's persisted remote-speaker mute preference on
+        // connect/reconnect (host snapshots its pre-session OS mute state and
+        // restores it on disconnect, while live OS changes during the session
+        // still flow back to the toolbar via TestDelay telemetry).
+        Future<void>(() async {
+          if (_ffi.ffiModel.viewOnly || !mounted) return;
+          final savedMute = await bind.sessionGetOption(
+            sessionId: _ffi.sessionId,
+            arg: 'solunar-mute-remote-speakers',
+          );
+          if (!mounted) return;
+          if (savedMute == 'Y') {
+            _ffi.qualityMonitorModel.expectHostMute(true);
+            try {
+              PeerBoolOption.find(widget.id, 'solunar-mute-remote-speakers')
+                  .value = true;
+            } catch (_) {}
+            await bind.sessionPeerOption(
+              sessionId: _ffi.sessionId,
+              name: 'solunar-mute-remote-speakers',
+              value: 'Y',
+            );
+          }
+        });
         // Auto-apply Adaptive Remote Resolution on connect/reconnect using the
         // local physical monitor resolution (never the small windowed size), so
         // it takes effect immediately on connect in both windowed and fullscreen.

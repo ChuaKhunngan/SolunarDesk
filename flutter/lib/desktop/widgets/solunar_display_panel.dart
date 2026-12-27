@@ -618,6 +618,7 @@ class _SolunarDisplayPanelState extends State<SolunarDisplayPanel> {
   }
 
   Future<void> _toggleMuteRemoteSpeakers(bool value) async {
+    widget.ffi.qualityMonitorModel.expectHostMute(value);
     setState(() => _muteRemoteSpeakers = value);
     try {
       PeerBoolOption.find(widget.id, 'solunar-mute-remote-speakers').value =
