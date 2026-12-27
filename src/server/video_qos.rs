@@ -155,6 +155,7 @@ const RESTORE_GUARD_SAMPLES: u8 = 5; // A restored level that congests this soon
 struct UserDelay {
     stall_ticks: u8, // timer ticks the outstanding probe has been out beyond two seconds
     delay_history: VecDeque<u32>,
+    last_delay_instant: Option<Instant>,
     fps: Option<u32>,
     rtt_calculator: RttCalculator,
     quick_increase_fps_count: usize,
@@ -388,6 +389,8 @@ pub struct VideoQoS {
     last_congestion_sample_instant: Option<Instant>,
     last_backpressure_cut_instant: Option<Instant>,
     transport_backpressure_until: Option<Instant>,
+    last_send_stall_instant: Option<Instant>,
+    last_send_stall_ms: u32,
     encode_ewma_ms: f32,
     encode_overload_streak: u8,
     hw_fps_cap: Option<u32>,
@@ -414,6 +417,8 @@ impl Default for VideoQoS {
             last_congestion_sample_instant: None,
             last_backpressure_cut_instant: None,
             transport_backpressure_until: None,
+            last_send_stall_instant: None,
+            last_send_stall_ms: 0,
             encode_ewma_ms: 0.0,
             encode_overload_streak: 0,
             hw_fps_cap: None,
@@ -658,6 +663,13 @@ impl VideoQoS {
         }
         let now = self.now();
         self.transport_backpressure_until = Some(now + Duration::from_secs(3));
+        self.last_send_stall_instant = Some(now);
+        self.last_send_stall_ms = send_ms;
+        // When Solunar-Phase 2.0 is active, feed the decaying stall impulse via
+        // `phase_v2_network_timing_us()` without mutating `self.ratio` behind its back.
+        if self.phase_v2_active() && self.phase_last_decision.is_some() {
+            return;
+        }
         // Rate-limit trims to at most once per 900ms so a multi-frame burst never compounds.
         if self
             .last_backpressure_cut_instant
@@ -788,6 +800,7 @@ impl VideoQoS {
                 user.delay.rtt_calculator.update(delay);
             }
             user.delay.add_delay(delay);
+            user.delay.last_delay_instant = Some(now_sample);
             let mut avg_delay = user.delay.avg_delay();
             avg_delay = avg_delay.max(10);
             let min_rtt_ms = user.delay.rtt_calculator.get_rtt().unwrap_or(0);
@@ -1552,10 +1565,12 @@ impl VideoQoS {
     }
 
     /// Returns live `(net_rtt_us, net_queue_us)` derived from active viewers' RTT
-    /// baselines, latest TestDelay excess queue, and transport send-stall backpressure.
+    /// baselines, exponentially decayed 1Hz TestDelay excess queue, and exponentially
+    /// decayed send-stall impulses (zero-order 1-3s square-wave stretching removed so
+    /// isolated ~200ms AWDL scans preserve their true physical duration).
     pub fn phase_v2_network_timing_us(&self) -> (u32, u32) {
         let mut min_rtt_ms: Option<u32> = None;
-        let mut max_queue_ms: u32 = 0;
+        let mut max_queue_ms: f32 = 0.0;
         for user in self.users.values() {
             let base = user.delay.rtt_calculator.get_rtt();
             let latest = user.delay.delay_history.back().copied();
@@ -1563,17 +1578,27 @@ impl VideoQoS {
                 min_rtt_ms = Some(min_rtt_ms.map_or(rtt, |cur| cur.min(rtt)));
             }
             if let (Some(latest_ms), Some(base_ms)) = (latest, base) {
-                max_queue_ms = max_queue_ms.max(latest_ms.saturating_sub(base_ms));
+                let raw_excess_ms = latest_ms.saturating_sub(base_ms) as f32;
+                let age_s = user
+                    .delay
+                    .last_delay_instant
+                    .map(|t| self.since(t).as_secs_f32())
+                    .unwrap_or(0.0);
+                // Cap unrefreshed 1Hz snapshot above solver saturation (35ms) and decay
+                // continuously (tau = 0.12s) so a single 200ms AWDL hit never stretches
+                // into a 1.0s flat-top congestion square wave.
+                let decayed_ms = raw_excess_ms.min(35.0) * (-age_s / 0.12).exp();
+                max_queue_ms = max_queue_ms.max(decayed_ms);
             }
         }
-        let rtt_us = min_rtt_ms.unwrap_or(0).saturating_mul(1_000);
-        let mut queue_us = max_queue_ms.saturating_mul(1_000);
-        if self
-            .transport_backpressure_until
-            .is_some_and(|until| self.now() < until)
-        {
-            queue_us = queue_us.max(12_000);
+        if let Some(stall_at) = self.last_send_stall_instant {
+            let age_s = self.since(stall_at).as_secs_f32();
+            let peak_ms = (self.last_send_stall_ms as f32 * 0.10).clamp(8.0, 25.0);
+            let decayed_stall_ms = peak_ms * (-age_s / 0.18).exp();
+            max_queue_ms = max_queue_ms.max(decayed_stall_ms);
         }
+        let rtt_us = min_rtt_ms.unwrap_or(0).saturating_mul(1_000);
+        let queue_us = (max_queue_ms * 1_000.0).round() as u32;
         (rtt_us, queue_us)
     }
 
@@ -1883,6 +1908,82 @@ mod tests {
         assert_ne!(
             dec2.capture_phase_shift_us, 0,
             "Smith-Predictor PLL should emit non-zero capture phase nudge on 1200us phase error"
+        );
+    }
+
+    #[test]
+    fn phase_v2_network_timing_decays_isolated_awdl_spike_without_3s_square_wave() {
+        let mut qos = VideoQoS::default();
+        qos.phase_active_override = Some(true);
+        qos.advance_ms(2_000);
+        qos.on_connection_open(1);
+        qos.new_display("d0".to_string());
+        qos.set_support_changing_quality("d0", true);
+        qos.user_custom_fps(1, 120);
+        qos.user_fps_mode(1, FpsMode::Cfr);
+        qos.user_max_bitrate_kbps(1, Some(800_000));
+        qos.store_bitrate(400_000);
+
+        // Establish clean 10ms baseline RTT.
+        for _ in 0..5 {
+            qos.user_network_delay(1, 10);
+            qos.advance_ms(200);
+        }
+
+        // Inject an isolated 190ms AWDL scan hitting both TestDelay (200ms) and send_stall (200ms).
+        qos.user_network_delay(1, 200);
+        qos.record_video_send_stall(200);
+        let (_, q0) = qos.phase_v2_network_timing_us();
+        assert!(q0 >= 20_000, "immediate spike must be visible to 60Hz fast loop, got {q0}us");
+
+        // After 350ms with no new stall, the impulse must have decayed below 5ms (q_sev = 0)
+        // instead of holding a 12ms/190ms flat-top square wave for 1-3 seconds.
+        qos.advance_ms(350);
+        let (_, q350) = qos.phase_v2_network_timing_us();
+        assert!(
+            q350 < 4_500,
+            "isolated AWDL spike must decay below 4.5ms by 350ms, got {q350}us"
+        );
+
+        // Feeding 120Hz Phase v2 steps across a 1-second window after an isolated 200ms AWDL
+        // spike must NOT latch SessionLinkLearner into a weak-link lock.
+        qos.user_network_delay(1, 200);
+        qos.record_video_send_stall(200);
+        for i in 1..=120u64 {
+            let (rtt_us, queue_us) = qos.phase_v2_network_timing_us();
+            let _ = qos.phase_v2_step(
+                2560,
+                1600,
+                true,
+                solunar_phase::HostFrameObservation {
+                    frame_id: i,
+                    capture_ts_us: i * 8_333,
+                    encode_us: 1_200,
+                    host_convert_us: 200,
+                    frame_bytes: 300_000,
+                    frame_qp: 20,
+                    frame_satd: 0,
+                    is_key: i == 1,
+                    net_rtt_us: rtt_us,
+                    link_bw_kbps: 950_000,
+                    slnp_target_kbps: 800_000,
+                    loss_permille: 0,
+                    net_queue_us: queue_us,
+                    input: solunar_phase::InputActivity::default(),
+                },
+            );
+            qos.advance_ms(8);
+        }
+        let final_br = qos.phase_v2_last_decision().unwrap().target_bitrate_kbps;
+        let wall_conf = qos
+            .phase_ctrl
+            .as_ref()
+            .unwrap()
+            .link_learner()
+            .wall_confidence();
+        assert!(
+            wall_conf < 0.05 && final_br >= 300_000,
+            "isolated AWDL spike must not latch learner or crush strong-Wi-Fi bitrate: wall_conf={wall_conf:.3}, br={final_br}kbps"
         );
     }
 

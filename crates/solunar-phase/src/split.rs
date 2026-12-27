@@ -859,10 +859,15 @@ impl HostPhaseController {
             let slnp_hard_cap = (obs.slnp_target_kbps as f32 * slnp_headroom).max(r_min);
             r_max = r_max.min(slnp_hard_cap);
         }
-        // Apply SessionLinkLearner upward-only trust region (never limits downward drops).
+        // Apply SessionLinkLearner physical trust ceiling (never limits downward drops).
         if let Some(trust_ceil) = trust.trust_ceiling_kbps {
             r_max = r_max.min(trust_ceil.max(r_min));
         }
+        // Snapshot the physical capacity ceiling BEFORE applying the upward slew-rate
+        // decision-variable bound. `congestion_wall` must represent physical wire/SLNP
+        // capacity, never `prev_bitrate_kbps`, otherwise the 0.92 * congestion_wall
+        // penalty ratchets bitrate down by 0.92^k every solve toward min_bitrate_kbps.
+        let phys_r_max = r_max;
         if let Some(max_up_rate) = trust.max_up_rate_per_sec {
             let slew_up_cap = (self.prev_bitrate_kbps * (1.0 + max_up_rate * dt_s))
                 .max(self.prev_bitrate_kbps + 250.0 * dt_s);
@@ -876,7 +881,7 @@ impl HostPhaseController {
         let congestion_wall = if is_clean_uncongested && (slnp_allows_slack || is_clean_slnp_ramp) {
             safe_link_cap.max(phys_bw * 0.96)
         } else {
-            r_max
+            phys_r_max
         }
         .max(1_000.0);
 
@@ -1377,6 +1382,83 @@ mod tests {
             post_scan_br,
             host.link_learner().wall_confidence(),
             host.link_learner().instability(),
+        );
+    }
+
+    #[test]
+    fn host_strong_wifi_sustained_queue_does_not_ratchet_to_2mbps() {
+        let constraints = PipelineConstraints {
+            min_bitrate_kbps: 2_000,
+            max_bitrate_kbps: 800_000,
+            target_fps: 120.0,
+            min_fps: 30.0,
+            fps_mode: FpsMode::Cfr,
+            max_pacing_buffer_us: 30_000,
+            width: 2560,
+            height: 1600,
+            is_10bit: true,
+        };
+        let mut host = HostPhaseController::new(ScenePolicy::Gaming, constraints);
+        let mut cur_br = 400_000u32;
+
+        // Warm up at 800 Mbps on strong Wi-Fi.
+        for i in 1..=120u64 {
+            let dec = host.step(&HostFrameObservation {
+                frame_id: i,
+                capture_ts_us: i * 8_333,
+                encode_us: 1_200,
+                host_convert_us: 200,
+                frame_bytes: 500_000,
+                frame_qp: 18,
+                frame_satd: 0,
+                is_key: i == 1,
+                net_rtt_us: 2_000,
+                link_bw_kbps: 950_000,
+                slnp_target_kbps: 800_000,
+                loss_permille: 0,
+                net_queue_us: 0,
+                input: InputActivity::default(),
+            });
+            cur_br = dec.target_bitrate_kbps;
+        }
+        assert!(cur_br >= 500_000);
+
+        // Even if a 3-second continuous 12ms queue perturbation hits while SLNP capacity
+        // remains healthy at 800 Mbps, `wall_kbps` must NEVER self-excite down to 2 Mbps.
+        let mut min_br_during_perturbation = u32::MAX;
+        for j in 1..=360u64 {
+            let i = 120 + j;
+            let enc_bytes = ((cur_br as f32 * 125.0) / 120.0).round() as u32;
+            let dec = host.step(&HostFrameObservation {
+                frame_id: i,
+                capture_ts_us: i * 8_333,
+                encode_us: 1_200,
+                host_convert_us: 200,
+                frame_bytes: enc_bytes,
+                frame_qp: 20,
+                frame_satd: 0,
+                is_key: false,
+                net_rtt_us: 14_000,
+                link_bw_kbps: 950_000,
+                slnp_target_kbps: 800_000,
+                loss_permille: 0,
+                net_queue_us: 12_000,
+                input: InputActivity::default(),
+            });
+            cur_br = dec.target_bitrate_kbps;
+            min_br_during_perturbation = min_br_during_perturbation.min(cur_br);
+        }
+
+        assert!(
+            min_br_during_perturbation >= 200_000,
+            "3s queue perturbation on 800 Mbps link must NOT ratchet down to 2 Mbps, min was {} kbps (wall={:.0})",
+            min_br_during_perturbation,
+            host.link_learner().wall_kbps(),
+        );
+        assert!(
+            host.link_learner().wall_kbps() >= 600_000.0 || host.link_learner().wall_kbps() == 0.0,
+            "learned wall must stay anchored to SLNP 800 Mbps (~720 Mbps), got {:.0}",
+            host.link_learner().wall_kbps(),
         );
     }
 }

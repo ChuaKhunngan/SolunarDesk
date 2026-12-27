@@ -125,12 +125,21 @@ impl SessionLinkLearner {
             (self.sustained_cong + a_sc * (congestion_sev - self.sustained_cong)).clamp(0.0, 1.0);
 
         // 3. Online wall envelope + continuous forgetting + regime-shift detector.
-        if self.sustained_cong > 0.35 {
+        //    Only update the physical congestion wall while instantaneous congestion is
+        //    actively present (`congestion_sev > 0.15`), never during clean coast-down
+        //    after switching to a strong link.
+        if self.sustained_cong > 0.35 && congestion_sev > 0.15 {
             let eff_sev = ((self.sustained_cong - 0.35) / 0.65).clamp(0.0, 1.0);
+            // Anchor candidate_wall strictly to the exogenous physical link observation
+            // (`slnp_target_kbps`) rather than feeding the controller's own output
+            // (`prev_bitrate_kbps`) back into the wall estimate. Feeding `prev_bitrate_kbps * 0.90`
+            // recursively into `wall_kbps` creates an unstable positive-feedback ratchet
+            // (dW/dt = -(1 - alpha*beta)/tau * W) that drives bitrate down to min_bitrate_kbps
+            // even on a healthy 800 Mbps link.
             let candidate_wall = if inp.slnp_target_kbps > 0 {
-                (inp.slnp_target_kbps as f32).min(inp.prev_bitrate_kbps) * 0.90
+                (inp.slnp_target_kbps as f32) * 0.90
             } else {
-                inp.prev_bitrate_kbps * 0.85
+                inp.prev_bitrate_kbps
             }
             .max(inp.min_bitrate_kbps);
 
@@ -172,7 +181,12 @@ impl SessionLinkLearner {
             } else {
                 0.0
             };
-            let clean_quality = jitter_discount * (0.40 + 0.60 * slnp_headway);
+            let wall_cleared = if self.wall_kbps > 0.0 && inp.prev_bitrate_kbps >= self.wall_kbps * 0.95 {
+                ((inp.prev_bitrate_kbps / self.wall_kbps) - 0.95).clamp(0.0, 0.25) / 0.25
+            } else {
+                0.0
+            };
+            let clean_quality = jitter_discount * (0.40 + 0.60 * slnp_headway.max(wall_cleared));
             let tau_clean = if clean_quality > self.regime_clean_score {
                 2.0
             } else {
