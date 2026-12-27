@@ -1470,28 +1470,43 @@ impl RendezvousMediator {
                         socket.send_to(&data, addr).await.ok();
                     }
                 }
-                // When a proxy TUN is active and `socket` bypassed it, the ID server itself may
-                // be proxied by Clash/Mihomo (without a DIRECT rule) so UDP signaling could be
-                // silently dropped by the proxy. Emit a delayed TUN-routed UDP / TCP fallback
-                // carrying `socket`'s LAN + UPnP candidates so the peer always receives
-                // PunchHoleSent and can connect via direct LAN/UPnP or Relay.
-                if bypassed_tun && !won_resend.load(Ordering::Acquire) {
+                // When a proxy TUN is active (macOS or Windows) or UDP to hbbs is silently
+                // dropped (even when hbbs resolves to a real IP rather than Fake-IP, or when
+                // TUN was toggled within the interface-cache TTL), `socket.send_to` still
+                // returns `Ok` locally while the controller starves waiting for PunchHoleSent.
+                // Try a TUN-routed UDP copy first when bypassed, then fall back to TCP
+                // PunchHoleSent carrying `socket`'s physical-NIC LAN + UPnP candidates so the
+                // peer always receives the reply and can punch LAN/UPnP directly or fall back
+                // to Relay instead of timing out with "Please try later".
+                if bypassed_tun && !is_fake_ip && !won_resend.load(Ordering::Acquire) {
                     hbb_common::sleep(0.15).await;
-                    if !is_fake_ip && !won_resend.load(Ordering::Acquire) {
+                    if !won_resend.load(Ordering::Acquire) {
                         let any_addr = Config::get_any_listen_addr(addr.is_ipv4());
                         if let Ok(tun_sock) = hbb_common::tokio::net::UdpSocket::bind(any_addr).await
                         {
                             let _ = tun_sock.send_to(&data, addr).await;
                         }
                     }
-                    if is_fake_ip && !won_resend.load(Ordering::Acquire) {
-                        hbb_common::sleep(0.15).await;
-                        if !won_resend.load(Ordering::Acquire) {
-                            if let Ok(mut tcp_sock) =
-                                connect_tcp(&*host_for_tcp, CONNECT_TIMEOUT).await
-                            {
-                                let _ = tcp_sock.send_raw(data).await;
-                            }
+                }
+                if !won_resend.load(Ordering::Acquire) {
+                    let tcp_fallback_delay = if is_fake_ip {
+                        0.30
+                    } else if bypassed_tun {
+                        0.25
+                    } else {
+                        0.40
+                    };
+                    hbb_common::sleep(tcp_fallback_delay).await;
+                    if !won_resend.load(Ordering::Acquire) {
+                        if let Ok(mut tcp_sock) = connect_tcp(&*host_for_tcp, CONNECT_TIMEOUT).await
+                        {
+                            log::info!(
+                                "p2p: sending delayed TCP PunchHoleSent fallback to {} (bypassed_tun={}, is_fake_ip={})",
+                                host_for_tcp,
+                                bypassed_tun,
+                                is_fake_ip
+                            );
+                            let _ = tcp_sock.send_raw(data).await;
                         }
                     }
                 }
@@ -2013,7 +2028,7 @@ async fn punch_tcp_until_connected(
 
     // Not fatal on its own - the punch below can still meet the controller's SYN without it, and
     // that half is the one a listener the OS refused to bind could not have covered anyway.
-    let listen_addr = if solunar_transport::direct_p2p::is_fake_tun_ip(local_addr.ip()) {
+    let listen_addr = if solunar_transport::direct_p2p::is_tun_local_ip(local_addr.ip()) {
         SocketAddr::new(std::net::IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED), local_addr.port())
     } else {
         local_addr
@@ -2276,6 +2291,58 @@ mod tests {
         let sent = sent.punch_hole_sent();
         assert_eq!(sent.webrtc_sdp_answer, "answer");
         assert_eq!(&sent.socket_addr_v6[..], b"v6");
+    }
+
+    // Even when hbbs resolves to a non-Fake-IP (real IP) and UDP signaling is silently dropped
+    // (e.g. Windows/macOS proxy TUN without Fake-IP or stale interface cache), punch_udp_hole
+    // must deliver PunchHoleSent over TCP so the controller receives our LAN/UPnP candidates
+    // instead of timing out with "Please try later".
+    #[tokio::test]
+    async fn udp_punch_falls_back_to_tcp_punch_hole_sent_for_non_fake_ip() {
+        let tcp_hbbs = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let host = tcp_hbbs.local_addr().unwrap();
+        let mediator = RendezvousMediator {
+            addr: host.into_target_addr().unwrap(),
+            host: host.to_string(),
+            host_prefix: String::new(),
+            keep_alive: 0,
+        };
+        let msg_punch = PunchHoleSent {
+            id: "173551113".to_owned(),
+            ..Default::default()
+        };
+        let slot = UDP_PUNCHES.take();
+        let punch_task = tokio::spawn(async move {
+            let _ = mediator
+                .punch_udp_hole(
+                    host,
+                    crate::server::new_for_test(),
+                    msg_punch,
+                    connection_meta(None, None),
+                    slot,
+                    crate::direct_p2p::PortHint::default(),
+                    0,
+                    Vec::new(),
+                )
+                .await;
+        });
+        let bytes = hbb_common::timeout(5000, async {
+            loop {
+                let (stream, _) = tcp_hbbs.accept().await.unwrap();
+                let local_addr = stream.local_addr().unwrap();
+                let mut framed = hbb_common::Stream::from(stream, local_addr);
+                // `new_direct_udp_for` opens and immediately closes a probe TCP connection via
+                // `test_target`; skip empty probe connections and wait for the real fallback.
+                if let Some(Ok(bytes)) = framed.next().await {
+                    return bytes;
+                }
+            }
+        })
+        .await
+        .expect("delayed TCP PunchHoleSent fallback must deliver payload to hbbs");
+        let sent = RendezvousMessage::parse_from_bytes(&bytes).unwrap();
+        assert_eq!(sent.punch_hole_sent().id, "173551113");
+        punch_task.abort();
     }
 
     fn queue(route: &mut IceRoute, candidate: &str) -> bool {

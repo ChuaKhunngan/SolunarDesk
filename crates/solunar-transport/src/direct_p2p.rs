@@ -618,6 +618,17 @@ pub fn is_fake_tun_ip(ip: IpAddr) -> bool {
     }
 }
 
+/// Returns true when `ip` belongs to a proxy TUN subnet (`198.18.0.0/15`, `172.18.0.x`, `172.19.0.x`).
+pub fn is_tun_local_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => is_fake_tun_ipv4(v4) || is_tun_subnet_ipv4(v4, 30),
+        IpAddr::V6(v6) => v6
+            .to_ipv4_mapped()
+            .map(|v4| is_fake_tun_ipv4(v4) || is_tun_subnet_ipv4(v4, 30))
+            .unwrap_or(false),
+    }
+}
+
 fn is_fake_tun_ipv4(ip: Ipv4Addr) -> bool {
     // 198.18.0.0/15 is the benchmark range used by Clash/Mihomo/Surge TUN fake-ip.
     let o = ip.octets();
@@ -2371,5 +2382,10 @@ mod tests {
         assert!(is_tun_subnet_ipv4(Ipv4Addr::new(172, 19, 0, 1), 30));
         assert!(!is_tun_subnet_ipv4(Ipv4Addr::new(172, 19, 10, 5), 24));
         assert!(!is_tun_subnet_ipv4(Ipv4Addr::new(192, 168, 0, 175), 24));
+
+        assert!(is_tun_local_ip(IpAddr::V4(Ipv4Addr::new(198, 18, 0, 1))));
+        assert!(is_tun_local_ip(IpAddr::V4(Ipv4Addr::new(172, 18, 0, 1))));
+        assert!(is_tun_local_ip(IpAddr::V4(Ipv4Addr::new(172, 19, 0, 1))));
+        assert!(!is_tun_local_ip(IpAddr::V4(Ipv4Addr::new(192, 168, 0, 195))));
     }
 }
