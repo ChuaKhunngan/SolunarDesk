@@ -286,13 +286,19 @@ static_assert(sizeof(SolunarPhaseClientDecisionC) == 40, "SolunarPhaseClientDeci
 struct PhasePacerApi {
   using NewFn = void* (*)(const SolunarPhaseConfigC*);
   using FreeFn = void (*)(void*);
+  using UpdateConfigFn = void (*)(void*, const SolunarPhaseConfigC*);
   using StepFn = int32_t (*)(void*, const SolunarPhaseClientObsC*, SolunarPhaseClientDecisionC*);
   using SubmitFbFn = void (*)(const uint8_t*, size_t);
+  using GetTimingFn = int32_t (*)(uint64_t*, uint32_t*, uint32_t*);
+  using GetConfigFn = uint64_t (*)(SolunarPhaseConfigC*);
 
   NewFn create = nullptr;
   FreeFn destroy = nullptr;
+  UpdateConfigFn update_config = nullptr;
   StepFn step = nullptr;
   SubmitFbFn submit_feedback = nullptr;
+  GetTimingFn get_timing = nullptr;
+  GetConfigFn get_config = nullptr;
 
   bool ready() const { return create && destroy && step; }
 };
@@ -306,10 +312,16 @@ const PhasePacerApi& GetPhasePacerApi() {
         GetProcAddress(mod, "solunar_phase_pacer_new"));
     a.destroy = reinterpret_cast<PhasePacerApi::FreeFn>(
         GetProcAddress(mod, "solunar_phase_pacer_free"));
+    a.update_config = reinterpret_cast<PhasePacerApi::UpdateConfigFn>(
+        GetProcAddress(mod, "solunar_phase_pacer_update_config"));
     a.step = reinterpret_cast<PhasePacerApi::StepFn>(
         GetProcAddress(mod, "solunar_phase_pacer_step"));
     a.submit_feedback = reinterpret_cast<PhasePacerApi::SubmitFbFn>(
         GetProcAddress(mod, "solunar_phase_submit_client_feedback"));
+    a.get_timing = reinterpret_cast<PhasePacerApi::GetTimingFn>(
+        GetProcAddress(mod, "solunar_phase_get_latest_frame_timing"));
+    a.get_config = reinterpret_cast<PhasePacerApi::GetConfigFn>(
+        GetProcAddress(mod, "solunar_phase_get_client_config"));
     return a;
   }();
   return api;
@@ -317,17 +329,22 @@ const PhasePacerApi& GetPhasePacerApi() {
 
 struct PhasePacerHandle {
   void* ptr = nullptr;
+  uint64_t config_gen = 0;
   PhasePacerHandle() = default;
   PhasePacerHandle(const PhasePacerHandle&) = delete;
   PhasePacerHandle& operator=(const PhasePacerHandle&) = delete;
-  PhasePacerHandle(PhasePacerHandle&& other) noexcept : ptr(other.ptr) {
+  PhasePacerHandle(PhasePacerHandle&& other) noexcept
+      : ptr(other.ptr), config_gen(other.config_gen) {
     other.ptr = nullptr;
+    other.config_gen = 0;
   }
   PhasePacerHandle& operator=(PhasePacerHandle&& other) noexcept {
     if (this != &other) {
       Reset();
       ptr = other.ptr;
+      config_gen = other.config_gen;
       other.ptr = nullptr;
+      other.config_gen = 0;
     }
     return *this;
   }
@@ -338,6 +355,7 @@ struct PhasePacerHandle {
       if (api.destroy) api.destroy(ptr);
       ptr = nullptr;
     }
+    config_gen = 0;
   }
   void EnsureInit(double period_sec) {
     if (ptr) return;
@@ -353,7 +371,35 @@ struct PhasePacerHandle {
     cfg.width = 1920;
     cfg.height = 1080;
     cfg.is_10bit = 0;
+    if (api.get_config) {
+      SolunarPhaseConfigC live_cfg = cfg;
+      const uint64_t gen = api.get_config(&live_cfg);
+      if (gen > 0) {
+        if (live_cfg.target_fps < 15.0f) {
+          live_cfg.target_fps = cfg.target_fps;
+        }
+        cfg = live_cfg;
+        config_gen = gen;
+      }
+    }
     ptr = api.create(&cfg);
+  }
+  void SyncConfig(double period_sec) {
+    if (!ptr) return;
+    const auto& api = GetPhasePacerApi();
+    if (!api.get_config || !api.update_config) return;
+    const uint64_t cur_gen = api.get_config(nullptr);
+    if (cur_gen == 0 || cur_gen == config_gen) return;
+    SolunarPhaseConfigC cfg{};
+    const uint64_t fetched_gen = api.get_config(&cfg);
+    if (fetched_gen > 0) {
+      if (cfg.target_fps < 15.0f) {
+        const double hz = (period_sec > 0.0) ? (1.0 / period_sec) : 60.0;
+        cfg.target_fps = static_cast<float>((std::clamp)(hz, 30.0, 480.0));
+      }
+      api.update_config(ptr, &cfg);
+      config_gen = fetched_gen;
+    }
   }
 };
 
@@ -846,18 +892,39 @@ class SolunarWinFramePacer {
           if (phase_api.ready()) {
             st.phase_pacer.EnsureInit(period);
             if (st.phase_pacer.ptr) {
+              st.phase_pacer.SyncConfig(period);
               uint32_t input_events = 0;
               float drag_vel = 0.0f;
               SampleInputActivity(now, &input_events, &drag_vel);
+              uint64_t cap_ts_us = 0;
+              uint32_t dec_us = 0;
+              uint32_t ren_us = 0;
+              if (phase_api.get_timing) {
+                phase_api.get_timing(&cap_ts_us, &dec_us, &ren_us);
+              }
+              int32_t phase_err_us = 0;
+              const double last_vsync =
+                  last_vsync_time_sec_.load(std::memory_order_relaxed);
+              if (last_vsync > 0.0 && period > 0.001) {
+                const double elapsed = now - last_vsync;
+                const double phase =
+                    elapsed - std::floor(elapsed / period) * period;
+                double err = phase - (0.85 * period);
+                if (err > 0.5 * period) err -= period;
+                if (err < -0.5 * period) err += period;
+                const double err_us = std::round(err * 1e6);
+                phase_err_us = static_cast<int32_t>(
+                    (std::clamp)(err_us, -30000.0, 30000.0));
+              }
               SolunarPhaseClientObsC obs{};
               const uint64_t now_us = static_cast<uint64_t>(now * 1e6);
-              obs.capture_ts_us = now_us;
+              obs.capture_ts_us = (cap_ts_us > 0) ? cap_ts_us : now_us;
               obs.client_ready_ts_us = now_us;
-              obs.decode_us = 1200;
-              obs.render_us = 500;
+              obs.decode_us = (dec_us > 0) ? dec_us : 1200;
+              obs.render_us = (ren_us > 0) ? ren_us : 500;
               obs.vsync_period_us = static_cast<uint32_t>(
                   (std::max)(2000.0, period * 1e6));
-              obs.vsync_phase_err_us = 0;
+              obs.vsync_phase_err_us = phase_err_us;
               obs.input_event_count = input_events;
               obs.drag_velocity = drag_vel;
               obs.missed_vsync = 0;
@@ -1123,6 +1190,7 @@ class SolunarWinFramePacer {
           measured_period = nominal_period;
         }
         last_vsync_time = now;
+        last_vsync_time_sec_.store(now, std::memory_order_relaxed);
         const double period =
             (measured_period > 0.0) ? measured_period : nominal_period;
         effective_period_sec_.store(period, std::memory_order_relaxed);
@@ -1387,6 +1455,7 @@ class SolunarWinFramePacer {
   std::atomic<size_t> active_stream_count_{0};
   std::atomic<double> refresh_period_sec_{1.0 / 60.0};
   std::atomic<double> effective_period_sec_{1.0 / 60.0};
+  std::atomic<double> last_vsync_time_sec_{0.0};
   std::atomic<float> last_sharpness_{0.0f};
 
   std::mutex queue_mutex_;

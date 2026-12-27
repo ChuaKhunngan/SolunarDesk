@@ -4186,6 +4186,7 @@ impl LoginConfigHandler {
                 *self.custom_fps.lock().unwrap() = Some(custom_fps as _);
             }
         }
+        let mut client_phase_fps_mode: u32 = solunar_phase::ffi::SOLUNAR_PHASE_FPS_VFR;
         let fps_mode_opt = self
             .options
             .get("solunar-fps-mode")
@@ -4197,8 +4198,10 @@ impl LoginConfigHandler {
             });
         if let Some(fps_mode) = fps_mode_opt {
             let mode_val: u64 = if fps_mode.eq_ignore_ascii_case("cfr") {
+                client_phase_fps_mode = solunar_phase::ffi::SOLUNAR_PHASE_FPS_CFR;
                 2
             } else {
+                client_phase_fps_mode = solunar_phase::ffi::SOLUNAR_PHASE_FPS_VFR;
                 1
             };
             msg.special_fields
@@ -4221,6 +4224,7 @@ impl LoginConfigHandler {
                     .add_varint(solunar_transport::OPTION_MAX_BITRATE_KBPS_FIELD, kbps);
             }
         }
+        let mut client_phase_scene: u32 = solunar_phase::ffi::SOLUNAR_PHASE_SCENE_BALANCED;
         let scene_policy_opt = self
             .options
             .get("solunar-scene-policy")
@@ -4232,15 +4236,33 @@ impl LoginConfigHandler {
             });
         if let Some(scene_policy) = scene_policy_opt {
             let val: u64 = match scene_policy.trim().to_ascii_lowercase().as_str() {
-                "office" => 1,
-                "editing" => 3,
-                "gaming" => 4,
-                _ => 2,
+                "office" => {
+                    client_phase_scene = solunar_phase::ffi::SOLUNAR_PHASE_SCENE_OFFICE;
+                    1
+                }
+                "editing" => {
+                    client_phase_scene = solunar_phase::ffi::SOLUNAR_PHASE_SCENE_EDITING;
+                    3
+                }
+                "gaming" => {
+                    client_phase_scene = solunar_phase::ffi::SOLUNAR_PHASE_SCENE_GAMING;
+                    4
+                }
+                _ => {
+                    client_phase_scene = solunar_phase::ffi::SOLUNAR_PHASE_SCENE_BALANCED;
+                    2
+                }
             };
             msg.special_fields
                 .mut_unknown_fields()
                 .add_varint(solunar_transport::OPTION_SCENE_POLICY_FIELD, val);
         }
+        #[cfg(all(feature = "flutter", any(target_os = "macos", target_os = "windows")))]
+        crate::flutter::update_client_phase_options(
+            client_phase_scene,
+            client_phase_fps_mode,
+            msg.custom_fps as f32,
+        );
         // Automatically advertise Display P3 ColorSync rendering capability:
         // macOS clients support native CGColorSpace.displayP3 zero-copy rendering;
         // other platforms advertise sRGB (1) so macOS hosts negotiate down cleanly.
@@ -4540,6 +4562,8 @@ impl LoginConfigHandler {
             self.save_config(config);
         }
         *self.custom_fps.lock().unwrap() = Some(fps as _);
+        #[cfg(all(feature = "flutter", any(target_os = "macos", target_os = "windows")))]
+        crate::flutter::update_client_phase_target_fps(fps as f32);
         msg_out
     }
 
@@ -5017,6 +5041,9 @@ pub fn start_video_thread<F, T>(
                             let mut pixelbuffer = true;
                             let mut tmp_chroma = None;
                             let format_changed = handler.decoder.format() != format;
+                            let frame_capture_ts_us =
+                                crate::server::video_service::extract_capture_ts_us(&vf)
+                                    .unwrap_or(0);
                             let dec_begin = std::time::Instant::now();
                             match handler.handle_frame(vf, &mut pixelbuffer, &mut tmp_chroma) {
                                 Ok(true) => {
@@ -5024,6 +5051,14 @@ pub fn start_video_thread<F, T>(
                                         .elapsed()
                                         .as_micros()
                                         .min(250_000) as u32;
+                                    #[cfg(all(
+                                        feature = "flutter",
+                                        any(target_os = "macos", target_os = "windows")
+                                    ))]
+                                    crate::flutter::publish_client_frame_decode_timing(
+                                        frame_capture_ts_us,
+                                        dec_us,
+                                    );
                                     let ren_begin = std::time::Instant::now();
                                     video_callback(
                                         display,
@@ -5035,6 +5070,11 @@ pub fn start_video_thread<F, T>(
                                         .elapsed()
                                         .as_micros()
                                         .min(250_000) as u32;
+                                    #[cfg(all(
+                                        feature = "flutter",
+                                        any(target_os = "macos", target_os = "windows")
+                                    ))]
+                                    crate::flutter::publish_client_frame_render_timing(ren_us);
                                     // Lock-free 1/8 EMA update (zero allocations, zero mutexes).
                                     let prev_dec = session
                                         .pipeline_decode_us

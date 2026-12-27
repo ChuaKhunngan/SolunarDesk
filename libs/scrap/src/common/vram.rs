@@ -429,15 +429,42 @@ impl EncoderApi for VRamEncoder {
     }
 
     fn apply_runtime_control(&mut self, params: &EncoderControlParams) -> ResultType<()> {
-        self.encoder
-            .set_runtime_params(params)
-            .map_err(|e| anyhow!("VRAM set_runtime_params failed: {}", e))?;
-        if let Some(kbps) = params.kbitrate {
+        let ceiling_key = format!(
+            "vram:{:?}:{:?}",
+            self.ctx.f.vendor, self.ctx.f.data_format
+        );
+        let hw_bitrate_ceiling = crate::hwcodec::learned_bitrate_ceiling(&ceiling_key);
+        let mut clamped = params.clone();
+        if let Some(kbps) = clamped.kbitrate {
+            if kbps > 0 {
+                let mut b = (kbps as u32).clamp(400, hw_bitrate_ceiling);
+                if let Some(cap) = self.max_bitrate_kbps {
+                    b = b.min(cap.clamp(400, hw_bitrate_ceiling));
+                }
+                clamped.kbitrate = Some(b as i32);
+            }
+        }
+        if let Err(e) = self.encoder.set_runtime_params(&clamped) {
+            if let Some(req_kbps) = clamped.kbitrate {
+                if req_kbps > 0 && (req_kbps as u32) > self.bitrate && self.bitrate >= 50_000 {
+                    crate::hwcodec::record_learned_bitrate_ceiling(&ceiling_key, self.bitrate);
+                    clamped.kbitrate = Some(self.bitrate as i32);
+                    self.encoder
+                        .set_runtime_params(&clamped)
+                        .map_err(|e2| anyhow!("VRAM set_runtime_params retry failed: {}", e2))?;
+                } else {
+                    return Err(anyhow!("VRAM set_runtime_params failed: {}", e));
+                }
+            } else {
+                return Err(anyhow!("VRAM set_runtime_params failed: {}", e));
+            }
+        }
+        if let Some(kbps) = clamped.kbitrate {
             if kbps > 0 {
                 self.bitrate = kbps as u32;
             }
         }
-        if let Some(fps) = params.framerate {
+        if let Some(fps) = clamped.framerate {
             if fps > 0 {
                 self.framerate = fps as u32;
             }

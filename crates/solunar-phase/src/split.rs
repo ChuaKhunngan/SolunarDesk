@@ -573,6 +573,10 @@ impl HostPhaseController {
         let live_bw = slnp_env.max(self.constraints.min_bitrate_kbps) as f32;
         if self.link_bw_ewma_kbps <= 0.0 {
             self.link_bw_ewma_kbps = live_bw;
+        } else if obs.slnp_target_kbps > 0 && live_bw < self.link_bw_ewma_kbps {
+            // Instant downward clamp when SLNP BBRv3 reports congestion drop:
+            // never let stale high-bandwidth EWMA delay bitrate shedding.
+            self.link_bw_ewma_kbps = live_bw;
         } else {
             let bw_base_alpha = if live_bw < self.link_bw_ewma_kbps { 0.85_f32 } else { 0.45_f32 };
             let bw_alpha = 1.0 - (1.0 - bw_base_alpha).powf((dt_s * 6.0).clamp(0.05, 1.5));
@@ -772,7 +776,10 @@ impl HostPhaseController {
         let q_cur_ms = obs.net_queue_us as f32 * 1e-3;
         let phys_bw = obs.link_bw_kbps.max(self.constraints.min_bitrate_kbps) as f32;
         let is_clean_uncongested = q_cur_ms < 4.0 && loss_frac < 0.002;
+        let slnp_allows_slack = obs.slnp_target_kbps == 0
+            || (obs.slnp_target_kbps as f32) >= (self.constraints.max_bitrate_kbps as f32) * 0.98;
         let has_phys_slack = is_clean_uncongested
+            && slnp_allows_slack
             && phys_bw >= (self.constraints.max_bitrate_kbps as f32) * 1.05;
 
         let q_deadband = if has_phys_slack { 2.5 } else { 0.5 };
@@ -795,18 +802,27 @@ impl HostPhaseController {
         };
         let eff_overshoot = 1.0 + (self.overshoot_ewma - 1.0) * os_weight;
         let safe_link_cap = ((self.link_bw_ewma_kbps * wire_headroom) / eff_overshoot).max(r_min);
-        let r_max = (self.constraints.max_bitrate_kbps as f32)
+        let mut r_max = (self.constraints.max_bitrate_kbps as f32)
             .min(safe_link_cap)
             .max(r_min);
+        if obs.slnp_target_kbps > 0 {
+            let slnp_headroom = if has_phys_slack {
+                1.00
+            } else {
+                wire_headroom.min(0.85)
+            };
+            let slnp_hard_cap = (obs.slnp_target_kbps as f32 * slnp_headroom).max(r_min);
+            r_max = r_max.min(slnp_hard_cap);
+        }
 
         if (r_max - r_min) < 1.0 {
             return r_min;
         }
 
-        let congestion_wall = if is_clean_uncongested {
+        let congestion_wall = if is_clean_uncongested && slnp_allows_slack {
             safe_link_cap.max(phys_bw * 0.96)
         } else {
-            safe_link_cap
+            r_max
         }
         .max(1_000.0);
 
@@ -924,5 +940,75 @@ impl HostPhaseController {
         let eff_max_qp = (base_max_qp + 7.0 * hvs_mask).round().clamp(26.0, 44.0) as u8;
 
         (vbv_window_ms, max_frame_bytes, Some(min_qp), Some(eff_max_qp))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn host_slnp_sudden_congestion_drop_hard_clamps_immediately() {
+        let constraints = PipelineConstraints {
+            min_bitrate_kbps: 2_000,
+            max_bitrate_kbps: 800_000,
+            target_fps: 120.0,
+            min_fps: 30.0,
+            fps_mode: FpsMode::Cfr,
+            max_pacing_buffer_us: 30_000,
+            width: 2560,
+            height: 1600,
+            is_10bit: true,
+        };
+        let mut host = HostPhaseController::new(ScenePolicy::Gaming, constraints);
+        host.set_solve_interval_us(0);
+
+        // Warm up on strong LAN (800 Mbps).
+        for i in 1..=10u64 {
+            let dec = host.step(&HostFrameObservation {
+                frame_id: i,
+                capture_ts_us: i * 8_333,
+                encode_us: 1_200,
+                host_convert_us: 200,
+                frame_bytes: 700_000,
+                frame_qp: 18,
+                frame_satd: 0,
+                is_key: i == 1,
+                net_rtt_us: 1_500,
+                link_bw_kbps: 950_000,
+                slnp_target_kbps: 900_000,
+                loss_permille: 0,
+                net_queue_us: 0,
+                input: InputActivity::default(),
+            });
+            if i == 10 {
+                assert!(dec.target_bitrate_kbps >= 400_000, "expected high LAN bitrate, got {}", dec.target_bitrate_kbps);
+            }
+        }
+
+        // Sudden weak-network drop: SLNP congestion target plunges to 14 Mbps while link_bw is still stale.
+        let dec = host.step(&HostFrameObservation {
+            frame_id: 11,
+            capture_ts_us: 11 * 8_333,
+            encode_us: 1_200,
+            host_convert_us: 200,
+            frame_bytes: 700_000,
+            frame_qp: 24,
+            frame_satd: 0,
+            is_key: false,
+            net_rtt_us: 65_000,
+            link_bw_kbps: 800_000,
+            slnp_target_kbps: 14_000,
+            loss_permille: 20,
+            net_queue_us: 15_000,
+            input: InputActivity::default(),
+        });
+        let hard_cap = (14_000.0 * 0.85) as u32;
+        assert!(
+            dec.target_bitrate_kbps <= hard_cap,
+            "bitrate {} exceeded SLNP hard cap {}",
+            dec.target_bitrate_kbps,
+            hard_cap
+        );
     }
 }

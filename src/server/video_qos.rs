@@ -1551,6 +1551,32 @@ impl VideoQoS {
         self.phase_last_decision
     }
 
+    /// Returns live `(net_rtt_us, net_queue_us)` derived from active viewers' RTT
+    /// baselines, latest TestDelay excess queue, and transport send-stall backpressure.
+    pub fn phase_v2_network_timing_us(&self) -> (u32, u32) {
+        let mut min_rtt_ms: Option<u32> = None;
+        let mut max_queue_ms: u32 = 0;
+        for user in self.users.values() {
+            let base = user.delay.rtt_calculator.get_rtt();
+            let latest = user.delay.delay_history.back().copied();
+            if let Some(rtt) = base.or(latest) {
+                min_rtt_ms = Some(min_rtt_ms.map_or(rtt, |cur| cur.min(rtt)));
+            }
+            if let (Some(latest_ms), Some(base_ms)) = (latest, base) {
+                max_queue_ms = max_queue_ms.max(latest_ms.saturating_sub(base_ms));
+            }
+        }
+        let rtt_us = min_rtt_ms.unwrap_or(0).saturating_mul(1_000);
+        let mut queue_us = max_queue_ms.saturating_mul(1_000);
+        if self
+            .transport_backpressure_until
+            .is_some_and(|until| self.now() < until)
+        {
+            queue_us = queue_us.max(12_000);
+        }
+        (rtt_us, queue_us)
+    }
+
     // Adjust fps based on network delay and user response time
     fn adjust_fps(&mut self) {
         let highest_fps = self.highest_fps();

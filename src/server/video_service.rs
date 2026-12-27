@@ -871,6 +871,8 @@ fn run(vs: VideoService) -> ResultType<()> {
     let mut pending_phase_shift_us: i32 = 0;
     #[cfg(any(feature = "vram", feature = "hwcodec"))]
     let mut last_phase_applied_ctrl: Option<(u32, u32, u32, Option<u8>, Option<u8>)> = None;
+    #[cfg(any(feature = "vram", feature = "hwcodec"))]
+    let mut phase_ctrl_backoff_until: Option<Instant> = None;
     let capture_width = c.width;
     let capture_height = c.height;
     #[cfg(all(target_os = "macos", feature = "hwcodec"))]
@@ -1294,12 +1296,14 @@ fn run(vs: VideoService) -> ResultType<()> {
                         #[cfg(not(any(feature = "vram", feature = "hwcodec")))]
                         let telem: Option<()> = None;
                         let net_info = crate::net_kernel::get_net_kernel_info();
-                        let slnp_target_kbps = if net_info.congestion_target_kbps > 0 {
-                            net_info.congestion_target_kbps
+                        let slnp_target_kbps = net_info.congestion_target_kbps;
+                        let link_bw_kbps = if slnp_target_kbps > 0 {
+                            slnp_target_kbps
+                        } else if net_info.tx_kbps > 0 {
+                            net_info.tx_kbps
                         } else {
-                            encoder.bitrate().max(20_000)
+                            encoder.bitrate().max(4_000)
                         };
-                        let link_bw_kbps = net_info.tx_kbps.max(slnp_target_kbps).max(20_000);
                         #[cfg(any(feature = "vram", feature = "hwcodec"))]
                         let (obs_enc_us, obs_conv_us, obs_bytes, obs_qp, obs_satd, obs_key) =
                             if let Some(t) = telem {
@@ -1321,27 +1325,28 @@ fn run(vs: VideoService) -> ResultType<()> {
                         };
                         let is_10bit = encoder.yuvfmt().pixfmt == scrap::Pixfmt::P010
                             || encoder.is_hdr10();
-                        let obs = solunar_phase::HostFrameObservation {
-                            frame_id: phase_frame_seq,
-                            capture_ts_us,
-                            encode_us: obs_enc_us,
-                            host_convert_us: obs_conv_us,
-                            frame_bytes: obs_bytes,
-                            frame_qp: obs_qp,
-                            frame_satd: obs_satd,
-                            is_key: obs_key,
-                            net_rtt_us: 0,
-                            link_bw_kbps,
-                            slnp_target_kbps,
-                            loss_permille: net_info.loss_permille.min(u16::MAX as u32) as u16,
-                            net_queue_us: 0,
-                            input: solunar_phase::InputActivity::default(),
-                        };
                         let decision_opt = {
                             let mut qos = VIDEO_QOS.lock().unwrap();
                             if let Some(fb22) = solunar_pulse::take_latest_client_phase_feedback() {
                                 qos.phase_v2_on_client_feedback(fb22, capture_ts_us);
                             }
+                            let (net_rtt_us, net_queue_us) = qos.phase_v2_network_timing_us();
+                            let obs = solunar_phase::HostFrameObservation {
+                                frame_id: phase_frame_seq,
+                                capture_ts_us,
+                                encode_us: obs_enc_us,
+                                host_convert_us: obs_conv_us,
+                                frame_bytes: obs_bytes,
+                                frame_qp: obs_qp,
+                                frame_satd: obs_satd,
+                                is_key: obs_key,
+                                net_rtt_us,
+                                link_bw_kbps,
+                                slnp_target_kbps,
+                                loss_permille: net_info.loss_permille.min(u16::MAX as u32) as u16,
+                                net_queue_us,
+                                input: solunar_phase::InputActivity::default(),
+                            };
                             qos.phase_v2_step(
                                 capture_width as u32,
                                 capture_height as u32,
@@ -1372,7 +1377,9 @@ fn run(vs: VideoService) -> ResultType<()> {
                                             || prev_max_q != next_tuple.4
                                     }
                                 };
-                                if should_apply {
+                                let backoff_ready = phase_ctrl_backoff_until
+                                    .map_or(true, |until| Instant::now() >= until);
+                                if should_apply && backoff_ready {
                                     let ctrl = scrap::codec::EncoderControlParams {
                                         kbitrate: Some(decision.target_bitrate_kbps as i32),
                                         framerate: None,
@@ -1386,8 +1393,16 @@ fn run(vs: VideoService) -> ResultType<()> {
                                         max_qp: Some(decision.max_qp),
                                         force_idr: false,
                                     };
-                                    if encoder.apply_runtime_control(&ctrl).is_ok() {
-                                        last_phase_applied_ctrl = Some(next_tuple);
+                                    match encoder.apply_runtime_control(&ctrl) {
+                                        Ok(()) => {
+                                            last_phase_applied_ctrl = Some(next_tuple);
+                                            phase_ctrl_backoff_until = None;
+                                        }
+                                        Err(_) => {
+                                            last_phase_applied_ctrl = Some(next_tuple);
+                                            phase_ctrl_backoff_until =
+                                                Some(Instant::now() + Duration::from_millis(500));
+                                        }
                                     }
                                 }
                             }

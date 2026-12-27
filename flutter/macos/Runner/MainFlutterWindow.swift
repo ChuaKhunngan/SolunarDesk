@@ -1698,8 +1698,11 @@ final class SolunarFramePacer {
 
     private typealias PhaseNewFn = @convention(c) (UnsafeRawPointer?) -> UnsafeMutableRawPointer?
     private typealias PhaseFreeFn = @convention(c) (UnsafeMutableRawPointer?) -> Void
+    private typealias PhaseUpdateConfigFn = @convention(c) (UnsafeMutableRawPointer?, UnsafeRawPointer?) -> Void
     private typealias PhaseStepFn = @convention(c) (UnsafeMutableRawPointer?, UnsafeRawPointer?, UnsafeMutableRawPointer?) -> Int32
     private typealias PhaseSubmitFbFn = @convention(c) (UnsafePointer<UInt8>?, Int) -> Void
+    private typealias PhaseGetTimingFn = @convention(c) (UnsafeMutablePointer<UInt64>?, UnsafeMutablePointer<UInt32>?, UnsafeMutablePointer<UInt32>?) -> Int32
+    private typealias PhaseGetConfigFn = @convention(c) (UnsafeMutableRawPointer?) -> UInt64
 
     private static let phaseNewFn: PhaseNewFn? = {
         dlsym(UnsafeMutableRawPointer(bitPattern: -2), "solunar_phase_pacer_new").map { unsafeBitCast($0, to: PhaseNewFn.self) }
@@ -1707,11 +1710,20 @@ final class SolunarFramePacer {
     private static let phaseFreeFn: PhaseFreeFn? = {
         dlsym(UnsafeMutableRawPointer(bitPattern: -2), "solunar_phase_pacer_free").map { unsafeBitCast($0, to: PhaseFreeFn.self) }
     }()
+    private static let phaseUpdateConfigFn: PhaseUpdateConfigFn? = {
+        dlsym(UnsafeMutableRawPointer(bitPattern: -2), "solunar_phase_pacer_update_config").map { unsafeBitCast($0, to: PhaseUpdateConfigFn.self) }
+    }()
     private static let phaseStepFn: PhaseStepFn? = {
         dlsym(UnsafeMutableRawPointer(bitPattern: -2), "solunar_phase_pacer_step").map { unsafeBitCast($0, to: PhaseStepFn.self) }
     }()
     private static let phaseSubmitFbFn: PhaseSubmitFbFn? = {
         dlsym(UnsafeMutableRawPointer(bitPattern: -2), "solunar_phase_submit_client_feedback").map { unsafeBitCast($0, to: PhaseSubmitFbFn.self) }
+    }()
+    private static let phaseGetTimingFn: PhaseGetTimingFn? = {
+        dlsym(UnsafeMutableRawPointer(bitPattern: -2), "solunar_phase_get_latest_frame_timing").map { unsafeBitCast($0, to: PhaseGetTimingFn.self) }
+    }()
+    private static let phaseGetConfigFn: PhaseGetConfigFn? = {
+        dlsym(UnsafeMutableRawPointer(bitPattern: -2), "solunar_phase_get_client_config").map { unsafeBitCast($0, to: PhaseGetConfigFn.self) }
     }()
 
     private static var globalLock = os_unfair_lock_s()
@@ -1840,6 +1852,7 @@ final class SolunarFramePacer {
     private var phaseCushionFrames: Double = 0.0
     private var phaseInteractProb: Float = 0.0
     private var phaseHasDecision: Bool = false
+    private var phaseConfigGen: UInt64 = 0
 
     // 2-second lightweight telemetry window (active in both ON and OFF modes)
     private var statsWindowStart: CFTimeInterval = 0
@@ -2079,7 +2092,43 @@ final class SolunarFramePacer {
             height: 1080,
             is_10bit: 0
         )
+        if let getCfgFn = Self.phaseGetConfigFn {
+            var liveCfg = cfg
+            let gen = withUnsafeMutablePointer(to: &liveCfg) { getCfgFn(UnsafeMutableRawPointer($0)) }
+            if gen > 0 {
+                if liveCfg.target_fps < 15.0 {
+                    liveCfg.target_fps = cfg.target_fps
+                }
+                cfg = liveCfg
+                phaseConfigGen = gen
+            }
+        }
         phasePacer = withUnsafePointer(to: &cfg) { createFn(UnsafeRawPointer($0)) }
+    }
+
+    private func syncPhaseConfigLocked(ptr: UnsafeMutableRawPointer, period: CFTimeInterval) {
+        guard let getCfgFn = Self.phaseGetConfigFn, let updateFn = Self.phaseUpdateConfigFn else { return }
+        let curGen = getCfgFn(nil)
+        if curGen == 0 || curGen == phaseConfigGen { return }
+        var cfg = SolunarPhaseConfigC(
+            scene_policy: 1,
+            fps_mode: 0,
+            target_fps: Float(min(480.0, max(30.0, period > 0 ? (1.0 / period) : 60.0))),
+            min_fps: 24.0,
+            max_pacing_buffer_us: 45_000,
+            width: 1920,
+            height: 1080,
+            is_10bit: 0
+        )
+        let fetchedGen = withUnsafeMutablePointer(to: &cfg) { getCfgFn(UnsafeMutableRawPointer($0)) }
+        if fetchedGen > 0 {
+            if cfg.target_fps < 15.0 {
+                let hz = period > 0 ? (1.0 / period) : 60.0
+                cfg.target_fps = Float(min(480.0, max(30.0, hz)))
+            }
+            withUnsafePointer(to: &cfg) { updateFn(ptr, UnsafeRawPointer($0)) }
+            phaseConfigGen = fetchedGen
+        }
     }
 
     private static func extractFeedbackBytes(_ dec: SolunarPhaseClientDecisionC) -> [UInt8] {
@@ -2187,15 +2236,32 @@ final class SolunarFramePacer {
         if let stepFn = Self.phaseStepFn {
             ensurePhasePacerLocked(period: period)
             if let ptr = phasePacer {
+                syncPhaseConfigLocked(ptr: ptr, period: period)
                 let nowUs = UInt64(max(0.0, now * 1_000_000.0))
                 let inputSnap = Self.consumeInputSnapshot(now: now)
+                var capTs: UInt64 = 0
+                var decUs: UInt32 = 0
+                var renUs: UInt32 = 0
+                if let timingFn = Self.phaseGetTimingFn {
+                    _ = timingFn(&capTs, &decUs, &renUs)
+                }
+                var phaseErrUs: Int32 = 0
+                if lastVsyncTime > 0 && period > 0.001 {
+                    let elapsed = now - lastVsyncTime
+                    let phase = elapsed - floor(elapsed / period) * period
+                    var err = phase - (0.85 * period)
+                    if err > 0.5 * period { err -= period }
+                    if err < -0.5 * period { err += period }
+                    let errUs = Int64((err * 1_000_000.0).rounded())
+                    phaseErrUs = Int32(max(-30_000, min(30_000, errUs)))
+                }
                 var obs = SolunarPhaseClientObsC(
-                    capture_ts_us: nowUs,
+                    capture_ts_us: capTs > 0 ? capTs : nowUs,
                     client_ready_ts_us: nowUs,
-                    decode_us: 1200,
-                    render_us: 500,
+                    decode_us: decUs > 0 ? decUs : 1200,
+                    render_us: renUs > 0 ? renUs : 500,
                     vsync_period_us: UInt32(max(2000.0, period * 1_000_000.0)),
-                    vsync_phase_err_us: 0,
+                    vsync_phase_err_us: phaseErrUs,
                     input_event_count: inputSnap.events,
                     drag_velocity: inputSnap.dragVel,
                     missed_vsync: 0,

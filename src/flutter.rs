@@ -24,7 +24,7 @@ use std::{
     os::raw::{c_char, c_int, c_void},
     str::FromStr,
     sync::{
-        atomic::{AtomicBool, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering},
         Arc, RwLock,
     },
 };
@@ -137,15 +137,165 @@ struct SyncFnPtr(*const ());
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 unsafe impl Sync for SyncFnPtr {}
 
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+static LAST_FRAME_CAPTURE_TS_US: AtomicU64 = AtomicU64::new(0);
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+static LAST_FRAME_DECODE_US: AtomicU32 = AtomicU32::new(0);
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+static LAST_FRAME_RENDER_US: AtomicU32 = AtomicU32::new(0);
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+pub fn publish_client_frame_decode_timing(capture_ts_us: u64, decode_us: u32) {
+    if capture_ts_us > 0 {
+        LAST_FRAME_CAPTURE_TS_US.store(capture_ts_us, Ordering::Relaxed);
+    }
+    if decode_us > 0 {
+        LAST_FRAME_DECODE_US.store(decode_us, Ordering::Relaxed);
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+pub fn publish_client_frame_render_timing(render_us: u32) {
+    if render_us > 0 {
+        LAST_FRAME_RENDER_US.store(render_us, Ordering::Relaxed);
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[no_mangle]
+pub extern "C" fn solunar_phase_get_latest_frame_timing(
+    out_capture_ts_us: *mut u64,
+    out_decode_us: *mut u32,
+    out_render_us: *mut u32,
+) -> c_int {
+    let cap = LAST_FRAME_CAPTURE_TS_US.load(Ordering::Relaxed);
+    let dec = LAST_FRAME_DECODE_US.load(Ordering::Relaxed);
+    let ren = LAST_FRAME_RENDER_US.load(Ordering::Relaxed);
+    unsafe {
+        if !out_capture_ts_us.is_null() {
+            *out_capture_ts_us = cap;
+        }
+        if !out_decode_us.is_null() {
+            *out_decode_us = dec;
+        }
+        if !out_render_us.is_null() {
+            *out_render_us = ren;
+        }
+    }
+    if cap > 0 || dec > 0 || ren > 0 {
+        1
+    } else {
+        0
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+lazy_static::lazy_static! {
+    static ref CLIENT_PHASE_CONFIG: RwLock<solunar_phase::ffi::SolunarPhaseConfigC> =
+        RwLock::new(solunar_phase::ffi::SolunarPhaseConfigC {
+            scene_policy: solunar_phase::ffi::SOLUNAR_PHASE_SCENE_BALANCED,
+            fps_mode: solunar_phase::ffi::SOLUNAR_PHASE_FPS_VFR,
+            target_fps: 60.0,
+            min_fps: 24.0,
+            max_pacing_buffer_us: 45_000,
+            width: 1920,
+            height: 1080,
+            is_10bit: 0,
+            _pad: [0; 3],
+        });
+}
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+static CLIENT_PHASE_CONFIG_GEN: AtomicU64 = AtomicU64::new(0);
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+pub fn update_client_phase_options(scene_policy: u32, fps_mode: u32, target_fps: f32) {
+    if let Ok(mut cfg) = CLIENT_PHASE_CONFIG.write() {
+        cfg.scene_policy = scene_policy;
+        cfg.fps_mode = fps_mode;
+        if target_fps.is_finite() && target_fps >= 15.0 {
+            cfg.target_fps = target_fps.clamp(15.0, 480.0);
+        }
+        CLIENT_PHASE_CONFIG_GEN.fetch_add(1, Ordering::Release);
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+pub fn update_client_phase_target_fps(target_fps: f32) {
+    if !target_fps.is_finite() || target_fps < 15.0 {
+        return;
+    }
+    if let Ok(mut cfg) = CLIENT_PHASE_CONFIG.write() {
+        let clamped = target_fps.clamp(15.0, 480.0);
+        if (cfg.target_fps - clamped).abs() > 0.1 {
+            cfg.target_fps = clamped;
+            CLIENT_PHASE_CONFIG_GEN.fetch_add(1, Ordering::Release);
+        }
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+pub fn update_client_phase_resolution(width: u32, height: u32) {
+    if width == 0 || height == 0 {
+        return;
+    }
+    if let Ok(mut cfg) = CLIENT_PHASE_CONFIG.write() {
+        if cfg.width != width || cfg.height != height {
+            cfg.width = width;
+            cfg.height = height;
+            CLIENT_PHASE_CONFIG_GEN.fetch_add(1, Ordering::Release);
+        }
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+pub fn update_client_phase_10bit(is_10bit: bool) {
+    let v = if is_10bit { 1u8 } else { 0u8 };
+    if let Ok(mut cfg) = CLIENT_PHASE_CONFIG.write() {
+        if cfg.is_10bit != v {
+            cfg.is_10bit = v;
+            CLIENT_PHASE_CONFIG_GEN.fetch_add(1, Ordering::Release);
+        }
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[no_mangle]
+pub extern "C" fn solunar_phase_get_client_config(
+    out_cfg: *mut solunar_phase::ffi::SolunarPhaseConfigC,
+) -> u64 {
+    let gen = CLIENT_PHASE_CONFIG_GEN.load(Ordering::Acquire);
+    if gen == 0 || out_cfg.is_null() {
+        return gen;
+    }
+    if let Ok(cfg) = CLIENT_PHASE_CONFIG.read() {
+        unsafe {
+            *out_cfg = solunar_phase::ffi::SolunarPhaseConfigC {
+                scene_policy: cfg.scene_policy,
+                fps_mode: cfg.fps_mode,
+                target_fps: cfg.target_fps,
+                min_fps: cfg.min_fps,
+                max_pacing_buffer_us: cfg.max_pacing_buffer_us,
+                width: cfg.width,
+                height: cfg.height,
+                is_10bit: cfg.is_10bit,
+                _pad: [0; 3],
+            };
+        }
+    }
+    gen
+}
+
 /// Anchor `solunar_phase::ffi` C-ABI symbols in the cdylib/staticlib symbol table
 /// so `dlsym(RTLD_DEFAULT, ...)` (macOS) and `GetProcAddress` (Windows) always find them.
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 #[used]
-static SOLUNAR_PHASE_FFI_ANCHOR: [SyncFnPtr; 4] = [
+static SOLUNAR_PHASE_FFI_ANCHOR: [SyncFnPtr; 6] = [
     SyncFnPtr(solunar_phase::ffi::solunar_phase_pacer_new as *const ()),
     SyncFnPtr(solunar_phase::ffi::solunar_phase_pacer_free as *const ()),
     SyncFnPtr(solunar_phase::ffi::solunar_phase_pacer_update_config as *const ()),
     SyncFnPtr(solunar_phase::ffi::solunar_phase_pacer_step as *const ()),
+    SyncFnPtr(solunar_phase_get_latest_frame_timing as *const ()),
+    SyncFnPtr(solunar_phase_get_client_config as *const ()),
 ];
 
 // Move this function into `src/platform/windows.rs` if there're more calls to load plugins.
@@ -944,6 +1094,10 @@ impl InvokeUiSession for FlutterHandler {
                 status.hdr_max_cll.unwrap_or(0),
                 status.hdr_max_fall.unwrap_or(0),
             );
+        }
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        if let Some(active) = status.hdr10 {
+            update_client_phase_10bit(active);
         }
         let hdr10 = match status.hdr10 {
             Some(true) => "true",
@@ -2072,6 +2226,10 @@ pub fn session_set_size(session_id: SessionID, display: usize, width: usize, hei
                 h.displays.push(display);
             }
             h.renderer.set_size(display, width, height);
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            if width > 0 && height > 0 {
+                update_client_phase_resolution(width as u32, height as u32);
+            }
             break;
         }
     }
