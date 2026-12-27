@@ -154,3 +154,12 @@ All native Windows backends are enabled by default. Set any of the following to 
 - **AMD (Windows)**: Adrenalin `23.1.2+` (bundled headers: `AMF_v1.5.3`, dynamic runtime loading via `amfrt64.dll`)
 - **Intel (Windows)**: Intel Graphics Driver with oneVPL runtime `v2.18.0` (`libvpl`)
 - **Apple Silicon (macOS)**: macOS `12.3+` (`ScreenCaptureKit` + `VideoToolbox` + `Metal`); macOS `15+` for native `P010` HDR10 capture
+
+---
+
+## 5. Copyright, License &amp; Benchmark Attribution
+
+- **Copyright**: Copyright © 2026 **SolunarDesk** (`ChuaKhunngan/SolunarDesk`) Contributors. All rights reserved.
+- **Source License**: `solunar-hwcodec` is distributed under the **GNU Affero General Public License v3.0 (AGPL-3.0)** — see the repository [`LICENCE`](../../LICENCE) for full terms.
+- **Original Benchmark Data &amp; Telemetry Logs**: The real-world test configuration, throughput measurements, and sanitized telemetry log ([`benchmarks/rtx4060_m1pro_dualwifi_20261228.log`](benchmarks/rtx4060_m1pro_dualwifi_20261228.log)) were captured and authored by the SolunarDesk project. When citing or reproducing these benchmark results, please attribute **SolunarDesk (`solunar-hwcodec`)** with a link to this document and the underlying sanitized log.
+- **Third-Party References &amp; SDKs**: Cited external benchmark figures remain the property of their respective authors and publications. Bundled third-party SDK headers (**NVIDIA Video Codec SDK / `nv-codec-headers`**, **AMD AMF SDK**, **Intel oneVPL**) remain subject to their respective upstream licenses.
