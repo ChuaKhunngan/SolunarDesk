@@ -81,6 +81,8 @@ pub mod fields {
     pub const GAMEPAD_GYRO_FIELD: u32 = 63;
     /// Custom varint unknown field on `OptionMessage`: `2` = allow automatic 10-bit SDR -> 8-bit NV12 downgrade under multi-display encoder pressure, `1` = preserve 10-bit SDR negotiation (default).
     pub const OPTION_ALLOW_8BIT_FALLBACK_FIELD: u32 = 64;
+    /// Custom varint unknown field on `TestDelay`: actual host OS speaker mute state (`1` = unmuted, `2` = muted).
+    pub const TEST_DELAY_HOST_SPEAKERS_MUTED_FIELD: u32 = 65;
 }
 
 /// Default rendezvous and relay port groups probed when no explicit port is configured.
@@ -529,6 +531,7 @@ mod tests {
             super::fields::GAMEPAD_RUMBLE_FIELD,
             super::fields::GAMEPAD_GYRO_FIELD,
             super::fields::OPTION_ALLOW_8BIT_FALLBACK_FIELD,
+            super::fields::TEST_DELAY_HOST_SPEAKERS_MUTED_FIELD,
         ];
         let unique: std::collections::HashSet<u32> = fields.iter().copied().collect();
         assert_eq!(unique.len(), fields.len(), "duplicate protocol field number");

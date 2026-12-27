@@ -3088,8 +3088,10 @@ impl AudioHandler {
         let mut config: StreamConfig = config.into();
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         {
-            // this makes ios and android audio output not work
-            config.buffer_size = cpal::BufferSize::Fixed(64);
+            // Keep callback period ~2.67 ms at both 48 kHz (128 frames) and 96 kHz (256 frames)
+            // to prevent 96 kHz macOS CoreAudio ring-buffer lock contention and declick dips.
+            let frames = if config.sample_rate.0 > 48_000 { 256 } else { 128 };
+            config.buffer_size = cpal::BufferSize::Fixed(frames);
         }
 
         self.sample_rate = (format0.sample_rate, config.sample_rate.0);
@@ -3120,6 +3122,8 @@ impl AudioHandler {
         } else {
             build_output_stream(config)?;
         }
+        #[cfg(target_os = "windows")]
+        ensure_client_playback_unity_volume();
         self.audio_resampler = audio_resampler;
 
         Ok(())
@@ -3294,6 +3298,56 @@ impl AudioHandler {
         self.audio_stream = Some(Box::new(stream));
         self.playback_status = playback_status;
         Ok(())
+    }
+}
+
+/// Ensure SolunarDesk's own Windows WASAPI render session is locked to 1.0x unity
+/// gain and unmuted so perceived loudness maps 1:1 to the client OS master volume.
+#[cfg(target_os = "windows")]
+fn ensure_client_playback_unity_volume() {
+    use windows::core::Interface;
+    use windows::Win32::Media::Audio::{
+        eConsole, eRender, IAudioSessionControl2, IAudioSessionManager2, IMMDeviceEnumerator,
+        ISimpleAudioVolume, MMDeviceEnumerator,
+    };
+    use windows::Win32::System::Com::{
+        CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_ALL, COINIT_MULTITHREADED,
+    };
+    use windows::Win32::System::Threading::GetCurrentProcessId;
+
+    unsafe {
+        let my_pid = GetCurrentProcessId();
+        let hr = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let should_uninit = hr.is_ok();
+        if let Ok(enumerator) =
+            CoCreateInstance::<_, IMMDeviceEnumerator>(&MMDeviceEnumerator, None, CLSCTX_ALL)
+        {
+            if let Ok(device) = enumerator.GetDefaultAudioEndpoint(eRender, eConsole) {
+                if let Ok(mgr) = device.Activate::<IAudioSessionManager2>(CLSCTX_ALL, None) {
+                    if let Ok(sessions) = mgr.GetSessionEnumerator() {
+                        if let Ok(count) = sessions.GetCount() {
+                            for i in 0..count {
+                                let Ok(ctrl) = sessions.GetSession(i) else {
+                                    continue;
+                                };
+                                let Ok(ctrl2) = ctrl.cast::<IAudioSessionControl2>() else {
+                                    continue;
+                                };
+                                if ctrl2.GetProcessId().ok() == Some(my_pid) {
+                                    if let Ok(vol) = ctrl.cast::<ISimpleAudioVolume>() {
+                                        let _ = vol.SetMasterVolume(1.0, std::ptr::null());
+                                        let _ = vol.SetMute(false, std::ptr::null());
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if should_uninit {
+            CoUninitialize();
+        }
     }
 }
 

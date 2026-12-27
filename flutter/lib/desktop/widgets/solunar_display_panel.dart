@@ -98,9 +98,15 @@ class _SolunarDisplayPanelState extends State<SolunarDisplayPanel> {
           sessionId: _sessionId, arg: 'follow-remote-cursor');
       final showCursor = bind.sessionGetToggleOptionSync(
           sessionId: _sessionId, arg: 'show-remote-cursor');
-      final muteRemoteSpeakersRaw = await bind.sessionGetOption(
-          sessionId: _sessionId, arg: 'solunar-mute-remote-speakers');
-      final muteRemoteSpeakers = muteRemoteSpeakersRaw == 'Y';
+      bool muteRemoteSpeakers = false;
+      try {
+        muteRemoteSpeakers =
+            PeerBoolOption.find(widget.id, 'solunar-mute-remote-speakers').value;
+      } catch (_) {
+        final muteRemoteSpeakersRaw = await bind.sessionGetOption(
+            sessionId: _sessionId, arg: 'solunar-mute-remote-speakers');
+        muteRemoteSpeakers = muteRemoteSpeakersRaw == 'Y';
+      }
       final muteAudio = bind.sessionGetToggleOptionSync(
           sessionId: _sessionId, arg: 'disable-audio');
       final disableClipboard = bind.sessionGetToggleOptionSync(
@@ -613,6 +619,10 @@ class _SolunarDisplayPanelState extends State<SolunarDisplayPanel> {
 
   Future<void> _toggleMuteRemoteSpeakers(bool value) async {
     setState(() => _muteRemoteSpeakers = value);
+    try {
+      PeerBoolOption.find(widget.id, 'solunar-mute-remote-speakers').value =
+          value;
+    } catch (_) {}
     await bind.sessionPeerOption(
       sessionId: _sessionId,
       name: 'solunar-mute-remote-speakers',

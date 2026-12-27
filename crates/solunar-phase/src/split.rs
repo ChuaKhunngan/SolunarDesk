@@ -1060,10 +1060,11 @@ impl HostPhaseController {
                 let max_q = (28.0 + 10.0 * hvs_mask).round().clamp(26.0, 42.0) as u8;
                 (18u8, max_q)
             }
-            // Editing: tight max_qp (25-28) to preserve color accuracy & pixel sharpness.
+            // Editing: near-lossless min_qp (8) and strict max_qp (20-24) to preserve
+            // 10-bit 4:4:4 color accuracy, fine timeline text, and pixel sharpness.
             ScenePolicy::Editing => {
-                let max_q = (25.0 + 3.0 * hvs_mask).round().clamp(24.0, 30.0) as u8;
-                (14u8, max_q)
+                let max_q = (20.0 + 2.0 * hvs_mask).round().clamp(20.0, 24.0) as u8;
+                (8u8, max_q)
             }
             // Cinema & Gaming:
             _ => {
@@ -1692,9 +1693,15 @@ mod tests {
             net_queue_us: 8_000,
             input: InputActivity::default(),
         });
+        assert_eq!(
+            dec.min_qp,
+            Some(8),
+            "Editing scene must allow near-lossless min_qp=8, got {:?}",
+            dec.min_qp
+        );
         assert!(
-            dec.max_qp.unwrap_or(99) <= 30,
-            "Editing scene must keep tight max_qp (<=30), got {:?}",
+            dec.max_qp.unwrap_or(99) <= 24,
+            "Editing scene must keep strict max_qp (<=24), got {:?}",
             dec.max_qp
         );
         assert!(

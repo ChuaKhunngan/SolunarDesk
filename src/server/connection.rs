@@ -1556,6 +1556,13 @@ impl Connection<'_> {
                             solunar_transport::TEST_DELAY_VIDEO_DROP_COUNT_FIELD,
                             crate::net_kernel::video_drop_count() as u64 + 1,
                         );
+                        if let Some(host_muted) = get_host_speakers_muted() {
+                            conn.remote_speakers_muted = host_muted;
+                            td.special_fields.mut_unknown_fields().add_varint(
+                                solunar_transport::TEST_DELAY_HOST_SPEAKERS_MUTED_FIELD,
+                                if host_muted { 2 } else { 1 },
+                            );
+                        }
                         msg_out.set_test_delay(td);
                         // Decouple TestDelay RTT probes from the video stream onto the
                         // dedicated sibling input_lane whenever active (P0-3) so video
@@ -5680,15 +5687,17 @@ impl Connection<'_> {
             #[cfg(not(any(windows, target_os = "macos")))]
             let _ = hdr10_opt;
             if let Some(mute) = mute_speakers_opt {
-                if self.remote_speakers_muted != mute {
-                    self.remote_speakers_muted = mute;
-                    set_host_speakers_muted(mute);
-                    log::info!(
-                        "Solunar remote host speakers mute set to {} (conn {})",
-                        mute,
-                        self.inner.id()
-                    );
-                }
+                // Host OS mute state is the single source of truth; always apply
+                // user-initiated toggles even if the host OS was toggled locally.
+                set_host_speakers_muted(mute);
+                let actual = get_host_speakers_muted().unwrap_or(mute);
+                self.remote_speakers_muted = actual;
+                log::info!(
+                    "Solunar remote host speakers mute requested={} actual={} (conn {})",
+                    mute,
+                    actual,
+                    self.inner.id()
+                );
             }
             if fps_mode_opt.is_some()
                 || max_bitrate_opt.is_some()
@@ -7765,10 +7774,8 @@ impl Drop for Connection<'_> {
         #[cfg(target_os = "macos")]
         update_viewer_wide_gamut_p3(self.inner.id(), None);
         update_viewer_hdr_capability(self.inner.id(), None);
-        if self.remote_speakers_muted {
-            self.remote_speakers_muted = false;
-            set_host_speakers_muted(false);
-        }
+        // Leave host OS mute state untouched on disconnect: the host OS mute
+        // button is the single source of truth mirrored by the viewer toggle.
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         self.release_pressed_modifiers();
 
@@ -7787,19 +7794,75 @@ impl Drop for Connection<'_> {
     }
 }
 
+#[cfg(target_os = "macos")]
+extern "C" {
+    fn MacGetDefaultOutputMuted() -> std::os::raw::c_int;
+    fn MacSetDefaultOutputMuted(muted: std::os::raw::c_int) -> std::os::raw::c_int;
+}
+
+/// Read the host machine's real OS speaker mute state as single source of truth.
+fn get_host_speakers_muted() -> Option<bool> {
+    #[cfg(target_os = "macos")]
+    {
+        let res = unsafe { MacGetDefaultOutputMuted() };
+        return match res {
+            1 => Some(true),
+            0 => Some(false),
+            _ => None,
+        };
+    }
+    #[cfg(target_os = "windows")]
+    {
+        use windows::Win32::Media::Audio::{
+            eConsole, eRender, Endpoints::IAudioEndpointVolume, IMMDeviceEnumerator,
+            MMDeviceEnumerator,
+        };
+        use windows::Win32::System::Com::{
+            CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_ALL, COINIT_MULTITHREADED,
+        };
+        let mut result = None;
+        unsafe {
+            let hr = CoInitializeEx(None, COINIT_MULTITHREADED);
+            let should_uninit = hr.is_ok();
+            if let Ok(enumerator) =
+                CoCreateInstance::<_, IMMDeviceEnumerator>(&MMDeviceEnumerator, None, CLSCTX_ALL)
+            {
+                if let Ok(device) = enumerator.GetDefaultAudioEndpoint(eRender, eConsole) {
+                    if let Ok(vol) = device.Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None) {
+                        if let Ok(muted) = vol.GetMute() {
+                            result = Some(muted.as_bool());
+                        }
+                    }
+                }
+            }
+            if should_uninit {
+                CoUninitialize();
+            }
+        }
+        return result;
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        None
+    }
+}
+
 /// Mute or unmute the host machine's physical speakers (used by SolunarDesk's
-/// "Mute remote speakers" toggle; automatically restored on session disconnect).
+/// "Mute remote speakers" toggle, synced 1:1 with the host OS mute state).
 fn set_host_speakers_muted(mute: bool) {
     #[cfg(target_os = "macos")]
     {
-        let script = if mute {
-            "set volume with output muted"
-        } else {
-            "set volume without output muted"
-        };
-        let _ = std::process::Command::new("osascript")
-            .args(["-e", script])
-            .status();
+        let ok = unsafe { MacSetDefaultOutputMuted(if mute { 1 } else { 0 }) };
+        if ok != 0 {
+            let script = if mute {
+                "set volume with output muted"
+            } else {
+                "set volume without output muted"
+            };
+            let _ = std::process::Command::new("osascript")
+                .args(["-e", script])
+                .status();
+        }
     }
     #[cfg(target_os = "windows")]
     {

@@ -33,6 +33,8 @@ pub struct QualityStatus {
     pub loss_permille: Option<u32>,
     /// Host session congestion video drop count.
     pub video_drop_count: Option<u32>,
+    /// Actual host OS speaker mute state (`Some(true)` = muted, `Some(false)` = unmuted).
+    pub host_speakers_muted: Option<bool>,
 }
 
 #[inline]

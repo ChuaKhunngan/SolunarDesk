@@ -1421,3 +1421,75 @@ extern "C" void MacStopProcessAudioTap(void *rawHandle) {
     }
     delete h;
 }
+
+static AudioDeviceID SolunarGetDefaultOutputDevice(void) {
+    AudioDeviceID deviceID = kAudioObjectUnknown;
+    UInt32 size = sizeof(deviceID);
+    AudioObjectPropertyAddress addr = {
+        kAudioHardwarePropertyDefaultOutputDevice,
+        kAudioObjectPropertyScopeGlobal,
+        kAudioObjectPropertyElementMain
+    };
+    if (AudioObjectGetPropertyData(kAudioObjectSystemObject, &addr, 0, NULL, &size, &deviceID) != noErr) {
+        return kAudioObjectUnknown;
+    }
+    return deviceID;
+}
+
+/// Returns 1 if macOS default output device is muted, 0 if unmuted, -1 if unsupported/error.
+extern "C" int MacGetDefaultOutputMuted(void) {
+    AudioDeviceID dev = SolunarGetDefaultOutputDevice();
+    if (dev == kAudioObjectUnknown) return -1;
+    const AudioObjectPropertyElement elems[2] = { kAudioObjectPropertyElementMain, 1 };
+    for (int i = 0; i < 2; ++i) {
+        AudioObjectPropertyAddress addr = {
+            kAudioDevicePropertyMute,
+            kAudioDevicePropertyScopeOutput,
+            elems[i]
+        };
+        if (AudioObjectHasProperty(dev, &addr)) {
+            UInt32 muted = 0;
+            UInt32 size = sizeof(muted);
+            if (AudioObjectGetPropertyData(dev, &addr, 0, NULL, &size, &muted) == noErr) {
+                return muted ? 1 : 0;
+            }
+        }
+    }
+    return -1;
+}
+
+/// Sets macOS default output device mute state via CoreAudio. Returns 0 on success, -1 on failure.
+extern "C" int MacSetDefaultOutputMuted(int muted) {
+    AudioDeviceID dev = SolunarGetDefaultOutputDevice();
+    if (dev == kAudioObjectUnknown) return -1;
+    UInt32 val = muted ? 1 : 0;
+    AudioObjectPropertyAddress mainAddr = {
+        kAudioDevicePropertyMute,
+        kAudioDevicePropertyScopeOutput,
+        kAudioObjectPropertyElementMain
+    };
+    if (AudioObjectHasProperty(dev, &mainAddr)) {
+        Boolean settable = false;
+        if (AudioObjectIsPropertySettable(dev, &mainAddr, &settable) == noErr && settable) {
+            if (AudioObjectSetPropertyData(dev, &mainAddr, 0, NULL, sizeof(val), &val) == noErr) {
+                return 0;
+            }
+        }
+    }
+    bool anySet = false;
+    for (AudioObjectPropertyElement ch = 1; ch <= 2; ++ch) {
+        AudioObjectPropertyAddress chAddr = {
+            kAudioDevicePropertyMute,
+            kAudioDevicePropertyScopeOutput,
+            ch
+        };
+        Boolean settable = false;
+        if (AudioObjectHasProperty(dev, &chAddr) &&
+            AudioObjectIsPropertySettable(dev, &chAddr, &settable) == noErr && settable) {
+            if (AudioObjectSetPropertyData(dev, &chAddr, 0, NULL, sizeof(val), &val) == noErr) {
+                anySet = true;
+            }
+        }
+    }
+    return anySet ? 0 : -1;
+}

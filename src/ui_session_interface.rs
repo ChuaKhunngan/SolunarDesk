@@ -2099,6 +2099,7 @@ impl<T: InvokeUiSession> Interface for Session<T> {
             let mut congestion_target_kbps = None;
             let mut loss_permille = None;
             let mut video_drop_count = None;
+            let mut host_speakers_muted = None;
             for (field_num, val) in t.special_fields.unknown_fields().iter() {
                 if let hbb_common::protobuf::UnknownValueRef::Varint(v) = val {
                     if field_num == solunar_transport::TEST_DELAY_CAPTURE_US_FIELD && v > 0 {
@@ -2119,6 +2120,8 @@ impl<T: InvokeUiSession> Interface for Session<T> {
                         loss_permille = Some((v - 1).min(u32::MAX as u64) as u32);
                     } else if field_num == solunar_transport::TEST_DELAY_VIDEO_DROP_COUNT_FIELD && v > 0 {
                         video_drop_count = Some((v - 1).min(u32::MAX as u64) as u32);
+                    } else if field_num == solunar_transport::TEST_DELAY_HOST_SPEAKERS_MUTED_FIELD && v > 0 {
+                        host_speakers_muted = Some(v == 2);
                     }
                 }
             }
@@ -2142,6 +2145,7 @@ impl<T: InvokeUiSession> Interface for Session<T> {
                 congestion_target_kbps,
                 loss_permille,
                 video_drop_count,
+                host_speakers_muted,
                 ..Default::default()
             });
             handle_test_delay(t, peer).await;

@@ -4529,6 +4529,16 @@ class QualityMonitorModel with ChangeNotifier {
           (evt['video_drop_count'] as String).isNotEmpty) {
         _data.videoDropCount = int.tryParse(evt['video_drop_count']);
       }
+      if (evt.containsKey('host_speakers_muted') &&
+          (evt['host_speakers_muted'] as String).isNotEmpty) {
+        final peerId = parent.target?.id;
+        if (peerId != null && peerId.isNotEmpty) {
+          try {
+            PeerBoolOption.find(peerId, 'solunar-mute-remote-speakers').value =
+                evt['host_speakers_muted'] == 'true';
+          } catch (_) {}
+        }
+      }
       notifyListeners();
       unawaited(syncNativeRenderTelemetry());
     } catch (e) {

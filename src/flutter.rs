@@ -1179,6 +1179,12 @@ impl InvokeUiSession for FlutterHandler {
             .video_drop_count
             .map(|v| v.to_string())
             .unwrap_or_default();
+        let host_speakers_muted = match status.host_speakers_muted {
+            Some(true) => "true",
+            Some(false) => "false",
+            None => "",
+        }
+        .to_owned();
         self.push_event(
             "update_quality_status",
             &[
@@ -1208,6 +1214,7 @@ impl InvokeUiSession for FlutterHandler {
                 ("congestion_target_kbps", &congestion_target_kbps),
                 ("loss_permille", &loss_permille),
                 ("video_drop_count", &video_drop_count),
+                ("host_speakers_muted", &host_speakers_muted),
             ],
             &[],
         );
