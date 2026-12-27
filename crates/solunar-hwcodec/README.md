@@ -133,7 +133,7 @@ Queried via `Encoder::telemetry() -> Option<EncoderTelemetry>` and `Decoder::tel
 | `solunar_vt_zc_create` | `(is_hevc, width, height, fps [1..480], gop, kbs, is_10bit, is_hdr10, is_p3)` — creates a hardware-required `VTCompressionSession` with `RealTime=true`, `AllowFrameReordering=false`, `PrioritizeEncodingSpeedOverQuality=true`, and NCLC color tagging |
 | `solunar_vt_zc_set_async_sink` | Registers callback-driven push sink so completed Annex-B packets emit immediately from `VtZcOutputCallback` without capture-tick clumping |
 | `solunar_vt_zc_encode_iosurface` | Zero-copy `IOSurfaceRef` submission (`0` = emitted in pull mode, `1` = async warmup/EAGAIN, `2` = submitted to async push sink, `< 0` = error/`OSStatus`) |
-| `solunar_vt_zc_set_rate_control` | `(avg_kbs, peak_kbs, fps)` — enforces `peak_kbs >= 1.5 × avg_kbs` headroom to prevent `kVTEncodeInfo_FrameDropped` on keyframe bursts |
+| `solunar_vt_zc_set_rate_control` | `(avg_kbs, peak_kbs, fps, vbv_window_ms, min_qp, max_qp)` — applies `AverageBitRate`, `ExpectedFrameRate`, `MinAllowedFrameQP` / `MaxAllowedFrameQP`, and VBV-scaled `DataRateLimits` (`100–500 ms` sliding window with `1.20×–1.75×` peak headroom) without triggering `kVTEncodeInfo_FrameDropped` |
 
 ### 3.5 Runtime Environment Switches (A/B Benchmarking &amp; Debugging)
 

@@ -84,7 +84,7 @@ pub enum EncoderCfg {
 }
 
 #[cfg(target_os = "macos")]
-pub type AsyncVideoFrameSink = Box<dyn Fn(VideoFrame, u32) + Send + Sync>;
+pub type AsyncVideoFrameSink = Box<dyn Fn(VideoFrame, u32, Instant) + Send + Sync>;
 
 pub trait EncoderApi {
     fn new(cfg: EncoderCfg, i444: bool) -> ResultType<Self>

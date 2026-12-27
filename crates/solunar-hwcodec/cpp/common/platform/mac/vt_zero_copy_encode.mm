@@ -37,7 +37,8 @@ int solunar_vt_zc_encode_iosurface(void *handle, void *iosurface,
                                    SolunarVtZcCallback cb, void *user_data);
 int solunar_vt_zc_set_bitrate(void *handle, int kbs);
 int solunar_vt_zc_set_rate_control(void *handle, int avg_kbs, int peak_kbs,
-                                   int fps);
+                                   int fps, int vbv_window_ms, int min_qp,
+                                   int max_qp);
 void solunar_vt_zc_destroy(void *handle);
 }
 
@@ -63,6 +64,9 @@ struct SolunarVtZcEncoder {
   int height = 0;
   int fps = 60;
   int kbs = 8000;
+  int vbv_window_ms = 0;
+  int min_qp = -1;
+  int max_qp = -1;
   IOSurfaceRef last_surface = nullptr;
 
   std::mutex encode_mu;
@@ -533,7 +537,9 @@ extern "C" int solunar_vt_zc_set_bitrate(void *handle, int kbs) {
 }
 
 extern "C" int solunar_vt_zc_set_rate_control(void *handle, int avg_kbs,
-                                              int peak_kbs, int fps) {
+                                              int peak_kbs, int fps,
+                                              int vbv_window_ms, int min_qp,
+                                              int max_qp) {
   if (!handle) return -1;
   auto *enc = static_cast<SolunarVtZcEncoder *>(handle);
   std::lock_guard<std::mutex> lock(enc->encode_mu);
@@ -550,14 +556,71 @@ extern "C" int solunar_vt_zc_set_rate_control(void *handle, int avg_kbs,
     ok &= SetCfIntProperty(enc->session,
                            kVTCompressionPropertyKey_ExpectedFrameRate, fps);
   }
-  if (peak_kbs > 0) {
-    // Enforce a safe >= 1.5x peak headroom over average bitrate so keyframe
-    // bursts never trigger kVTEncodeInfo_FrameDropped on Apple Media Engine.
-    int safe_peak_kbs = std::max(peak_kbs, (enc->kbs * 3) / 2);
-    double bytes_per_sec = static_cast<double>(safe_peak_kbs) * 125.0;
-    double window_sec = 1.0;
+  if (vbv_window_ms >= 0) {
+    enc->vbv_window_ms = vbv_window_ms;
+  }
+
+  // Apply Solunar-Phase 2.0 QP bounds using the cross-vendor sentinel contract:
+  //   -1 = unchanged, -2 = disable bound, 0..51 = explicit QP bound.
+  int next_min_qp = enc->min_qp;
+  int next_max_qp = enc->max_qp;
+  if (min_qp == -2) {
+    next_min_qp = -1;
+  } else if (min_qp >= 0) {
+    next_min_qp = std::clamp(min_qp, 0, 51);
+  }
+  if (max_qp == -2) {
+    next_max_qp = -1;
+  } else if (max_qp >= 0) {
+    next_max_qp = std::clamp(max_qp, 1, 51);
+  }
+  if (next_min_qp >= 0 && next_max_qp >= 0 && next_min_qp > next_max_qp) {
+    next_min_qp = next_max_qp;
+  }
+  if (next_max_qp != enc->max_qp) {
+    if (@available(macOS 12.0, *)) {
+      int vt_max_qp = (next_max_qp >= 0) ? next_max_qp : 51;
+      SetCfIntProperty(enc->session,
+                       kVTCompressionPropertyKey_MaxAllowedFrameQP, vt_max_qp);
+    }
+    enc->max_qp = next_max_qp;
+  }
+  if (next_min_qp != enc->min_qp) {
+    if (@available(macOS 13.0, *)) {
+      int vt_min_qp = (next_min_qp >= 0) ? next_min_qp : 0;
+      SetCfIntProperty(enc->session,
+                       kVTCompressionPropertyKey_MinAllowedFrameQP, vt_min_qp);
+    }
+    enc->min_qp = next_min_qp;
+  }
+
+  // Tighten DataRateLimits [bytes_in_window, window_sec] proportionally to
+  // Solunar-Phase 2.0 vbv_window_ms so Gaming mode (6-16 ms VBV) uses a
+  // 100-128 ms sliding cap with 1.20x-1.35x peak headroom instead of a loose
+  // 1.0 s window, eliminating bitrate overshoot swings while keeping enough
+  // headroom for IDR keyframes to avoid kVTEncodeInfo_FrameDropped.
+  if (enc->kbs > 0 && (avg_kbs > 0 || peak_kbs > 0 || vbv_window_ms >= 0)) {
+    int eff_vbv = enc->vbv_window_ms;
+    double window_sec =
+        (eff_vbv > 0)
+            ? std::clamp(static_cast<double>(eff_vbv) * 0.008, 0.10, 0.50)
+            : 0.25;
+    int safe_peak_kbs = 0;
+    if (eff_vbv > 0 && eff_vbv <= 20) {
+      int min_peak = (enc->kbs * 120) / 100;
+      int max_peak = (enc->kbs * 135) / 100;
+      safe_peak_kbs =
+          (peak_kbs > 0) ? std::clamp(peak_kbs, min_peak, max_peak) : max_peak;
+    } else {
+      int min_peak = (enc->kbs * 135) / 100;
+      int max_peak = (enc->kbs * 175) / 100;
+      safe_peak_kbs =
+          (peak_kbs > 0) ? std::clamp(peak_kbs, min_peak, max_peak) : min_peak;
+    }
+    double bytes_in_window =
+        static_cast<double>(safe_peak_kbs) * 125.0 * window_sec;
     CFNumberRef limit_bytes = CFNumberCreate(
-        kCFAllocatorDefault, kCFNumberDoubleType, &bytes_per_sec);
+        kCFAllocatorDefault, kCFNumberDoubleType, &bytes_in_window);
     CFNumberRef limit_secs =
         CFNumberCreate(kCFAllocatorDefault, kCFNumberDoubleType, &window_sec);
     if (limit_bytes && limit_secs) {

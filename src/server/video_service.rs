@@ -870,7 +870,7 @@ fn run(vs: VideoService) -> ResultType<()> {
     let mut phase_frame_seq: u64 = 0;
     let mut pending_phase_shift_us: i32 = 0;
     #[cfg(any(feature = "vram", feature = "hwcodec"))]
-    let mut last_phase_applied_ctrl: Option<(u32, u32, u32, Option<u8>, Option<u8>)> = None;
+    let mut last_phase_applied_ctrl: Option<(u32, i32, u32, u32, Option<u8>, Option<u8>)> = None;
     #[cfg(any(feature = "vram", feature = "hwcodec"))]
     let mut phase_ctrl_backoff_until: Option<Instant> = None;
     let capture_width = c.width;
@@ -897,12 +897,15 @@ fn run(vs: VideoService) -> ResultType<()> {
         let disp = display_idx;
         let cap_w = capture_width;
         let cap_h = capture_height;
-        let _ = encoder.set_async_frame_sink(Box::new(move |mut vf, encode_us| {
+        let _ = encoder.set_async_frame_sink(Box::new(move |mut vf, encode_us, submit_at| {
             if !active_cb.load(std::sync::atomic::Ordering::Acquire) {
                 return;
             }
             vf.display = disp as _;
-            let cap_ts_us = start_cb.elapsed().as_micros().min(u64::MAX as u128) as u64;
+            let cap_ts_us = submit_at
+                .saturating_duration_since(start_cb)
+                .as_micros()
+                .min(u64::MAX as u128) as u64;
             attach_capture_ts_us(&mut vf, cap_ts_us);
             let mut msg = Message::new();
             msg.set_video_frame(vf);
@@ -1308,7 +1311,15 @@ fn run(vs: VideoService) -> ResultType<()> {
                         let (obs_enc_us, obs_conv_us, obs_bytes, obs_qp, obs_satd, obs_key) =
                             if let Some(t) = telem {
                                 (
-                                    if t.last_encode_us > 0 { t.last_encode_us } else { enc_us },
+                                    // On macOS async_push, t.last_encode_us is multi-frame Media Engine
+                                    // pipeline latency (~12-20ms across 2-3 in-flight frames), NOT
+                                    // per-frame throughput time. Feeding it into HostPhaseController
+                                    // would falsely clamp target_fps (~55fps) and double max_frame_bytes.
+                                    if !async_push && t.last_encode_us > 0 {
+                                        t.last_encode_us
+                                    } else {
+                                        enc_us
+                                    },
                                     if t.last_convert_us > 0 { t.last_convert_us } else { prep_us },
                                     t.last_frame_bytes,
                                     t.last_frame_qp,
@@ -1359,22 +1370,35 @@ fn run(vs: VideoService) -> ResultType<()> {
                                 decision.capture_phase_shift_us.clamp(-900, 900);
                             #[cfg(any(feature = "vram", feature = "hwcodec"))]
                             {
+                                let target_fps = decision.target_fps.round().clamp(15.0, 480.0) as i32;
                                 let next_tuple = (
                                     decision.target_bitrate_kbps,
+                                    target_fps,
                                     decision.vbv_window_ms,
                                     decision.max_frame_bytes,
                                     decision.min_qp,
                                     decision.max_qp,
                                 );
+                                let fps_changed = last_phase_applied_ctrl
+                                    .map(|(_, prev_fps, _, _, _, _)| prev_fps != target_fps)
+                                    .unwrap_or(true);
                                 let should_apply = match last_phase_applied_ctrl {
                                     None => true,
-                                    Some((prev_br, prev_vbv, prev_mfb, prev_min_q, prev_max_q)) => {
+                                    Some((
+                                        prev_br,
+                                        prev_fps,
+                                        prev_vbv,
+                                        prev_mfb,
+                                        prev_min_q,
+                                        prev_max_q,
+                                    )) => {
                                         let br_diff = prev_br.abs_diff(next_tuple.0);
                                         br_diff * 50 >= prev_br.max(1)
-                                            || prev_vbv != next_tuple.1
-                                            || prev_mfb != next_tuple.2
-                                            || prev_min_q != next_tuple.3
-                                            || prev_max_q != next_tuple.4
+                                            || prev_fps != next_tuple.1
+                                            || prev_vbv != next_tuple.2
+                                            || prev_mfb != next_tuple.3
+                                            || prev_min_q != next_tuple.4
+                                            || prev_max_q != next_tuple.5
                                     }
                                 };
                                 let backoff_ready = phase_ctrl_backoff_until
@@ -1382,7 +1406,7 @@ fn run(vs: VideoService) -> ResultType<()> {
                                 if should_apply && backoff_ready {
                                     let ctrl = scrap::codec::EncoderControlParams {
                                         kbitrate: Some(decision.target_bitrate_kbps as i32),
-                                        framerate: None,
+                                        framerate: fps_changed.then_some(target_fps),
                                         vbv_window_ms: Some(decision.vbv_window_ms as i32),
                                         max_frame_bytes: Some(if decision.max_frame_bytes > 0 {
                                             Some(decision.max_frame_bytes)

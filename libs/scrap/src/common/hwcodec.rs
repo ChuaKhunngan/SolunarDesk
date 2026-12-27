@@ -269,6 +269,9 @@ mod mac_vt_zc {
             avg_kbs: c_int,
             peak_kbs: c_int,
             fps: c_int,
+            vbv_window_ms: c_int,
+            min_qp: c_int,
+            max_qp: c_int,
         ) -> c_int;
         fn solunar_vt_zc_destroy(handle: *mut c_void);
     }
@@ -283,6 +286,10 @@ mod mac_vt_zc {
         last_frame_is_key: AtomicBool,
         current_bitrate_kbps: AtomicI32,
         current_framerate: AtomicI32,
+        current_vbv_bits: AtomicU32,
+        current_max_frame_bytes: AtomicU32,
+        current_min_qp: AtomicI32,
+        current_max_qp: AtomicI32,
     }
 
     impl VtTelemetryShared {
@@ -297,6 +304,10 @@ mod mac_vt_zc {
                 last_frame_is_key: AtomicBool::new(false),
                 current_bitrate_kbps: AtomicI32::new(kbs as i32),
                 current_framerate: AtomicI32::new(fps),
+                current_vbv_bits: AtomicU32::new(0),
+                current_max_frame_bytes: AtomicU32::new(0),
+                current_min_qp: AtomicI32::new(-1),
+                current_max_qp: AtomicI32::new(-1),
             }
         }
 
@@ -320,6 +331,8 @@ mod mac_vt_zc {
         }
 
         fn snapshot(&self) -> EncoderTelemetry {
+            let min_qp_raw = self.current_min_qp.load(Ordering::Relaxed);
+            let max_qp_raw = self.current_max_qp.load(Ordering::Relaxed);
             EncoderTelemetry {
                 frames_encoded: self.frames_encoded.load(Ordering::Relaxed),
                 idr_count: self.idr_count.load(Ordering::Relaxed),
@@ -330,6 +343,10 @@ mod mac_vt_zc {
                 last_frame_is_key: self.last_frame_is_key.load(Ordering::Relaxed),
                 current_bitrate_kbps: self.current_bitrate_kbps.load(Ordering::Relaxed),
                 current_framerate: self.current_framerate.load(Ordering::Relaxed),
+                current_vbv_bits: self.current_vbv_bits.load(Ordering::Relaxed),
+                current_max_frame_bytes: self.current_max_frame_bytes.load(Ordering::Relaxed),
+                current_min_qp: (min_qp_raw >= 0).then_some(min_qp_raw as u8),
+                current_max_qp: (max_qp_raw >= 0).then_some(max_qp_raw as u8),
                 ..Default::default()
             }
         }
@@ -498,7 +515,7 @@ mod mac_vt_zc {
                         let remaining = pending
                             .fetch_sub(1, Ordering::AcqRel)
                             .saturating_sub(1);
-                        let encode_us = {
+                        let (encode_us, submit_at) = {
                             let mut q = submit_times.lock().unwrap();
                             let mut found = None;
                             while let Some(&(p, t)) = q.front() {
@@ -512,14 +529,15 @@ mod mac_vt_zc {
                                     break;
                                 }
                             }
-                            found
+                            let enc_us = found
                                 .map(|t| {
                                     pkt.ready_at
                                         .saturating_duration_since(t)
                                         .as_micros()
                                         .min(u32::MAX as u128) as u32
                                 })
-                                .unwrap_or(0)
+                                .unwrap_or(0);
+                            (enc_us, found.unwrap_or(pkt.ready_at))
                         };
 
                         // Anti-clump micro-pacer: only smooth back-to-back packets when
@@ -564,7 +582,7 @@ mod mac_vt_zc {
                             _ => continue,
                         }
                         async_emitted.fetch_add(1, Ordering::Relaxed);
-                        sink(vf, encode_us);
+                        sink(vf, encode_us, submit_at);
                         let (lock, cvar) = &*in_flight;
                         let mut cnt = lock.lock().unwrap();
                         *cnt = cnt.saturating_sub(1);
@@ -605,6 +623,33 @@ mod mac_vt_zc {
 
         pub fn set_fps_hint(&self, fps: u32) {
             self.fps_hint.store(fps.clamp(15, 240), Ordering::Relaxed);
+        }
+
+        pub fn set_framerate(&mut self, fps: u32) {
+            let clamped = fps.clamp(15, 240);
+            let prev = self.fps_hint.swap(clamped, Ordering::Relaxed);
+            let threshold = (prev / 10).max(5);
+            if prev.abs_diff(clamped) >= threshold {
+                let ret = unsafe {
+                    solunar_vt_zc_set_rate_control(
+                        self.handle,
+                        0,
+                        0,
+                        clamped as c_int,
+                        -1,
+                        -1,
+                        -1,
+                    )
+                };
+                if ret == 0 {
+                    self.telemetry
+                        .current_framerate
+                        .store(clamped as i32, Ordering::Relaxed);
+                    self.telemetry
+                        .reconfig_count
+                        .fetch_add(1, Ordering::Relaxed);
+                }
+            }
         }
 
         pub fn encode_iosurface(
@@ -732,30 +777,45 @@ mod mac_vt_zc {
             }
             let avg_kbs = clamped_kbs.unwrap_or(0);
             let fps = params.framerate.filter(|&f| f > 0).unwrap_or(0);
-            let peak_kbs = if avg_kbs > 0 {
-                let target_fps = if fps > 0 {
-                    fps
-                } else {
-                    self.fps_hint.load(Ordering::Relaxed) as i32
+            let vbv_window_ms = params.vbv_window_ms.unwrap_or(-1);
+            let encode_qp = |opt: Option<Option<u8>>| -> c_int {
+                match opt {
+                    None => -1,
+                    Some(None) => -2,
+                    Some(Some(q)) => q.min(51) as c_int,
                 }
-                .max(1);
-                let from_max_frame = params
-                    .max_frame_bytes
-                    .flatten()
-                    .map(|bytes| ((bytes as u64 * 8 * target_fps as u64) / 1000).min(i32::MAX as u64) as i32)
-                    .unwrap_or(0);
-                let default_peak = (avg_kbs as i64 * 3 / 2).min(i32::MAX as i64) as i32;
-                from_max_frame.max(default_peak)
-            } else {
-                0
             };
-            if avg_kbs > 0 || fps > 0 {
+            let min_qp = encode_qp(params.min_qp);
+            let max_qp = encode_qp(params.max_qp);
+            let target_fps = if fps > 0 {
+                fps
+            } else {
+                self.fps_hint.load(Ordering::Relaxed) as i32
+            }
+            .max(1);
+            let peak_kbs = params
+                .max_frame_bytes
+                .flatten()
+                .map(|bytes| {
+                    ((bytes as u64 * 8 * target_fps as u64) / 1000).min(i32::MAX as u64) as i32
+                })
+                .unwrap_or(0);
+            if avg_kbs > 0
+                || fps > 0
+                || vbv_window_ms >= 0
+                || min_qp != -1
+                || max_qp != -1
+                || params.max_frame_bytes.is_some()
+            {
                 let ret = unsafe {
                     solunar_vt_zc_set_rate_control(
                         self.handle,
                         avg_kbs as c_int,
                         peak_kbs as c_int,
                         fps as c_int,
+                        vbv_window_ms as c_int,
+                        min_qp,
+                        max_qp,
                     )
                 };
                 if ret != 0 {
@@ -771,6 +831,39 @@ mod mac_vt_zc {
                     self.telemetry
                         .current_framerate
                         .store(fps, Ordering::Relaxed);
+                }
+                if vbv_window_ms >= 0 {
+                    let eff_kbs = if avg_kbs > 0 {
+                        avg_kbs as u64
+                    } else {
+                        self.telemetry
+                            .current_bitrate_kbps
+                            .load(Ordering::Relaxed)
+                            .max(0) as u64
+                    };
+                    let vbv_bits = (eff_kbs * vbv_window_ms as u64).min(u32::MAX as u64) as u32;
+                    self.telemetry
+                        .current_vbv_bits
+                        .store(vbv_bits, Ordering::Relaxed);
+                }
+                if let Some(mfb) = params.max_frame_bytes {
+                    self.telemetry
+                        .current_max_frame_bytes
+                        .store(mfb.unwrap_or(0), Ordering::Relaxed);
+                }
+                if min_qp == -2 {
+                    self.telemetry.current_min_qp.store(-1, Ordering::Relaxed);
+                } else if min_qp >= 0 {
+                    self.telemetry
+                        .current_min_qp
+                        .store(min_qp, Ordering::Relaxed);
+                }
+                if max_qp == -2 {
+                    self.telemetry.current_max_qp.store(-1, Ordering::Relaxed);
+                } else if max_qp >= 0 {
+                    self.telemetry
+                        .current_max_qp
+                        .store(max_qp, Ordering::Relaxed);
                 }
                 self.telemetry
                     .reconfig_count
@@ -1190,8 +1283,8 @@ impl EncoderApi for HwRamEncoder {
 
     fn set_framerate(&mut self, fps: u32) -> ResultType<()> {
         #[cfg(target_os = "macos")]
-        if let Some(vt) = self.vt_zc.as_ref() {
-            vt.set_fps_hint(fps);
+        if let Some(vt) = self.vt_zc.as_mut() {
+            vt.set_framerate(fps);
         }
         let _ = fps;
         Ok(())
