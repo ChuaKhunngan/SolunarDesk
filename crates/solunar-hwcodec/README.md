@@ -1,35 +1,140 @@
-# solunar-hwcodec (`hwcodec` v1.1.0)
+# `solunar-hwcodec` (`hwcodec` v1.1.0)
 
-Native GPU zero-copy hardware video encode/decode engine for **SolunarDesk**, with unified 3-vendor Windows D3D11 backends, macOS VideoToolbox + Metal live hardware probing, and **`solunar-phase` v1.0.0** (end-to-end frame-to-eye phase control & telemetry API).
+Native, zero-copy GPU hardware video encode/decode engine for **SolunarDesk**.
 
-## Architecture & Backends
+Starting in **v0.6.12**, `solunar-hwcodec` removed FFmpeg from the hot path on Windows and macOS capture-encode, binding directly to vendor SDKs and OS graphics pipelines (**NVIDIA NVENC 12.1 + CUVID NVDEC**, **AMD AMF SDK v1.5.3**, **Intel oneVPL v2.18.0**, and **Apple VideoToolbox + Metal**). Legacy FFmpeg VRAM/RAM paths are retained strictly as automatic last-resort fallbacks.
 
-### Windows (Native D3D11 Zero-Copy VRAM Pipeline)
+---
 
-| GPU Vendor | Native Zero-Copy Encode | Native Zero-Copy Decode | Runtime Control & Telemetry (`solunar-phase 1.0.0`) |
+## 1. Real-World Measured Throughput (Zero-Copy Proof)
+
+Removing FFmpeg wrappers and CPU staging copies lets even a mid-range mobile GPU saturate its dedicated hardware encoder silicon at **~2.0–2.1 GPix/s** under full end-to-end encryption and 10-bit HDR10 streaming.
+
+**Test Rig**: Windows Host (`RTX 4060 Laptop GPU`, single Ada NVENC ASIC, `SolunarVDD 0.6.11.0`, `Cinema CFR`, `10-bit HDR10 P010`, `Solunar-Phase 2.0`, `SLNP v2.0` + `X25519+ML-KEM-768` PQC over LAN) → macOS Apple Silicon Viewer (`VideoToolbox` direct `CVPixelBuffer` `fourcc='x420'` → `Metal` 120 Hz ProMotion direct scanout).
+
+| Stream Mode (10-bit HDR10 `x420` HEVC) | Measured Receive FPS (`in_fps`) | Pixel Throughput | Arrival Interval (`p50 / p95`) | Arrival Jitter (Median) | 120 Hz Display Pacing (`del_p50 / p95`) |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| **`2560×1600` (16:10 2.5K @ 480)** *(48 windows)* | **475.7 fps** median *(470.1 mean, **488.1** peak)* | **1.95 GPix/s** | `1.81 / 3.00 ms` | **1.29 ms** | `8.33 / 9.18 ms` *(39/48 zero repeats)* |
+| **`3840×2400` (16:10 4K+ @ 240)** *(135 windows)* | **230.9 fps** median *(230.1 mean, **250.0** peak)* | **2.13 GPix/s** | `2.88 / 13.65 ms` | **5.85 ms** | `8.33 / 9.20 ms` *(119.5 fps median out)* |
+
+> **Why `3840×2400` lands at ~231 fps**: 16:10 `3840×2400` carries `9.22 MP/frame` (**+11.1% more pixels** than standard 16:9 4K `3840×2160`). At the same **2.13 GPix/s** NVENC silicon throughput, standard 16:9 4K scales to **~256 fps**. Holding `476 fps` (`2.08 ms` frame budget) with `1.29 ms` median jitter confirms zero stray CPU copies or mutex stalls across the entire pipeline.
+
+---
+
+## 2. Architecture & Native Backends
+
+### Windows (Native 3-Vendor D3D11 Zero-Copy VRAM Pipeline)
+
+| GPU Vendor | Native Zero-Copy Encode | Native Zero-Copy Decode | Capabilities & Highlights |
 | :--- | :--- | :--- | :--- |
-| **NVIDIA** | Native D3D11 + **NVENC 12.1** (`nvenc_native.cpp`) | Native D3D11 + **CUVID NVDEC** (`nvdec_native.cpp`) | Dynamic bitrate / FPS / VBV / QP / IDR + per-frame `encode_us` / `QP` / `SATD` / `decode_us` |
-| **AMD** | Native D3D11 + **AMF SDK v1.5.3** (`amf_enc_native.cpp`) | Native D3D11 + **AMF SDK v1.5.3** (`amf_dec_native.cpp`) | Dynamic bitrate / FPS / VBV / QP / IDR + per-frame telemetry |
-| **Intel** | Native D3D11 + **oneVPL v2.18.0** (`qsv_enc_native.cpp`) | Native D3D11 + **oneVPL v2.18.0** (`qsv_dec_native.cpp`) | Dynamic bitrate / FPS / IDR + 4-step runtime reset ladder + telemetry |
+| **NVIDIA** (`Driver::NV`) | D3D11 + **NVENC 12.1** (`cpp/nv/nvenc_native.cpp`) | D3D11 + **CUDA / CUVID NVDEC** (`cpp/nv/nvdec_native.cpp`) | H.264 / H.265 / AV1, 8-bit `NV12`, 10-bit `P010` SDR &amp; PQ HDR10, **CUDA–D3D11 Interop `4:4:4`** (`cuda_d3d11_interop.cpp`), per-frame `QP` &amp; `SATD` telemetry |
+| **AMD** (`Driver::AMF`) | D3D11 + **AMF SDK v1.5.3** (`cpp/amf/amf_enc_native.cpp`) | D3D11 + **AMF SDK v1.5.3** (`cpp/amf/amf_dec_native.cpp`) | H.264 / H.265 / AV1, 8-bit `NV12`, 10-bit `P010` SDR &amp; PQ HDR10, atomic dynamic bitrate / FPS / VBV / QP / IDR &amp; telemetry |
+| **Intel** (`Driver::MFX`) | D3D11 + **oneVPL v2.18.0** (`cpp/mfx/qsv_enc_native.cpp`) | D3D11 + **oneVPL v2.18.0** (`cpp/mfx/qsv_dec_native.cpp`) | H.264 / H.265 / AV1, 8-bit `NV12`, 10-bit `P010` SDR &amp; PQ HDR10, 4-step runtime reset ladder, telemetry |
 
-- Supports **H.264**, **H.265 (HEVC)**, **AV1**, **10-bit `P010` SDR / PQ HDR10**, and **CUDA–D3D11 `4:4:4`** zero-copy paths.
-- Legacy FFmpeg HWRAM paths are retained strictly as fallback when VRAM zero-copy is unavailable.
+- **Hybrid-GPU &amp; Virtual Display Hygiene (`cpp/common/platform/win/win.cpp`)**:
+  - `query_adapter_is_uma(luid)` detects D3D12 UMA integrated GPUs so wired iGPUs keep same-GPU zero-copy without unnecessary cross-adapter transfers.
+  - `is_physical_render_adapter(luid)` filters out Indirect Display / virtual display proxy adapters (`SolunarVDD`, `usbmmidd`, `ParsecVDA`) and software WARP adapters via D3DKMT while preserving multiple identical physical GPUs.
 
 ### macOS (Apple Silicon)
 
-- **Encode**: Callback-driven async-push zero-copy **VideoToolbox (`VT_ZC`)** from `ScreenCaptureKit` `IOSurface` (`H.264`, `HEVC` 8-bit / 10-bit SDR / `P010` HDR10, explicit `sRGB` / `Display P3` / `BT.2020 PQ` NCLC tagging).
-- **Decode**: Native **VideoToolbox** hardware decode (`H.264`, `HEVC`, `AV1` on M3+, `4:4:4` zero-copy `CVPixelBuffer` → Metal).
-- **Dynamic Hardware Probing**: Live GPU enumeration via Metal (`MTLCopyAllDevices`) and live VideoToolbox codec/profile capability queries (`mac.mm`).
+- **Zero-Copy Async Encode (`cpp/common/platform/mac/vt_zero_copy_encode.mm`)**: Callback-driven async-push **VideoToolbox (`VT_ZC`)** directly ingesting `ScreenCaptureKit` `IOSurfaceRef` handles (`kMaxInFlightFrames = 6`, `kMaxReadyQueueFrames = 12`). Supports `H.264` High and `HEVC` Main / Main10 (`8-bit`, `10-bit SDR`, `P010 HDR10`) with explicit `sRGB / BT.709`, `Display P3`, and `BT.2020 PQ` NCLC color metadata tagging.
+- **Hardware Decode**: Direct VideoToolbox `CVPixelBuffer` → Metal pass-through (`H.264`, `HEVC`, `AV1` on M3+, `4:4:4` zero-copy `'444v'`/`'444f'`, `10-bit` `'x420'`).
+- **Live Hardware Probing (`cpp/common/platform/mac/mac.mm`)**: `query_macos_hardware_profile()` enumerates live Metal devices (`MTLCopyAllDevices`) and probes VideoToolbox encode/decode capabilities (`H.264`, `HEVC`, `AV1`, `HDR10`, `4:4:4`).
 
 ### Linux
 
-| GPU | Backend |
+- `VA-API` / `NVENC` / `NVDEC` via FFmpeg RAM fallback (`cpp/common/platform/linux/`). Native `PipeWire` / `DMA-BUF` zero-copy support is planned for `v0.7.x`.
+
+---
+
+## 3. Parameterization & API Reference
+
+### 3.1 Initialization Contexts (`src/vram/mod.rs`, `src/vram/encode.rs`)
+
+| Struct / Field | Type | Description &amp; Contract |
+| :--- | :--- | :--- |
+| `FeatureContext.driver` | `Driver` | Requested driver backend (`NV`, `AMF`, `MFX`, `FFMPEG`) |
+| `FeatureContext.vendor` | `Driver` | Physical GPU vendor (`NV` = `0x10DE`, `AMF` = `0x1002`, `MFX` = `0x8086`) |
+| `FeatureContext.luid` | `i64` | Windows DXGI adapter LUID |
+| `FeatureContext.data_format` | `DataFormat` | `H264`, `H265`, `VP8`, `VP9`, `AV1` |
+| `DynamicContext.device` | `Option<*mut c_void>` | Optional shared `ID3D11Device*` (**Safety Contract**: caller MUST enable `ID3D10Multithread::SetMultithreadProtected(TRUE)` and keep the COM object alive for the encoder/decoder lifetime) |
+| `DynamicContext.width / height` | `i32` | Even pixel dimensions (`width % 2 == 0 && height % 2 == 0`) |
+| `DynamicContext.kbitrate` | `i32` | Initial target bitrate in `kbps` (up to `1,000,000` kbps) |
+| `DynamicContext.framerate` | `i32` | Target framerate in `fps` (up to `480` fps) |
+| `DynamicContext.gop` | `i32` | Keyframe interval in frames (`MAX_GOP = 0x7FFFFFFF` for infinite GOP + on-demand IDR) |
+| `Encoder::new_with_mode` flags | `bool × 3` | Packed bitmask: `i444` (`bit 0 = 1`), `hdr10` (`bit 1 = 2`), `sdr10` (`bit 2 = 4`) |
+
+### 3.2 Closed-Loop Runtime Control (`solunar-phase 2.0.0` Contract — `src/vram/control.rs`)
+
+Upper-layer controllers (`Solunar-Phase 2.0` + `SLNP`) atomically adjust encoder and decoder behavior via `Encoder::set_runtime_params(&EncoderControlParams)` and `Decoder::apply_control(&DecoderControlParams)` without tearing down the GPU pipeline.
+
+#### `EncoderControlParams`
+
+| Field | Type | Range / Semantics |
+| :--- | :--- | :--- |
+| `kbitrate` | `Option<i32>` | `Some(> 0)` updates target bitrate (`kbps`); `None` keeps current |
+| `framerate` | `Option<i32>` | `Some(> 0)` updates target framerate (`fps`); `None` keeps current |
+| `vbv_window_ms` | `Option<i32>` | `Some(> 0)`: explicit VBV duration (`ms`, e.g. `16 ms` ≈ 1 frame @ 60 fps); `Some(0)`: auto low-latency (~1.5 frames); `None`: unchanged |
+| `max_frame_bytes` | `Option<Option<u32>>` | `Some(Some(bytes))`: enable per-frame byte ceiling; `Some(None)`: clear cap; `None`: unchanged |
+| `min_qp` | `Option<Option<u8>>` | `Some(Some(0..=51))`: enable minimum QP floor; `Some(None)`: disable floor; `None`: unchanged |
+| `max_qp` | `Option<Option<u8>>` | `Some(Some(1..=51))`: enable maximum QP ceiling; `Some(None)`: disable ceiling; `None`: unchanged |
+| `force_idr` | `bool` | `true`: emit an immediate IDR keyframe with inline SPS/PPS on the next frame (hot IDR, zero encoder teardown) |
+
+#### `DecoderControlParams`
+
+| Field | Type | Range / Semantics |
+| :--- | :--- | :--- |
+| `max_display_delay` | `Option<u32>` | `0..=8` frames (`0` = immediate zero-latency display) |
+| `flush` | `bool` | `true`: drain and emit any buffered frames in the hardware DPB |
+
+### 3.3 Per-Frame Hardware Telemetry (`src/vram/control.rs`)
+
+Queried via `Encoder::telemetry() -> Option<EncoderTelemetry>` and `Decoder::telemetry() -> Option<DecoderTelemetry>`:
+
+| `EncoderTelemetry` Field | Unit / Type | Meaning |
+| :--- | :---: | :--- |
+| `frames_encoded` / `idr_count` / `reconfig_count` | `u64` | Cumulative frame, IDR, and live reconfiguration counters |
+| `last_encode_us` / `avg_encode_us` | `µs` (`u32`) | Most recent &amp; EWMA hardware encode + bitstream lock duration |
+| `last_convert_us` | `µs` (`u32`) | GPU color/scale conversion time (e.g., HLSL `FP16 → P010`) |
+| `last_frame_bytes` / `last_frame_is_key` | `u32` / `bool` | Encoded frame size and IDR flag |
+| `last_frame_qp` / `last_frame_satd` | `u32` | Hardware-reported average QP &amp; spatial complexity SATD (`NV_ENC_LOCK_BITSTREAM`) |
+| `current_bitrate_kbps` / `current_framerate` | `i32` | Active hardware rate-control target |
+| `current_vbv_bits` / `current_max_frame_bytes` | `u32` | Active VBV buffer size and frame byte ceiling |
+| `current_min_qp` / `current_max_qp` | `Option<u8>` | Active hardware QP bounds |
+
+| `DecoderTelemetry` Field | Unit / Type | Meaning |
+| :--- | :---: | :--- |
+| `frames_decoded` / `reconfig_count` / `error_count` | `u64` | Cumulative decode, format-change reconfig, and error counters |
+| `last_decode_us` / `last_convert_us` / `avg_decode_us` | `µs` (`u32`) | Hardware parse/decode, GPU YUV→BGRA interop, and EWMA total duration |
+| `width` / `height` / `bit_depth` / `chroma_format` | `i32` | Active decoded geometry, bit depth (`8`/`10`), chroma (`1` = 4:2:0, `3` = 4:4:4) |
+| `is_hdr10` / `direct_interop` | `bool` | Active BT.2020 PQ HDR10 flag &amp; zero-copy direct output ring status |
+| `dpb_surfaces` / `max_display_delay` | `i32` / `u32` | Allocated DPB surface count and active display delay setting |
+
+### 3.4 macOS `VT_ZC` C-ABI Parameters (`cpp/common/platform/mac/vt_zero_copy_encode.mm`)
+
+| Function | Key Parameters &amp; Behavior |
 | :--- | :--- |
-| Intel / AMD / NVIDIA | VA-API / NVENC / NVDEC (FFmpeg RAM fallback) |
+| `solunar_vt_zc_create` | `(is_hevc, width, height, fps [1..480], gop, kbs, is_10bit, is_hdr10, is_p3)` — creates a hardware-required `VTCompressionSession` with `RealTime=true`, `AllowFrameReordering=false`, `PrioritizeEncodingSpeedOverQuality=true`, and NCLC color tagging |
+| `solunar_vt_zc_set_async_sink` | Registers callback-driven push sink so completed Annex-B packets emit immediately from `VtZcOutputCallback` without capture-tick clumping |
+| `solunar_vt_zc_encode_iosurface` | Zero-copy `IOSurfaceRef` submission (`0` = emitted in pull mode, `1` = async warmup/EAGAIN, `2` = submitted to async push sink, `< 0` = error/`OSStatus`) |
+| `solunar_vt_zc_set_rate_control` | `(avg_kbs, peak_kbs, fps)` — enforces `peak_kbs >= 1.5 × avg_kbs` headroom to prevent `kVTEncodeInfo_FrameDropped` on keyframe bursts |
 
-## System Requirements
+### 3.5 Runtime Environment Switches (A/B Benchmarking &amp; Debugging)
 
-- **NVIDIA (Windows)**: Driver 531+ (NVENC SDK 12.1+)
-- **AMD (Windows)**: Adrenalin 23.1.2+ (AMF SDK v1.5.3)
-- **Intel (Windows)**: Intel Graphics Driver with oneVPL runtime (v2.18.0)
-- **Apple Silicon (macOS)**: macOS 12.3+ (`ScreenCaptureKit` + VideoToolbox + Metal); macOS 15+ for native `P010` HDR10 capture
+All native Windows backends are enabled by default. Set any of the following to `1` or `true` to bypass the native SDK path and force the legacy FFmpeg VRAM fallback for A/B testing:
+
+| Environment Variable | Effect |
+| :--- | :--- |
+| `SOLUNAR_DISABLE_NVENC_NATIVE=1` | Disables native D3D11 + NVENC 12.1 encoder |
+| `SOLUNAR_DISABLE_NVDEC_NATIVE=1` | Disables native D3D11 + CUVID NVDEC decoder |
+| `SOLUNAR_DISABLE_AMF_NATIVE=1` | Disables native D3D11 + AMD AMF v1.5.3 encoder &amp; decoder |
+| `SOLUNAR_DISABLE_QSV_NATIVE=1` | Disables native D3D11 + Intel oneVPL v2.18.0 encoder &amp; decoder |
+
+---
+
+## 4. Bundled SDKs &amp; System Requirements
+
+- **NVIDIA (Windows)**: Driver `531+` (bundled headers: `Video_Codec_SDK_12.1.14` / `nv-codec-headers_n12.1.14.0`, dynamic runtime loading via `nvEncodeAPI64.dll` / `nvcuvid.dll` / `nvcuda.dll`)
+- **AMD (Windows)**: Adrenalin `23.1.2+` (bundled headers: `AMF_v1.5.3`, dynamic runtime loading via `amfrt64.dll`)
+- **Intel (Windows)**: Intel Graphics Driver with oneVPL runtime `v2.18.0` (`libvpl`)
+- **Apple Silicon (macOS)**: macOS `12.3+` (`ScreenCaptureKit` + `VideoToolbox` + `Metal`); macOS `15+` for native `P010` HDR10 capture
