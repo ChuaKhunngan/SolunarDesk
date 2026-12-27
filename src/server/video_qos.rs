@@ -54,6 +54,18 @@ pub const MAX_FPS: u32 = 480;
 pub const INIT_FPS: u32 = 15;
 const MIN_AUTO_FPS: u32 = 5;
 
+/// Global feature gate for Solunar-Phase 2.0 Host convex controller.
+/// Enabled by default; set `SOLUNAR_PHASE_V2=0` to force legacy QoS for A/B comparison.
+pub fn is_phase_v2_enabled() -> bool {
+    match std::env::var("SOLUNAR_PHASE_V2") {
+        Ok(v) => {
+            let t = v.trim();
+            !(t == "0" || t.eq_ignore_ascii_case("false"))
+        }
+        Err(_) => true,
+    }
+}
+
 /// Frame pacing strategy for a viewer session:
 /// - `Vfr`: Variable frame rate (bandwidth-saving RustDesk style).
 /// - `Cfr`: Constant frame rate (Moonlight-style steady high-FPS cap).
@@ -381,6 +393,9 @@ pub struct VideoQoS {
     hw_fps_cap: Option<u32>,
     abr_config: bool,
     first_reply_adjusts_ratio: bool, // false on Linux, where it can create vaapi twice
+    phase_ctrl: Option<solunar_phase::HostPhaseController>,
+    phase_last_decision: Option<solunar_phase::HostCodecDecision>,
+    phase_active_override: Option<bool>,
     #[cfg(test)]
     test_now: Option<Instant>,
 }
@@ -404,6 +419,9 @@ impl Default for VideoQoS {
             hw_fps_cap: None,
             abr_config: true,
             first_reply_adjusts_ratio: !cfg!(target_os = "linux"),
+            phase_ctrl: None,
+            phase_last_decision: None,
+            phase_active_override: None,
             #[cfg(test)]
             test_now: None,
         }
@@ -1212,6 +1230,12 @@ impl VideoQoS {
                 },
             );
         }
+        // When Solunar-Phase 2.0 HostPhaseController is actively driving bitrate + VBV + QP,
+        // keep feeding SLNP 4Hz samples above, but do NOT let the legacy static 80%/88%
+        // discount overwrite `self.ratio`.
+        if self.phase_v2_active() && self.phase_last_decision.is_some() {
+            return;
+        }
         let Some(plugin_target_kbps) = crate::net_kernel::congestion_target_bitrate_kbps() else {
             return;
         };
@@ -1309,6 +1333,12 @@ impl VideoQoS {
     // Adjust quality ratio based on network delay and screen changes
     fn adjust_ratio(&mut self, dynamic_screen: bool) {
         if !self.in_vbr_state() {
+            return;
+        }
+        // When Solunar-Phase 2.0 is active, bypass the legacy 3s +150kbps staircase.
+        if self.phase_v2_active() && self.phase_last_decision.is_some() {
+            self.reset_send_counters();
+            self.adjust_ratio_instant = self.now();
             return;
         }
         // Get maximum delay from all users
@@ -1424,23 +1454,126 @@ impl VideoQoS {
         self.adjust_ratio_instant = self.now();
     }
 
+    /// Returns true when Solunar-Phase 2.0 Host convex controller is active.
+    pub fn phase_v2_active(&self) -> bool {
+        if let Some(ov) = self.phase_active_override {
+            return ov;
+        }
+        #[cfg(test)]
+        if self.test_now.is_some() {
+            return false;
+        }
+        is_phase_v2_enabled()
+    }
+
+    fn map_scene_policy(p: ScenePolicy) -> solunar_phase::ScenePolicy {
+        match p {
+            ScenePolicy::Office => solunar_phase::ScenePolicy::Office,
+            ScenePolicy::Balanced => solunar_phase::ScenePolicy::Balanced,
+            ScenePolicy::Editing => solunar_phase::ScenePolicy::Editing,
+            ScenePolicy::Gaming => solunar_phase::ScenePolicy::Gaming,
+        }
+    }
+
+    fn map_fps_mode(m: FpsMode) -> solunar_phase::FpsMode {
+        match m {
+            FpsMode::Vfr => solunar_phase::FpsMode::Vfr,
+            FpsMode::Cfr => solunar_phase::FpsMode::Cfr,
+        }
+    }
+
+    fn build_phase_constraints(
+        &self,
+        width: u32,
+        height: u32,
+        is_10bit: bool,
+    ) -> solunar_phase::PipelineConstraints {
+        let target_fps = self.target_fps_cap().clamp(15, MAX_FPS) as f32;
+        let max_bitrate_kbps = self
+            .effective_max_bitrate_kbps()
+            .unwrap_or(800_000)
+            .clamp(2_000, 1_000_000);
+        solunar_phase::PipelineConstraints {
+            min_bitrate_kbps: 2_000,
+            max_bitrate_kbps,
+            target_fps,
+            min_fps: (target_fps * 0.25).clamp(15.0, 60.0),
+            fps_mode: Self::map_fps_mode(self.effective_fps_mode()),
+            max_pacing_buffer_us: 45_000,
+            width: width.max(640),
+            height: height.max(360),
+            is_10bit,
+        }
+    }
+
+    /// Ingests a 22-byte `ClientPhaseFeedback` packet received from SLNP `PKT_PONG`.
+    pub fn phase_v2_on_client_feedback(&mut self, raw_22: [u8; 22], host_now_us: u64) {
+        if !self.phase_v2_active() {
+            return;
+        }
+        let fb = solunar_phase::ClientPhaseFeedback::from_bytes(&raw_22);
+        if let Some(ctrl) = self.phase_ctrl.as_mut() {
+            ctrl.on_client_feedback(fb, host_now_us);
+        }
+    }
+
+    /// Runs one Solunar-Phase 2.0 Host convex optimization step from live encoder
+    /// telemetry and SLNP network state, syncing `self.ratio` directly.
+    pub fn phase_v2_step(
+        &mut self,
+        width: u32,
+        height: u32,
+        is_10bit: bool,
+        obs: solunar_phase::HostFrameObservation,
+    ) -> Option<solunar_phase::HostCodecDecision> {
+        if !self.phase_v2_active() {
+            return None;
+        }
+        let scene = Self::map_scene_policy(self.effective_scene_policy());
+        let constraints = self.build_phase_constraints(width, height, is_10bit);
+        let ctrl = self
+            .phase_ctrl
+            .get_or_insert_with(|| solunar_phase::HostPhaseController::new(scene, constraints));
+        ctrl.update_constraints(scene, constraints);
+        let decision = ctrl.step(&obs);
+        self.phase_last_decision = Some(decision);
+        if self.in_vbr_state() {
+            if let Some(target_ratio) = self.ratio_for_kbps(decision.target_bitrate_kbps) {
+                let min = self.min_ratio();
+                self.ratio = target_ratio.clamp(min, BR_MAX);
+            }
+        }
+        Some(decision)
+    }
+
+    /// Returns the latest `HostCodecDecision` emitted by Solunar-Phase 2.0, if any.
+    pub fn phase_v2_last_decision(&self) -> Option<solunar_phase::HostCodecDecision> {
+        self.phase_last_decision
+    }
+
     // Adjust fps based on network delay and user response time
     fn adjust_fps(&mut self) {
         let highest_fps = self.highest_fps();
-        // Get minimum fps from all users
+        let phase_v2 = self.phase_v2_active();
+        // Get minimum fps from all users; Phase 2.0 bypasses the legacy 15fps cold-start floor.
         let mut fps = self
             .users
             .iter()
-            .map(|u| u.1.delay.fps.unwrap_or(INIT_FPS))
+            .map(|u| {
+                u.1.delay
+                    .fps
+                    .unwrap_or(if phase_v2 { u.1.fps_cap() } else { INIT_FPS })
+            })
             .min()
-            .unwrap_or(INIT_FPS);
+            .unwrap_or(if phase_v2 { highest_fps } else { INIT_FPS });
 
-        // Every viewer inside its first second keeps the stream at INIT_FPS to
-        // ensure stability; each viewer carries its own start-up clock.
-        if self.users.values().any(|u| {
-            u.joined_at
-                .is_some_and(|joined| self.since(joined).as_secs() < 1)
-        }) {
+        // Legacy QoS holds viewers at INIT_FPS=15 for the first second; Phase 2.0 starts immediately.
+        if !phase_v2
+            && self.users.values().any(|u| {
+                u.joined_at
+                    .is_some_and(|joined| self.since(joined).as_secs() < 1)
+            })
+        {
             fps = fps.min(INIT_FPS);
         }
 
@@ -1643,6 +1776,87 @@ mod tests {
         assert!(
             (first - second).abs() < 0.001 && first > 5.0,
             "ratio_for_kbps must be idempotent: first={first}, second={second}"
+        );
+    }
+
+    #[test]
+    fn phase_v2_skips_15fps_startup_lock_and_drives_convex_codec_decision() {
+        let mut qos = VideoQoS::default();
+        qos.phase_active_override = Some(true);
+        qos.on_connection_open(1);
+        qos.new_display("d0".to_string());
+        qos.set_support_changing_quality("d0", true);
+        qos.user_custom_fps(1, 120);
+        qos.user_fps_mode(1, FpsMode::Cfr);
+        qos.user_max_bitrate_kbps(1, Some(800_000));
+        // Must start immediately at 120fps without the legacy 1-second INIT_FPS=15 clamp.
+        assert_eq!(qos.fps(), 120);
+
+        qos.store_bitrate(40_000);
+        let mut last_br = 0u32;
+        for i in 0..30u64 {
+            let obs = solunar_phase::HostFrameObservation {
+                frame_id: i + 1,
+                capture_ts_us: (i + 1) * 16_667,
+                encode_us: 2_000,
+                host_convert_us: 300,
+                frame_bytes: 20_000,
+                frame_qp: 24,
+                frame_satd: 40_000,
+                is_key: i == 0,
+                net_rtt_us: 1_000,
+                link_bw_kbps: 2_000_000,
+                slnp_target_kbps: 800_000,
+                loss_permille: 0,
+                net_queue_us: 0,
+                input: solunar_phase::InputActivity::default(),
+            };
+            let dec = qos.phase_v2_step(3840, 2160, true, obs).unwrap();
+            last_br = dec.target_bitrate_kbps;
+        }
+        assert!(
+            last_br > 100_000,
+            "Phase 2.0 on clean 2.5GbE LAN must ramp cleanly past legacy +150kbps staircase, got {last_br} kbps"
+        );
+
+        // Ingest 22-byte ClientPhaseFeedback and verify no panic & valid phase lock update.
+        let fb = solunar_phase::ClientPhaseFeedback {
+            feedback_seq: 1,
+            smoothed_phase_err_us: 1_200,
+            cvar_jitter_us: 800,
+            decode_render_us: 1_900,
+            vsync_period_us: 8_333,
+            pacing_buffer_us: 1_200,
+            interact_prob_q8: 200,
+            missed_vsync_count: 0,
+        };
+        qos.phase_v2_on_client_feedback(fb.to_bytes(), 600_000);
+        let dec2 = qos
+            .phase_v2_step(
+                3840,
+                2160,
+                true,
+                solunar_phase::HostFrameObservation {
+                    frame_id: 31,
+                    capture_ts_us: 616_667,
+                    encode_us: 2_000,
+                    host_convert_us: 300,
+                    frame_bytes: 20_000,
+                    frame_qp: 24,
+                    frame_satd: 40_000,
+                    is_key: false,
+                    net_rtt_us: 1_000,
+                    link_bw_kbps: 2_000_000,
+                    slnp_target_kbps: 800_000,
+                    loss_permille: 0,
+                    net_queue_us: 0,
+                    input: solunar_phase::InputActivity::default(),
+                },
+            )
+            .unwrap();
+        assert_ne!(
+            dec2.capture_phase_shift_us, 0,
+            "Smith-Predictor PLL should emit non-zero capture phase nudge on 1200us phase error"
         );
     }
 

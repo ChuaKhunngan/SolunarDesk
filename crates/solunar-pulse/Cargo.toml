@@ -17,4 +17,6 @@ path = "src/bin/pulse_bench.rs"
 solunar-protocol = { path = "../solunar-protocol" }
 aes-gcm = "0.10"
 bytes = "1"
+hkdf = "0.12"
+sha2 = "0.10"
 tokio = { version = "1", features = ["rt-multi-thread", "net", "sync", "time", "macros"] }

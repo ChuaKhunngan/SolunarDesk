@@ -10,6 +10,7 @@
 #include <wrl/client.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cmath>
 #include <condition_variable>
@@ -243,6 +244,119 @@ void EmitPacerLog(const std::string& line) {
   }
 }
 
+struct SolunarPhaseConfigC {
+  uint32_t scene_policy;
+  uint32_t fps_mode;
+  float target_fps;
+  float min_fps;
+  uint32_t max_pacing_buffer_us;
+  uint32_t width;
+  uint32_t height;
+  uint8_t is_10bit;
+  uint8_t _pad[3];
+};
+static_assert(sizeof(SolunarPhaseConfigC) == 32, "SolunarPhaseConfigC size mismatch");
+
+struct SolunarPhaseClientObsC {
+  uint64_t capture_ts_us;
+  uint64_t client_ready_ts_us;
+  uint32_t decode_us;
+  uint32_t render_us;
+  uint32_t vsync_period_us;
+  int32_t vsync_phase_err_us;
+  uint32_t input_event_count;
+  float drag_velocity;
+  uint8_t missed_vsync;
+  uint8_t gamepad_active;
+  uint8_t _pad[2];
+};
+static_assert(sizeof(SolunarPhaseClientObsC) == 48, "SolunarPhaseClientObsC size mismatch");
+
+struct SolunarPhaseClientDecisionC {
+  uint32_t pacing_buffer_us;
+  uint32_t max_display_delay;
+  float interact_prob;
+  uint32_t cvar_jitter_us;
+  uint8_t has_feedback;
+  uint8_t feedback_bytes[22];
+  uint8_t _pad;
+};
+static_assert(sizeof(SolunarPhaseClientDecisionC) == 40, "SolunarPhaseClientDecisionC size mismatch");
+
+struct PhasePacerApi {
+  using NewFn = void* (*)(const SolunarPhaseConfigC*);
+  using FreeFn = void (*)(void*);
+  using StepFn = int32_t (*)(void*, const SolunarPhaseClientObsC*, SolunarPhaseClientDecisionC*);
+  using SubmitFbFn = void (*)(const uint8_t*, size_t);
+
+  NewFn create = nullptr;
+  FreeFn destroy = nullptr;
+  StepFn step = nullptr;
+  SubmitFbFn submit_feedback = nullptr;
+
+  bool ready() const { return create && destroy && step; }
+};
+
+const PhasePacerApi& GetPhasePacerApi() {
+  static PhasePacerApi api = []() {
+    PhasePacerApi a{};
+    HMODULE mod = ResolveCoreModule();
+    if (!mod) return a;
+    a.create = reinterpret_cast<PhasePacerApi::NewFn>(
+        GetProcAddress(mod, "solunar_phase_pacer_new"));
+    a.destroy = reinterpret_cast<PhasePacerApi::FreeFn>(
+        GetProcAddress(mod, "solunar_phase_pacer_free"));
+    a.step = reinterpret_cast<PhasePacerApi::StepFn>(
+        GetProcAddress(mod, "solunar_phase_pacer_step"));
+    a.submit_feedback = reinterpret_cast<PhasePacerApi::SubmitFbFn>(
+        GetProcAddress(mod, "solunar_phase_submit_client_feedback"));
+    return a;
+  }();
+  return api;
+}
+
+struct PhasePacerHandle {
+  void* ptr = nullptr;
+  PhasePacerHandle() = default;
+  PhasePacerHandle(const PhasePacerHandle&) = delete;
+  PhasePacerHandle& operator=(const PhasePacerHandle&) = delete;
+  PhasePacerHandle(PhasePacerHandle&& other) noexcept : ptr(other.ptr) {
+    other.ptr = nullptr;
+  }
+  PhasePacerHandle& operator=(PhasePacerHandle&& other) noexcept {
+    if (this != &other) {
+      Reset();
+      ptr = other.ptr;
+      other.ptr = nullptr;
+    }
+    return *this;
+  }
+  ~PhasePacerHandle() { Reset(); }
+  void Reset() {
+    if (ptr) {
+      const auto& api = GetPhasePacerApi();
+      if (api.destroy) api.destroy(ptr);
+      ptr = nullptr;
+    }
+  }
+  void EnsureInit(double period_sec) {
+    if (ptr) return;
+    const auto& api = GetPhasePacerApi();
+    if (!api.ready()) return;
+    SolunarPhaseConfigC cfg{};
+    cfg.scene_policy = 1;  // Balanced
+    cfg.fps_mode = 0;      // VFR
+    const double hz = (period_sec > 0.0) ? (1.0 / period_sec) : 60.0;
+    cfg.target_fps = static_cast<float>((std::clamp)(hz, 30.0, 480.0));
+    cfg.min_fps = 24.0f;
+    cfg.max_pacing_buffer_us = 45000;
+    cfg.width = 1920;
+    cfg.height = 1080;
+    cfg.is_10bit = 0;
+    ptr = api.create(&cfg);
+  }
+};
+
 double Percentile(std::vector<double>& vals, double p) {
   if (vals.empty()) return 0.0;
   std::sort(vals.begin(), vals.end());
@@ -284,6 +398,9 @@ struct OutputStreamState {
   double frac_vsync_phase = 1.0;
   double oversample_phase = 1.0;
   int consecutive_two_count = 0;
+  PhasePacerHandle phase_pacer;
+  double phase_cushion_frames = 0.0;
+  bool phase_has_decision = false;
 
   // 2-second lightweight telemetry window
   double stats_window_start = 0.0;
@@ -587,6 +704,8 @@ class SolunarWinFramePacer {
     const double now = NowSeconds();
     bool deliver_sync_first = false;
     bool is_shutdown = false;
+    bool has_phase_fb = false;
+    uint8_t phase_fb_bytes[22]{};
     {
       std::lock_guard<std::mutex> lock(queue_mutex_);
       if (shutdown_) {
@@ -721,8 +840,45 @@ class SolunarWinFramePacer {
               st.stats_max_q = st.queue.size();
             }
           }
+          const auto& phase_api = GetPhasePacerApi();
+          if (phase_api.ready()) {
+            st.phase_pacer.EnsureInit(period);
+            if (st.phase_pacer.ptr) {
+              SolunarPhaseClientObsC obs{};
+              const uint64_t now_us = static_cast<uint64_t>(now * 1e6);
+              obs.capture_ts_us = now_us;
+              obs.client_ready_ts_us = now_us;
+              obs.decode_us = 1200;
+              obs.render_us = 500;
+              obs.vsync_period_us = static_cast<uint32_t>(
+                  (std::max)(2000.0, period * 1e6));
+              obs.vsync_phase_err_us = 0;
+              obs.missed_vsync = 0;
+              SolunarPhaseClientDecisionC dec{};
+              if (phase_api.step(st.phase_pacer.ptr, &obs, &dec) == 0) {
+                const double base_cad = (st.last_base_cadence > 0.0)
+                                            ? st.last_base_cadence
+                                            : (period > 0.0 ? period : (1.0 / 60.0));
+                st.phase_cushion_frames =
+                    static_cast<double>(dec.pacing_buffer_us) / (base_cad * 1e6);
+                st.phase_has_decision = true;
+                if (dec.has_feedback != 0) {
+                  has_phase_fb = true;
+                  std::copy(std::begin(dec.feedback_bytes),
+                            std::end(dec.feedback_bytes), phase_fb_bytes);
+                }
+              }
+            }
+          }
           last_global_activity_ = now;
         }
+      }
+    }
+
+    if (has_phase_fb) {
+      const auto& phase_api = GetPhasePacerApi();
+      if (phase_api.submit_feedback) {
+        phase_api.submit_feedback(phase_fb_bytes, sizeof(phase_fb_bytes));
       }
     }
 
@@ -939,6 +1095,7 @@ class SolunarWinFramePacer {
 
         batch.clear();
         std::vector<std::string> log_lines;
+        std::vector<std::array<uint8_t, 22>> phase_fbs;
         bool should_sleep = false;
         const double now = NowSeconds();
         const double nominal_period =
@@ -1000,8 +1157,9 @@ class SolunarWinFramePacer {
 
               const double base_cadence = ComputeBaseCadence(st, period);
               st.last_base_cadence = base_cadence;
-              const double target_cushion =
-                  ComputeTargetCushion(st.jitter_envelope, base_cadence);
+              const double target_cushion = st.phase_has_decision
+                  ? (std::clamp)(st.phase_cushion_frames, 0.25, 6.0)
+                  : ComputeTargetCushion(st.jitter_envelope, base_cadence);
 
               // Advance exact integer VSync-tick counter (or Bresenham phase
               // accumulator for non-integer heterogeneous Hz ratios).
@@ -1023,6 +1181,28 @@ class SolunarWinFramePacer {
                   if (st.last_arrival_time > 0.0 &&
                       (now - st.last_arrival_time) <= vfr_idle_threshold) {
                     st.stats_repeats += 1;
+                    const auto& phase_api = GetPhasePacerApi();
+                    if (phase_api.ready() && st.phase_pacer.ptr) {
+                      SolunarPhaseClientObsC obs{};
+                      const uint64_t now_us = static_cast<uint64_t>(now * 1e6);
+                      obs.capture_ts_us = now_us;
+                      obs.client_ready_ts_us = now_us;
+                      obs.vsync_period_us = static_cast<uint32_t>(
+                          (std::max)(2000.0, period * 1e6));
+                      obs.missed_vsync = 1;
+                      SolunarPhaseClientDecisionC dec{};
+                      if (phase_api.step(st.phase_pacer.ptr, &obs, &dec) == 0) {
+                        st.phase_cushion_frames =
+                            static_cast<double>(dec.pacing_buffer_us) / (base_cadence * 1e6);
+                        st.phase_has_decision = true;
+                        if (dec.has_feedback != 0) {
+                          std::array<uint8_t, 22> fb{};
+                          std::copy(std::begin(dec.feedback_bytes),
+                                    std::end(dec.feedback_bytes), fb.begin());
+                          phase_fbs.push_back(fb);
+                        }
+                      }
+                    }
                   }
                   // Keep integer cadence phase ready so the first frame after
                   // a brief stall presents immediately on the next VSync.
@@ -1113,6 +1293,15 @@ class SolunarWinFramePacer {
             if (!any_queued &&
                 (now - last_global_activity_) > kIdleSleepTimeoutSec) {
               should_sleep = true;
+            }
+          }
+        }
+
+        if (!phase_fbs.empty()) {
+          const auto& phase_api = GetPhasePacerApi();
+          if (phase_api.submit_feedback) {
+            for (const auto& fb : phase_fbs) {
+              phase_api.submit_feedback(fb.data(), fb.size());
             }
           }
         }

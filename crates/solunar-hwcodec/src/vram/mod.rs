@@ -1,5 +1,5 @@
 pub(crate) mod amf;
-pub mod control;
+pub use crate::control;
 pub mod decode;
 pub mod encode;
 pub(crate) mod ffmpeg;
@@ -7,7 +7,9 @@ mod inner;
 pub(crate) mod mfx;
 pub(crate) mod nv;
 
-pub use control::{DecoderControlParams, DecoderTelemetry, EncoderControlParams, EncoderTelemetry};
+pub use crate::control::{
+    DecoderControlParams, DecoderTelemetry, EncoderControlParams, EncoderTelemetry,
+};
 
 pub(crate) const MAX_ADATERS: usize = 16;
 

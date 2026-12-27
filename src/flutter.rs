@@ -115,6 +115,39 @@ pub extern "C" fn solunar_is_debug_mode() -> c_int {
     if hbb_common::is_debug_log_mode() { 1 } else { 0 }
 }
 
+/// Receives a 22-byte 4Hz `ClientPhaseFeedback` packet from the native client pacer
+/// (Windows `solunar_win_pacer.cpp` / macOS `MainFlutterWindow.swift`) and queues it
+/// for piggybacking on SLNP's next outgoing `PKT_PONG` (0 extra UDP packets).
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[no_mangle]
+pub extern "C" fn solunar_phase_submit_client_feedback(bytes: *const u8, len: usize) {
+    if bytes.is_null() || len < 22 {
+        return;
+    }
+    let mut fb22 = [0u8; 22];
+    unsafe {
+        std::ptr::copy_nonoverlapping(bytes, fb22.as_mut_ptr(), 22);
+    }
+    solunar_pulse::set_outgoing_client_phase_feedback(fb22);
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[repr(transparent)]
+struct SyncFnPtr(*const ());
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+unsafe impl Sync for SyncFnPtr {}
+
+/// Anchor `solunar_phase::ffi` C-ABI symbols in the cdylib/staticlib symbol table
+/// so `dlsym(RTLD_DEFAULT, ...)` (macOS) and `GetProcAddress` (Windows) always find them.
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[used]
+static SOLUNAR_PHASE_FFI_ANCHOR: [SyncFnPtr; 4] = [
+    SyncFnPtr(solunar_phase::ffi::solunar_phase_pacer_new as *const ()),
+    SyncFnPtr(solunar_phase::ffi::solunar_phase_pacer_free as *const ()),
+    SyncFnPtr(solunar_phase::ffi::solunar_phase_pacer_update_config as *const ()),
+    SyncFnPtr(solunar_phase::ffi::solunar_phase_pacer_step as *const ()),
+];
+
 // Move this function into `src/platform/windows.rs` if there're more calls to load plugins.
 // Load dll with full path.
 #[cfg(target_os = "windows")]

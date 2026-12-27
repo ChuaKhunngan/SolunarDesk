@@ -30,14 +30,7 @@ use crate::{
     privacy_mode::{is_current_privacy_mode_impl, PRIVACY_MODE_IMPL_WIN_MAG},
     ui_interface::is_installed,
 };
-use hbb_common::{
-    anyhow::anyhow,
-    config,
-    tokio::sync::{
-        mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender},
-        Mutex as TokioMutex,
-    },
-};
+use hbb_common::{anyhow::anyhow, config};
 #[cfg(feature = "hwcodec")]
 use scrap::hwcodec::{HwRamEncoder, HwRamEncoderConfig};
 #[cfg(feature = "vram")]
@@ -63,6 +56,30 @@ use std::{
 };
 
 pub const OPTION_REFRESH: &'static str = "refresh";
+
+/// Protobuf unknown-field varint tag attached to `VideoFrame` carrying the host
+/// capture timestamp in microseconds since stream start (Solunar-Phase 2.0).
+/// Legacy viewers ignore unknown protobuf fields with zero wire incompatibility.
+pub const VIDEO_FRAME_CAPTURE_TS_US_TAG: u32 = 99;
+
+#[inline]
+pub fn attach_capture_ts_us(vf: &mut VideoFrame, capture_ts_us: u64) {
+    vf.special_fields
+        .mut_unknown_fields()
+        .add_varint(VIDEO_FRAME_CAPTURE_TS_US_TAG, capture_ts_us);
+}
+
+#[inline]
+pub fn extract_capture_ts_us(vf: &VideoFrame) -> Option<u64> {
+    for (field_num, value) in vf.special_fields.unknown_fields().iter() {
+        if field_num == VIDEO_FRAME_CAPTURE_TS_US_TAG {
+            if let hbb_common::protobuf::UnknownValueRef::Varint(v) = value {
+                return Some(v);
+            }
+        }
+    }
+    None
+}
 
 mod static_refresh;
 
@@ -180,8 +197,8 @@ impl DxgiRecoveryState {
     }
 }
 
-type FrameFetchedNotifierSender = UnboundedSender<(i32, Option<Instant>)>;
-type FrameFetchedNotifierReceiver = Arc<TokioMutex<UnboundedReceiver<(i32, Option<Instant>)>>>;
+type FrameFetchedNotifierSender = std::sync::mpsc::Sender<(i32, Option<Instant>)>;
+type FrameFetchedNotifierReceiver = Arc<Mutex<std::sync::mpsc::Receiver<(i32, Option<Instant>)>>>;
 
 lazy_static::lazy_static! {
     static ref FRAME_FETCHED_NOTIFIERS: Mutex<HashMap<usize, (FrameFetchedNotifierSender, FrameFetchedNotifierReceiver)>> = Mutex::new(HashMap::default());
@@ -264,13 +281,13 @@ impl VideoFrameController {
         }
     }
 
-    #[tokio::main(flavor = "current_thread")]
-    async fn try_wait_next(&mut self, fetched_conn_ids: &mut HashSet<i32>, timeout_millis: u64) {
+    /// Zero-allocation synchronous wait (replaces per-frame `#[tokio::main]` runtime creation).
+    fn try_wait_next(&mut self, fetched_conn_ids: &mut HashSet<i32>, timeout_millis: u64) {
         if self.send_conn_ids.is_empty() {
             return;
         }
 
-        let timeout_dur = Duration::from_millis(timeout_millis as u64);
+        let timeout_dur = Duration::from_millis(timeout_millis);
         let receiver = {
             match FRAME_FETCHED_NOTIFIERS
                 .lock()
@@ -283,24 +300,13 @@ impl VideoFrameController {
                 }
             }
         };
-        let mut receiver_guard = receiver.lock().await;
-        match tokio::time::timeout(timeout_dur, receiver_guard.recv()).await {
-            Err(_) => {
-                // break if timeout
-                // log::error!("blocking wait frame receiving timeout {}", timeout_millis);
+        let receiver_guard = receiver.lock().unwrap();
+        if let Ok((id, instant)) = receiver_guard.recv_timeout(timeout_dur) {
+            if let Some(tm) = instant {
+                log::trace!("Channel recv latency: {}", tm.elapsed().as_secs_f32());
             }
-            Ok(Some((id, instant))) => {
-                if let Some(tm) = instant {
-                    log::trace!("Channel recv latency: {}", tm.elapsed().as_secs_f32());
-                }
-                fetched_conn_ids.insert(id);
-            }
-            Ok(None) => {
-                // this branch would never be reached
-            }
-        }
-        while !receiver_guard.is_empty() {
-            if let Some((id, instant)) = receiver_guard.recv().await {
+            fetched_conn_ids.insert(id);
+            while let Ok((id, instant)) = receiver_guard.try_recv() {
                 if let Some(tm) = instant {
                     log::trace!("Channel recv latency: {}", tm.elapsed().as_secs_f32());
                 }
@@ -366,8 +372,8 @@ pub fn new(source: VideoSource, idx: usize) -> GenericService {
         .unwrap()
         .entry(idx)
         .or_insert_with(|| {
-            let (tx, rx) = unbounded_channel();
-            (tx, Arc::new(TokioMutex::new(rx)))
+            let (tx, rx) = std::sync::mpsc::channel();
+            (tx, Arc::new(Mutex::new(rx)))
         });
     let vs = VideoService {
         sp: GenericService::new(get_service_name(source, idx), true),
@@ -858,6 +864,13 @@ fn run(vs: VideoService) -> ResultType<()> {
     let mut first_frame = true;
     // Set once the encoder emits its first packet; until then it may legitimately return nothing.
     let mut encoder_warmed_up = false;
+    // When a hot force_idr() is triggered on a static VFR screen, pump one repeat frame on WouldBlock
+    // so the IDR is emitted immediately instead of waiting for the next screen change.
+    let mut pending_idr_push = false;
+    let mut phase_frame_seq: u64 = 0;
+    let mut pending_phase_shift_us: i32 = 0;
+    #[cfg(any(feature = "vram", feature = "hwcodec"))]
+    let mut last_phase_applied_ctrl: Option<(u32, u32, u32, Option<u8>, Option<u8>)> = None;
     let capture_width = c.width;
     let capture_height = c.height;
     #[cfg(all(target_os = "macos", feature = "hwcodec"))]
@@ -878,6 +891,7 @@ fn run(vs: VideoService) -> ResultType<()> {
         let active_cb = active.clone();
         let sp_cb = sp.clone();
         let recorder_cb = recorder.clone();
+        let start_cb = start;
         let disp = display_idx;
         let cap_w = capture_width;
         let cap_h = capture_height;
@@ -886,6 +900,8 @@ fn run(vs: VideoService) -> ResultType<()> {
                 return;
             }
             vf.display = disp as _;
+            let cap_ts_us = start_cb.elapsed().as_micros().min(u64::MAX as u128) as u64;
+            attach_capture_ts_us(&mut vf, cap_ts_us);
             let mut msg = Message::new();
             msg.set_video_frame(vf);
             recorder_cb
@@ -957,10 +973,33 @@ fn run(vs: VideoService) -> ResultType<()> {
             && refresh_allowed(first_frame, encoder_warmed_up, encoder.latency_free())
         {
             if vs.source.is_monitor() {
-                let _ = try_broadcast_display_changed(&sp, display_idx, &c, true);
+                // If display geometry/count actually changed, try_broadcast_display_changed bails SWITCH.
+                try_broadcast_display_changed(&sp, display_idx, &c, true)?;
             }
-            log::info!("switch to refresh");
-            bail!("SWITCH");
+            let has_pending_screenshot = SCREENSHOTS
+                .lock()
+                .unwrap()
+                .contains_key(&(vs.source, display_idx));
+            if !first_frame
+                && encoder_warmed_up
+                && !has_pending_screenshot
+                && encoder.supports_force_idr()
+            {
+                sp.set_option_bool(OPTION_REFRESH, false);
+                match encoder.force_idr() {
+                    Ok(()) => {
+                        pending_idr_push = true;
+                        log::info!("hot force_idr on OPTION_REFRESH (no encoder teardown)");
+                    }
+                    Err(err) => {
+                        log::warn!("hot force_idr failed ({err:?}), falling back to SWITCH");
+                        bail!("SWITCH");
+                    }
+                }
+            } else {
+                log::info!("switch to refresh");
+                bail!("SWITCH");
+            }
         }
         if scrap::codec::enable_hwcodec_option() != initial_hwcodec {
             log::info!(
@@ -1139,6 +1178,7 @@ fn run(vs: VideoService) -> ResultType<()> {
 
         let time = now - start;
         let ms = (time.as_secs() * 1000 + time.subsec_millis() as u64) as i64;
+        let capture_ts_us = time.as_micros().min(u64::MAX as u128) as u64;
         let is_cfr =
             VIDEO_QOS.lock().unwrap().effective_fps_mode() == video_qos::FpsMode::Cfr;
         let capture_timeout = if is_cfr {
@@ -1154,6 +1194,7 @@ fn run(vs: VideoService) -> ResultType<()> {
             Ok(frame) => {
                 repeat_encode_counter = 0;
                 if frame.valid() {
+                    pending_idr_push = false;
                     let screenshot_key = (vs.source, display_idx);
                     let screenshot = SCREENSHOTS.lock().unwrap().remove(&screenshot_key);
                     if let Some(mut screenshot) = screenshot {
@@ -1220,6 +1261,7 @@ fn run(vs: VideoService) -> ResultType<()> {
                         &sp,
                         frame,
                         ms,
+                        capture_ts_us,
                         &mut encoder,
                         recorder.clone(),
                         &mut encode_fail_counter,
@@ -1242,6 +1284,114 @@ fn run(vs: VideoService) -> ResultType<()> {
                     } else if async_push {
                         update_ema_us(&HOST_CAPTURE_US, effective_cap_us);
                         VIDEO_QOS.lock().unwrap().record_encode_time_ms(enc_ms);
+                    }
+                    // Solunar-Phase 2.0 Host convex optimization step: feed live encoder
+                    // telemetry + SLNP link state and apply atomic runtime control.
+                    if !result.send_conn_ids.is_empty() || async_push {
+                        phase_frame_seq = phase_frame_seq.wrapping_add(1);
+                        #[cfg(any(feature = "vram", feature = "hwcodec"))]
+                        let telem = encoder.telemetry();
+                        #[cfg(not(any(feature = "vram", feature = "hwcodec")))]
+                        let telem: Option<()> = None;
+                        let net_info = crate::net_kernel::get_net_kernel_info();
+                        let slnp_target_kbps = if net_info.congestion_target_kbps > 0 {
+                            net_info.congestion_target_kbps
+                        } else {
+                            encoder.bitrate().max(20_000)
+                        };
+                        let link_bw_kbps = net_info.tx_kbps.max(slnp_target_kbps).max(20_000);
+                        #[cfg(any(feature = "vram", feature = "hwcodec"))]
+                        let (obs_enc_us, obs_conv_us, obs_bytes, obs_qp, obs_satd, obs_key) =
+                            if let Some(t) = telem {
+                                (
+                                    if t.last_encode_us > 0 { t.last_encode_us } else { enc_us },
+                                    if t.last_convert_us > 0 { t.last_convert_us } else { prep_us },
+                                    t.last_frame_bytes,
+                                    t.last_frame_qp,
+                                    t.last_frame_satd,
+                                    t.last_frame_is_key,
+                                )
+                            } else {
+                                (enc_us, prep_us, 0, 0, 0, false)
+                            };
+                        #[cfg(not(any(feature = "vram", feature = "hwcodec")))]
+                        let (obs_enc_us, obs_conv_us, obs_bytes, obs_qp, obs_satd, obs_key) = {
+                            let _ = telem;
+                            (enc_us, prep_us, 0u32, 0u32, 0u32, false)
+                        };
+                        let is_10bit = encoder.yuvfmt().pixfmt == scrap::Pixfmt::P010
+                            || encoder.is_hdr10();
+                        let obs = solunar_phase::HostFrameObservation {
+                            frame_id: phase_frame_seq,
+                            capture_ts_us,
+                            encode_us: obs_enc_us,
+                            host_convert_us: obs_conv_us,
+                            frame_bytes: obs_bytes,
+                            frame_qp: obs_qp,
+                            frame_satd: obs_satd,
+                            is_key: obs_key,
+                            net_rtt_us: 0,
+                            link_bw_kbps,
+                            slnp_target_kbps,
+                            loss_permille: net_info.loss_permille.min(u16::MAX as u32) as u16,
+                            net_queue_us: 0,
+                            input: solunar_phase::InputActivity::default(),
+                        };
+                        let decision_opt = {
+                            let mut qos = VIDEO_QOS.lock().unwrap();
+                            if let Some(fb22) = solunar_pulse::take_latest_client_phase_feedback() {
+                                qos.phase_v2_on_client_feedback(fb22, capture_ts_us);
+                            }
+                            qos.phase_v2_step(
+                                capture_width as u32,
+                                capture_height as u32,
+                                is_10bit,
+                                obs,
+                            )
+                        };
+                        if let Some(decision) = decision_opt {
+                            pending_phase_shift_us =
+                                decision.capture_phase_shift_us.clamp(-900, 900);
+                            #[cfg(any(feature = "vram", feature = "hwcodec"))]
+                            {
+                                let next_tuple = (
+                                    decision.target_bitrate_kbps,
+                                    decision.vbv_window_ms,
+                                    decision.max_frame_bytes,
+                                    decision.min_qp,
+                                    decision.max_qp,
+                                );
+                                let should_apply = match last_phase_applied_ctrl {
+                                    None => true,
+                                    Some((prev_br, prev_vbv, prev_mfb, prev_min_q, prev_max_q)) => {
+                                        let br_diff = prev_br.abs_diff(next_tuple.0);
+                                        br_diff * 50 >= prev_br.max(1)
+                                            || prev_vbv != next_tuple.1
+                                            || prev_mfb != next_tuple.2
+                                            || prev_min_q != next_tuple.3
+                                            || prev_max_q != next_tuple.4
+                                    }
+                                };
+                                if should_apply {
+                                    let ctrl = scrap::codec::EncoderControlParams {
+                                        kbitrate: Some(decision.target_bitrate_kbps as i32),
+                                        framerate: None,
+                                        vbv_window_ms: Some(decision.vbv_window_ms as i32),
+                                        max_frame_bytes: Some(if decision.max_frame_bytes > 0 {
+                                            Some(decision.max_frame_bytes)
+                                        } else {
+                                            None
+                                        }),
+                                        min_qp: Some(decision.min_qp),
+                                        max_qp: Some(decision.max_qp),
+                                        force_idr: false,
+                                    };
+                                    if encoder.apply_runtime_control(&ctrl).is_ok() {
+                                        last_phase_applied_ctrl = Some(next_tuple);
+                                    }
+                                }
+                            }
+                        }
                     }
                     static_refresh.on_frame_encoded(&result);
                     frame_controller.set_send(now, result.send_conn_ids);
@@ -1299,13 +1449,16 @@ fn run(vs: VideoService) -> ResultType<()> {
                     }
                 }
                 let mut cfr_sent = false;
-                if is_cfr && !first_frame {
+                let force_repeat_for_idr = pending_idr_push;
+                if (is_cfr || force_repeat_for_idr) && !first_frame {
+                    pending_idr_push = false;
                     if !yuv.is_empty() {
                         let send_conn_ids = handle_one_frame(
                             display_idx,
                             &sp,
                             EncodeInput::YUV(&yuv),
                             ms,
+                            capture_ts_us,
                             &mut encoder,
                             recorder.clone(),
                             &mut encode_fail_counter,
@@ -1327,6 +1480,7 @@ fn run(vs: VideoService) -> ResultType<()> {
                                 &sp,
                                 EncodeInput::Repeat,
                                 ms,
+                                capture_ts_us,
                                 &mut encoder,
                                 recorder.clone(),
                                 &mut encode_fail_counter,
@@ -1363,6 +1517,7 @@ fn run(vs: VideoService) -> ResultType<()> {
                                 &sp,
                                 EncodeInput::YUV(&yuv),
                                 ms,
+                                capture_ts_us,
                                 &mut encoder,
                                 recorder.clone(),
                                 &mut encode_fail_counter,
@@ -1388,6 +1543,7 @@ fn run(vs: VideoService) -> ResultType<()> {
                                 &sp,
                                 EncodeInput::Repeat,
                                 ms,
+                                capture_ts_us,
                                 &mut encoder,
                                 recorder.clone(),
                                 &mut encode_fail_counter,
@@ -1481,6 +1637,16 @@ fn run(vs: VideoService) -> ResultType<()> {
             // Absolute-deadline pacing with 1.5ms tail spin avoids Windows
             // thread::sleep 1-3ms oversleep drift at 60/120/144Hz.
             next_frame_deadline += spf;
+            // Solunar-Phase 2.0 Smith-Predictor PLL capture phase nudge: smoothly
+            // aligns host capture phase to the client VSync beat without frame jumps.
+            let phase_nudge_us = std::mem::take(&mut pending_phase_shift_us);
+            if phase_nudge_us > 0 {
+                next_frame_deadline += Duration::from_micros(phase_nudge_us as u64);
+            } else if phase_nudge_us < 0 {
+                next_frame_deadline = next_frame_deadline
+                    .checked_sub(Duration::from_micros((-phase_nudge_us) as u64))
+                    .unwrap_or(next_frame_deadline);
+            }
             let now_after = time::Instant::now();
             if next_frame_deadline <= now_after {
                 if now_after.duration_since(next_frame_deadline) > spf.saturating_mul(2) {
@@ -1886,6 +2052,7 @@ fn handle_one_frame(
     sp: &GenericService,
     frame: EncodeInput,
     ms: i64,
+    capture_ts_us: u64,
     encoder: &mut Encoder,
     recorder: Arc<Mutex<Option<Recorder>>>,
     encode_fail_counter: &mut usize,
@@ -1912,6 +2079,7 @@ fn handle_one_frame(
             *encode_fail_counter = 0;
             *encoder_warmed_up = true;
             vf.display = display as _;
+            attach_capture_ts_us(&mut vf, capture_ts_us);
             let mut msg = Message::new();
             msg.set_video_frame(vf);
             recorder
@@ -2230,7 +2398,9 @@ fn handle_screenshot(screenshot: Screenshot, msg: String, w: usize, h: usize, da
 
 #[cfg(test)]
 mod tests {
-    use super::refresh_allowed;
+    use super::{attach_capture_ts_us, extract_capture_ts_us, refresh_allowed};
+    use base::message_proto::VideoFrame;
+    use hbb_common::protobuf::Message as ProtoMessage;
 
     #[test]
     fn refresh_waits_for_hw_encoder_warmup() {
@@ -2243,5 +2413,18 @@ mod tests {
         assert!(refresh_allowed(false, false, true));
         // Nothing fed yet: no warm-up to lose, and a refresh can restart a stalled capturer.
         assert!(refresh_allowed(true, false, false));
+    }
+
+    #[test]
+    fn video_frame_capture_ts_us_unknown_field_roundtrip() {
+        let mut vf = VideoFrame::new();
+        vf.display = 1;
+        attach_capture_ts_us(&mut vf, 123_456_789);
+        assert_eq!(extract_capture_ts_us(&vf), Some(123_456_789));
+
+        let bytes = vf.write_to_bytes().expect("serialize VideoFrame");
+        let parsed = VideoFrame::parse_from_bytes(&bytes).expect("parse VideoFrame");
+        assert_eq!(parsed.display, 1);
+        assert_eq!(extract_capture_ts_us(&parsed), Some(123_456_789));
     }
 }

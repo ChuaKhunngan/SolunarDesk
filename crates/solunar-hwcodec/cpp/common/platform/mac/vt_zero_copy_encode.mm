@@ -33,6 +33,8 @@ int solunar_vt_zc_encode_iosurface(void *handle, void *iosurface,
                                    int64_t pts_ms, int force_keyframe,
                                    SolunarVtZcCallback cb, void *user_data);
 int solunar_vt_zc_set_bitrate(void *handle, int kbs);
+int solunar_vt_zc_set_rate_control(void *handle, int avg_kbs, int peak_kbs,
+                                   int fps);
 void solunar_vt_zc_destroy(void *handle);
 }
 
@@ -524,6 +526,50 @@ extern "C" int solunar_vt_zc_set_bitrate(void *handle, int kbs) {
   bool ok = SetCfIntProperty(enc->session,
                              kVTCompressionPropertyKey_AverageBitRate,
                              kbs * 1000);
+  return ok ? 0 : -1;
+}
+
+extern "C" int solunar_vt_zc_set_rate_control(void *handle, int avg_kbs,
+                                              int peak_kbs, int fps) {
+  if (!handle) return -1;
+  auto *enc = static_cast<SolunarVtZcEncoder *>(handle);
+  std::lock_guard<std::mutex> lock(enc->encode_mu);
+  if (!enc->session) return -1;
+  bool ok = true;
+  if (avg_kbs > 0) {
+    enc->kbs = avg_kbs;
+    ok &= SetCfIntProperty(enc->session,
+                           kVTCompressionPropertyKey_AverageBitRate,
+                           avg_kbs * 1000);
+  }
+  if (fps > 0 && fps <= 480) {
+    enc->fps = fps;
+    ok &= SetCfIntProperty(enc->session,
+                           kVTCompressionPropertyKey_ExpectedFrameRate, fps);
+  }
+  if (peak_kbs > 0) {
+    // Enforce a safe >= 1.5x peak headroom over average bitrate so keyframe
+    // bursts never trigger kVTEncodeInfo_FrameDropped on Apple Media Engine.
+    int safe_peak_kbs = std::max(peak_kbs, (enc->kbs * 3) / 2);
+    double bytes_per_sec = static_cast<double>(safe_peak_kbs) * 125.0;
+    double window_sec = 1.0;
+    CFNumberRef limit_bytes = CFNumberCreate(
+        kCFAllocatorDefault, kCFNumberDoubleType, &bytes_per_sec);
+    CFNumberRef limit_secs =
+        CFNumberCreate(kCFAllocatorDefault, kCFNumberDoubleType, &window_sec);
+    if (limit_bytes && limit_secs) {
+      const void *vals[2] = {limit_bytes, limit_secs};
+      CFArrayRef limits = CFArrayCreate(kCFAllocatorDefault, vals, 2,
+                                        &kCFTypeArrayCallBacks);
+      if (limits) {
+        VTSessionSetProperty(enc->session,
+                             kVTCompressionPropertyKey_DataRateLimits, limits);
+        CFRelease(limits);
+      }
+    }
+    if (limit_bytes) CFRelease(limit_bytes);
+    if (limit_secs) CFRelease(limit_secs);
+  }
   return ok ? 0 : -1;
 }
 

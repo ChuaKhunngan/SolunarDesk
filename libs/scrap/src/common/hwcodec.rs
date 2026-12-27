@@ -226,7 +226,8 @@ mod mac_vt_zc {
     use std::ffi::c_void;
     use std::os::raw::c_int;
     use std::slice;
-    use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+    use hwcodec::control::{EncoderControlParams, EncoderTelemetry};
+    use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, AtomicUsize, Ordering};
     use std::sync::mpsc::{channel, Sender};
     use std::sync::{Arc, Condvar, Mutex};
     use std::thread::JoinHandle;
@@ -263,7 +264,75 @@ mod mac_vt_zc {
             user_data: *mut c_void,
         ) -> c_int;
         fn solunar_vt_zc_set_bitrate(handle: *mut c_void, kbs: c_int) -> c_int;
+        fn solunar_vt_zc_set_rate_control(
+            handle: *mut c_void,
+            avg_kbs: c_int,
+            peak_kbs: c_int,
+            fps: c_int,
+        ) -> c_int;
         fn solunar_vt_zc_destroy(handle: *mut c_void);
+    }
+
+    struct VtTelemetryShared {
+        frames_encoded: AtomicU64,
+        idr_count: AtomicU64,
+        reconfig_count: AtomicU64,
+        last_encode_us: AtomicU32,
+        avg_encode_us: AtomicU32,
+        last_frame_bytes: AtomicU32,
+        last_frame_is_key: AtomicBool,
+        current_bitrate_kbps: AtomicI32,
+        current_framerate: AtomicI32,
+    }
+
+    impl VtTelemetryShared {
+        fn new(kbs: u32, fps: i32) -> Self {
+            Self {
+                frames_encoded: AtomicU64::new(0),
+                idr_count: AtomicU64::new(0),
+                reconfig_count: AtomicU64::new(0),
+                last_encode_us: AtomicU32::new(0),
+                avg_encode_us: AtomicU32::new(0),
+                last_frame_bytes: AtomicU32::new(0),
+                last_frame_is_key: AtomicBool::new(false),
+                current_bitrate_kbps: AtomicI32::new(kbs as i32),
+                current_framerate: AtomicI32::new(fps),
+            }
+        }
+
+        fn record_frame(&self, bytes: u32, is_key: bool, encode_us: u32) {
+            self.frames_encoded.fetch_add(1, Ordering::Relaxed);
+            if is_key {
+                self.idr_count.fetch_add(1, Ordering::Relaxed);
+            }
+            self.last_frame_bytes.store(bytes, Ordering::Relaxed);
+            self.last_frame_is_key.store(is_key, Ordering::Relaxed);
+            if encode_us > 0 {
+                self.last_encode_us.store(encode_us, Ordering::Relaxed);
+                let prev = self.avg_encode_us.load(Ordering::Relaxed);
+                let next = if prev == 0 {
+                    encode_us
+                } else {
+                    ((prev as u64 * 7 + encode_us as u64) / 8) as u32
+                };
+                self.avg_encode_us.store(next, Ordering::Relaxed);
+            }
+        }
+
+        fn snapshot(&self) -> EncoderTelemetry {
+            EncoderTelemetry {
+                frames_encoded: self.frames_encoded.load(Ordering::Relaxed),
+                idr_count: self.idr_count.load(Ordering::Relaxed),
+                reconfig_count: self.reconfig_count.load(Ordering::Relaxed),
+                last_encode_us: self.last_encode_us.load(Ordering::Relaxed),
+                avg_encode_us: self.avg_encode_us.load(Ordering::Relaxed),
+                last_frame_bytes: self.last_frame_bytes.load(Ordering::Relaxed),
+                last_frame_is_key: self.last_frame_is_key.load(Ordering::Relaxed),
+                current_bitrate_kbps: self.current_bitrate_kbps.load(Ordering::Relaxed),
+                current_framerate: self.current_framerate.load(Ordering::Relaxed),
+                ..Default::default()
+            }
+        }
     }
 
     struct AsyncEncodedPacket {
@@ -284,6 +353,8 @@ mod mac_vt_zc {
         width: usize,
         height: usize,
         fps_hint: Arc<AtomicU32>,
+        pending_force_idr: AtomicBool,
+        telemetry: Arc<VtTelemetryShared>,
         submit_times: Arc<Mutex<VecDeque<(i64, Instant)>>>,
         in_flight: Arc<(Mutex<usize>, Condvar)>,
         async_ctx: Option<*mut AsyncPushContext>,
@@ -328,12 +399,15 @@ mod mac_vt_zc {
             if handle.is_null() {
                 return Err(());
             }
+            let clamped_fps = fps.clamp(15, 240);
             Ok(Self {
                 handle,
                 frames: Box::new(Vec::with_capacity(4)),
                 width,
                 height,
-                fps_hint: Arc::new(AtomicU32::new(fps.clamp(15, 240) as u32)),
+                fps_hint: Arc::new(AtomicU32::new(clamped_fps as u32)),
+                pending_force_idr: AtomicBool::new(false),
+                telemetry: Arc::new(VtTelemetryShared::new(kbs, clamped_fps)),
                 submit_times: Arc::new(Mutex::new(VecDeque::with_capacity(16))),
                 in_flight: Arc::new((Mutex::new(0), Condvar::new())),
                 async_ctx: None,
@@ -414,6 +488,7 @@ mod mac_vt_zc {
             let in_flight = self.in_flight.clone();
             let async_emitted = self.async_emitted.clone();
             let async_micro_paced = self.async_micro_paced.clone();
+            let telemetry = self.telemetry.clone();
 
             let thread = match std::thread::Builder::new()
                 .name("solunar-vt-zc-tx".to_string())
@@ -468,12 +543,15 @@ mod mac_vt_zc {
                         }
                         last_send_at = Some(Instant::now());
 
+                        let frame_bytes = pkt.data.len().min(u32::MAX as usize) as u32;
+                        let is_key = pkt.key == 1;
+                        telemetry.record_frame(frame_bytes, is_key, encode_us);
                         let mut vf = VideoFrame::new();
                         let frames = EncodedVideoFrames {
                             frames: vec![EncodedVideoFrame {
                                 data: Bytes::from(pkt.data),
                                 pts: pkt.pts,
-                                key: pkt.key == 1,
+                                key: is_key,
                                 ..Default::default()
                             }]
                             .into(),
@@ -554,12 +632,17 @@ mod mac_vt_zc {
                 }
                 q.push_back((ms, t0));
             }
+            let force_idr = if self.pending_force_idr.swap(false, Ordering::AcqRel) {
+                1
+            } else {
+                0
+            };
             let ret = unsafe {
                 solunar_vt_zc_encode_iosurface(
                     self.handle,
                     iosurface,
                     ms,
-                    0,
+                    force_idr,
                     Self::callback,
                     (&mut *self.frames) as *mut Vec<EncodeFrame> as *mut c_void,
                 )
@@ -574,6 +657,14 @@ mod mac_vt_zc {
                 self.stat_eagain += 1;
             } else if ret == 0 {
                 self.stat_emitted += self.frames.len() as u32;
+                let enc_us = elapsed_us.min(u32::MAX as u64) as u32;
+                for f in self.frames.iter() {
+                    self.telemetry.record_frame(
+                        f.data.len().min(u32::MAX as usize) as u32,
+                        f.key == 1,
+                        enc_us,
+                    );
+                }
             }
             let window_ms = self.stat_window_start.elapsed().as_millis();
             if window_ms >= 5000 && self.stat_calls > 0 {
@@ -612,13 +703,85 @@ mod mac_vt_zc {
             Ok(std::mem::take(&mut *self.frames))
         }
 
+        pub fn request_force_idr(&self) {
+            self.pending_force_idr.store(true, Ordering::Release);
+        }
+
         pub fn set_bitrate(&mut self, kbs: i32) -> Result<(), ()> {
             let ret = unsafe { solunar_vt_zc_set_bitrate(self.handle, kbs as c_int) };
             if ret == 0 {
+                self.telemetry
+                    .current_bitrate_kbps
+                    .store(kbs, Ordering::Relaxed);
+                self.telemetry
+                    .reconfig_count
+                    .fetch_add(1, Ordering::Relaxed);
                 Ok(())
             } else {
                 Err(())
             }
+        }
+
+        pub fn apply_runtime_control(
+            &mut self,
+            params: &EncoderControlParams,
+            clamped_kbs: Option<i32>,
+        ) -> Result<Option<u32>, ()> {
+            if params.force_idr {
+                self.request_force_idr();
+            }
+            let avg_kbs = clamped_kbs.unwrap_or(0);
+            let fps = params.framerate.filter(|&f| f > 0).unwrap_or(0);
+            let peak_kbs = if avg_kbs > 0 {
+                let target_fps = if fps > 0 {
+                    fps
+                } else {
+                    self.fps_hint.load(Ordering::Relaxed) as i32
+                }
+                .max(1);
+                let from_max_frame = params
+                    .max_frame_bytes
+                    .flatten()
+                    .map(|bytes| ((bytes as u64 * 8 * target_fps as u64) / 1000).min(i32::MAX as u64) as i32)
+                    .unwrap_or(0);
+                let default_peak = (avg_kbs as i64 * 3 / 2).min(i32::MAX as i64) as i32;
+                from_max_frame.max(default_peak)
+            } else {
+                0
+            };
+            if avg_kbs > 0 || fps > 0 {
+                let ret = unsafe {
+                    solunar_vt_zc_set_rate_control(
+                        self.handle,
+                        avg_kbs as c_int,
+                        peak_kbs as c_int,
+                        fps as c_int,
+                    )
+                };
+                if ret != 0 {
+                    return Err(());
+                }
+                if avg_kbs > 0 {
+                    self.telemetry
+                        .current_bitrate_kbps
+                        .store(avg_kbs, Ordering::Relaxed);
+                }
+                if fps > 0 {
+                    self.set_fps_hint(fps as u32);
+                    self.telemetry
+                        .current_framerate
+                        .store(fps, Ordering::Relaxed);
+                }
+                self.telemetry
+                    .reconfig_count
+                    .fetch_add(1, Ordering::Relaxed);
+                return Ok(if avg_kbs > 0 { Some(avg_kbs as u32) } else { None });
+            }
+            Ok(None)
+        }
+
+        pub fn telemetry(&self) -> EncoderTelemetry {
+            self.telemetry.snapshot()
         }
 
         pub fn width(&self) -> usize {
@@ -1054,6 +1217,78 @@ impl EncoderApi for HwRamEncoder {
 
     fn bitrate(&self) -> u32 {
         self.bitrate
+    }
+
+    fn supports_force_idr(&self) -> bool {
+        #[cfg(target_os = "macos")]
+        {
+            self.vt_zc.is_some()
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            false
+        }
+    }
+
+    fn force_idr(&mut self) -> ResultType<()> {
+        #[cfg(target_os = "macos")]
+        if let Some(vt) = self.vt_zc.as_ref() {
+            vt.request_force_idr();
+        }
+        Ok(())
+    }
+
+    #[cfg(any(feature = "vram", feature = "hwcodec"))]
+    fn apply_runtime_control(
+        &mut self,
+        params: &crate::codec::EncoderControlParams,
+    ) -> ResultType<()> {
+        let ceiling_key = format!("ram:{}", self.config.name);
+        let hw_ceiling = learned_bitrate_ceiling(&ceiling_key);
+        let effective_ceiling = self
+            .config
+            .max_bitrate_kbps
+            .filter(|&v| v >= 400)
+            .map(|v| v.min(hw_ceiling))
+            .unwrap_or(hw_ceiling);
+        let clamped_kbs = params.kbitrate.filter(|&k| k > 0).map(|k| {
+            let b = (k as u32).clamp(400, effective_ceiling);
+            Self::check_bitrate_range(&self.config, b) as i32
+        });
+        #[cfg(target_os = "macos")]
+        if let Some(vt) = self.vt_zc.as_mut() {
+            match vt.apply_runtime_control(params, clamped_kbs) {
+                Ok(Some(new_kbs)) => {
+                    self.bitrate = new_kbs;
+                }
+                Ok(None) => {}
+                Err(()) => {
+                    if let Some(k) = clamped_kbs {
+                        if (k as u32) > self.bitrate && self.bitrate >= 50_000 {
+                            record_learned_bitrate_ceiling(&ceiling_key, self.bitrate);
+                        }
+                    }
+                }
+            }
+            return Ok(());
+        }
+        if let Some(k) = clamped_kbs {
+            if let Some(enc) = self.encoder.as_mut() {
+                if enc.set_bitrate(k).is_ok() {
+                    self.bitrate = k as u32;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[cfg(any(feature = "vram", feature = "hwcodec"))]
+    fn telemetry(&self) -> Option<crate::codec::EncoderTelemetry> {
+        #[cfg(target_os = "macos")]
+        if let Some(vt) = self.vt_zc.as_ref() {
+            return Some(vt.telemetry());
+        }
+        None
     }
 
     fn support_changing_quality(&self) -> bool {

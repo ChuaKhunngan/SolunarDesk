@@ -69,6 +69,12 @@ pub struct PulseBbrState {
     pub loss_permille: u32,
     /// Live transport-layer primary-lane inflight bytes updated by `PulseEngine`.
     pub live_inflight_bytes: usize,
+    /// Optional dynamic inflight cap override from `HostPhaseController` (Solunar-Phase 2.0).
+    pub inflight_cap_override_bytes: Option<usize>,
+    /// Latest 22-byte `ClientPhaseFeedback` received by the Host via `PKT_PONG`.
+    pub latest_client_phase_feedback: Option<[u8; 22]>,
+    /// Outgoing 22-byte `ClientPhaseFeedback` queued by the Client for the next `PKT_PONG`.
+    pub outgoing_client_phase_feedback: Option<[u8; 22]>,
     pub target_bitrate_kbps: f64,
     /// Soft reference ceiling recorded after real congestion (used only for telemetry
     /// and gentle re-entry, never as a hard permanent lock).
@@ -106,6 +112,9 @@ impl PulseBbrState {
             safe_bw_kbps: init.clamp(12_000, 20_000),
             loss_permille: 0,
             live_inflight_bytes: 0,
+            inflight_cap_override_bytes: None,
+            latest_client_phase_feedback: None,
+            outgoing_client_phase_feedback: None,
             target_bitrate_kbps: init.clamp(MIN_BITRATE_KBPS, 25_000) as f64,
             congested_ceiling_kbps: None,
             active_class: LinkClass::WiFi,
@@ -497,6 +506,9 @@ impl PulseBbrState {
     /// - `Wan`: `2.5 × BDP` using `max(btlbw, target/2)` bounded to `256 KB..2 MB` so
     ///   stable 30-50ms fiber WAN sustains 100-200+ Mbps cleanly!
     pub fn inflight_cap_bytes(&self) -> usize {
+        if let Some(override_bytes) = self.inflight_cap_override_bytes {
+            return override_bytes.clamp(64 * 1024, 4 * 1024 * 1024);
+        }
         match self.link_class() {
             LinkClass::Wired => 4 * 1024 * 1024,
             LinkClass::WiFiStrong => {

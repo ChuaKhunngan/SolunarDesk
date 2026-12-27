@@ -11,14 +11,29 @@ pub const SLNP_MAX_PAYLOAD: usize = 1320;
 pub const LANE_PRIMARY: u8 = 0;
 pub const LANE_INPUT: u8 = 1;
 pub const LANE_AUDIO: u8 = 2;
+pub const LANE_VIDEO: u8 = 3;
 
 /// Capability flags carried in `PKT_HELLO` / `PKT_HELLO_ACK` header `flags` byte.
 pub const HELLO_FLAG_EXT_SACK: u8 = 1 << 0;
 pub const HELLO_FLAG_AUDIO_LANE: u8 = 1 << 1;
+pub const HELLO_FLAG_VIDEO_LANE: u8 = 1 << 2;
+pub const HELLO_FLAG_PHASE_FEEDBACK: u8 = 1 << 3;
+pub const HELLO_FLAG_PQC_HYBRID: u8 = 1 << 4;
 pub const HELLO_FLAGS_V15: u8 = HELLO_FLAG_EXT_SACK | HELLO_FLAG_AUDIO_LANE;
+pub const HELLO_FLAGS_V20: u8 =
+    HELLO_FLAGS_V15 | HELLO_FLAG_VIDEO_LANE | HELLO_FLAG_PHASE_FEEDBACK | HELLO_FLAG_PQC_HYBRID;
 
 /// Flag on `PKT_ACK` indicating 1024-bit extended SACK bitmap (140 bytes instead of 44).
 pub const ACK_FLAG_EXT_SACK: u8 = 1 << 0;
+
+/// Flags on `PKT_DATA` for GOP-aware video lane & stateless explicit-nonce encryption.
+pub const DATA_FLAG_KEYFRAME: u8 = 1 << 0;
+pub const DATA_FLAG_DISCARDABLE: u8 = 1 << 1;
+pub const DATA_FLAG_EXPLICIT_NONCE: u8 = 1 << 2;
+
+/// Flag on `PKT_PONG` indicating a 22-byte `ClientPhaseFeedback` tail payload is attached.
+pub const PONG_FLAG_PHASE_FEEDBACK: u8 = 1 << 0;
+pub const PONG_PHASE_FEEDBACK_LEN: usize = 22;
 
 pub const PKT_HELLO: u8 = 0x01;
 pub const PKT_HELLO_ACK: u8 = 0x02;
@@ -30,6 +45,27 @@ pub const PKT_PING: u8 = 0x30;
 pub const PKT_PONG: u8 = 0x31;
 pub const PKT_LANE_OPEN: u8 = 0x40;
 pub const PKT_LANE_OPEN_ACK: u8 = 0x41;
+
+/// Encodes optional 22-byte `ClientPhaseFeedback` into a `PKT_PONG` header flag + payload.
+/// Legacy peers that do not negotiate `HELLO_FLAG_PHASE_FEEDBACK` receive `(0, Vec::new())`.
+#[inline]
+pub fn encode_pong_phase_feedback(feedback: Option<&[u8; PONG_PHASE_FEEDBACK_LEN]>) -> (u8, Vec<u8>) {
+    match feedback {
+        Some(bytes) => (PONG_FLAG_PHASE_FEEDBACK, bytes.to_vec()),
+        None => (0, Vec::new()),
+    }
+}
+
+/// Decodes a 22-byte `ClientPhaseFeedback` from a `PKT_PONG` packet when `PONG_FLAG_PHASE_FEEDBACK` is set.
+#[inline]
+pub fn decode_pong_phase_feedback(flags: u8, payload: &[u8]) -> Option<[u8; PONG_PHASE_FEEDBACK_LEN]> {
+    if (flags & PONG_FLAG_PHASE_FEEDBACK) == 0 || payload.len() < PONG_PHASE_FEEDBACK_LEN {
+        return None;
+    }
+    let mut out = [0u8; PONG_PHASE_FEEDBACK_LEN];
+    out.copy_from_slice(&payload[..PONG_PHASE_FEEDBACK_LEN]);
+    Some(out)
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SlnpHeader {
@@ -193,5 +229,23 @@ mod tests {
         assert_eq!(dec_leg.sack_mask[0], mask[0]);
         assert_eq!(dec_leg.sack_mask[15], 0);
         assert_eq!(dec_leg.rx_kbps, 495_000);
+    }
+
+    #[test]
+    fn pong_phase_feedback_22b_roundtrip_and_legacy_compat() {
+        let mut fb = [0u8; PONG_PHASE_FEEDBACK_LEN];
+        for (i, b) in fb.iter_mut().enumerate() {
+            *b = (i as u8).wrapping_mul(11);
+        }
+        let (flags, payload) = encode_pong_phase_feedback(Some(&fb));
+        assert_eq!(flags, PONG_FLAG_PHASE_FEEDBACK);
+        assert_eq!(payload.len(), PONG_PHASE_FEEDBACK_LEN);
+        assert_eq!(decode_pong_phase_feedback(flags, &payload), Some(fb));
+
+        let (leg_flags, leg_payload) = encode_pong_phase_feedback(None);
+        assert_eq!(leg_flags, 0);
+        assert!(leg_payload.is_empty());
+        assert_eq!(decode_pong_phase_feedback(leg_flags, &leg_payload), None);
+        assert_eq!(decode_pong_phase_feedback(PONG_FLAG_PHASE_FEEDBACK, &[1, 2, 3]), None);
     }
 }

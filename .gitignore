@@ -66,3 +66,4 @@ flutter/*.sh
 !/docs/ja.html
 !/docs/ko.html
 !/docs/es.html
+/tools/

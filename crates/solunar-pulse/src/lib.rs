@@ -11,6 +11,7 @@
 pub const MODULE_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 pub mod bbr;
+pub mod crypto;
 pub mod engine;
 pub mod gf256;
 pub mod protocol;
@@ -88,6 +89,23 @@ impl Drop for PulseSessionHandle {
 fn shared_bbr() -> &'static Arc<StdMutex<PulseBbrState>> {
     static BBR: std::sync::OnceLock<Arc<StdMutex<PulseBbrState>>> = std::sync::OnceLock::new();
     BBR.get_or_init(|| Arc::new(StdMutex::new(PulseBbrState::new(25_000))))
+}
+
+/// Queues the Client's latest 22-byte `ClientPhaseFeedback` (4Hz) for piggybacking
+/// onto the next outgoing SLNP `PKT_PONG` packet (0 extra UDP packets).
+pub fn set_outgoing_client_phase_feedback(fb22: [u8; 22]) {
+    if let Ok(mut bbr) = shared_bbr().lock() {
+        bbr.outgoing_client_phase_feedback = Some(fb22);
+    }
+}
+
+/// Takes the latest 22-byte `ClientPhaseFeedback` received by the Host via SLNP `PKT_PONG`,
+/// returning `None` if no fresh feedback has arrived since the last drain.
+pub fn take_latest_client_phase_feedback() -> Option<[u8; 22]> {
+    shared_bbr()
+        .lock()
+        .ok()
+        .and_then(|mut bbr| bbr.latest_client_phase_feedback.take())
 }
 
 unsafe fn cstr_to_str<'a>(ptr: *const c_char) -> Option<&'a str> {

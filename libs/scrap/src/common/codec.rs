@@ -7,6 +7,8 @@ use std::{
 
 #[cfg(feature = "hwcodec")]
 use crate::hwcodec::*;
+#[cfg(any(feature = "vram", feature = "hwcodec"))]
+pub use hwcodec::control::{EncoderControlParams, EncoderTelemetry};
 #[cfg(feature = "mediacodec")]
 use crate::mediacodec::{MediaCodecDecoder, H264_DECODER_SUPPORT, H265_DECODER_SUPPORT};
 #[cfg(feature = "vram")]
@@ -108,19 +110,25 @@ pub trait EncoderApi {
 
     fn bitrate(&self) -> u32;
 
+    /// Whether this encoder supports hot in-place IDR generation via `force_idr()`
+    /// without tearing down and recreating the encoder session.
+    fn supports_force_idr(&self) -> bool {
+        false
+    }
+
     /// Request an immediate IDR keyframe on the next encoded frame (reserved for SLNP / pacing).
     fn force_idr(&mut self) -> ResultType<()> {
         Ok(())
     }
 
-    /// Atomically apply runtime encoder control parameters (reserved for SLNP / pacing).
-    #[cfg(feature = "vram")]
+    /// Atomically apply runtime encoder control parameters (Solunar-Phase 2.0 / SLNP).
+    #[cfg(any(feature = "vram", feature = "hwcodec"))]
     fn apply_runtime_control(&mut self, _params: &EncoderControlParams) -> ResultType<()> {
         Ok(())
     }
 
-    /// Query hardware encoder telemetry snapshot (reserved for SLNP / pacing).
-    #[cfg(feature = "vram")]
+    /// Query hardware encoder telemetry snapshot (Solunar-Phase 2.0 / SLNP).
+    #[cfg(any(feature = "vram", feature = "hwcodec"))]
     fn telemetry(&self) -> Option<EncoderTelemetry> {
         None
     }

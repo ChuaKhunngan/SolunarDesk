@@ -1655,6 +1655,65 @@ final class SolunarFramePacer {
         return rustIsDebugFn?() != 0
     }
 
+    private struct SolunarPhaseConfigC {
+        var scene_policy: UInt32
+        var fps_mode: UInt32
+        var target_fps: Float
+        var min_fps: Float
+        var max_pacing_buffer_us: UInt32
+        var width: UInt32
+        var height: UInt32
+        var is_10bit: UInt8
+        var _pad0: UInt8 = 0
+        var _pad1: UInt8 = 0
+        var _pad2: UInt8 = 0
+    }
+
+    private struct SolunarPhaseClientObsC {
+        var capture_ts_us: UInt64
+        var client_ready_ts_us: UInt64
+        var decode_us: UInt32
+        var render_us: UInt32
+        var vsync_period_us: UInt32
+        var vsync_phase_err_us: Int32
+        var input_event_count: UInt32
+        var drag_velocity: Float
+        var missed_vsync: UInt8
+        var gamepad_active: UInt8
+        var _pad0: UInt8 = 0
+        var _pad1: UInt8 = 0
+    }
+
+    private struct SolunarPhaseClientDecisionC {
+        var pacing_buffer_us: UInt32 = 0
+        var max_display_delay: UInt32 = 0
+        var interact_prob: Float = 0
+        var cvar_jitter_us: UInt32 = 0
+        var has_feedback: UInt8 = 0
+        var feedback_bytes: (UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8,
+                             UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8,
+                             UInt8, UInt8, UInt8, UInt8, UInt8, UInt8) = (0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0)
+        var _pad: UInt8 = 0
+    }
+
+    private typealias PhaseNewFn = @convention(c) (UnsafeRawPointer?) -> UnsafeMutableRawPointer?
+    private typealias PhaseFreeFn = @convention(c) (UnsafeMutableRawPointer?) -> Void
+    private typealias PhaseStepFn = @convention(c) (UnsafeMutableRawPointer?, UnsafeRawPointer?, UnsafeMutableRawPointer?) -> Int32
+    private typealias PhaseSubmitFbFn = @convention(c) (UnsafePointer<UInt8>?, Int) -> Void
+
+    private static let phaseNewFn: PhaseNewFn? = {
+        dlsym(UnsafeMutableRawPointer(bitPattern: -2), "solunar_phase_pacer_new").map { unsafeBitCast($0, to: PhaseNewFn.self) }
+    }()
+    private static let phaseFreeFn: PhaseFreeFn? = {
+        dlsym(UnsafeMutableRawPointer(bitPattern: -2), "solunar_phase_pacer_free").map { unsafeBitCast($0, to: PhaseFreeFn.self) }
+    }()
+    private static let phaseStepFn: PhaseStepFn? = {
+        dlsym(UnsafeMutableRawPointer(bitPattern: -2), "solunar_phase_pacer_step").map { unsafeBitCast($0, to: PhaseStepFn.self) }
+    }()
+    private static let phaseSubmitFbFn: PhaseSubmitFbFn? = {
+        dlsym(UnsafeMutableRawPointer(bitPattern: -2), "solunar_phase_submit_client_feedback").map { unsafeBitCast($0, to: PhaseSubmitFbFn.self) }
+    }()
+
     private static var globalLock = os_unfair_lock_s()
     private static var _globalEnabled: Bool = false
 
@@ -1710,6 +1769,9 @@ final class SolunarFramePacer {
     private var fracVsyncPhase: Double = 1.0
     private var oversamplePhase: Double = 1.0
     private var consecutiveTwoCount: Int = 0
+    private var phasePacer: UnsafeMutableRawPointer?
+    private var phaseCushionFrames: Double = 0.0
+    private var phaseHasDecision: Bool = false
 
     // 2-second lightweight telemetry window (active in both ON and OFF modes)
     private var statsWindowStart: CFTimeInterval = 0
@@ -1934,11 +1996,44 @@ final class SolunarFramePacer {
         }
     }
 
+    private func ensurePhasePacerLocked(period: CFTimeInterval) {
+        if phasePacer != nil { return }
+        guard let createFn = Self.phaseNewFn else { return }
+        let hz = period > 0 ? (1.0 / period) : 60.0
+        var cfg = SolunarPhaseConfigC(
+            scene_policy: 1,
+            fps_mode: 0,
+            target_fps: Float(min(480.0, max(30.0, hz))),
+            min_fps: 24.0,
+            max_pacing_buffer_us: 45_000,
+            width: 1920,
+            height: 1080,
+            is_10bit: 0
+        )
+        phasePacer = withUnsafePointer(to: &cfg) { createFn(UnsafeRawPointer($0)) }
+    }
+
+    private static func extractFeedbackBytes(_ dec: SolunarPhaseClientDecisionC) -> [UInt8] {
+        let b = dec.feedback_bytes
+        return [b.0, b.1, b.2, b.3, b.4, b.5, b.6, b.7, b.8, b.9, b.10,
+                b.11, b.12, b.13, b.14, b.15, b.16, b.17, b.18, b.19, b.20, b.21]
+    }
+
+    private static func submitPhaseFeedback(_ bytes: [UInt8]) {
+        guard let fn = phaseSubmitFbFn, bytes.count == 22 else { return }
+        bytes.withUnsafeBufferPointer { buf in
+            if let base = buf.baseAddress {
+                fn(base, 22)
+            }
+        }
+    }
+
     func enqueue(_ buffer: CVPixelBuffer) {
         let now = CACurrentMediaTime()
         var linkToStart: CVDisplayLink?
         var needCreateLink = false
         var targetDisplayId: CGDirectDisplayID = 0
+        var feedbackToSend: [UInt8]?
 
         os_unfair_lock_lock(&lock)
         if isShutdown {
@@ -2020,6 +2115,38 @@ final class SolunarFramePacer {
             }
         }
 
+        if let stepFn = Self.phaseStepFn {
+            ensurePhasePacerLocked(period: period)
+            if let ptr = phasePacer {
+                let nowUs = UInt64(max(0.0, now * 1_000_000.0))
+                var obs = SolunarPhaseClientObsC(
+                    capture_ts_us: nowUs,
+                    client_ready_ts_us: nowUs,
+                    decode_us: 1200,
+                    render_us: 500,
+                    vsync_period_us: UInt32(max(2000.0, period * 1_000_000.0)),
+                    vsync_phase_err_us: 0,
+                    input_event_count: 0,
+                    drag_velocity: 0,
+                    missed_vsync: 0,
+                    gamepad_active: 0
+                )
+                var dec = SolunarPhaseClientDecisionC()
+                if withUnsafePointer(to: &obs, { oPtr in
+                    withUnsafeMutablePointer(to: &dec) { dPtr in
+                        stepFn(ptr, UnsafeRawPointer(oPtr), UnsafeMutableRawPointer(dPtr))
+                    }
+                }) == 0 {
+                    let baseCad = lastBaseCadence > 0 ? lastBaseCadence : (period > 0 ? period : (1.0 / 60.0))
+                    phaseCushionFrames = Double(dec.pacing_buffer_us) / (baseCad * 1_000_000.0)
+                    phaseHasDecision = true
+                    if dec.has_feedback != 0 {
+                        feedbackToSend = Self.extractFeedbackBytes(dec)
+                    }
+                }
+            }
+        }
+
         if !isRunning {
             if let existing = displayLink {
                 isRunning = true
@@ -2030,6 +2157,10 @@ final class SolunarFramePacer {
             }
         }
         os_unfair_lock_unlock(&lock)
+
+        if let fb = feedbackToSend {
+            Self.submitPhaseFeedback(fb)
+        }
 
         if needCreateLink {
             createAndStartDisplayLink(displayId: targetDisplayId)
@@ -2090,14 +2221,21 @@ final class SolunarFramePacer {
 
     func shutdown() {
         var linkToStop: CVDisplayLink?
+        var pacerToFree: UnsafeMutableRawPointer?
         os_unfair_lock_lock(&lock)
         isShutdown = true
         isRunning = false
         queue.removeAll()
         linkToStop = displayLink
         displayLink = nil
+        pacerToFree = phasePacer
+        phasePacer = nil
+        phaseHasDecision = false
         os_unfair_lock_unlock(&lock)
 
+        if let ptr = pacerToFree {
+            Self.phaseFreeFn?(ptr)
+        }
         if let link = linkToStop {
             CVDisplayLinkStop(link)
         }
@@ -2149,6 +2287,7 @@ final class SolunarFramePacer {
         var frameToDeliver: CVPixelBuffer?
         var linkToStop: CVDisplayLink?
         var logLine: String?
+        var feedbackToSend: [UInt8]?
 
         os_unfair_lock_lock(&lock)
         if isShutdown {
@@ -2174,7 +2313,9 @@ final class SolunarFramePacer {
         let vfrIdleThreshold = max(period * 4.0, 0.075)
         let baseCadence = computeBaseCadenceLocked(period: period)
         lastBaseCadence = baseCadence
-        let targetCushion = computeTargetCushionLocked(baseCadence: baseCadence)
+        let targetCushion = phaseHasDecision
+            ? min(6.0, max(0.25, phaseCushionFrames))
+            : computeTargetCushionLocked(baseCadence: baseCadence)
 
         var isDue = false
         if lockedDivisor >= 1.0 {
@@ -2197,6 +2338,33 @@ final class SolunarFramePacer {
             if isDue {
                 if lastArrivalTime > 0 && (now - lastArrivalTime) <= vfrIdleThreshold {
                     statsRepeats += 1
+                    if let stepFn = Self.phaseStepFn, let ptr = phasePacer {
+                        let nowUs = UInt64(max(0.0, now * 1_000_000.0))
+                        var obs = SolunarPhaseClientObsC(
+                            capture_ts_us: nowUs,
+                            client_ready_ts_us: nowUs,
+                            decode_us: 0,
+                            render_us: 0,
+                            vsync_period_us: UInt32(max(2000.0, period * 1_000_000.0)),
+                            vsync_phase_err_us: 0,
+                            input_event_count: 0,
+                            drag_velocity: 0,
+                            missed_vsync: 1,
+                            gamepad_active: 0
+                        )
+                        var dec = SolunarPhaseClientDecisionC()
+                        if withUnsafePointer(to: &obs, { oPtr in
+                            withUnsafeMutablePointer(to: &dec) { dPtr in
+                                stepFn(ptr, UnsafeRawPointer(oPtr), UnsafeMutableRawPointer(dPtr))
+                            }
+                        }) == 0 {
+                            phaseCushionFrames = Double(dec.pacing_buffer_us) / (baseCadence * 1_000_000.0)
+                            phaseHasDecision = true
+                            if dec.has_feedback != 0 {
+                                feedbackToSend = Self.extractFeedbackBytes(dec)
+                            }
+                        }
+                    }
                 }
                 vsyncTicksRemaining = 0
                 if fracVsyncPhase > 1.0 { fracVsyncPhase = 1.0 }
@@ -2209,6 +2377,9 @@ final class SolunarFramePacer {
             }
             logLine = maybeFlushStatsLocked(now: now, enabled: true)
             os_unfair_lock_unlock(&lock)
+            if let fb = feedbackToSend {
+                Self.submitPhaseFeedback(fb)
+            }
             if let line = logLine {
                 Self.emitLog(line)
             }

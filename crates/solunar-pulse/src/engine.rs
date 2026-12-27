@@ -24,9 +24,11 @@ use tokio::sync::{mpsc, oneshot};
 use crate::bbr::PulseBbrState;
 use crate::gf256::{FecParityPacket, RlncDecoder, RlncEncoder};
 use crate::protocol::{
-    SackPayload, SlnpHeader, ACK_FLAG_EXT_SACK, HELLO_FLAGS_V15, HELLO_FLAG_AUDIO_LANE,
-    HELLO_FLAG_EXT_SACK, LANE_AUDIO, LANE_INPUT, LANE_PRIMARY, PKT_ACK, PKT_DATA, PKT_FEC,
-    PKT_HELLO, PKT_HELLO_ACK, PKT_LANE_OPEN, PKT_LANE_OPEN_ACK, PKT_NACK, PKT_PING, PKT_PONG,
+    decode_pong_phase_feedback, encode_pong_phase_feedback, SackPayload, SlnpHeader,
+    ACK_FLAG_EXT_SACK, DATA_FLAG_DISCARDABLE, DATA_FLAG_KEYFRAME, HELLO_FLAGS_V20,
+    HELLO_FLAG_AUDIO_LANE, HELLO_FLAG_EXT_SACK, HELLO_FLAG_PHASE_FEEDBACK, HELLO_FLAG_VIDEO_LANE,
+    LANE_AUDIO, LANE_INPUT, LANE_PRIMARY, LANE_VIDEO, PKT_ACK, PKT_DATA, PKT_FEC, PKT_HELLO,
+    PKT_HELLO_ACK, PKT_LANE_OPEN, PKT_LANE_OPEN_ACK, PKT_NACK, PKT_PING, PKT_PONG,
     SLNP_MAX_PAYLOAD,
 };
 
@@ -235,8 +237,10 @@ impl LaneRxState {
         if msg_diff < 0 || hdr.frag_cnt == 0 || hdr.frag_idx >= hdr.frag_cnt {
             return Vec::new();
         }
+        let mut completed_msg_id: Option<u32> = None;
         if hdr.frag_cnt == 1 {
             self.ready_msgs.insert(hdr.msg_id, payload.to_vec());
+            completed_msg_id = Some(hdr.msg_id);
         } else {
             let entry = self.assembling.entry(hdr.msg_id).or_insert_with(|| PendingMsg {
                 frag_cnt: hdr.frag_cnt as usize,
@@ -256,6 +260,20 @@ impl LaneRxState {
                         full.extend_from_slice(&f);
                     }
                     self.ready_msgs.insert(hdr.msg_id, full);
+                    completed_msg_id = Some(hdr.msg_id);
+                }
+            }
+        }
+        // GOP-safe IDR fast-forward on LANE_VIDEO: a completed keyframe immediately
+        // clears any stalled older GOP fragments so lost P-frames never cause HoL stalls.
+        if hdr.lane_id == LANE_VIDEO && (hdr.flags & DATA_FLAG_KEYFRAME) != 0 {
+            if let Some(idr_id) = completed_msg_id {
+                if (idr_id.wrapping_sub(self.next_deliver_msg_id) as i32) > 0 {
+                    self.assembling
+                        .retain(|&id, _| (id.wrapping_sub(idr_id) as i32) >= 0);
+                    self.ready_msgs
+                        .retain(|&id, _| (id.wrapping_sub(idr_id) as i32) >= 0);
+                    self.next_deliver_msg_id = idr_id;
                 }
             }
         }
@@ -295,13 +313,17 @@ impl LaneTxState {
     }
 
     fn enqueue_message(&mut self, lane_id: u8, payload: &[u8]) {
+        self.enqueue_message_with_flags(lane_id, payload, 0);
+    }
+
+    fn enqueue_message_with_flags(&mut self, lane_id: u8, payload: &[u8], flags: u8) {
         let msg_id = self.next_msg_id;
         self.next_msg_id = self.next_msg_id.wrapping_add(1);
         if payload.is_empty() {
             let hdr = SlnpHeader {
                 pkt_type: PKT_DATA,
                 lane_id,
-                flags: 0,
+                flags,
                 seq: 0,
                 msg_id,
                 frag_idx: 0,
@@ -317,7 +339,7 @@ impl LaneTxState {
             let hdr = SlnpHeader {
                 pkt_type: PKT_DATA,
                 lane_id,
-                flags: 0,
+                flags,
                 seq: 0,
                 msg_id,
                 frag_idx: idx as u16,
@@ -326,6 +348,21 @@ impl LaneTxState {
             };
             self.pending_frags.push_back((hdr, chunk.to_vec()));
         }
+    }
+
+    /// GOP-safe video enqueue: a fresh IDR keyframe purges any unsent stale P-frame
+    /// fragments so the new keyframe immediately jumps to the wire.
+    #[allow(dead_code)]
+    fn enqueue_video_frame(&mut self, payload: &[u8], is_keyframe: bool) {
+        if is_keyframe {
+            self.pending_frags.clear();
+        }
+        let flags = if is_keyframe {
+            DATA_FLAG_KEYFRAME
+        } else {
+            DATA_FLAG_DISCARDABLE
+        };
+        self.enqueue_message_with_flags(LANE_VIDEO, payload, flags);
     }
 
     fn on_sack(&mut self, sack: SackPayload) -> u64 {
@@ -541,7 +578,7 @@ impl PulseSession {
                             std::thread::yield_now();
                         }
                         let spacing_ns =
-                            ((pkt.len() as u64) * 8_000_000) / (rate_kbps.max(12_000) as u64);
+                            ((pkt.len() as u64) * 8_000_000) / (rate_kbps.max(1_500) as u64);
                         let now2 = Instant::now();
                         next_tx = next_tx.max(now2) + Duration::from_nanos(spacing_ns);
                     }
@@ -571,6 +608,8 @@ impl PulseSession {
             let mut peer_audio_open = false;
             let mut peer_ext_sack = false;
             let mut peer_audio_cap = false;
+            let mut _peer_video_cap = false;
+            let mut peer_phase_feedback = false;
 
             let mut tick = tokio::time::interval(Duration::from_millis(1));
             tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -720,7 +759,7 @@ impl PulseSession {
                                     let hdr = SlnpHeader {
                                         pkt_type: PKT_HELLO,
                                         lane_id: LANE_PRIMARY,
-                                        flags: HELLO_FLAGS_V15,
+                                        flags: HELLO_FLAGS_V20,
                                         seq: 0,
                                         msg_id: 0,
                                         frag_idx: 0,
@@ -871,10 +910,12 @@ impl PulseSession {
                             PKT_HELLO => {
                                 peer_ext_sack = (hdr.flags & HELLO_FLAG_EXT_SACK) != 0;
                                 peer_audio_cap = (hdr.flags & HELLO_FLAG_AUDIO_LANE) != 0;
+                                _peer_video_cap = (hdr.flags & HELLO_FLAG_VIDEO_LANE) != 0;
+                                peer_phase_feedback = (hdr.flags & HELLO_FLAG_PHASE_FEEDBACK) != 0;
                                 let ack = SlnpHeader {
                                     pkt_type: PKT_HELLO_ACK,
                                     lane_id: LANE_PRIMARY,
-                                    flags: hdr.flags & HELLO_FLAGS_V15,
+                                    flags: hdr.flags & HELLO_FLAGS_V20,
                                     seq: 0,
                                     msg_id: 0,
                                     frag_idx: 0,
@@ -894,6 +935,8 @@ impl PulseSession {
                             PKT_HELLO_ACK => {
                                 peer_ext_sack = (hdr.flags & HELLO_FLAG_EXT_SACK) != 0;
                                 peer_audio_cap = (hdr.flags & HELLO_FLAG_AUDIO_LANE) != 0;
+                                _peer_video_cap = (hdr.flags & HELLO_FLAG_VIDEO_LANE) != 0;
+                                peer_phase_feedback = (hdr.flags & HELLO_FLAG_PHASE_FEEDBACK) != 0;
                                 let rtt_us = now_us(epoch).wrapping_sub(hdr.ts_us);
                                 if let Ok(mut bbr) = bbr_shared.lock() {
                                     bbr.on_probe_rtt_us(rtt_us, now);
@@ -934,22 +977,36 @@ impl PulseSession {
                                 }
                             }
                             PKT_PING => {
+                                let fb_opt = if peer_phase_feedback {
+                                    bbr_shared
+                                        .lock()
+                                        .ok()
+                                        .and_then(|b| b.outgoing_client_phase_feedback)
+                                } else {
+                                    None
+                                };
+                                let (pong_flags, pong_payload) =
+                                    encode_pong_phase_feedback(fb_opt.as_ref());
                                 let pong = SlnpHeader {
                                     pkt_type: PKT_PONG,
                                     lane_id: LANE_PRIMARY,
-                                    flags: 0,
+                                    flags: pong_flags,
                                     seq: 0,
                                     msg_id: 0,
                                     frag_idx: 0,
                                     frag_cnt: 0,
                                     ts_us: hdr.ts_us,
                                 };
-                                let _ = send_datagram(&pong.encode_with_payload(&[]));
+                                let _ = send_datagram(&pong.encode_with_payload(&pong_payload));
                             }
                             PKT_PONG => {
                                 let rtt_us = now_us(epoch).wrapping_sub(hdr.ts_us);
+                                let phase_fb = decode_pong_phase_feedback(hdr.flags, payload);
                                 if let Ok(mut bbr) = bbr_shared.lock() {
                                     bbr.on_probe_rtt_us(rtt_us, now);
+                                    if let Some(fb22) = phase_fb {
+                                        bbr.latest_client_phase_feedback = Some(fb22);
+                                    }
                                     stats_c.rtprop_us.store(bbr.rtprop_us, Ordering::Relaxed);
                                 }
                             }
@@ -1169,7 +1226,7 @@ impl PulseSession {
                             let hdr = SlnpHeader {
                                 pkt_type: PKT_HELLO,
                                 lane_id: LANE_PRIMARY,
-                                flags: HELLO_FLAGS_V15,
+                                flags: HELLO_FLAGS_V20,
                                 seq: 0,
                                 msg_id: 0,
                                 frag_idx: 0,
@@ -1531,5 +1588,97 @@ impl PulseSession {
             stats,
             epoch,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn video_lane_idr_clears_hol_stall_immediately_while_primary_stays_ordered() {
+        let now = Instant::now();
+        let mut video_rx = LaneRxState::new(now);
+
+        // Deliver msg 0 normally
+        let out0 = video_rx.ingest_fragment(
+            SlnpHeader {
+                pkt_type: PKT_DATA,
+                lane_id: LANE_VIDEO,
+                flags: DATA_FLAG_KEYFRAME,
+                seq: 0,
+                msg_id: 0,
+                frag_idx: 0,
+                frag_cnt: 1,
+                ts_us: 100,
+            },
+            b"idr-0",
+        );
+        assert_eq!(out0.len(), 1);
+        assert_eq!(&out0[0][..], b"idr-0");
+
+        // msg 1 (P-frame) loses frag 1 of 2 -> stalled in `assembling`
+        let out1 = video_rx.ingest_fragment(
+            SlnpHeader {
+                pkt_type: PKT_DATA,
+                lane_id: LANE_VIDEO,
+                flags: DATA_FLAG_DISCARDABLE,
+                seq: 1,
+                msg_id: 1,
+                frag_idx: 0,
+                frag_cnt: 2,
+                ts_us: 200,
+            },
+            b"p1-part0",
+        );
+        assert!(out1.is_empty());
+
+        // msg 2 (new IDR keyframe) arrives complete -> MUST fast-forward and clear msg 1 HoL!
+        let out2 = video_rx.ingest_fragment(
+            SlnpHeader {
+                pkt_type: PKT_DATA,
+                lane_id: LANE_VIDEO,
+                flags: DATA_FLAG_KEYFRAME,
+                seq: 3,
+                msg_id: 2,
+                frag_idx: 0,
+                frag_cnt: 1,
+                ts_us: 300,
+            },
+            b"idr-2",
+        );
+        assert_eq!(out2.len(), 1);
+        assert_eq!(&out2[0][..], b"idr-2");
+        assert!(video_rx.assembling.is_empty());
+
+        // Verify LANE_PRIMARY still enforces strict ordering (never skips for NaCl compat).
+        let mut primary_rx = LaneRxState::new(now);
+        let p_out = primary_rx.ingest_fragment(
+            SlnpHeader {
+                pkt_type: PKT_DATA,
+                lane_id: LANE_PRIMARY,
+                flags: DATA_FLAG_KEYFRAME,
+                seq: 1,
+                msg_id: 1,
+                frag_idx: 0,
+                frag_cnt: 1,
+                ts_us: 100,
+            },
+            b"primary-1",
+        );
+        assert!(p_out.is_empty());
+    }
+
+    #[test]
+    fn video_lane_tx_idr_purges_stale_pending_pframes() {
+        let mut tx = LaneTxState::new();
+        tx.enqueue_video_frame(&vec![0xAB; 3000], false); // 3 fragments of stale P-frame
+        assert_eq!(tx.pending_frags.len(), 3);
+
+        // Fresh IDR arrives before stale P-frame leaves -> purges pending_frags!
+        tx.enqueue_video_frame(b"fresh-idr", true);
+        assert_eq!(tx.pending_frags.len(), 1);
+        assert_eq!(tx.pending_frags[0].0.flags, DATA_FLAG_KEYFRAME);
+        assert_eq!(tx.pending_frags[0].0.lane_id, LANE_VIDEO);
     }
 }

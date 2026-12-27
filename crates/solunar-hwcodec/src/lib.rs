@@ -2,6 +2,8 @@
 pub const MODULE_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 pub mod common;
+#[path = "vram/control.rs"]
+pub mod control;
 pub mod ffmpeg;
 pub mod ffmpeg_ram;
 pub mod mux;

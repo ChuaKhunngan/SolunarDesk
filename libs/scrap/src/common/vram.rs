@@ -418,6 +418,10 @@ impl EncoderApi for VRamEncoder {
         self.bitrate
     }
 
+    fn supports_force_idr(&self) -> bool {
+        true
+    }
+
     fn force_idr(&mut self) -> ResultType<()> {
         self.encoder
             .force_idr()
