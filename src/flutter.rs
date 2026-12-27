@@ -307,16 +307,15 @@ pub fn update_client_phase_10bit(is_10bit: bool) {
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 #[no_mangle]
-pub extern "C" fn solunar_phase_get_client_config(
-    out_cfg: *mut solunar_phase::ffi::SolunarPhaseConfigC,
-) -> u64 {
+pub extern "C" fn solunar_phase_get_client_config(out_cfg: *mut c_void) -> u64 {
     let gen = CLIENT_PHASE_CONFIG_GEN.load(Ordering::Acquire);
     if gen == 0 || out_cfg.is_null() {
         return gen;
     }
+    let out_ptr = out_cfg as *mut solunar_phase::ffi::SolunarPhaseConfigC;
     if let Ok(cfg) = CLIENT_PHASE_CONFIG.read() {
         unsafe {
-            *out_cfg = solunar_phase::ffi::SolunarPhaseConfigC {
+            *out_ptr = solunar_phase::ffi::SolunarPhaseConfigC {
                 scene_policy: cfg.scene_policy,
                 fps_mode: cfg.fps_mode,
                 target_fps: cfg.target_fps,
