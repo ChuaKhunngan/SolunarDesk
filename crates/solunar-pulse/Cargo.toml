@@ -17,7 +17,7 @@ path = "src/bin/pulse_bench.rs"
 solunar-protocol = { path = "../solunar-protocol" }
 aes-gcm = "0.10"
 bytes = "1"
-fips203 = "0.5"
+fips203 = "0.4"
 hkdf = "0.12"
 log = "0.4"
 rand_core = { version = "0.6", features = ["getrandom"] }
