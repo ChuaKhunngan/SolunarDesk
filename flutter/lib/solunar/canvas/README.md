@@ -21,6 +21,7 @@ Instead of forcing rigid "one-window-per-monitor" remote desktop layouts, `solun
   - **macOS (`CanvasRenderBackend.metalDirect`)**: Per-`NSWindow` `CAMetalLayer` direct-out (`solunar/cv_texture` → `setDirectMetalOverlay`) with multi-layer `uvRect` cropping, `.rgba16Float` EDR (`edrExtendedLinear`), and independent per-screen `CVDisplayLink` pacing — a `120 Hz` ProMotion screen and a `60 Hz` external monitor never throttle each other.
   - **Windows (`CanvasRenderBackend.d3d11DirectComposition`)**: Per-`HWND` multi-piece DirectComposition + `IDXGISwapChain4` (`org.solunar.solunardesk/host` → `setDirectSurfaceOverlay`) with isolated D3D11 devices, shared `ID3D11Fence` synchronization, and per-monitor `hdr10Pq` / `autoTonemap` routing.
 - **Encoder Envelope &amp; Automatic 2×2 Tile Packing**: Evaluates stitched canvas bounds against `CanvasEncoderConstraints` (`8192×4320` for HEVC/AV1, `4096×4096` for H.264) and automatically selects between direct `singleCanvasCrop` and `tilePackedCrop` (2×2 tile grid) when ultra-wide multi-monitor canvases exceed hardware encoder width ceilings (e.g., triple 4K `11520×2160`).
+- **Built-In Live Virtual Display Studio (Windows &amp; macOS)**: Add, remove, resize, and rotate virtual displays directly from the SolunarCanvas bottom dock without leaving your session — powered natively by **`CGVirtualDisplay`** on macOS (Display P3 primaries + guarded EDR, curated 16:10 Retina / 16:9 / Ultrawide / Portrait modes, 90° rotation, up to 120 Hz ProMotion, and exact `CGDisplayMode` restoration on disconnect) and **`SolunarVDD v0.6.11.0`** on Windows (with WHQL-signed Amyuni `usbmmidd_v2` fallback in Microsoft Store MSIX builds).
 - **Clean Fullscreen vs. Windowed Decoupling**: Exiting fullscreen or resetting (`resetToSingle()`) cleanly restores native 1:1 multi-monitor windows with zero residual overlay state.
 
 ---
@@ -37,23 +38,23 @@ Instead of forcing rigid "one-window-per-monitor" remote desktop layouts, `solun
 | **Mixed Refresh Rates (`120 Hz + 60 Hz`)** | Global compositor throttles entire session to lowest Hz | **Independent per-screen pacing** (`CVDisplayLink` per `NSWindow` / per-`HWND` DComp) + designated primary `FramePacer` |
 | **Mixed HDR + SDR Monitors** | Single global SDR/HDR toggle; washes out SDR or clips HDR | **Per-surface `CanvasHdrMode`** (`edrExtendedLinear` / `hdr10Pq` / `autoTonemap` / `sdr`) |
 | **Occluded Layer Dragging** | Pointer jumps to upper layer mid-drag | **Drag-lock projection (`lockedDisplayIndex`)** preserves continuous drag across overlapping layers |
-| **Live Virtual Display Studio** | External scripts / OS Display Settings | **Built-in bottom dock**: add/remove displays, 16:9 / 16:10 / Ultrawide / Portrait presets &amp; **90° rotation** mid-session |
+| **Live Virtual Display Studio** | External scripts / OS Display Settings | **Built-in bottom dock** (`SolunarVDD` on Windows / `CGVirtualDisplay` on macOS): 16:9 / 16:10 / Ultrawide / Portrait presets &amp; **90° rotation** mid-session |
 
-### 2.2 Integrated Virtual Display Drivers Comparison
+### 2.2 Windows Virtual Display Driver Comparison (`SolunarVDD` vs. `SudoVDA` vs. Amyuni)
 
-`SolunarCanvas` orchestrates remote virtual displays live mid-session across three OS driver backends depending on the host platform and packaging channel:
+On Windows hosts, `SolunarCanvas` ships with **`SolunarVDD v0.6.11.0`** (derived from upstream `SudoVDA` and tailored end-to-end for SolunarCanvas) while supporting WHQL-signed **Amyuni `usbmmidd_v2`** as the Microsoft Store MSIX fallback:
 
-| Capability | ⚡ `SolunarVDD` (`v0.6.11.0`, Built-In) | 🍏 `CGVirtualDisplay` (macOS Native) | 🧩 Amyuni `usbmmidd_v2` (MSIX Fallback) |
+| Capability | ⚡ `SolunarVDD` (`v0.6.11.0`, Built-In) | 🔧 Upstream `SudoVDA` *(Origin)* | 🧩 Amyuni `usbmmidd_v2` *(MSIX Fallback)* |
 | :--- | :--- | :--- | :--- |
-| **Target Host &amp; Channel** | Windows 10/11 x64 *(GitHub Installer &amp; Portable)* | macOS 12.3+ Apple Silicon *(all macOS builds)* | Windows 10/11 x64 *(Microsoft Store MSIX builds)* |
-| **Driver Architecture** | Built-in UMDF 2.25 / **`IddCx 1.10+`** *(evolved from SudoVDA)* | Native CoreGraphics private virtual display API | Third-party WHQL-signed Indirect Display Driver |
-| **10-Bit HDR10 / Wide Gamut** | ✅ **True 10-bit PQ HDR10** (CTA-861 static metadata EDID + `FP16` swapchain) | ✅ **Display P3** primaries + guarded **EDR** | ❌ 8-bit SDR only |
-| **Hardware Cursor Separation** | ✅ Dedicated 64×64 alpha/XOR HW cursor plane | ✅ Native macOS cursor plane | ⚠️ Basic / OS-managed |
-| **Ultrawide &amp; Portrait Modes** | ✅ Built-in 16:10 (`3840×2400`, `2560×1600`), 21:9/32:9 (`3440×1440`, `5120×1440`), &amp; native Portrait (`1080×1920`–`2160×3840`) | ✅ Curated 16:10 Retina, 16:9, Ultrawide, &amp; Portrait modes | ⚠️ Limited standard resolutions |
-| **Max Refresh Rate** | Up to **240 Hz** *(custom preferred modes supported)* | Up to **120 Hz** ProMotion | Up to **60–120 Hz** *(mode-dependent)* |
-| **90° Live Rotation &amp; Canvas Linkage** | ✅ Native mid-session rotation &amp; 1-click CCD activation | ✅ Native mid-session rotation &amp; exact **`CGDisplayMode` restore** on disconnect | ⚠️ Standard OS display rotation |
-| **GPU Binding &amp; Multi-Monitor** | ✅ Up to 10 virtual monitors + explicit DXGI GPU LUID binding (`IOCTL_SET_RENDER_ADAPTER`) | ✅ Apple Silicon unified GPU | ✅ Up to 4 virtual monitors |
-| **Store / Smart App Control** | Test/EV-signed *(WHQL Attestation Signing planned for `v0.7.x`)* | ✅ Apple Developer signed &amp; notarized | ✅ WHQL-signed out-of-the-box |
+| **Driver Architecture** | UMDF 2.25 / **`IddCx 1.10+`** *(forked from SudoVDA, isolated HWID/GUID/Registry — zero conflict with Apollo/SudoVDA)* | UMDF 2.25 / `IddCx 1.10+` *(open-source MIT/CC0 for Apollo/Sunshine)* | Third-party closed-source WHQL Indirect Display Driver |
+| **10-Bit HDR10 / FP16** | ✅ **True 10-bit PQ HDR10** (CTA-861 static metadata EDID + `FP16` on Win11 24H2+) | ✅ `IddCx 1.10` HDR10 / `FP16` | ❌ 8-bit SDR only |
+| **Hardware Cursor Separation** | ✅ Dedicated 64×64 alpha/XOR HW cursor plane | ✅ HW cursor plane | ⚠️ Basic / OS-managed |
+| **Built-In Canvas Modes (16:10 / Ultrawide / Portrait)** | ✅ Built-in 16:10 (`3840×2400`, `2560×1600`), 21:9/32:9 (`3440×1440`, `5120×1440`), &amp; native Portrait (`1080×1920`–`2160×3840`) + 50–150% scale modes | ⚠️ Custom preferred mode via IOCTL *(no built-in SolunarCanvas ultrawide/portrait mode table)* | ⚠️ Fixed standard modes only |
+| **Max Refresh Rate** | Up to **240 Hz+** *(custom preferred modes supported)* | Up to **240 Hz+** | Up to **60–120 Hz** *(mode-dependent)* |
+| **90° Rotation &amp; Canvas Linkage** | ✅ Live mid-session 90° rotation, 1-click CCD activation, &amp; zero-exposure Privacy Mode coexistence | ⚠️ Manual / host-app managed | ⚠️ Standard OS rotation only |
+| **GPU Binding &amp; Multi-Monitor** | ✅ Up to 10 virtual monitors + explicit DXGI GPU LUID binding (`IOCTL_SET_RENDER_ADAPTER`) + `solunar-hwcodec` IDD proxy filtering | ✅ Explicit GPU LUID binding via registry / IOCTL | ⚠️ Up to 4 monitors; no explicit GPU LUID binding |
+| **Watchdog &amp; Auto-Cleanup** | ✅ Built-in 3 s watchdog cleanly unplugs monitors on unexpected host exit | ✅ Built-in watchdog | ⚠️ Service/manual teardown |
+| **Signing &amp; Distribution** | UMDF (Secure Boot compatible via UAC `.cer` install in GitHub Installer &amp; Portable; WHQL Attestation Signing planned `v0.7.x`) | UMDF (self-signed / manual or Apollo installer) | ✅ WHQL-signed out-of-the-box *(Microsoft Store MSIX / Smart App Control)* |
 
 ---
 
