@@ -7917,6 +7917,7 @@ dependencies = [
  "bytes",
  "fips203",
  "hkdf",
+ "log",
  "rand_core 0.6.4",
  "sha2",
  "solunar-protocol",

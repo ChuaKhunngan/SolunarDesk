@@ -1028,6 +1028,10 @@ impl PulseSession {
                                     if ack_payload.is_empty() && pqc_session.is_none() {
                                         if let Ok((srv_hello, km)) = PqcServerHandshake::respond(payload) {
                                             stats_c.pqc_suite.store(km.suite.as_u8(), Ordering::Relaxed);
+                                            log::info!(
+                                                "[solunar-pulse] SLNP v2.0 PQC active: suite=X25519+ML-KEM-768 (NIST FIPS 203, 0x{:02x}) role=server",
+                                                km.suite.as_u8()
+                                            );
                                             primary_pqc_tx = Some(km.cipher_for(Direction::ServerToClient));
                                             primary_pqc_rx = Some(km.cipher_for(Direction::ClientToServer));
                                             pqc_session = Some(km);
@@ -1035,6 +1039,7 @@ impl PulseSession {
                                             ack_payload = srv_hello;
                                         } else {
                                             ack_flags &= !HELLO_FLAG_PQC_HYBRID;
+                                            log::warn!("[solunar-pulse] SLNP PQC server handshake failed, falling back to legacy mode");
                                         }
                                     } else if ack_payload.is_empty() {
                                         ack_flags &= !HELLO_FLAG_PQC_HYBRID;
@@ -1042,6 +1047,9 @@ impl PulseSession {
                                 } else {
                                     // Legacy peer (empty PKT_HELLO payload) -> negotiate classic fallback cleanly.
                                     ack_flags &= !HELLO_FLAG_PQC_HYBRID;
+                                    if !handshake_done {
+                                        log::info!("[solunar-pulse] SLNP handshake fallback: legacy mode (peer pre-PQC) role=server");
+                                    }
                                 }
                                 let ack = SlnpHeader {
                                     pkt_type: PKT_HELLO_ACK,
@@ -1080,6 +1088,10 @@ impl PulseSession {
                                             match hs.finish(payload) {
                                                 Ok(km) => {
                                                     stats_c.pqc_suite.store(km.suite.as_u8(), Ordering::Relaxed);
+                                                    log::info!(
+                                                        "[solunar-pulse] SLNP v2.0 PQC active: suite=X25519+ML-KEM-768 (NIST FIPS 203, 0x{:02x}) role=client",
+                                                        km.suite.as_u8()
+                                                    );
                                                     primary_pqc_tx = Some(km.cipher_for(Direction::ClientToServer));
                                                     primary_pqc_rx = Some(km.cipher_for(Direction::ServerToClient));
                                                     pqc_session = Some(km);
@@ -1087,6 +1099,7 @@ impl PulseSession {
                                                 }
                                                 Err(()) => {
                                                     pqc_ok = false;
+                                                    log::warn!("[solunar-pulse] SLNP PQC client decapsulation failed; ignoring malformed HELLO_ACK");
                                                 }
                                             }
                                         }
@@ -1095,6 +1108,7 @@ impl PulseSession {
                                         pqc_client_hs = None;
                                         pqc_session = None;
                                         stats_c.pqc_suite.store(0, Ordering::Relaxed);
+                                        log::info!("[solunar-pulse] SLNP handshake fallback: legacy mode (peer pre-PQC) role=client");
                                     }
                                     if pqc_ok {
                                         handshake_done = true;
