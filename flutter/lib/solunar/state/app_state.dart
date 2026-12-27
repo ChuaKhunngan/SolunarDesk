@@ -1621,6 +1621,7 @@ class SolunarAppState extends ChangeNotifier {
         defaultCodec != expectedCodec ||
         curI444 != s.i444 ||
         defaultHdr10 != s.hdr10 ||
+        prefer10bitSdr != s.sdr10bit ||
         curAbr != s.abr ||
         framePacingEnabled != s.framePacing;
   }
@@ -1634,7 +1635,7 @@ class SolunarAppState extends ChangeNotifier {
     defaultCodec = _codecLabelForRust(spec.codec);
     displayOtherOptions['真彩色 (4:4:4)'] = spec.i444;
     defaultHdr10 = spec.hdr10;
-    prefer10bitSdr = spec.id != 'office';
+    prefer10bitSdr = spec.sdr10bit;
     generalOtherOptions['自适应码率'] = spec.abr;
     framePacingEnabled = spec.framePacing;
 
@@ -2126,6 +2127,7 @@ class SolunarAppState extends ChangeNotifier {
 
   void setPrefer10bitSdr(bool val) {
     prefer10bitSdr = val;
+    if (val != activeSceneSpec.sdr10bit) _disableAutoModeOnManualChange();
     backend.syncSetting('solunar-allow-8bit-fallback', val ? 'N' : 'Y');
     notifyListeners();
     showToast(st(val
@@ -2337,7 +2339,7 @@ class SolunarAppState extends ChangeNotifier {
   }
 
   static const List<int> bitrateStopsMbps = [
-    0, 5, 10, 15, 20, 25, 30, 40, 50, 60, 80, 100, 125, 150, 200, 250, 300,
+    0, 3, 4, 5, 10, 15, 20, 25, 30, 40, 50, 60, 80, 100, 125, 150, 200, 250, 300,
     400, 500, 600, 750, 1000,
   ];
 
@@ -2621,27 +2623,27 @@ class SolunarAppState extends ChangeNotifier {
         hdr10Enabled = false;
         chroma444Enabled = false;
         showToast(st('已切换「办公」：VFR · 60fps · 4Mbps'));
-      case StreamPreset.balanced:
-        fpsMode = FpsMode.vfr;
-        targetFps = 60;
-        maxBitrateMbps = 40;
-        hdr10Enabled = true;
-        chroma444Enabled = false;
-        showToast(st('已切换「电影」：VFR · 60fps · 40Mbps'));
       case StreamPreset.editing:
         fpsMode = FpsMode.vfr;
         targetFps = 60;
-        maxBitrateMbps = 80;
+        maxBitrateMbps = 150;
         hdr10Enabled = true;
         chroma444Enabled = true;
-        showToast(st('已切换「剪辑」：VFR · 60fps · 80Mbps'));
-      case StreamPreset.gaming:
+        showToast(st('已切换「剪辑」：VFR · 60fps · 150Mbps'));
+      case StreamPreset.balanced:
         fpsMode = FpsMode.cfr;
-        targetFps = 120;
+        targetFps = 60;
         maxBitrateMbps = 150;
         hdr10Enabled = true;
         chroma444Enabled = false;
-        showToast(st('已切换「游戏」：CFR · 120fps · 150Mbps'));
+        showToast(st('已切换「电影」：CFR · 60fps · 150Mbps'));
+      case StreamPreset.gaming:
+        fpsMode = FpsMode.cfr;
+        targetFps = 120;
+        maxBitrateMbps = 200;
+        hdr10Enabled = true;
+        chroma444Enabled = false;
+        showToast(st('已切换「游戏」：CFR · 120fps · 200Mbps'));
     }
   }
 

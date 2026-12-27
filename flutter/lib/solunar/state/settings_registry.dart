@@ -56,7 +56,7 @@ class SettingsRegistry {
     SettingSpec(key: 'solunar-fps-mode', layer: SettingStorageLayer.serviceL1, autoManaged: true),
     SettingSpec(key: 'solunar-max-bitrate-kbps', layer: SettingStorageLayer.serviceL1, autoManaged: true),
     SettingSpec(key: 'solunar-hdr10', layer: SettingStorageLayer.serviceL1, defaultTrue: true, autoManaged: true),
-    SettingSpec(key: 'solunar-allow-8bit-fallback', layer: SettingStorageLayer.serviceL1, defaultTrue: false, autoManaged: false),
+    SettingSpec(key: 'solunar-allow-8bit-fallback', layer: SettingStorageLayer.serviceL1, defaultTrue: false, autoManaged: true),
     SettingSpec(key: 'solunar-adaptive-resolution', layer: SettingStorageLayer.serviceL1, defaultTrue: true, autoManaged: true),
     SettingSpec(key: 'solunar-debug-mode', layer: SettingStorageLayer.serviceL1, defaultTrue: false),
     SettingSpec(key: 'solunar-privacy-wallpaper', layer: SettingStorageLayer.serviceL1),
@@ -168,11 +168,12 @@ class StreamSceneSpec {
     required this.codec,
     required this.i444,
     required this.hdr10,
+    required this.sdr10bit,
     required this.abr,
     required this.framePacing,
   });
 
-  /// 'office' | 'balanced' | 'editing' | 'gaming'
+  /// 'office' | 'editing' | 'cinema' | 'gaming'
   final String id;
   final String title;
   final String subtitle;
@@ -189,6 +190,7 @@ class StreamSceneSpec {
   final String codec;
   final bool i444;
   final bool hdr10;
+  final bool sdr10bit;
   final bool abr;
   final bool framePacing;
 
@@ -212,27 +214,10 @@ class StreamSceneRegistry {
     codec: 'auto',
     i444: false,
     hdr10: false,
+    sdr10bit: false,
     abr: true,
     framePacing: true,
   );
-
-  static const StreamSceneSpec cinema = StreamSceneSpec(
-    id: 'cinema',
-    title: '电影',
-    subtitle: '零掉帧无色带 · 宽 VBV 稳态缓冲 · 抗偶发轻触',
-    fpsMode: 'vfr',
-    fpsCap: 60,
-    bitrateMbps: 40,
-    imageQuality: 'balanced',
-    codec: 'auto',
-    i444: false,
-    hdr10: true,
-    abr: true,
-    framePacing: true,
-  );
-
-  /// Backward-compatible alias for legacy callers referencing `balanced`.
-  static const StreamSceneSpec balanced = cinema;
 
   static const StreamSceneSpec editing = StreamSceneSpec(
     id: 'editing',
@@ -240,14 +225,34 @@ class StreamSceneRegistry {
     subtitle: '4:4:4 + 10-bit 精准色彩 · 弱网宁降帧不糊字',
     fpsMode: 'vfr',
     fpsCap: 60,
-    bitrateMbps: 80,
+    bitrateMbps: 150,
     imageQuality: 'best',
     codec: 'auto',
     i444: true,
     hdr10: true,
+    sdr10bit: true,
     abr: true,
     framePacing: true,
   );
+
+  static const StreamSceneSpec cinema = StreamSceneSpec(
+    id: 'cinema',
+    title: '电影',
+    subtitle: 'CFR 零掉帧无色带 · 宽 VBV 稳态缓冲 · 抗偶发轻触',
+    fpsMode: 'cfr',
+    fpsCap: 60,
+    bitrateMbps: 150,
+    imageQuality: 'balanced',
+    codec: 'auto',
+    i444: false,
+    hdr10: true,
+    sdr10bit: true,
+    abr: true,
+    framePacing: true,
+  );
+
+  /// Backward-compatible alias for legacy callers referencing `balanced`.
+  static const StreamSceneSpec balanced = cinema;
 
   static const StreamSceneSpec gaming = StreamSceneSpec(
     id: 'gaming',
@@ -255,16 +260,17 @@ class StreamSceneRegistry {
     subtitle: 'CFR 锁定高刷 · 短 VBV 极速跟手 · 帧率不断档',
     fpsMode: 'cfr',
     fpsCap: 120,
-    bitrateMbps: 150,
+    bitrateMbps: 200,
     imageQuality: 'balanced',
     codec: 'auto',
     i444: false,
     hdr10: true,
+    sdr10bit: true,
     abr: true,
     framePacing: true,
   );
 
-  static const List<StreamSceneSpec> all = [office, cinema, editing, gaming];
+  static const List<StreamSceneSpec> all = [office, editing, cinema, gaming];
 
   static StreamSceneSpec byId(String? id) {
     switch (id?.trim().toLowerCase()) {

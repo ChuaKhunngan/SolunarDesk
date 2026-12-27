@@ -2133,14 +2133,14 @@ class _StreamPaneState extends State<_StreamPane> {
                       _sceneCard(c, StreamSceneRegistry.office, activeScene.id),
                       const SizedBox(width: 10),
                       _sceneCard(
-                          c, StreamSceneRegistry.cinema, activeScene.id),
+                          c, StreamSceneRegistry.editing, activeScene.id),
                     ],
                   ),
                   const SizedBox(height: 10),
                   Row(
                     children: [
                       _sceneCard(
-                          c, StreamSceneRegistry.editing, activeScene.id),
+                          c, StreamSceneRegistry.cinema, activeScene.id),
                       const SizedBox(width: 10),
                       _sceneCard(c, StreamSceneRegistry.gaming, activeScene.id),
                     ],
@@ -2279,7 +2279,7 @@ class _StreamPaneState extends State<_StreamPane> {
                   _SettingRow(
                     title: '10-bit 色深 (SDR)',
                     hint: '默认开启 10-bit 色彩输出；关闭后强制使用 8-bit (NV12)，可降低核显/集显编码负载（HDR10 激活时不受影响）',
-                    autoManaged: false,
+                    autoManaged: autoOn,
                     trailing: SolunarSwitch(
                       value: state.prefer10bitSdr,
                       onChanged: state.setPrefer10bitSdr,

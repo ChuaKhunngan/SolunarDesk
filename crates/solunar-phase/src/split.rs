@@ -1594,10 +1594,10 @@ mod tests {
     fn scene_cinema_desensitizes_brief_touch_and_keeps_wide_vbv() {
         let constraints = PipelineConstraints {
             min_bitrate_kbps: 2_000,
-            max_bitrate_kbps: 40_000,
+            max_bitrate_kbps: 150_000,
             target_fps: 60.0,
             min_fps: 24.0,
-            fps_mode: FpsMode::Vfr,
+            fps_mode: FpsMode::Cfr,
             max_pacing_buffer_us: 65_000,
             width: 2560,
             height: 1600,

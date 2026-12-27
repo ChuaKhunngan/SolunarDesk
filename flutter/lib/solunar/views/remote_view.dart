@@ -637,8 +637,8 @@ class _RemoteViewState extends State<RemoteView> {
     final isVfr = s.fpsMode == FpsMode.vfr;
     const presetLabels = {
       StreamPreset.office: '办公',
-      StreamPreset.balanced: '电影',
       StreamPreset.editing: '剪辑',
+      StreamPreset.balanced: '电影',
       StreamPreset.gaming: '游戏',
     };
 

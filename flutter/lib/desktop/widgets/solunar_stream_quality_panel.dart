@@ -216,7 +216,7 @@ class _SolunarStreamQualityPanelState extends State<SolunarStreamQualityPanel> {
     };
 
     final needToggleI444 = _i444 != spec.i444;
-    final wantSdr10bit = spec.id != 'office';
+    final wantSdr10bit = spec.sdr10bit;
     setState(() {
       _fpsMode = spec.fpsMode;
       _fpsCap = spec.fpsCap;
@@ -404,8 +404,8 @@ class _SolunarStreamQualityPanelState extends State<SolunarStreamQualityPanel> {
                   selectedBg: selectedBg,
                   items: [
                     _SegItem('office', st('办公')),
-                    _SegItem('cinema', st('电影')),
                     _SegItem('editing', st('剪辑')),
+                    _SegItem('cinema', st('电影')),
                     _SegItem('gaming', st('游戏')),
                   ],
                   selected: _activePreset,
