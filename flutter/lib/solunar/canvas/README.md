@@ -42,7 +42,7 @@ Instead of forcing rigid "one-window-per-monitor" remote desktop layouts, `solun
 
 ### 2.2 Windows Virtual Display Driver Comparison (`SolunarVDD` vs. `SudoVDA` vs. Amyuni)
 
-On Windows hosts, `SolunarCanvas` ships with **`SolunarVDD v0.6.11.0`** (derived from upstream `SudoVDA` and tailored end-to-end for SolunarCanvas) while supporting WHQL-signed **Amyuni `usbmmidd_v2`** as the Microsoft Store MSIX fallback:
+On Windows hosts, `SolunarCanvas` ships with [**`SolunarVDD v0.6.11.0`**](../../../../drivers/solunar_vdd/README.md) (derived from upstream `SudoVDA` and tailored end-to-end for SolunarCanvas) while supporting WHQL-signed **Amyuni `usbmmidd_v2`** as the Microsoft Store MSIX fallback:
 
 | Capability | ⚡ `SolunarVDD` (`v0.6.11.0`, Built-In) | 🔧 Upstream `SudoVDA` *(Origin)* | 🧩 Amyuni `usbmmidd_v2` *(MSIX Fallback)* |
 | :--- | :--- | :--- | :--- |
