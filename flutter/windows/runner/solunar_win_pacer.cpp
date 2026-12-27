@@ -417,6 +417,7 @@ struct QueuedFrame {
   uint64_t fence_id = 0;
   uint64_t fence_value = 0;
   double arrival_time = 0.0;
+  uint64_t capture_ts_us = 0;
 };
 
 constexpr size_t kCadenceWindowSize = 72;
@@ -432,6 +433,8 @@ struct OutputStreamState {
   std::deque<QueuedFrame> queue;
   bool delivered_first_frame = false;
   double last_arrival_time = 0.0;
+  bool has_capture_clock_offset = false;
+  double capture_clock_offset_sec = 0.0;
   std::deque<double> recent_dts;
   double recent_dt_sum = 0.0;
   double ema_interval = 1.0 / 60.0;
@@ -460,6 +463,39 @@ struct OutputStreamState {
   std::vector<double> stats_arr_ms;
   std::vector<double> stats_del_ms;
 };
+
+void UpdateCaptureClockOffset(OutputStreamState& st,
+                              uint64_t capture_ts_us,
+                              double now) {
+  if (capture_ts_us == 0) return;
+  const double cap_sec = static_cast<double>(capture_ts_us) * 1e-6;
+  const double raw_offset = now - cap_sec;
+  if (!st.has_capture_clock_offset ||
+      std::fabs(raw_offset - st.capture_clock_offset_sec) > 2.0) {
+    st.capture_clock_offset_sec = raw_offset;
+    st.has_capture_clock_offset = true;
+  } else if (raw_offset < st.capture_clock_offset_sec) {
+    st.capture_clock_offset_sec =
+        st.capture_clock_offset_sec * 0.5 + raw_offset * 0.5;
+  } else {
+    st.capture_clock_offset_sec +=
+        (raw_offset - st.capture_clock_offset_sec) * 0.0005;
+  }
+}
+
+double EffectiveFrameAge(const OutputStreamState& st,
+                         const QueuedFrame& qf,
+                         double now) {
+  const double arr_age = (std::max)(0.0, now - qf.arrival_time);
+  if (qf.capture_ts_us > 0 && st.has_capture_clock_offset) {
+    const double transit_age = (std::max)(
+        0.0,
+        now - (static_cast<double>(qf.capture_ts_us) * 1e-6 +
+               st.capture_clock_offset_sec));
+    return (std::max)(arr_age, transit_age);
+  }
+  return arr_age;
+}
 
 // Sticky integer-divisor cadence lock with hysteresis: prevents transient
 // Wi-Fi / AWDL arrival bursts from pulling a locked 120fps (2xVSync) or
@@ -872,6 +908,14 @@ class SolunarWinFramePacer {
 
           st.last_arrival_time = now;
           st.stats_in_count += 1;
+          const auto& phase_api = GetPhasePacerApi();
+          uint64_t cap_ts_us = 0;
+          uint32_t dec_us = 0;
+          uint32_t ren_us = 0;
+          if (phase_api.get_timing) {
+            phase_api.get_timing(&cap_ts_us, &dec_us, &ren_us);
+          }
+          UpdateCaptureClockOffset(st, cap_ts_us, now);
           if (!oversample_drop) {
             if (st.queue.size() >= kMaxQueueCapacity) {
               st.queue.pop_front();
@@ -883,12 +927,12 @@ class SolunarWinFramePacer {
             qf.fence_id = owned_fence_id;
             qf.fence_value = owned_fence_value;
             qf.arrival_time = now;
+            qf.capture_ts_us = cap_ts_us;
             st.queue.push_back(std::move(qf));
             if (st.queue.size() > st.stats_max_q) {
               st.stats_max_q = st.queue.size();
             }
           }
-          const auto& phase_api = GetPhasePacerApi();
           if (phase_api.ready()) {
             st.phase_pacer.EnsureInit(period);
             if (st.phase_pacer.ptr) {
@@ -896,12 +940,6 @@ class SolunarWinFramePacer {
               uint32_t input_events = 0;
               float drag_vel = 0.0f;
               SampleInputActivity(now, &input_events, &drag_vel);
-              uint64_t cap_ts_us = 0;
-              uint32_t dec_us = 0;
-              uint32_t ren_us = 0;
-              if (phase_api.get_timing) {
-                phase_api.get_timing(&cap_ts_us, &dec_us, &ren_us);
-              }
               int32_t phase_err_us = 0;
               const double last_vsync =
                   last_vsync_time_sec_.load(std::memory_order_relaxed);
@@ -1305,7 +1343,7 @@ class SolunarWinFramePacer {
               HANDLE chosen_fence_handle = nullptr;
               uint64_t chosen_fence_id = 0;
               uint64_t chosen_fence_value = 0;
-              const double head_age = now - st.queue.front().arrival_time;
+              const double head_age = EffectiveFrameAge(st, st.queue.front(), now);
               const size_t keep_frames = is_interactive
                   ? static_cast<size_t>(2)
                   : (std::min)(
@@ -1340,7 +1378,18 @@ class SolunarWinFramePacer {
                 const double gentle_age = is_interactive
                     ? (std::max)(base_cadence * 2.0, 0.014)
                     : (std::max)(base_cadence * (target_cushion + 2.5), 0.030);
-                if (st.queue.size() > keep_frames && head_age > gentle_age) {
+                if (st.queue.size() >= keep_frames + 2 &&
+                    head_age > severe_age * 0.75) {
+                  // Smooth accelerated catch-up on burst/blackout recovery: drop up to 2
+                  // stale frames per VSync so fresh frames take over smoothly.
+                  int dropped = 0;
+                  while (dropped < 2 && st.queue.size() > keep_frames) {
+                    st.queue.pop_front();
+                    st.stats_drops += 1;
+                    dropped += 1;
+                  }
+                  st.consecutive_two_count = 0;
+                } else if (st.queue.size() > keep_frames && head_age > gentle_age) {
                   // Gentle 1-frame-per-VSync trim preserves burst cushion without jumps.
                   st.queue.pop_front();
                   st.stats_drops += 1;

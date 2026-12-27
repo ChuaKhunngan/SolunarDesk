@@ -1820,6 +1820,7 @@ final class SolunarFramePacer {
     private struct QueuedFrame {
         let buffer: CVPixelBuffer
         let arrivalTime: CFTimeInterval
+        let captureTsUs: UInt64
     }
 
     private let onDeliver: (CVPixelBuffer) -> Void
@@ -1836,6 +1837,8 @@ final class SolunarFramePacer {
     private var measuredPeriodSec: CFTimeInterval = 1.0 / 60.0
     private var lastVsyncTime: CFTimeInterval = 0
     private var lastArrivalTime: CFTimeInterval = 0
+    private var hasCaptureClockOffset: Bool = false
+    private var captureClockOffsetSec: Double = 0.0
     private var recentDts: [Double] = []
     private var recentDtSum: Double = 0
     private var emaInterval: CFTimeInterval = 1.0 / 60.0
@@ -1880,6 +1883,29 @@ final class SolunarFramePacer {
 
     deinit {
         shutdown()
+    }
+
+    private func updateCaptureClockOffsetLocked(captureTsUs: UInt64, now: CFTimeInterval) {
+        guard captureTsUs > 0 else { return }
+        let capSec = Double(captureTsUs) * 1e-6
+        let rawOffset = now - capSec
+        if !hasCaptureClockOffset || abs(rawOffset - captureClockOffsetSec) > 2.0 {
+            captureClockOffsetSec = rawOffset
+            hasCaptureClockOffset = true
+        } else if rawOffset < captureClockOffsetSec {
+            captureClockOffsetSec = captureClockOffsetSec * 0.5 + rawOffset * 0.5
+        } else {
+            captureClockOffsetSec += (rawOffset - captureClockOffsetSec) * 0.0005
+        }
+    }
+
+    private func effectiveFrameAgeLocked(_ qf: QueuedFrame, now: CFTimeInterval) -> CFTimeInterval {
+        let arrAge = max(0.0, now - qf.arrivalTime)
+        if qf.captureTsUs > 0 && hasCaptureClockOffset {
+            let transitAge = max(0.0, now - (Double(qf.captureTsUs) * 1e-6 + captureClockOffsetSec))
+            return max(arrAge, transitAge)
+        }
+        return arrAge
     }
 
     private func computeBaseCadenceLocked(period: CFTimeInterval) -> CFTimeInterval {
@@ -2222,12 +2248,19 @@ final class SolunarFramePacer {
 
         lastArrivalTime = now
         statsInCount += 1
+        var capTs: UInt64 = 0
+        var decUs: UInt32 = 0
+        var renUs: UInt32 = 0
+        if let timingFn = Self.phaseGetTimingFn {
+            _ = timingFn(&capTs, &decUs, &renUs)
+        }
+        updateCaptureClockOffsetLocked(captureTsUs: capTs, now: now)
         if !oversampleDrop {
             if queue.count >= maxQueueCapacity {
                 queue.removeFirst()
                 statsDrops += 1
             }
-            queue.append(QueuedFrame(buffer: buffer, arrivalTime: now))
+            queue.append(QueuedFrame(buffer: buffer, arrivalTime: now, captureTsUs: capTs))
             if queue.count > statsMaxQ {
                 statsMaxQ = queue.count
             }
@@ -2239,12 +2272,6 @@ final class SolunarFramePacer {
                 syncPhaseConfigLocked(ptr: ptr, period: period)
                 let nowUs = UInt64(max(0.0, now * 1_000_000.0))
                 let inputSnap = Self.consumeInputSnapshot(now: now)
-                var capTs: UInt64 = 0
-                var decUs: UInt32 = 0
-                var renUs: UInt32 = 0
-                if let timingFn = Self.phaseGetTimingFn {
-                    _ = timingFn(&capTs, &decUs, &renUs)
-                }
                 var phaseErrUs: Int32 = 0
                 if lastVsyncTime > 0 && period > 0.001 {
                     let elapsed = now - lastVsyncTime
@@ -2542,7 +2569,7 @@ final class SolunarFramePacer {
             return
         }
 
-        let headAge = now - queue[0].arrivalTime
+        let headAge = effectiveFrameAgeLocked(queue[0], now: now)
         let keepFrames = isInteractive ? 2 : min(6, max(2, Int(ceil(targetCushion)) + 1))
         let severeAge: CFTimeInterval = isInteractive
             ? max(baseCadence * 4.0, 0.032)
@@ -2565,7 +2592,17 @@ final class SolunarFramePacer {
             let gentleAge: CFTimeInterval = isInteractive
                 ? max(baseCadence * 2.0, 0.014)
                 : max(baseCadence * (targetCushion + 2.5), 0.030)
-            if queue.count > keepFrames && headAge > gentleAge {
+            if queue.count >= keepFrames + 2 && headAge > severeAge * 0.75 {
+                // Smooth accelerated catch-up on burst/blackout recovery: drop up to 2 stale
+                // frames per VSync so fresh frames take over smoothly without hitting q_max=14.
+                var dropped = 0
+                while dropped < 2 && queue.count > keepFrames {
+                    queue.removeFirst()
+                    statsDrops += 1
+                    dropped += 1
+                }
+                consecutiveTwoCount = 0
+            } else if queue.count > keepFrames && headAge > gentleAge {
                 // Gentle 1-frame-per-VSync trim preserves burst cushion without jumps.
                 queue.removeFirst()
                 statsDrops += 1

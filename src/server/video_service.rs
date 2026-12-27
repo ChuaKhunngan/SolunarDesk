@@ -1395,6 +1395,10 @@ fn run(vs: VideoService) -> ResultType<()> {
                                     };
                                     match encoder.apply_runtime_control(&ctrl) {
                                         Ok(()) => {
+                                            VIDEO_QOS
+                                                .lock()
+                                                .unwrap()
+                                                .store_bitrate(encoder.bitrate());
                                             last_phase_applied_ctrl = Some(next_tuple);
                                             phase_ctrl_backoff_until = None;
                                         }
@@ -2304,17 +2308,28 @@ fn check_qos(
     if *ratio != video_qos.ratio() || cap_changed {
         *ratio = video_qos.ratio();
         if encoder.support_changing_quality() {
-            let prev_bitrate = encoder.bitrate();
-            allow_err!(encoder.set_quality(*ratio));
-            let new_bitrate = encoder.bitrate();
-            if cap_changed {
-                log::info!(
-                    "encoder max_bitrate_kbps updated ({name}): cap={cur_max_bitrate_kbps:?}, bitrate {prev_bitrate} -> {new_bitrate} kbps (ratio={:.2})",
-                    *ratio
-                );
-            }
-            if new_bitrate != prev_bitrate {
-                video_qos.store_bitrate(new_bitrate);
+            // Single source of truth: when Solunar-Phase 2.0 is active, do NOT let
+            // legacy QoS `set_quality` overwrite NVENC bitrate/VBV/QP (prevents
+            // dual-controller fighting and preset-switch 3.1 Mbps bitrate plunges).
+            if video_qos.phase_v2_active() {
+                if cap_changed {
+                    log::info!(
+                        "encoder max_bitrate_kbps updated ({name}): cap={cur_max_bitrate_kbps:?} (managed by Solunar-Phase 2.0)"
+                    );
+                }
+            } else {
+                let prev_bitrate = encoder.bitrate();
+                allow_err!(encoder.set_quality(*ratio));
+                let new_bitrate = encoder.bitrate();
+                if cap_changed {
+                    log::info!(
+                        "encoder max_bitrate_kbps updated ({name}): cap={cur_max_bitrate_kbps:?}, bitrate {prev_bitrate} -> {new_bitrate} kbps (ratio={:.2})",
+                        *ratio
+                    );
+                }
+                if new_bitrate != prev_bitrate {
+                    video_qos.store_bitrate(new_bitrate);
+                }
             }
         } else {
             // Now only vaapi doesn't support changing quality

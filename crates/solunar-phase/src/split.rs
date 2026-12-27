@@ -435,6 +435,7 @@ pub struct HostPhaseController {
     overshoot_ewma: f32,
     prev_bitrate_kbps: f32,
     prev_frame_bytes: u32,
+    prev_slnp_target_kbps: u32,
     interact_ewma: f32,
     motion_ewma: f32,
     hvs_mask_ewma: f32,
@@ -466,6 +467,7 @@ impl HostPhaseController {
             overshoot_ewma: 1.0,
             prev_bitrate_kbps: init_br,
             prev_frame_bytes: 0,
+            prev_slnp_target_kbps: 0,
             interact_ewma: 0.5,
             motion_ewma: 0.0,
             hvs_mask_ewma: 0.0,
@@ -711,6 +713,9 @@ impl HostPhaseController {
             self.cached_decision.intent = intent;
             self.cached_decision.hvs_masking = self.hvs_mask_ewma;
         }
+        if obs.slnp_target_kbps > 0 {
+            self.prev_slnp_target_kbps = obs.slnp_target_kbps;
+        }
 
         self.cached_decision
     }
@@ -776,17 +781,27 @@ impl HostPhaseController {
         let q_cur_ms = obs.net_queue_us as f32 * 1e-3;
         let phys_bw = obs.link_bw_kbps.max(self.constraints.min_bitrate_kbps) as f32;
         let is_clean_uncongested = q_cur_ms < 4.0 && loss_frac < 0.002;
+        let slnp_dropping = obs.slnp_target_kbps > 0
+            && self.prev_slnp_target_kbps > 0
+            && (obs.slnp_target_kbps as f32) < (self.prev_slnp_target_kbps as f32) * 0.97;
+        let slnp_is_congested = !is_clean_uncongested || slnp_dropping;
         let slnp_allows_slack = obs.slnp_target_kbps == 0
             || (obs.slnp_target_kbps as f32) >= (self.constraints.max_bitrate_kbps as f32) * 0.98;
         let has_phys_slack = is_clean_uncongested
             && slnp_allows_slack
             && phys_bw >= (self.constraints.max_bitrate_kbps as f32) * 1.05;
+        let is_clean_slnp_ramp =
+            obs.slnp_target_kbps > 0 && is_clean_uncongested && !slnp_dropping;
 
         let q_deadband = if has_phys_slack { 2.5 } else { 0.5 };
         let drain_frac = ((q_cur_ms - q_deadband).max(0.0) / 18.0).clamp(0.0, 0.45);
 
         let base_headroom = if has_phys_slack {
             1.00
+        } else if is_clean_slnp_ramp {
+            // Never starve SLNP BBRv3 bandwidth probing during clean uncongested ramp-up:
+            // let the convex solver feed up to ~98-100% of SLNP's current target.
+            0.98
         } else if self.link_bw_ewma_kbps >= 400_000.0 && is_clean_uncongested {
             0.94
         } else {
@@ -795,6 +810,8 @@ impl HostPhaseController {
         let wire_headroom = (base_headroom - 1.1 * loss_frac - drain_frac).clamp(0.38, 1.00);
         let os_weight = if has_phys_slack {
             0.0
+        } else if is_clean_slnp_ramp {
+            0.10
         } else if self.link_bw_ewma_kbps >= 400_000.0 && is_clean_uncongested {
             0.15
         } else {
@@ -806,7 +823,7 @@ impl HostPhaseController {
             .min(safe_link_cap)
             .max(r_min);
         if obs.slnp_target_kbps > 0 {
-            let slnp_headroom = if has_phys_slack {
+            let slnp_headroom = if !slnp_is_congested {
                 1.00
             } else {
                 wire_headroom.min(0.85)
@@ -819,7 +836,7 @@ impl HostPhaseController {
             return r_min;
         }
 
-        let congestion_wall = if is_clean_uncongested && slnp_allows_slack {
+        let congestion_wall = if is_clean_uncongested && (slnp_allows_slack || is_clean_slnp_ramp) {
             safe_link_cap.max(phys_bw * 0.96)
         } else {
             r_max
@@ -1009,6 +1026,52 @@ mod tests {
             "bitrate {} exceeded SLNP hard cap {}",
             dec.target_bitrate_kbps,
             hard_cap
+        );
+    }
+
+    #[test]
+    fn host_slnp_clean_ramp_does_not_starve_bbr() {
+        let constraints = PipelineConstraints {
+            min_bitrate_kbps: 2_000,
+            max_bitrate_kbps: 800_000,
+            target_fps: 120.0,
+            min_fps: 30.0,
+            fps_mode: FpsMode::Cfr,
+            max_pacing_buffer_us: 30_000,
+            width: 2560,
+            height: 1600,
+            is_10bit: true,
+        };
+        let mut host = HostPhaseController::new(ScenePolicy::Gaming, constraints);
+        host.set_solve_interval_us(0);
+
+        // Clean uncongested ramp-up where SLNP BBRv3 is currently probing at 80 Mbps
+        // while the user max cap is 800 Mbps. Phase 2.0 must feed ~90-100% of SLNP's
+        // current target instead of hard-clamping to 0.85x and starving BBR probing.
+        let mut last_br = 0u32;
+        for i in 1..=12u64 {
+            let dec = host.step(&HostFrameObservation {
+                frame_id: i,
+                capture_ts_us: i * 8_333,
+                encode_us: 1_200,
+                host_convert_us: 200,
+                frame_bytes: 80_000,
+                frame_qp: 26,
+                frame_satd: 0,
+                is_key: i == 1,
+                net_rtt_us: 1_500,
+                link_bw_kbps: 80_000,
+                slnp_target_kbps: 80_000,
+                loss_permille: 0,
+                net_queue_us: 0,
+                input: InputActivity::default(),
+            });
+            last_br = dec.target_bitrate_kbps;
+        }
+        assert!(
+            last_br >= 72_000,
+            "clean SLNP ramp at 80 Mbps must not starve BBR (<72 Mbps), got {} kbps",
+            last_br
         );
     }
 }
