@@ -1,0 +1,76 @@
+# `solunar-canvas` (`SolunarCanvas` v1.0.1)
+
+Cross-platform **physical-space multi-display orchestrator** and **zero-overdraw free-layer compositor** for **SolunarDesk**.
+
+Instead of forcing rigid "one-window-per-monitor" remote desktop layouts, `solunar-canvas` models your local monitors in **real-world millimeters (`mm`)**, lets you freely position, span, overlap, and Z-order remote physical and virtual displays across any combination of screens (`Win ↔ Win`, `Mac ↔ Mac`, `Win ↔ Mac`, `Mac ↔ Win`), and compiles exact zero-overdraw UV-cropped draw calls for native GPU direct scanout (**macOS `CAMetalLayer`** and **Windows `DirectComposition` / `IDXGISwapChain4`**).
+
+<div align="center">
+  <img src="../../../../docs/screenshots/09-solunar-canvas.png" alt="SolunarCanvas — Physical-Space Multi-Display Arrangement, Z-Order Layering &amp; Virtual Display Studio" width="100%" />
+  <br />
+  <sub>📐 Physical-millimeter multi-display stage with cross-screen spanning, Z-order stacking, live virtual display presets &amp; 90° rotation, monitor calibration, and per-window native direct scanout.</sub>
+</div>
+
+---
+
+## 1. Core Capabilities
+
+- **Physical-Millimeter (`mm`) Spatial Stage &amp; Monitor Calibration**: Queries OS-authoritative EDID physical panel dimensions (`CGDisplayScreenSize` on macOS, `EnumDisplayMonitors` / `QueryDisplayConfig` on Windows) so mixed-DPI monitors (e.g., 14" MacBook Pro XDR + 27" 4K + 27" 2K) align seamlessly in physical space while every screen renders at its own native resolution, refresh rate, and HDR pipeline. Includes interactive diagonal-inch calibration and rigid non-overlapping monitor collision resolution.
+- **Freeform Spanning, Overlapping &amp; Zero-Overdraw Z-Order Compositing**: Place remote displays anywhere on the physical wall — spanning one ultrawide display across two local monitors or stacking overlapping layers with explicit `zIndex` priority. `SolunarCanvasCompositor.compileMonitorPieces()` performs exact axis-aligned rectangle subtraction (`subject \ cut`) so every pixel on every local monitor is rendered **at most once** (zero GPU overdraw).
+- **Occlusion-Aware Pointer Mapping &amp; Drag Continuity**: Maps local pointer coordinates to remote display pixels across cropped/spanned pieces with sub-pixel accuracy (`hitTestMonitorPoint`), and supports `lockedDisplayIndex` drag-lock projection so dragging a window or selection marquee started on a lower occluded layer continues smoothly across overlapping upper layers without jumping.
+- **Per-Window Native Direct Scanout &amp; Independent Refresh-Rate Pacing**:
+  - **macOS (`CanvasRenderBackend.metalDirect`)**: Per-`NSWindow` `CAMetalLayer` direct-out (`solunar/cv_texture` → `setDirectMetalOverlay`) with multi-layer `uvRect` cropping, `.rgba16Float` EDR (`edrExtendedLinear`), and independent per-screen `CVDisplayLink` pacing — a `120 Hz` ProMotion screen and a `60 Hz` external monitor never throttle each other.
+  - **Windows (`CanvasRenderBackend.d3d11DirectComposition`)**: Per-`HWND` multi-piece DirectComposition + `IDXGISwapChain4` (`org.solunar.solunardesk/host` → `setDirectSurfaceOverlay`) with isolated D3D11 devices, shared `ID3D11Fence` synchronization, and per-monitor `hdr10Pq` / `autoTonemap` routing.
+- **Encoder Envelope &amp; Automatic 2×2 Tile Packing**: Evaluates stitched canvas bounds against `CanvasEncoderConstraints` (`8192×4320` for HEVC/AV1, `4096×4096` for H.264) and automatically selects between direct `singleCanvasCrop` and `tilePackedCrop` (2×2 tile grid) when ultra-wide multi-monitor canvases exceed hardware encoder width ceilings (e.g., triple 4K `11520×2160`).
+- **Clean Fullscreen vs. Windowed Decoupling**: Exiting fullscreen or resetting (`resetToSingle()`) cleanly restores native 1:1 multi-monitor windows with zero residual overlay state.
+
+---
+
+## 2. Capability Matrix
+
+### 2.1 SolunarCanvas vs. Traditional Multi-Monitor Remote Desktops
+
+| Capability | 🏛️ Traditional Multi-Monitor Clients | ⚡ `solunar-canvas` (`v1.0.1`) |
+| :--- | :--- | :--- |
+| **Coordinate Space** | Logical pixels only (mixed-DPI screens misalign across bezels) | **Real-world millimeters (`mm`)** from OS EDID + interactive diagonal calibration |
+| **Layout Model** | Rigid 1-window-per-monitor or single scaled desktop | **Freeform spanning, overlapping &amp; Z-order stacking** (`SolunarCanvasLayer`) |
+| **Overlapping GPU Cost** | Full alpha-blended overdraw on every overlapping layer | **Zero-overdraw geometric culling** (`SolunarVisiblePiece`, each pixel drawn ≤ 1×) |
+| **Mixed Refresh Rates (`120 Hz + 60 Hz`)** | Global compositor throttles entire session to lowest Hz | **Independent per-screen pacing** (`CVDisplayLink` per `NSWindow` / per-`HWND` DComp) + designated primary `FramePacer` |
+| **Mixed HDR + SDR Monitors** | Single global SDR/HDR toggle; washes out SDR or clips HDR | **Per-surface `CanvasHdrMode`** (`edrExtendedLinear` / `hdr10Pq` / `autoTonemap` / `sdr`) |
+| **Occluded Layer Dragging** | Pointer jumps to upper layer mid-drag | **Drag-lock projection (`lockedDisplayIndex`)** preserves continuous drag across overlapping layers |
+| **Live Virtual Display Studio** | External scripts / OS Display Settings | **Built-in bottom dock**: add/remove displays, 16:9 / 16:10 / Ultrawide / Portrait presets &amp; **90° rotation** mid-session |
+
+### 2.2 Integrated Virtual Display Drivers Comparison
+
+`SolunarCanvas` orchestrates remote virtual displays live mid-session across three OS driver backends depending on the host platform and packaging channel:
+
+| Capability | ⚡ `SolunarVDD` (`v0.6.11.0`, Built-In) | 🍏 `CGVirtualDisplay` (macOS Native) | 🧩 Amyuni `usbmmidd_v2` (MSIX Fallback) |
+| :--- | :--- | :--- | :--- |
+| **Target Host &amp; Channel** | Windows 10/11 x64 *(GitHub Installer &amp; Portable)* | macOS 12.3+ Apple Silicon *(all macOS builds)* | Windows 10/11 x64 *(Microsoft Store MSIX builds)* |
+| **Driver Architecture** | Built-in UMDF 2.25 / **`IddCx 1.10+`** *(evolved from SudoVDA)* | Native CoreGraphics private virtual display API | Third-party WHQL-signed Indirect Display Driver |
+| **10-Bit HDR10 / Wide Gamut** | ✅ **True 10-bit PQ HDR10** (CTA-861 static metadata EDID + `FP16` swapchain) | ✅ **Display P3** primaries + guarded **EDR** | ❌ 8-bit SDR only |
+| **Hardware Cursor Separation** | ✅ Dedicated 64×64 alpha/XOR HW cursor plane | ✅ Native macOS cursor plane | ⚠️ Basic / OS-managed |
+| **Ultrawide &amp; Portrait Modes** | ✅ Built-in 16:10 (`3840×2400`, `2560×1600`), 21:9/32:9 (`3440×1440`, `5120×1440`), &amp; native Portrait (`1080×1920`–`2160×3840`) | ✅ Curated 16:10 Retina, 16:9, Ultrawide, &amp; Portrait modes | ⚠️ Limited standard resolutions |
+| **Max Refresh Rate** | Up to **240 Hz** *(custom preferred modes supported)* | Up to **120 Hz** ProMotion | Up to **60–120 Hz** *(mode-dependent)* |
+| **90° Live Rotation &amp; Canvas Linkage** | ✅ Native mid-session rotation &amp; 1-click CCD activation | ✅ Native mid-session rotation &amp; exact **`CGDisplayMode` restore** on disconnect | ⚠️ Standard OS display rotation |
+| **GPU Binding &amp; Multi-Monitor** | ✅ Up to 10 virtual monitors + explicit DXGI GPU LUID binding (`IOCTL_SET_RENDER_ADAPTER`) | ✅ Apple Silicon unified GPU | ✅ Up to 4 virtual monitors |
+| **Store / Smart App Control** | Test/EV-signed *(WHQL Attestation Signing planned for `v0.7.x`)* | ✅ Apple Developer signed &amp; notarized | ✅ WHQL-signed out-of-the-box |
+
+---
+
+## 3. Module Architecture &amp; API Reference
+
+| File | Responsibility &amp; Key Types |
+| :--- | :--- |
+| `solunar_canvas.dart` | Top-level `SolunarCanvas` (`ChangeNotifier`) singleton: local topology discovery (`refreshLocalTopology()`), primary pacer selection (`setPrimaryLocalDisplay()`), encoder-bound mode resolution (`resolveOptimalCropMode()`), and `CanvasPlan` compilation (`buildPlanFromMapping()`). |
+| `canvas_topology.dart` | Versioned constants (`kSolunarCanvasName`, `kSolunarCanvasVersion = '1.0.1'`), platform/backend/HDR/color-space enums (`CanvasPlatform`, `CanvasRenderBackend`, `CanvasHdrMode`, `CanvasColorSpace`), `LocalPhysicalDisplay`, `RemoteDisplaySource`, `CanvasEncoderConstraints`, and `DisplayTopologySnapshot`. |
+| `canvas_plan.dart` | Immutable orchestration contracts: `CanvasRenderMode` (`single`, `multiStream`, `singleCanvasCrop`, `tilePackedCrop`), normalized `CanvasUvRect`, per-monitor `CanvasSurfaceAssignment`, and `CanvasPlan`. |
+| `canvas_backend.dart` | `CanvasRenderBackendAdapter` interface &amp; `MethodChannelCanvasBackend` bridging `solunar/displays` (`getDisplays`), macOS `solunar/cv_texture` (`setDirectMetalOverlay`), and Windows `org.solunar.solunardesk/host` (`setDirectSurfaceOverlay`). |
+| `solunar_canvas_compositor.dart` | Pure-geometry physical-millimeter compositor (`SolunarCanvasCompositor`): EDID/diagonal `mm` layout (`computePhysicalViewports`), rigid monitor collision (`resolveNonOverlappingMonitorMove`), exact zero-overdraw rectangle subtraction (`subtractRect` / `compileMonitorPieces`), occlusion-aware pointer hit-test (`hitTestMonitorPoint`), and reverse cursor mapping (`remoteToMonitorNorm`). |
+
+---
+
+## 4. Copyright, License &amp; Attribution
+
+- **Copyright &amp; License**: Copyright © 2026 **SolunarDesk** (`ChuaKhunngan/SolunarDesk`) Contributors. Distributed under the **GNU Affero General Public License v3.0 (`AGPL-3.0-only`)** — see the repository [`LICENCE`](../../../../LICENCE) for full terms.
+- **Originality**: `solunar-canvas` (`flutter/lib/solunar/canvas/`) is an original module authored by **SolunarDesk Contributors (2026)**.
+- **Related Virtual Display Drivers**: `SolunarVDD` (`drivers/solunar_vdd/`) is licensed separately under its upstream-compatible `LICENSE` (Microsoft IddSampleDriver + SudoMaker SudoVDA MIT/CC0 + SolunarDesk extensions); Amyuni `usbmmidd_v2` and Apple `CGVirtualDisplay` remain subject to their respective vendor terms.
