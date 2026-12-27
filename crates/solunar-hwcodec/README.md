@@ -17,9 +17,9 @@ Removing FFmpeg wrappers and CPU staging copies lets a single mid-range mobile G
 
 | Component | Exact Configuration |
 | :--- | :--- |
-| **Host (Controlled)** | Windows x64 Laptop · **NVIDIA GeForce RTX 4060 Laptop GPU** (single Ada NVENC ASIC, Hybrid GPU mode) · Physical `2560×1600` display active simultaneously + `SolunarVDD 0.6.11.0` virtual display |
+| **Host (Controlled)** | Windows x64 Laptop · **NVIDIA GeForce RTX 4060 Laptop GPU** (single Ada NVENC ASIC, Discrete GPU / MUX direct mode) · Physical `2560×1600` display active simultaneously + `SolunarVDD 0.6.11.0` virtual display |
 | **Viewer (Controller)** | MacBook Pro · **Apple M1 Pro** · 16 GB Unified Memory · 120 Hz ProMotion XDR display · `VideoToolbox` direct `CVPixelBuffer` (`fourcc='x420'`) → `Metal` zero-copy renderer |
-| **Network** | **Dual Wi-Fi** direct LAN P2P (`path=LAN`, `direct=true`) — **both host and viewer on Wi-Fi (not wired Ethernet)** · macOS `en0` Wi-Fi 6 (802.11ax) · `SLNP v2.0` + `NIST FIPS 203 X25519+ML-KEM-768` PQC E2E encryption |
+| **Network** | **Dual Wi-Fi** direct LAN P2P (`path=LAN`, `direct=true`) — **both host and viewer on Wi-Fi (not wired Ethernet)** · macOS `en0` Wi-Fi 6 (802.11ax) · `Solunar Pulse v1.8.0` (`SLNP v2.0` wire protocol + `NIST FIPS 203 X25519+ML-KEM-768` PQC E2E encryption) |
 | **Stream Profile** | `SolunarDesk v0.7.0` (`solunar-hwcodec 1.1.0`) · `Cinema CFR` · `HEVC (H.265)` 10-bit HDR10 (`P010` / `x420`) · `1000 Mbps` cap · `480 Hz` target · `Solunar-Phase 2.0` closed-loop pacing |
 
 ### Live End-to-End Throughput vs. Cited Silicon & Community Benchmarks
