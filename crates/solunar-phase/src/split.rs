@@ -1066,8 +1066,20 @@ impl HostPhaseController {
                 let max_q = (20.0 + 2.0 * hvs_mask).round().clamp(20.0, 24.0) as u8;
                 (8u8, max_q)
             }
-            // Cinema & Gaming:
-            _ => {
+            // Cinema (Balanced): lower min_qp to 13 for richer dark-scene gradients and film detail.
+            ScenePolicy::Balanced => {
+                let base_max_qp = if w.w_color > 4.0 {
+                    29.0
+                } else if w.w_sharpness > 3.5 {
+                    31.0
+                } else {
+                    36.0
+                };
+                let max_q = (base_max_qp + 7.0 * hvs_mask).round().clamp(26.0, 44.0) as u8;
+                (13u8, max_q)
+            }
+            // Gaming:
+            ScenePolicy::Gaming => {
                 let min_q = if w.w_color > 4.0 || self.constraints.max_bitrate_kbps >= 200_000 {
                     15u8
                 } else {
@@ -1659,6 +1671,12 @@ mod tests {
             (40..=65).contains(&dec.vbv_window_ms),
             "Cinema scene must use wide VBV [40, 65] ms, got {} ms",
             dec.vbv_window_ms
+        );
+        assert_eq!(
+            dec.min_qp,
+            Some(13),
+            "Cinema scene must use min_qp=13, got {:?}",
+            dec.min_qp
         );
     }
 

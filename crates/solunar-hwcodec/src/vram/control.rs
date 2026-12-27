@@ -9,7 +9,7 @@ use serde_derive::{Deserialize, Serialize};
 /// runtime codec control & telemetry contract, laying the foundation for next-gen
 /// end-to-end frame-to-eye convex optimization.
 pub const SOLUNAR_PHASE_NAME: &str = "solunar-phase";
-pub const SOLUNAR_PHASE_VERSION: &str = "1.0.0";
+pub const SOLUNAR_PHASE_VERSION: &str = "2.0.0";
 
 /// Runtime encoder control parameters reserved for upper-layer closed-loop
 /// controllers (adaptive frame pacing + SLNP).

@@ -1,4 +1,4 @@
-# solunar-hwcodec (`hwcodec` v1.0.0)
+# solunar-hwcodec (`hwcodec` v1.1.0)
 
 Native GPU zero-copy hardware video encode/decode engine for **SolunarDesk**, with unified 3-vendor Windows D3D11 backends, macOS VideoToolbox + Metal live hardware probing, and **`solunar-phase` v1.0.0** (end-to-end frame-to-eye phase control & telemetry API).
 

@@ -3909,7 +3909,7 @@ checksum = "9a3a5bfb195931eeb336b2a7b4d761daec841b97f947d34394601737a7bba5e4"
 
 [[package]]
 name = "hwcodec"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "bindgen 0.59.2",
  "capture",
@@ -7324,7 +7324,7 @@ checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
 
 [[package]]
 name = "scrap"
-version = "0.5.2"
+version = "0.5.3"
 dependencies = [
  "android_logger",
  "base",
@@ -7875,11 +7875,11 @@ version = "2.0.0"
 
 [[package]]
 name = "solunar-protocol"
-version = "0.2.3"
+version = "0.2.4"
 
 [[package]]
 name = "solunar-pulse"
-version = "1.7.7"
+version = "1.8.0"
 dependencies = [
  "aes-gcm",
  "bytes",
@@ -7891,7 +7891,7 @@ dependencies = [
 
 [[package]]
 name = "solunar-transport"
-version = "0.5.4"
+version = "0.5.5"
 dependencies = [
  "default-net",
  "dlopen",

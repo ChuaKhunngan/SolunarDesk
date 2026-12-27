@@ -10,7 +10,7 @@
 
 <p>
   <a href="https://github.com/ChuaKhunngan/SolunarDesk/releases">
-    <img src="https://img.shields.io/badge/release-v0.6.12-6B7CFF?style=flat-square" alt="Release v0.6.12" />
+    <img src="https://img.shields.io/badge/release-v0.7.0-6B7CFF?style=flat-square" alt="Release v0.7.0" />
   </a>&nbsp;
   <img src="https://img.shields.io/badge/transport-Solunar%20Pulse%20v1.7.7%20(SLNP)-10B981?style=flat-square" alt="Solunar Pulse v1.7.7 SLNP" />&nbsp;
   <img src="https://img.shields.io/badge/base-RustDesk%201.5.4-4B5563?style=flat-square" alt="Based on RustDesk 1.5.4" />&nbsp;
@@ -274,14 +274,14 @@ SolunarDesk solves this **end-to-end in hardware without breaking GPU zero-copy*
 
 | Module | Path | Version | ABI / Proto | Role |
 | :--- | :--- | :---: | :---: | :--- |
-| **SolunarDesk Client** | `Cargo.toml` / `flutter/pubspec.yaml` | `0.6.12` *(base `1.5.4`)* | — | Desktop Host &amp; Viewer (Windows x64 Portable/MSIX/Installer, macOS arm64) |
-| **solunar-hwcodec** (`hwcodec`) | `crates/solunar-hwcodec` | `1.0.0` | — | Native 3-vendor Windows D3D11 zero-copy encode/decode (**NVENC 12.1 + CUVID**, **AMD AMF v1.5.3**, **Intel oneVPL v2.18.0**), CUDA–D3D11 `4:4:4`, HLSL `FP16 → P010` HDR10 &amp; auto 10-bit SDR, macOS `ScreenCaptureKit` + async VideoToolbox zero-copy (`VT_ZC`) + live Metal/VideoToolbox hardware probing |
-| **solunar-phase** *(End-to-End Frame-to-Eye Phase Engine)* | `crates/solunar-hwcodec/src/vram/control.rs` | `1.0.0` | `Phase API v1` | Unifies baseline Adaptive Frame Pacer (AFP) with vendor-agnostic runtime codec control (`bitrate`, `framerate`, `vbv_window_ms`, `QP`, `IDR`) &amp; per-frame hardware telemetry — foundation for next-gen end-to-end frame-to-eye convex optimization |
-| **scrap** *(Capture &amp; Codec Orchestrator)* | `libs/scrap` | `0.5.2` | — | Cross-platform screen capture (`DXGI` / `ScreenCaptureKit`), unified 3-vendor native capability discovery, D3D12 UMA iGPU detection &amp; D3DKMT IDD proxy adapter filtering, AV1 VRAM decode wiring, &amp; live local hardware profile probing |
+| **SolunarDesk Client** | `Cargo.toml` / `flutter/pubspec.yaml` | `0.7.0` *(base `1.5.4`)* | — | Desktop Host &amp; Viewer (Windows x64 Portable/MSIX/Installer, macOS arm64) |
+| **solunar-hwcodec** (`hwcodec`) | `crates/solunar-hwcodec` | `1.1.0` | — | Native 3-vendor Windows D3D11 zero-copy encode/decode (**NVENC 12.1 + CUVID**, **AMD AMF v1.5.3**, **Intel oneVPL v2.18.0**), CUDA–D3D11 `4:4:4`, HLSL `FP16 → P010` HDR10 &amp; auto 10-bit SDR, macOS `ScreenCaptureKit` + async VideoToolbox zero-copy (`VT_ZC`) + live Metal/VideoToolbox hardware probing |
+| **solunar-phase** *(End-to-End Frame-to-Eye Phase Engine)* | `crates/solunar-hwcodec/src/vram/control.rs` | `2.0.0` | `Phase API v1` | Unifies baseline Adaptive Frame Pacer (AFP) with vendor-agnostic runtime codec control (`bitrate`, `framerate`, `vbv_window_ms`, `QP`, `IDR`) &amp; per-frame hardware telemetry — foundation for next-gen end-to-end frame-to-eye convex optimization |
+| **scrap** *(Capture &amp; Codec Orchestrator)* | `libs/scrap` | `0.5.3` | — | Cross-platform screen capture (`DXGI` / `ScreenCaptureKit`), unified 3-vendor native capability discovery, D3D12 UMA iGPU detection &amp; D3DKMT IDD proxy adapter filtering, AV1 VRAM decode wiring, &amp; live local hardware profile probing |
 | **solunar-canvas** *(Multi-Display Canvas)* | `flutter/lib/solunar/canvas` | `1.0.1` | — | Cross-platform multi-display topology orchestrator (`SolunarCanvas`), interactive arrangement canvas, primary-monitor pacer designation, per-surface HDR/SDR routing &amp; UV-crop planner |
-| **solunar-pulse** *(Default Built-in Kernel)* | `crates/solunar-pulse` | `1.7.7` | `ABI v4 / SLNP v1` | Pure-Rust 3-Lane (`PRIMARY`/`INPUT`/`AUDIO`) + Flight-Control-Inspired 4Hz BBRv3 / `dQ/dt` 3-zone controller + 1024-bit SACK + `sendmsg_x` + RLNC FEC |
-| **solunar-protocol** | `crates/solunar-protocol` | `0.2.3` | `ABI v4 / Proto v1` | Shared wire constants (`OptionMessage` fields 40–49, 59–60 &amp; 64: FPS, bitrate, mute, HDR10, scene, gamepad, P3, transfer speed, viewer HDR cap/nits, adaptive pacing, audio channel mode, 10-bit/8-bit SDR color depth; `TestDelay` fields 50–58; `LANE_INPUT` gamepad rumble/gyro fields 62–63) &amp; C-ABI v4 vtable |
-| **solunar-transport** *(Host P2P &amp; Plugin Runtime)* | `crates/solunar-transport` | `0.5.4` | `ABI v4` | Multi-egress NAT traversal, Proxy TUN bypass, Ethernet-first LAN, 443-first probing, C-ABI v4 plugin loader &amp; `solunar-net-cli` |
+| **solunar-pulse** *(Default Built-in Kernel)* | `crates/solunar-pulse` | `1.8.0` | `ABI v4 / SLNP v1` | Pure-Rust 3-Lane (`PRIMARY`/`INPUT`/`AUDIO`) + Flight-Control-Inspired 4Hz BBRv3 / `dQ/dt` 3-zone controller + 1024-bit SACK + `sendmsg_x` + RLNC FEC |
+| **solunar-protocol** | `crates/solunar-protocol` | `0.2.4` | `ABI v4 / Proto v1` | Shared wire constants (`OptionMessage` fields 40–49, 59–60 &amp; 64: FPS, bitrate, mute, HDR10, scene, gamepad, P3, transfer speed, viewer HDR cap/nits, adaptive pacing, audio channel mode, 10-bit/8-bit SDR color depth; `TestDelay` fields 50–58; `LANE_INPUT` gamepad rumble/gyro fields 62–63) &amp; C-ABI v4 vtable |
+| **solunar-transport** *(Host P2P &amp; Plugin Runtime)* | `crates/solunar-transport` | `0.5.5` | `ABI v4` | Multi-egress NAT traversal, Proxy TUN bypass, Ethernet-first LAN, 443-first probing, C-ABI v4 plugin loader &amp; `solunar-net-cli` |
 | **hbb_common** | `libs/hbb_common` | `0.1.1` | — | Shared configuration store, protobuf schema, logging, and common runtime utilities |
 | **SolunarVDD** *(Windows Virtual Display Driver)* | `drivers/solunar_vdd` | `0.6.11.0` | `IddCx 1.10+` | Built-in Windows virtual display driver (forked from `SudoVDA`) with CTA-861 HDR10 static metadata EDID, hardware cursor plane separation, portrait/ultrawide modes, &amp; 1-click CCD activation |
 | **solunar-net-plugin** *(Optional KCP Kernel)* | `crates/solunar-net-plugin` | `0.6.1` | `ABI v4` | Hot-swappable Hybrid KCP + dual-lane adaptive plugin (`libsolunar_net`) |

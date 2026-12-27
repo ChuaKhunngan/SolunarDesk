@@ -193,6 +193,7 @@ def main() -> int:
     cargo_targets = [
         ("Cargo.toml", base_ver),
         ("crates/solunar-hwcodec/Cargo.toml", mods["solunar_hwcodec"]),
+        ("crates/solunar-phase/Cargo.toml", mods["solunar_phase"]),
         ("crates/solunar-pulse/Cargo.toml", mods["solunar_pulse"]),
         ("crates/solunar-protocol/Cargo.toml", mods["solunar_protocol"]),
         ("crates/solunar-transport/Cargo.toml", mods["solunar_transport"]),
@@ -301,6 +302,8 @@ def main() -> int:
             "--offline",
             "-p",
             "hwcodec",
+            "-p",
+            "solunar-phase",
             "-p",
             "scrap",
             "-p",

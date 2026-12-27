@@ -2,7 +2,6 @@ use super::{create_audio_resampler, AudioFormat, AudioFrame, AudioHandler, Clien
 use cpal::traits::StreamTrait;
 use hbb_common::{anyhow::anyhow, ResultType};
 use magnum_opus::{Application::LowDelay, Encoder};
-use ringbuf::Rb;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc,
@@ -75,9 +74,9 @@ fn audio_frame() -> AudioFrame {
 fn failed_output(candidate: &mut AudioHandler, _: AudioFormat) -> ResultType<()> {
     candidate.sample_rate = (INPUT_RATE, INPUT_RATE);
     candidate.device_channel = MONO_CHANNELS;
-    candidate
+    let _ = candidate
         .audio_buffer
-        .resize(INPUT_RATE as _, MONO_CHANNELS as _);
+        .reset_spsc(INPUT_RATE as _, MONO_CHANNELS as _);
     candidate
         .playback_status
         .ready
@@ -102,7 +101,7 @@ fn identical_format_failure_preserves_playback_and_resampler_history() {
     retained_decoder.handle_frame(audio_frame());
     handler.handle_frame(audio_frame());
     reference.handle_frame(audio_frame());
-    let buffer = handler.audio_buffer.0.clone();
+    let generation = handler.audio_buffer.discontinuity_generation.clone();
     let status = handler.playback_status.clone();
 
     handler.handle_format_with_start(format(INPUT_RATE, CHANNELS), failed_output);
@@ -111,18 +110,27 @@ fn identical_format_failure_preserves_playback_and_resampler_history() {
     reference.handle_frame(audio_frame());
 
     assert!(!dropped.load(Ordering::SeqCst));
-    assert!(Arc::ptr_eq(&buffer, &handler.audio_buffer.0));
+    assert!(Arc::ptr_eq(
+        &generation,
+        &handler.audio_buffer.discontinuity_generation
+    ));
     assert!(Arc::ptr_eq(&status, &handler.playback_status));
     assert_eq!(handler.sample_rate, (INPUT_RATE, OUTPUT_RATE));
     assert_eq!(handler.device_channel, CHANNELS);
     assert!(handler.playback_status.ready.load(Ordering::Acquire));
-    let expected = drain_audio(&reference);
-    let actual = drain_audio(&handler);
+    let expected = drain_audio(&mut reference);
+    let actual = drain_audio(&mut handler);
     assert!(!actual.is_empty());
-    assert_ne!(drain_audio(&retained_decoder), expected);
+    assert_ne!(drain_audio(&mut retained_decoder), expected);
     assert_eq!(actual, expected);
 }
 
-fn drain_audio(handler: &AudioHandler) -> Vec<f32> {
-    handler.audio_buffer.0.lock().unwrap().pop_iter().collect()
+fn drain_audio(handler: &mut AudioHandler) -> Vec<f32> {
+    handler
+        .audio_buffer
+        .test_consumer
+        .as_mut()
+        .expect("test consumer available")
+        .pop_iter()
+        .collect()
 }

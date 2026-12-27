@@ -1,8 +1,7 @@
-use hbb_common::{log, log_throttle::LogThrottle, thiserror};
-use ringbuf::{ring_buffer::RbBase, Rb};
+use hbb_common::{log, thiserror};
 use std::sync::{
     atomic::{AtomicBool, AtomicUsize, Ordering},
-    TryLockError,
+    Arc,
 };
 
 pub(super) const UNDERRUN_DECLICK_MS: usize = 5;
@@ -40,103 +39,79 @@ pub(super) struct AudioPlaybackRecovery {
 
 pub(super) struct AudioPlaybackStatus {
     pub(super) ready: AtomicBool,
-    contentions: AtomicUsize,
-    contention_log_throttle: LogThrottle,
-    buffer_poisoned: AtomicBool,
 }
 
 impl Default for AudioPlaybackStatus {
     fn default() -> Self {
         Self {
             ready: AtomicBool::new(false),
-            contentions: AtomicUsize::new(0),
-            contention_log_throttle: LogThrottle::new(AUDIO_PLAYBACK_LOG_INTERVAL),
-            buffer_poisoned: AtomicBool::new(false),
         }
     }
 }
 
 impl AudioPlaybackStatus {
+    #[inline]
     pub(super) fn report_errors(&self) {
-        if self.contentions.load(Ordering::Relaxed) != 0
-            && self.contention_log_throttle.due().is_some()
-        {
-            let contentions = self.contentions.swap(0, Ordering::Relaxed);
-            log::debug!("Audio playback PCM buffer contention: callbacks={contentions}");
-        }
-        if self.buffer_poisoned.swap(false, Ordering::Relaxed) {
-            log::error!("Audio playback stopped reading a poisoned PCM buffer");
-        }
+        // Lock-free SPSC ring buffer eliminates mutex contention and poisoning by construction.
     }
 }
 
 pub(super) struct AudioPlaybackWriter {
-    audio_buffer: std::sync::Arc<std::sync::Mutex<ringbuf::HeapRb<f32>>>,
-    discontinuity_generation: std::sync::Arc<AtomicUsize>,
+    consumer: ringbuf::HeapConsumer<f32>,
+    pending_skip: Arc<AtomicUsize>,
+    discontinuity_generation: Arc<AtomicUsize>,
     observed_discontinuity_generation: usize,
     buffered_input: Vec<f32>,
     recovery: AudioPlaybackRecovery,
-    pub(super) status: std::sync::Arc<AudioPlaybackStatus>,
-    buffer_failed: bool,
+    pub(super) status: Arc<AudioPlaybackStatus>,
 }
 
 impl AudioPlaybackWriter {
     pub(super) fn new(
         config: AudioPlaybackConfig,
-        audio_buffer: std::sync::Arc<std::sync::Mutex<ringbuf::HeapRb<f32>>>,
-        discontinuity_generation: std::sync::Arc<AtomicUsize>,
+        consumer: ringbuf::HeapConsumer<f32>,
+        pending_skip: Arc<AtomicUsize>,
+        discontinuity_generation: Arc<AtomicUsize>,
     ) -> Result<Self, AudioPlaybackError> {
         let recovery = AudioPlaybackRecovery::new(config)?;
-        let buffer_capacity = audio_buffer.lock().unwrap().capacity();
-        let observed_discontinuity_generation = discontinuity_generation.load(Ordering::Relaxed);
+        let buffer_capacity = consumer.capacity();
+        let observed_discontinuity_generation = discontinuity_generation.load(Ordering::Acquire);
         Ok(Self {
-            audio_buffer,
+            consumer,
+            pending_skip,
             discontinuity_generation,
             observed_discontinuity_generation,
             buffered_input: vec![0.0; buffer_capacity],
             recovery,
             status: Default::default(),
-            buffer_failed: false,
         })
     }
 
     fn read_buffer(&mut self, requested_samples: usize) -> usize {
-        if self.buffer_failed {
-            return 0;
-        }
-        let mut buffer = match self.audio_buffer.try_lock() {
-            Ok(buffer) => buffer,
-            Err(TryLockError::WouldBlock) => {
-                // Keep queued PCM and its generation for the next successful read.
-                self.status.contentions.fetch_add(1, Ordering::Relaxed);
-                return 0;
-            }
-            Err(TryLockError::Poisoned(_)) => {
-                self.buffer_failed = true;
-                self.status.ready.store(false, Ordering::Release);
-                self.status.buffer_poisoned.store(true, Ordering::Relaxed);
-                return 0;
-            }
-        };
-        let generation = self.discontinuity_generation.load(Ordering::Relaxed);
         let channels = self.recovery.channels;
-        let samples = buffer.occupied_len().min(requested_samples) / channels * channels;
-        buffer.pop_slice(&mut self.buffered_input[..samples]);
-        drop(buffer);
+        let to_skip = self.pending_skip.swap(0, Ordering::AcqRel);
+        if to_skip > 0 {
+            let aligned_skip = (to_skip / channels) * channels;
+            if aligned_skip > 0 {
+                self.consumer.skip(aligned_skip);
+            }
+            self.recovery.begin_discontinuity();
+        }
+        let generation = self.discontinuity_generation.load(Ordering::Acquire);
+        let samples = self.consumer.len().min(requested_samples) / channels * channels;
+        let read = self.consumer.pop_slice(&mut self.buffered_input[..samples]);
         if generation != self.observed_discontinuity_generation {
             self.recovery.begin_discontinuity();
             self.observed_discontinuity_generation = generation;
         }
-        samples
+        read
     }
 
     pub(super) fn write_output<T>(&mut self, output: &mut [T])
     where
         T: cpal::Sample + cpal::FromSample<f32>,
     {
-        self.status
-            .ready
-            .store(!self.buffer_failed, Ordering::Release);
+        self.status.ready.store(true, Ordering::Release);
         let requested_samples = output.len().min(self.buffered_input.len());
         let channel_count = self.recovery.channels;
         let available_samples = self.read_buffer(requested_samples);

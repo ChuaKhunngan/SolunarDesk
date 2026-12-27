@@ -10,7 +10,7 @@ use cpal::{
 use crossbeam_queue::ArrayQueue;
 use magnum_opus::{Channels::*, Decoder as AudioDecoder};
 #[cfg(not(target_os = "linux"))]
-use ringbuf::{ring_buffer::RbBase, Rb};
+// ringbuf 0.3 lock-free SPSC (HeapProducer / HeapConsumer) used by AudioBuffer
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
@@ -2901,52 +2901,83 @@ fn prepare_decoded_audio(
 }
 
 #[cfg(not(target_os = "linux"))]
-struct AudioBuffer(
-    pub Arc<std::sync::Mutex<ringbuf::HeapRb<f32>>>,
-    usize,
-    [usize; 30],
-    Arc<std::sync::atomic::AtomicUsize>,
-    usize,
-);
+struct AudioBuffer {
+    producer: ringbuf::HeapProducer<f32>,
+    #[cfg(test)]
+    test_consumer: Option<ringbuf::HeapConsumer<f32>>,
+    samples_per_sec: usize,
+    watermarks: [usize; 30],
+    discontinuity_generation: Arc<std::sync::atomic::AtomicUsize>,
+    pending_skip: Arc<std::sync::atomic::AtomicUsize>,
+    channels: usize,
+}
 
 #[cfg(not(target_os = "linux"))]
 impl Default for AudioBuffer {
     fn default() -> Self {
-        Self(
-            Arc::new(std::sync::Mutex::new(
-                ringbuf::HeapRb::<f32>::new(48000 * 2 * AUDIO_BUFFER_MS / 1000), // 48000hz, 2 channel
-            )),
-            48000 * 2,
-            [0; 30],
-            Arc::new(std::sync::atomic::AtomicUsize::new(0)),
-            2,
-        )
+        let (producer, consumer) =
+            ringbuf::HeapRb::<f32>::new(48000 * 2 * AUDIO_BUFFER_MS / 1000).split();
+        #[cfg(not(test))]
+        let _ = consumer;
+        Self {
+            producer,
+            #[cfg(test)]
+            test_consumer: Some(consumer),
+            samples_per_sec: 48000 * 2,
+            watermarks: [0; 30],
+            discontinuity_generation: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            pending_skip: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            channels: 2,
+        }
     }
 }
 
 #[cfg(not(target_os = "linux"))]
 impl AudioBuffer {
-    pub fn resize(&mut self, sample_rate: usize, channels: usize) {
+    /// Allocate a fresh lock-free SPSC ring buffer sized for `(sample_rate, channels)`
+    /// and return `(consumer, pending_skip, discontinuity_generation)` for the audio callback.
+    pub fn reset_spsc(
+        &mut self,
+        sample_rate: usize,
+        channels: usize,
+    ) -> (
+        ringbuf::HeapConsumer<f32>,
+        Arc<std::sync::atomic::AtomicUsize>,
+        Arc<std::sync::atomic::AtomicUsize>,
+    ) {
         let ch = channels.max(1);
-        self.4 = ch;
-        let capacity = sample_rate * ch * AUDIO_BUFFER_MS / 1000;
-        let old_capacity = self.0.lock().unwrap().capacity();
-        if capacity != old_capacity {
-            *self.0.lock().unwrap() = ringbuf::HeapRb::<f32>::new(capacity);
-            self.1 = sample_rate * ch;
-            log::info!("Audio buffer resized from {old_capacity} to {capacity} ({ch}ch)");
+        self.channels = ch;
+        let capacity = (sample_rate * ch * AUDIO_BUFFER_MS / 1000).max(ch * 64);
+        let old_capacity = self.producer.capacity();
+        let (producer, consumer) = ringbuf::HeapRb::<f32>::new(capacity).split();
+        self.producer = producer;
+        #[cfg(test)]
+        {
+            self.test_consumer = None;
         }
+        self.samples_per_sec = sample_rate * ch;
+        self.watermarks = [0; 30];
+        self.pending_skip = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        self.discontinuity_generation = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        if capacity != old_capacity {
+            log::info!("Audio buffer resized from {old_capacity} to {capacity} ({ch}ch, lock-free SPSC)");
+        }
+        (
+            consumer,
+            self.pending_skip.clone(),
+            self.discontinuity_generation.clone(),
+        )
     }
 
     fn try_shrink(&mut self, having: usize) {
         extern crate chrono;
         use chrono::prelude::*;
 
-        let mut i = (having * 10) / self.1;
+        let mut i = (having * 10) / self.samples_per_sec.max(1);
         if i > 29 {
             i = 29;
         }
-        self.2[i] += 1;
+        self.watermarks[i] += 1;
 
         #[allow(non_upper_case_globals)]
         static mut tms: i64 = 0;
@@ -2966,15 +2997,15 @@ impl AudioBuffer {
         // the water mark taking most of time
         let mut max = 0;
         for i in 0..30 {
-            if self.2[i] == 0 && zero == i {
+            if self.watermarks[i] == 0 && zero == i {
                 zero += 1;
             }
 
-            if self.2[i] > self.2[max] {
-                self.2[max] = 0;
+            if self.watermarks[i] > self.watermarks[max] {
+                self.watermarks[max] = 0;
                 max = i;
             } else {
-                self.2[i] = 0;
+                self.watermarks[i] = 0;
             }
         }
         zero = zero * 2 / 3;
@@ -2983,52 +3014,44 @@ impl AudioBuffer {
         // 1. will not drop if buffered data is less than 600ms
         // 2. choose based on min(zero, max)
         const N: usize = 4;
-        self.2[max] = 0;
+        self.watermarks[max] = 0;
         if max < 6 {
             return;
         } else if max > zero * N {
             max = zero * N;
         }
 
-        let mut lock = self.0.lock().unwrap();
-        let cap = lock.capacity();
-        let having = lock.occupied_len();
-        let ch = self.4.max(1);
+        let cap = self.producer.capacity();
+        let having = self.producer.len();
+        let ch = self.channels.max(1);
         let skip = (cap * max / (30 * N) / ch) * ch;
         if (having > skip * 3) && (skip > 0) {
-            lock.skip(skip);
+            self.pending_skip
+                .fetch_add(skip, std::sync::atomic::Ordering::Release);
             let generation = self.signal_discontinuity();
-            drop(lock);
             log::info!("skip {skip}, based {max} {zero}, generation={generation}");
         }
     }
 
-    /// The caller must hold the PCM buffer lock while signaling the discard.
     fn signal_discontinuity(&self) -> usize {
-        self.3
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        self.discontinuity_generation
+            .fetch_add(1, std::sync::atomic::Ordering::Release)
             .wrapping_add(1)
     }
 
-    /// append pcm to audio buffer, if buffered data
-    /// exceeds AUDIO_BUFFER_MS,  only AUDIO_BUFFER_MS
-    /// will be kept.
-    fn append_pcm2(&self, buffer: &[f32]) -> usize {
-        let mut lock = self.0.lock().unwrap();
-        let cap = lock.capacity();
-        let having = lock.occupied_len() + buffer.len();
-        lock.push_slice_overwrite(buffer);
-        let discard = (having > cap).then(|| (having - cap, self.signal_discontinuity()));
-        let occupied = lock.occupied_len();
-        drop(lock);
-        if let Some((discarded, generation)) = discard {
+    /// Append decoded PCM to the lock-free SPSC ring buffer.
+    fn append_pcm2(&mut self, buffer: &[f32]) -> usize {
+        let pushed = self.producer.push_slice(buffer);
+        if pushed < buffer.len() {
+            let discarded = buffer.len() - pushed;
+            let generation = self.signal_discontinuity();
             hbb_common::throttled_log!(
                 audio_playback::AUDIO_PLAYBACK_LOG_INTERVAL,
                 debug,
                 "Audio buffer capacity discard: samples={discarded}, generation={generation}"
             );
         }
-        occupied
+        self.producer.len()
     }
 
     /// append pcm to audio buffer, trying to drop data
@@ -3272,16 +3295,16 @@ impl AudioHandler {
             // too many errors, will improve later
             log::trace!("an error occurred on stream: {}", err);
         };
-        self.audio_buffer
-            .resize(config.sample_rate.0 as _, config.channels as _);
-        let audio_buffer = self.audio_buffer.0.clone();
-        let discontinuity_generation = self.audio_buffer.3.clone();
+        let (audio_consumer, pending_skip, discontinuity_generation) = self
+            .audio_buffer
+            .reset_spsc(config.sample_rate.0 as _, config.channels as _);
         let mut playback_writer = audio_playback::AudioPlaybackWriter::new(
             audio_playback::AudioPlaybackConfig {
                 sample_rate: config.sample_rate.0,
                 channels: config.channels as usize,
             },
-            audio_buffer,
+            audio_consumer,
+            pending_skip,
             discontinuity_generation,
         )?;
         let playback_status = playback_writer.status.clone();
