@@ -1717,6 +1717,73 @@ final class SolunarFramePacer {
     private static var globalLock = os_unfair_lock_s()
     private static var _globalEnabled: Bool = false
 
+    // Lightweight lock-protected input activity telemetry for Solunar-Phase 2.0
+    // intent estimation (works in both windowed and fullscreen modes).
+    private static var inputLock = os_unfair_lock_s()
+    private static var pendingInputEvents: UInt32 = 0
+    private static var pendingDragVelocity: Float = 0.0
+    private static var lastDragActiveTime: CFTimeInterval = 0.0
+    private static var lastGamepadActiveTime: CFTimeInterval = 0.0
+    private static var inputMonitor: Any?
+
+    static func installInputMonitorIfNeeded() {
+        assert(Thread.isMainThread, "installInputMonitorIfNeeded must run on main thread")
+        guard inputMonitor == nil else { return }
+        let mask: NSEvent.EventTypeMask = [
+            .mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged,
+            .leftMouseDown, .rightMouseDown, .otherMouseDown, .scrollWheel, .keyDown
+        ]
+        inputMonitor = NSEvent.addLocalMonitorForEvents(matching: mask) { event in
+            let now = CACurrentMediaTime()
+            switch event.type {
+            case .leftMouseDragged, .rightMouseDragged, .otherMouseDragged:
+                let dist = hypot(Double(event.deltaX), Double(event.deltaY))
+                let vel = Float(min(2.0, max(0.35, dist / 20.0)))
+                os_unfair_lock_lock(&inputLock)
+                pendingInputEvents = pendingInputEvents &+ 1
+                if vel > pendingDragVelocity { pendingDragVelocity = vel }
+                lastDragActiveTime = now
+                os_unfair_lock_unlock(&inputLock)
+            case .mouseMoved:
+                let dist = hypot(Double(event.deltaX), Double(event.deltaY))
+                if dist >= 0.5 {
+                    os_unfair_lock_lock(&inputLock)
+                    pendingInputEvents = pendingInputEvents &+ 1
+                    os_unfair_lock_unlock(&inputLock)
+                }
+            default:
+                os_unfair_lock_lock(&inputLock)
+                pendingInputEvents = pendingInputEvents &+ 1
+                os_unfair_lock_unlock(&inputLock)
+            }
+            return event
+        }
+    }
+
+    static func notifyGamepadActivity() {
+        let now = CACurrentMediaTime()
+        os_unfair_lock_lock(&inputLock)
+        pendingInputEvents = pendingInputEvents &+ 1
+        lastGamepadActiveTime = now
+        os_unfair_lock_unlock(&inputLock)
+    }
+
+    private static func consumeInputSnapshot(now: CFTimeInterval) -> (events: UInt32, dragVel: Float, gamepadActive: UInt8) {
+        os_unfair_lock_lock(&inputLock)
+        let events = pendingInputEvents
+        var dragVel = pendingDragVelocity
+        let dragAge = now - lastDragActiveTime
+        let gpAge = now - lastGamepadActiveTime
+        pendingInputEvents = 0
+        pendingDragVelocity = 0.0
+        os_unfair_lock_unlock(&inputLock)
+        if lastDragActiveTime > 0 && dragAge >= 0 && dragAge < 0.12 {
+            dragVel = max(dragVel, 0.35)
+        }
+        let gpActive: UInt8 = (lastGamepadActiveTime > 0 && gpAge >= 0 && gpAge < 0.35) ? 1 : 0
+        return (events, dragVel, gpActive)
+    }
+
     static var globalEnabled: Bool {
         os_unfair_lock_lock(&globalLock)
         let v = _globalEnabled
@@ -1771,6 +1838,7 @@ final class SolunarFramePacer {
     private var consecutiveTwoCount: Int = 0
     private var phasePacer: UnsafeMutableRawPointer?
     private var phaseCushionFrames: Double = 0.0
+    private var phaseInteractProb: Float = 0.0
     private var phaseHasDecision: Bool = false
 
     // 2-second lightweight telemetry window (active in both ON and OFF modes)
@@ -1927,12 +1995,13 @@ final class SolunarFramePacer {
         let delP95 = Self.percentile(delSorted, 0.95)
         let delMax = delSorted.last ?? 0
         return String(
-            format: "macOS pacer=%d hz=%d in=%.1ffps out=%.1ffps arr_ms(p50=%.2f p95=%.2f max=%.2f) del_ms(p50=%.2f p95=%.2f max=%.2f) drops=%d repeats=%d q_max=%d jit=%.2fms cad=%.2fms",
+            format: "macOS pacer=%d hz=%d in=%.1ffps out=%.1ffps arr_ms(p50=%.2f p95=%.2f max=%.2f) del_ms(p50=%.2f p95=%.2f max=%.2f) drops=%d repeats=%d q_max=%d jit=%.2fms cad=%.2fms ip=%.2f",
             enabled ? 1 : 0, hz, inFps, outFps,
             arrP50, arrP95, arrMax,
             delP50, delP95, delMax,
             statsDrops, statsRepeats, statsMaxQ,
-            jitterEnvelope * 1000.0, lastBaseCadence * 1000.0
+            jitterEnvelope * 1000.0, lastBaseCadence * 1000.0,
+            phaseInteractProb
         )
     }
 
@@ -2119,6 +2188,7 @@ final class SolunarFramePacer {
             ensurePhasePacerLocked(period: period)
             if let ptr = phasePacer {
                 let nowUs = UInt64(max(0.0, now * 1_000_000.0))
+                let inputSnap = Self.consumeInputSnapshot(now: now)
                 var obs = SolunarPhaseClientObsC(
                     capture_ts_us: nowUs,
                     client_ready_ts_us: nowUs,
@@ -2126,10 +2196,10 @@ final class SolunarFramePacer {
                     render_us: 500,
                     vsync_period_us: UInt32(max(2000.0, period * 1_000_000.0)),
                     vsync_phase_err_us: 0,
-                    input_event_count: 0,
-                    drag_velocity: 0,
+                    input_event_count: inputSnap.events,
+                    drag_velocity: inputSnap.dragVel,
                     missed_vsync: 0,
-                    gamepad_active: 0
+                    gamepad_active: inputSnap.gamepadActive
                 )
                 var dec = SolunarPhaseClientDecisionC()
                 if withUnsafePointer(to: &obs, { oPtr in
@@ -2139,6 +2209,7 @@ final class SolunarFramePacer {
                 }) == 0 {
                     let baseCad = lastBaseCadence > 0 ? lastBaseCadence : (period > 0 ? period : (1.0 / 60.0))
                     phaseCushionFrames = Double(dec.pacing_buffer_us) / (baseCad * 1_000_000.0)
+                    phaseInteractProb = dec.interact_prob
                     phaseHasDecision = true
                     if dec.has_feedback != 0 {
                         feedbackToSend = Self.extractFeedbackBytes(dec)
@@ -2313,9 +2384,11 @@ final class SolunarFramePacer {
         let vfrIdleThreshold = max(period * 4.0, 0.075)
         let baseCadence = computeBaseCadenceLocked(period: period)
         lastBaseCadence = baseCadence
-        let targetCushion = phaseHasDecision
+        let rawCushion = phaseHasDecision
             ? min(6.0, max(0.25, phaseCushionFrames))
             : computeTargetCushionLocked(baseCadence: baseCadence)
+        let isInteractive = phaseHasDecision && phaseInteractProb > 0.5
+        let targetCushion = isInteractive ? min(rawCushion, 1.0) : rawCushion
 
         var isDue = false
         if lockedDivisor >= 1.0 {
@@ -2340,6 +2413,7 @@ final class SolunarFramePacer {
                     statsRepeats += 1
                     if let stepFn = Self.phaseStepFn, let ptr = phasePacer {
                         let nowUs = UInt64(max(0.0, now * 1_000_000.0))
+                        let inputSnap = Self.consumeInputSnapshot(now: now)
                         var obs = SolunarPhaseClientObsC(
                             capture_ts_us: nowUs,
                             client_ready_ts_us: nowUs,
@@ -2347,10 +2421,10 @@ final class SolunarFramePacer {
                             render_us: 0,
                             vsync_period_us: UInt32(max(2000.0, period * 1_000_000.0)),
                             vsync_phase_err_us: 0,
-                            input_event_count: 0,
-                            drag_velocity: 0,
+                            input_event_count: inputSnap.events,
+                            drag_velocity: inputSnap.dragVel,
                             missed_vsync: 1,
-                            gamepad_active: 0
+                            gamepad_active: inputSnap.gamepadActive
                         )
                         var dec = SolunarPhaseClientDecisionC()
                         if withUnsafePointer(to: &obs, { oPtr in
@@ -2359,6 +2433,7 @@ final class SolunarFramePacer {
                             }
                         }) == 0 {
                             phaseCushionFrames = Double(dec.pacing_buffer_us) / (baseCadence * 1_000_000.0)
+                            phaseInteractProb = dec.interact_prob
                             phaseHasDecision = true
                             if dec.has_feedback != 0 {
                                 feedbackToSend = Self.extractFeedbackBytes(dec)
@@ -2402,10 +2477,13 @@ final class SolunarFramePacer {
         }
 
         let headAge = now - queue[0].arrivalTime
-        let keepFrames = min(7, max(2, Int(ceil(targetCushion)) + 1))
-        let severeAge = max(baseCadence * 10.0, 0.155)
+        let keepFrames = isInteractive ? 2 : min(6, max(2, Int(ceil(targetCushion)) + 1))
+        let severeAge: CFTimeInterval = isInteractive
+            ? max(baseCadence * 4.0, 0.032)
+            : max(baseCadence * (targetCushion + 5.0), 0.065)
+        let hardMaxQ = isInteractive ? max(keepFrames + 2, 4) : max(keepFrames + 3, 6)
         let severeOverflow = (queue.count >= maxQueueCapacity)
-            || (queue.count > keepFrames + 3 && headAge > severeAge)
+            || (queue.count > hardMaxQ && headAge > severeAge)
 
         if severeOverflow {
             // Hard latency guard: trim backlog down to 1 frame to deliver + cushion.
@@ -2418,7 +2496,9 @@ final class SolunarFramePacer {
             scheduleNextDeliveryLocked(targetCushion: targetCushion)
             consecutiveTwoCount = 0
         } else if isDue {
-            let gentleAge = max(baseCadence * 7.0, 0.105)
+            let gentleAge: CFTimeInterval = isInteractive
+                ? max(baseCadence * 2.0, 0.014)
+                : max(baseCadence * (targetCushion + 2.5), 0.030)
             if queue.count > keepFrames && headAge > gentleAge {
                 // Gentle 1-frame-per-VSync trim preserves burst cushion without jumps.
                 queue.removeFirst()
@@ -3066,6 +3146,7 @@ final class SolunarMacGamepadBridge {
 
             if lastPackets[idx] != pkt {
                 lastPackets[idx] = pkt
+                SolunarFramePacer.notifyGamepadActivity()
                 pkt.withUnsafeBufferPointer { buf in
                     if let base = buf.baseAddress {
                         push(base, 16)
@@ -3482,6 +3563,7 @@ class MainFlutterWindow: NSWindow {
         SolunarCvTextureRegistryStore.attachChannel(registrar: registrar, owner: self)
         SolunarDisplayTopologyProvider.attachChannel(messenger: flutterViewController.engine.binaryMessenger)
         SolunarMacGamepadBridge.shared.start()
+        SolunarFramePacer.installInputMonitorIfNeeded()
 
         let solunarWindowChannel = FlutterMethodChannel(
             name: "solunar/window",

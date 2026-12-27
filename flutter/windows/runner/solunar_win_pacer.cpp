@@ -400,6 +400,7 @@ struct OutputStreamState {
   int consecutive_two_count = 0;
   PhasePacerHandle phase_pacer;
   double phase_cushion_frames = 0.0;
+  float phase_interact_prob = 0.0f;
   bool phase_has_decision = false;
 
   // 2-second lightweight telemetry window
@@ -541,15 +542,16 @@ std::string MaybeFlushStats(OutputStreamState& st,
     const double del_p50 = Percentile(st.stats_del_ms, 0.50);
     const double del_p95 = Percentile(st.stats_del_ms, 0.95);
     const double del_max = st.stats_del_ms.empty() ? 0.0 : st.stats_del_ms.back();
-    char buf[288];
+    char buf[320];
     std::snprintf(
         buf, sizeof(buf),
-        "Windows pacer=%d hz=%d in=%.1ffps out=%.1ffps arr_ms(p50=%.2f p95=%.2f max=%.2f) del_ms(p50=%.2f p95=%.2f max=%.2f) drops=%d repeats=%d q_max=%zu jit=%.2fms cad=%.2fms",
+        "Windows pacer=%d hz=%d in=%.1ffps out=%.1ffps arr_ms(p50=%.2f p95=%.2f max=%.2f) del_ms(p50=%.2f p95=%.2f max=%.2f) drops=%d repeats=%d q_max=%zu jit=%.2fms cad=%.2fms ip=%.2f",
         enabled ? 1 : 0, hz, in_fps, out_fps,
         arr_p50, arr_p95, arr_max,
         del_p50, del_p95, del_max,
         st.stats_drops, st.stats_repeats, st.stats_max_q,
-        st.jitter_envelope * 1000.0, st.last_base_cadence * 1000.0);
+        st.jitter_envelope * 1000.0, st.last_base_cadence * 1000.0,
+        st.phase_interact_prob);
     out = buf;
   }
   st.stats_window_start = now;
@@ -844,6 +846,9 @@ class SolunarWinFramePacer {
           if (phase_api.ready()) {
             st.phase_pacer.EnsureInit(period);
             if (st.phase_pacer.ptr) {
+              uint32_t input_events = 0;
+              float drag_vel = 0.0f;
+              SampleInputActivity(now, &input_events, &drag_vel);
               SolunarPhaseClientObsC obs{};
               const uint64_t now_us = static_cast<uint64_t>(now * 1e6);
               obs.capture_ts_us = now_us;
@@ -853,6 +858,8 @@ class SolunarWinFramePacer {
               obs.vsync_period_us = static_cast<uint32_t>(
                   (std::max)(2000.0, period * 1e6));
               obs.vsync_phase_err_us = 0;
+              obs.input_event_count = input_events;
+              obs.drag_velocity = drag_vel;
               obs.missed_vsync = 0;
               SolunarPhaseClientDecisionC dec{};
               if (phase_api.step(st.phase_pacer.ptr, &obs, &dec) == 0) {
@@ -861,6 +868,7 @@ class SolunarWinFramePacer {
                                             : (period > 0.0 ? period : (1.0 / 60.0));
                 st.phase_cushion_frames =
                     static_cast<double>(dec.pacing_buffer_us) / (base_cad * 1e6);
+                st.phase_interact_prob = dec.interact_prob;
                 st.phase_has_decision = true;
                 if (dec.has_feedback != 0) {
                   has_phase_fb = true;
@@ -1157,9 +1165,13 @@ class SolunarWinFramePacer {
 
               const double base_cadence = ComputeBaseCadence(st, period);
               st.last_base_cadence = base_cadence;
-              const double target_cushion = st.phase_has_decision
+              const double raw_cushion = st.phase_has_decision
                   ? (std::clamp)(st.phase_cushion_frames, 0.25, 6.0)
                   : ComputeTargetCushion(st.jitter_envelope, base_cadence);
+              const bool is_interactive =
+                  st.phase_has_decision && st.phase_interact_prob > 0.5f;
+              const double target_cushion =
+                  is_interactive ? (std::min)(raw_cushion, 1.0) : raw_cushion;
 
               // Advance exact integer VSync-tick counter (or Bresenham phase
               // accumulator for non-integer heterogeneous Hz ratios).
@@ -1183,17 +1195,23 @@ class SolunarWinFramePacer {
                     st.stats_repeats += 1;
                     const auto& phase_api = GetPhasePacerApi();
                     if (phase_api.ready() && st.phase_pacer.ptr) {
+                      uint32_t input_events = 0;
+                      float drag_vel = 0.0f;
+                      SampleInputActivity(now, &input_events, &drag_vel);
                       SolunarPhaseClientObsC obs{};
                       const uint64_t now_us = static_cast<uint64_t>(now * 1e6);
                       obs.capture_ts_us = now_us;
                       obs.client_ready_ts_us = now_us;
                       obs.vsync_period_us = static_cast<uint32_t>(
                           (std::max)(2000.0, period * 1e6));
+                      obs.input_event_count = input_events;
+                      obs.drag_velocity = drag_vel;
                       obs.missed_vsync = 1;
                       SolunarPhaseClientDecisionC dec{};
                       if (phase_api.step(st.phase_pacer.ptr, &obs, &dec) == 0) {
                         st.phase_cushion_frames =
                             static_cast<double>(dec.pacing_buffer_us) / (base_cadence * 1e6);
+                        st.phase_interact_prob = dec.interact_prob;
                         st.phase_has_decision = true;
                         if (dec.has_feedback != 0) {
                           std::array<uint8_t, 22> fb{};
@@ -1220,14 +1238,21 @@ class SolunarWinFramePacer {
               uint64_t chosen_fence_id = 0;
               uint64_t chosen_fence_value = 0;
               const double head_age = now - st.queue.front().arrival_time;
-              const size_t keep_frames = (std::min)(
-                  static_cast<size_t>(8),
-                  (std::max)(static_cast<size_t>(2),
-                             static_cast<size_t>(std::ceil(target_cushion)) + 1));
-              const double severe_age = (std::max)(base_cadence * 10.0, 0.155);
+              const size_t keep_frames = is_interactive
+                  ? static_cast<size_t>(2)
+                  : (std::min)(
+                        static_cast<size_t>(6),
+                        (std::max)(static_cast<size_t>(2),
+                                   static_cast<size_t>(std::ceil(target_cushion)) + 1));
+              const double severe_age = is_interactive
+                  ? (std::max)(base_cadence * 4.0, 0.032)
+                  : (std::max)(base_cadence * (target_cushion + 5.0), 0.065);
+              const size_t hard_max_q = is_interactive
+                  ? (std::max)(keep_frames + 2, static_cast<size_t>(4))
+                  : (std::max)(keep_frames + 3, static_cast<size_t>(6));
               const bool severe_overflow =
                   (st.queue.size() >= kMaxQueueCapacity) ||
-                  (st.queue.size() > keep_frames + 3 && head_age > severe_age);
+                  (st.queue.size() > hard_max_q && head_age > severe_age);
 
               if (severe_overflow) {
                 // Hard latency guard: trim backlog down to 1 frame to deliver + cushion.
@@ -1244,7 +1269,9 @@ class SolunarWinFramePacer {
                 ScheduleNextDelivery(st, base_cadence, period, target_cushion);
                 st.consecutive_two_count = 0;
               } else if (is_due) {
-                const double gentle_age = (std::max)(base_cadence * 7.0, 0.105);
+                const double gentle_age = is_interactive
+                    ? (std::max)(base_cadence * 2.0, 0.014)
+                    : (std::max)(base_cadence * (target_cushion + 2.5), 0.030);
                 if (st.queue.size() > keep_frames && head_age > gentle_age) {
                   // Gentle 1-frame-per-VSync trim preserves burst cushion without jumps.
                   st.queue.pop_front();
@@ -1371,6 +1398,59 @@ class SolunarWinFramePacer {
   bool shutdown_ = false;
   std::thread worker_;
 
+
+  // Lightweight O(1) Win32 input sampler for Solunar-Phase 2.0 intent estimation.
+  // Works in both windowed and fullscreen DirectComposition without hooks.
+  void SampleInputActivity(double now, uint32_t* out_events, float* out_drag_vel) {
+    uint32_t events = 0;
+    float drag_vel = 0.0f;
+    POINT pt{};
+    const bool has_pt = (GetCursorPos(&pt) != FALSE);
+    const bool btn_down =
+        ((GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0) ||
+        ((GetAsyncKeyState(VK_RBUTTON) & 0x8000) != 0);
+    LASTINPUTINFO lii{};
+    lii.cbSize = sizeof(lii);
+    const bool has_lii = (GetLastInputInfo(&lii) != FALSE);
+
+    std::lock_guard<std::mutex> ilock(input_mutex_);
+    if (has_lii) {
+      if (has_last_input_tick_ && lii.dwTime != last_input_tick_) {
+        events += 1;
+      }
+      last_input_tick_ = lii.dwTime;
+      has_last_input_tick_ = true;
+    }
+    if (has_pt) {
+      if (has_last_cursor_pt_) {
+        const double dx = static_cast<double>(pt.x - last_cursor_pt_.x);
+        const double dy = static_cast<double>(pt.y - last_cursor_pt_.y);
+        const double dist = std::hypot(dx, dy);
+        if (dist >= 1.0) {
+          events += 1;
+        }
+        if (btn_down && dist >= 0.5) {
+          drag_vel = static_cast<float>((std::clamp)(dist / 20.0, 0.35, 2.0));
+          last_drag_active_time_ = now;
+        }
+      }
+      last_cursor_pt_ = pt;
+      has_last_cursor_pt_ = true;
+    }
+    if (last_drag_active_time_ > 0.0 && (now - last_drag_active_time_) >= 0.0 &&
+        (now - last_drag_active_time_) < 0.12) {
+      drag_vel = (std::max)(drag_vel, 0.35f);
+    }
+    if (out_events) *out_events = events;
+    if (out_drag_vel) *out_drag_vel = drag_vel;
+  }
+
+  std::mutex input_mutex_;
+  POINT last_cursor_pt_{0, 0};
+  bool has_last_cursor_pt_ = false;
+  DWORD last_input_tick_ = 0;
+  bool has_last_input_tick_ = false;
+  double last_drag_active_time_ = 0.0;
 
   std::mutex window_mutex_;
   HWND target_hwnd_ = nullptr;
