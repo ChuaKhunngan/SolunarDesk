@@ -25,6 +25,7 @@
 
 use crate::clock::ClockSyncTracker;
 use crate::cvar::OnlineCvarEstimator;
+use crate::learner::{LinkLearnerInput, LinkTrustRegion, SessionLinkLearner};
 use crate::types::{
     FpsMode, InputActivity, IntentSimplex, PerceptualWeights, PipelineConstraints, ScenePolicy,
 };
@@ -449,6 +450,8 @@ pub struct HostPhaseController {
     /// Smith-Predictor delay-compensated phase-lock state.
     pending_phase_shift_us: f32,
     in_flight_shift_us: f32,
+    /// Session-scoped online link learner (destroyed automatically with the session).
+    learner: SessionLinkLearner,
     /// Cached codec decision between 20Hz solves (eliminates wasted CPU at 240/480Hz).
     cached_decision: HostCodecDecision,
 }
@@ -482,6 +485,7 @@ impl HostPhaseController {
             has_feedback: false,
             pending_phase_shift_us: 0.0,
             in_flight_shift_us: 0.0,
+            learner: SessionLinkLearner::new(),
             cached_decision: HostCodecDecision {
                 target_bitrate_kbps: init_br.round() as u32,
                 target_fps: constraints.target_fps,
@@ -499,6 +503,11 @@ impl HostPhaseController {
 
     pub fn set_solve_interval_us(&mut self, interval_us: u64) {
         self.solve_interval_us = interval_us.clamp(0, 250_000);
+    }
+
+    /// Read-only view of the session-scoped online link learner state.
+    pub fn link_learner(&self) -> &SessionLinkLearner {
+        &self.learner
     }
 
     /// Updates scene policy and pipeline constraints (resolution, FPS, bitrate cap, VFR/CFR)
@@ -669,10 +678,25 @@ impl HostPhaseController {
             };
             self.last_solve_ts_us = obs.capture_ts_us;
 
+            let has_fresh_client_fb = self.has_feedback
+                && obs.capture_ts_us.saturating_sub(self.last_feedback_rx_us) < 1_500_000;
+            let trust = self.learner.observe(&LinkLearnerInput {
+                dt_s: solve_dt_s,
+                prev_bitrate_kbps: self.prev_bitrate_kbps,
+                slnp_target_kbps: obs.slnp_target_kbps,
+                prev_slnp_target_kbps: self.prev_slnp_target_kbps,
+                q_cur_ms: obs.net_queue_us as f32 * 1e-3,
+                loss_frac: (obs.loss_permille as f32 / 1000.0).clamp(0.0, 0.25),
+                client_cvar_jitter_ms: self.last_feedback.cvar_jitter_us as f32 * 1e-3,
+                has_fresh_client_feedback: has_fresh_client_fb,
+                min_bitrate_kbps: self.constraints.min_bitrate_kbps as f32,
+            });
+
             let weights = self.synthesize_weights(intent, self.hvs_mask_ewma);
             let opt_br = self.solve_bitrate_convex(
                 obs,
                 &weights,
+                &trust,
                 complexity,
                 self.hvs_mask_ewma,
                 frame_period_s,
@@ -767,10 +791,12 @@ impl HostPhaseController {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn solve_bitrate_convex(
         &self,
         obs: &HostFrameObservation,
         w: &PerceptualWeights,
+        trust: &LinkTrustRegion,
         complexity: f32,
         hvs_mask: f32,
         frame_period_s: f32,
@@ -781,6 +807,7 @@ impl HostPhaseController {
         let q_cur_ms = obs.net_queue_us as f32 * 1e-3;
         let phys_bw = obs.link_bw_kbps.max(self.constraints.min_bitrate_kbps) as f32;
         let is_clean_uncongested = q_cur_ms < 4.0 && loss_frac < 0.002;
+        let learner_calm = trust.headroom_cap >= 0.95;
         let slnp_dropping = obs.slnp_target_kbps > 0
             && self.prev_slnp_target_kbps > 0
             && (obs.slnp_target_kbps as f32) < (self.prev_slnp_target_kbps as f32) * 0.97;
@@ -788,10 +815,11 @@ impl HostPhaseController {
         let slnp_allows_slack = obs.slnp_target_kbps == 0
             || (obs.slnp_target_kbps as f32) >= (self.constraints.max_bitrate_kbps as f32) * 0.98;
         let has_phys_slack = is_clean_uncongested
+            && learner_calm
             && slnp_allows_slack
             && phys_bw >= (self.constraints.max_bitrate_kbps as f32) * 1.05;
         let is_clean_slnp_ramp =
-            obs.slnp_target_kbps > 0 && is_clean_uncongested && !slnp_dropping;
+            obs.slnp_target_kbps > 0 && is_clean_uncongested && learner_calm && !slnp_dropping;
 
         let q_deadband = if has_phys_slack { 2.5 } else { 0.5 };
         let drain_frac = ((q_cur_ms - q_deadband).max(0.0) / 18.0).clamp(0.0, 0.45);
@@ -802,17 +830,17 @@ impl HostPhaseController {
             // Never starve SLNP BBRv3 bandwidth probing during clean uncongested ramp-up:
             // let the convex solver feed up to ~98-100% of SLNP's current target.
             0.98
-        } else if self.link_bw_ewma_kbps >= 400_000.0 && is_clean_uncongested {
+        } else if self.link_bw_ewma_kbps >= 400_000.0 && is_clean_uncongested && learner_calm {
             0.94
         } else {
-            0.86
+            0.86_f32.min(trust.headroom_cap)
         };
         let wire_headroom = (base_headroom - 1.1 * loss_frac - drain_frac).clamp(0.38, 1.00);
         let os_weight = if has_phys_slack {
             0.0
         } else if is_clean_slnp_ramp {
             0.10
-        } else if self.link_bw_ewma_kbps >= 400_000.0 && is_clean_uncongested {
+        } else if self.link_bw_ewma_kbps >= 400_000.0 && is_clean_uncongested && learner_calm {
             0.15
         } else {
             (0.55 + (q_cur_ms / 12.0).clamp(0.0, 0.45)).clamp(0.55, 1.0)
@@ -824,12 +852,21 @@ impl HostPhaseController {
             .max(r_min);
         if obs.slnp_target_kbps > 0 {
             let slnp_headroom = if !slnp_is_congested {
-                1.00
+                trust.headroom_cap
             } else {
-                wire_headroom.min(0.85)
+                wire_headroom.min(0.85).min(trust.headroom_cap)
             };
             let slnp_hard_cap = (obs.slnp_target_kbps as f32 * slnp_headroom).max(r_min);
             r_max = r_max.min(slnp_hard_cap);
+        }
+        // Apply SessionLinkLearner upward-only trust region (never limits downward drops).
+        if let Some(trust_ceil) = trust.trust_ceiling_kbps {
+            r_max = r_max.min(trust_ceil.max(r_min));
+        }
+        if let Some(max_up_rate) = trust.max_up_rate_per_sec {
+            let slew_up_cap = (self.prev_bitrate_kbps * (1.0 + max_up_rate * dt_s))
+                .max(self.prev_bitrate_kbps + 250.0 * dt_s);
+            r_max = r_max.min(slew_up_cap.max(r_min));
         }
 
         if (r_max - r_min) < 1.0 {
@@ -1073,5 +1110,198 @@ mod tests {
             "clean SLNP ramp at 80 Mbps must not starve BBR (<72 Mbps), got {} kbps",
             last_br
         );
+    }
+
+    #[test]
+    fn host_weak_wifi_sporadic_blip_does_not_overshoot_into_stutter() {
+        let constraints = PipelineConstraints {
+            min_bitrate_kbps: 2_000,
+            max_bitrate_kbps: 800_000,
+            target_fps: 120.0,
+            min_fps: 30.0,
+            fps_mode: FpsMode::Cfr,
+            max_pacing_buffer_us: 30_000,
+            width: 2560,
+            height: 1600,
+            is_10bit: true,
+        };
+        let mut host = HostPhaseController::new(ScenePolicy::Gaming, constraints);
+        let mut seq = 0u16;
+
+        // Phase 1: 3 seconds on weak Wi-Fi (~14 Mbps ceiling, 18ms queue, periodic AWDL 22ms CVaR jitter).
+        for i in 1..=360u64 {
+            let ts_us = i * 8_333;
+            if i % 30 == 0 {
+                seq = seq.wrapping_add(1);
+                host.on_client_feedback(
+                    ClientPhaseFeedback {
+                        feedback_seq: seq,
+                        cvar_jitter_us: 22_000,
+                        decode_render_us: 2_500,
+                        vsync_period_us: 8_333,
+                        ..Default::default()
+                    },
+                    ts_us,
+                );
+            }
+            let congested = i % 20 < 8;
+            let _ = host.step(&HostFrameObservation {
+                frame_id: i,
+                capture_ts_us: ts_us,
+                encode_us: 1_200,
+                host_convert_us: 200,
+                frame_bytes: 14_000,
+                frame_qp: 32,
+                frame_satd: 0,
+                is_key: i == 1,
+                net_rtt_us: if congested { 45_000 } else { 18_000 },
+                link_bw_kbps: 16_000,
+                slnp_target_kbps: if congested { 12_000 } else { 15_000 },
+                loss_permille: if congested { 12 } else { 0 },
+                net_queue_us: if congested { 18_000 } else { 3_000 },
+                input: InputActivity::default(),
+            });
+        }
+
+        // Phase 2: 1-second sporadic good-signal blip where SLNP jumps to 40 Mbps with 0ms queue,
+        // while client AWDL tail jitter is still elevated (~18ms).
+        let mut peak_blip_br = 0u32;
+        for j in 1..=120u64 {
+            let i = 360 + j;
+            let ts_us = i * 8_333;
+            if j % 30 == 0 {
+                seq = seq.wrapping_add(1);
+                host.on_client_feedback(
+                    ClientPhaseFeedback {
+                        feedback_seq: seq,
+                        cvar_jitter_us: 18_000,
+                        decode_render_us: 2_500,
+                        vsync_period_us: 8_333,
+                        ..Default::default()
+                    },
+                    ts_us,
+                );
+            }
+            let dec = host.step(&HostFrameObservation {
+                frame_id: i,
+                capture_ts_us: ts_us,
+                encode_us: 1_200,
+                host_convert_us: 200,
+                frame_bytes: 16_000,
+                frame_qp: 30,
+                frame_satd: 0,
+                is_key: false,
+                net_rtt_us: 15_000,
+                link_bw_kbps: 45_000,
+                slnp_target_kbps: 40_000,
+                loss_permille: 0,
+                net_queue_us: 0,
+                input: InputActivity::default(),
+            });
+            peak_blip_br = peak_blip_br.max(dec.target_bitrate_kbps);
+        }
+
+        assert!(
+            peak_blip_br <= 18_000,
+            "1s sporadic weak-Wi-Fi blip must not overshoot into 30-40 Mbps stutter, got {} kbps",
+            peak_blip_br
+        );
+    }
+
+    #[test]
+    fn host_weak_to_strong_regime_shift_recovers_full_800m() {
+        let constraints = PipelineConstraints {
+            min_bitrate_kbps: 2_000,
+            max_bitrate_kbps: 800_000,
+            target_fps: 120.0,
+            min_fps: 30.0,
+            fps_mode: FpsMode::Cfr,
+            max_pacing_buffer_us: 30_000,
+            width: 2560,
+            height: 1600,
+            is_10bit: true,
+        };
+        let mut host = HostPhaseController::new(ScenePolicy::Gaming, constraints);
+        let mut seq = 0u16;
+
+        // Phase 1: 3 seconds on weak Wi-Fi (~12 Mbps wall).
+        for i in 1..=360u64 {
+            let ts_us = i * 8_333;
+            if i % 30 == 0 {
+                seq = seq.wrapping_add(1);
+                host.on_client_feedback(
+                    ClientPhaseFeedback {
+                        feedback_seq: seq,
+                        cvar_jitter_us: 20_000,
+                        decode_render_us: 2_500,
+                        vsync_period_us: 8_333,
+                        ..Default::default()
+                    },
+                    ts_us,
+                );
+            }
+            let _ = host.step(&HostFrameObservation {
+                frame_id: i,
+                capture_ts_us: ts_us,
+                encode_us: 1_200,
+                host_convert_us: 200,
+                frame_bytes: 12_000,
+                frame_qp: 32,
+                frame_satd: 0,
+                is_key: i == 1,
+                net_rtt_us: 40_000,
+                link_bw_kbps: 14_000,
+                slnp_target_kbps: 12_000,
+                loss_permille: 15,
+                net_queue_us: 18_000,
+                input: InputActivity::default(),
+            });
+        }
+        assert!(host.link_learner().wall_confidence() > 0.6);
+
+        // Phase 2: Move back to strong LAN (800 Mbps, 1.5ms RTT, 0.8ms CVaR jitter) for 15 seconds.
+        let mut final_br = 10_000u32;
+        for j in 1..=1800u64 {
+            let i = 360 + j;
+            let ts_us = i * 8_333;
+            if j % 30 == 0 {
+                seq = seq.wrapping_add(1);
+                host.on_client_feedback(
+                    ClientPhaseFeedback {
+                        feedback_seq: seq,
+                        cvar_jitter_us: 800,
+                        decode_render_us: 2_000,
+                        vsync_period_us: 8_333,
+                        ..Default::default()
+                    },
+                    ts_us,
+                );
+            }
+            let enc_bytes = ((final_br as f32 * 125.0) / 120.0).round() as u32;
+            let dec = host.step(&HostFrameObservation {
+                frame_id: i,
+                capture_ts_us: ts_us,
+                encode_us: 1_200,
+                host_convert_us: 200,
+                frame_bytes: enc_bytes,
+                frame_qp: 20,
+                frame_satd: 0,
+                is_key: false,
+                net_rtt_us: 1_500,
+                link_bw_kbps: 950_000,
+                slnp_target_kbps: 900_000,
+                loss_permille: 0,
+                net_queue_us: 0,
+                input: InputActivity::default(),
+            });
+            final_br = dec.target_bitrate_kbps;
+        }
+
+        assert!(
+            final_br >= 700_000,
+            "regime shift back to strong LAN must recover full ~800 Mbps within 15s, got {} kbps",
+            final_br
+        );
+        assert!(host.link_learner().wall_confidence() < 0.05);
     }
 }

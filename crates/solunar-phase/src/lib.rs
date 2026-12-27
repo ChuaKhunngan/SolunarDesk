@@ -12,6 +12,7 @@ pub mod clock;
 pub mod cvar;
 pub mod ffi;
 pub mod intent;
+pub mod learner;
 pub mod optimizer;
 pub mod sim;
 pub mod split;
@@ -20,6 +21,7 @@ pub mod types;
 pub use clock::ClockSyncTracker;
 pub use cvar::OnlineCvarEstimator;
 pub use intent::IntentAndHvsEngine;
+pub use learner::{LinkLearnerInput, LinkTrustRegion, SessionLinkLearner};
 pub use optimizer::SolunarPhaseController;
 pub use split::{
     ClientFrameObservation, ClientPacingDecision, ClientPhaseFeedback, ClientPhasePacer,
