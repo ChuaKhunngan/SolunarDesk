@@ -1301,7 +1301,7 @@ pub fn main_set_local_option(key: String, value: String) {
     #[cfg(all(target_os = "windows", feature = "vram"))]
     if is_frame_pacing_key {
         crate::flutter::set_win_frame_pacing(
-            value == "Y" || value.eq_ignore_ascii_case("true"),
+            !(value == "N" || value.eq_ignore_ascii_case("false")),
         );
     }
     set_local_option(key, value.clone());

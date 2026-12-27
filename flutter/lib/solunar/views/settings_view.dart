@@ -2133,7 +2133,7 @@ class _StreamPaneState extends State<_StreamPane> {
                       _sceneCard(c, StreamSceneRegistry.office, activeScene.id),
                       const SizedBox(width: 10),
                       _sceneCard(
-                          c, StreamSceneRegistry.balanced, activeScene.id),
+                          c, StreamSceneRegistry.cinema, activeScene.id),
                     ],
                   ),
                   const SizedBox(height: 10),
@@ -2304,8 +2304,8 @@ class _StreamPaneState extends State<_StreamPane> {
                     ),
                   ),
                   _SettingRow(
-                    title: '自适应帧步调稳帧 (Frame Pacer)',
-                    hint: 'VSync 锁相平滑帧间隔抖动，消除 120Hz+ 波动顿挫（默认开启，竞技低延迟可关）',
+                    title: 'Solunar-Phase 智能闭环引擎',
+                    hint: '开启：双端凸优化闭环接管码率、VBV、QP 与稳帧缓冲；关闭：零缓冲直通 + 手动固定码率/帧率',
                     autoManaged: autoOn,
                     showDivider: false,
                     trailing: SolunarSwitch(

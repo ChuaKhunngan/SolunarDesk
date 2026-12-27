@@ -243,6 +243,8 @@ fn win_xinput_loop(tx: UnboundedSender<Data>, stop: Arc<AtomicBool>) {
                 if !was_connected[idx] || state != last_states[idx] {
                     was_connected[idx] = true;
                     last_states[idx] = state;
+                    #[cfg(feature = "flutter")]
+                    crate::flutter::notify_client_gamepad_activity();
                     if tx.send(Data::Message(build_gamepad_message(state))).is_err() {
                         return;
                     }

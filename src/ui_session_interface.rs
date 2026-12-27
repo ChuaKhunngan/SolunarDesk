@@ -669,7 +669,14 @@ impl<T: InvokeUiSession> Session<T> {
             lc.set_option(k.clone(), v.clone());
         }
         if k == "solunar-fps-mode" {
-            let mode_val: u64 = if v.eq_ignore_ascii_case("cfr") { 2 } else { 1 };
+            let is_cfr = v.eq_ignore_ascii_case("cfr");
+            let mode_val: u64 = if is_cfr { 2 } else { 1 };
+            #[cfg(all(feature = "flutter", any(target_os = "macos", target_os = "windows")))]
+            crate::flutter::update_client_phase_fps_mode(if is_cfr {
+                solunar_phase::ffi::SOLUNAR_PHASE_FPS_CFR
+            } else {
+                solunar_phase::ffi::SOLUNAR_PHASE_FPS_VFR
+            });
             let mut option = OptionMessage::new();
             option
                 .special_fields
@@ -693,12 +700,14 @@ impl<T: InvokeUiSession> Session<T> {
             msg_out.set_misc(misc);
             self.send(Data::Message(msg_out));
         } else if k == "solunar-scene-policy" {
-            let policy_val: u64 = match v.trim().to_ascii_lowercase().as_str() {
-                "office" => 1,
-                "editing" => 3,
-                "gaming" => 4,
-                _ => 2,
+            let (policy_val, client_scene): (u64, u32) = match v.trim().to_ascii_lowercase().as_str() {
+                "office" => (1, solunar_phase::ffi::SOLUNAR_PHASE_SCENE_OFFICE),
+                "editing" => (3, solunar_phase::ffi::SOLUNAR_PHASE_SCENE_EDITING),
+                "gaming" => (4, solunar_phase::ffi::SOLUNAR_PHASE_SCENE_GAMING),
+                _ => (2, solunar_phase::ffi::SOLUNAR_PHASE_SCENE_BALANCED),
             };
+            #[cfg(all(feature = "flutter", any(target_os = "macos", target_os = "windows")))]
+            crate::flutter::update_client_phase_scene_policy(client_scene);
             let mut option = OptionMessage::new();
             option
                 .special_fields
@@ -776,10 +785,11 @@ impl<T: InvokeUiSession> Session<T> {
             msg_out.set_misc(misc);
             self.send(Data::Message(msg_out));
         } else if k == "solunar-frame-pacing" {
-            let pacing_val: u64 = if v == "Y" || v.eq_ignore_ascii_case("true") {
-                2
-            } else {
+            // Default ON when unset; only explicit "N" / "false" disables Solunar-Phase.
+            let pacing_val: u64 = if v == "N" || v.eq_ignore_ascii_case("false") {
                 1
+            } else {
+                2
             };
             let mut option = OptionMessage::new();
             option

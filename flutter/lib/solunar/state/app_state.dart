@@ -375,7 +375,7 @@ class SolunarAppState extends ChangeNotifier {
     }
     final pacingRaw = await backend.readSetting('solunar-frame-pacing');
     if (pacingRaw != null) {
-      framePacingEnabled = _decodeBoolOption(pacingRaw, defaultTrue: false);
+      framePacingEnabled = _decodeBoolOption(pacingRaw, defaultTrue: true);
     }
     unawaited(SolunarDirectMetalBridge.setFramePacing(framePacingEnabled));
     final debugRaw = await backend.readSetting('solunar-debug-mode');
@@ -789,7 +789,7 @@ class SolunarAppState extends ChangeNotifier {
   // General & Streaming Settings
   String appLanguage = SolunarI18n.displayName;
   bool hwCodecEnabled = true;
-  bool framePacingEnabled = false;
+  bool framePacingEnabled = true;
   bool debugModeEnabled = false;
   String defaultScenePolicy = StreamSceneRegistry.defaultSceneId;
   bool defaultHdr10 = false;
@@ -1634,6 +1634,7 @@ class SolunarAppState extends ChangeNotifier {
     defaultCodec = _codecLabelForRust(spec.codec);
     displayOtherOptions['真彩色 (4:4:4)'] = spec.i444;
     defaultHdr10 = spec.hdr10;
+    prefer10bitSdr = spec.id != 'office';
     generalOtherOptions['自适应码率'] = spec.abr;
     framePacingEnabled = spec.framePacing;
 
@@ -1645,10 +1646,11 @@ class SolunarAppState extends ChangeNotifier {
     backend.syncSetting('codec-preference', spec.codec);
     backend.syncSetting('i444', _encodeBoolOption(spec.i444, defaultTrue: false));
     backend.syncSetting('solunar-hdr10', spec.hdr10 ? 'Y' : 'N');
+    backend.syncSetting('solunar-allow-8bit-fallback', prefer10bitSdr ? 'N' : 'Y');
     backend.syncSetting('enable-abr', _encodeBoolOption(spec.abr, defaultTrue: true));
     backend.syncSetting(
       'solunar-frame-pacing',
-      _encodeBoolOption(spec.framePacing, defaultTrue: false),
+      spec.framePacing ? 'Y' : 'N',
     );
     unawaited(SolunarDirectMetalBridge.setFramePacing(spec.framePacing));
   }
@@ -2107,11 +2109,11 @@ class SolunarAppState extends ChangeNotifier {
     if (val != activeSceneSpec.framePacing) _disableAutoModeOnManualChange();
     backend.syncSetting(
       'solunar-frame-pacing',
-      _encodeBoolOption(val, defaultTrue: false),
+      val ? 'Y' : 'N',
     );
     unawaited(SolunarDirectMetalBridge.setFramePacing(val));
     notifyListeners();
-    showToast(st(val ? '已开启自适应帧步调稳帧' : '已关闭自适应帧步调稳帧（直通模式）'));
+    showToast(st(val ? '已开启 Solunar-Phase 智能闭环引擎' : '已关闭 Solunar-Phase（零缓冲直通 + 手动固定码率）'));
   }
 
   void setDefaultHdr10(bool val) {
@@ -2614,32 +2616,32 @@ class SolunarAppState extends ChangeNotifier {
     switch (preset) {
       case StreamPreset.office:
         fpsMode = FpsMode.vfr;
-        targetFps = 30;
-        maxBitrateMbps = 15;
+        targetFps = 60;
+        maxBitrateMbps = 4;
         hdr10Enabled = false;
         chroma444Enabled = false;
-        showToast(st('已切换「办公节能」：VFR · 30fps · 15Mbps'));
+        showToast(st('已切换「办公」：VFR · 60fps · 4Mbps'));
       case StreamPreset.balanced:
         fpsMode = FpsMode.vfr;
         targetFps = 60;
-        maxBitrateMbps = 30;
-        hdr10Enabled = false;
+        maxBitrateMbps = 40;
+        hdr10Enabled = true;
         chroma444Enabled = false;
-        showToast(st('已切换「均衡」：VFR · 60fps · 30Mbps'));
+        showToast(st('已切换「电影」：VFR · 60fps · 40Mbps'));
       case StreamPreset.editing:
         fpsMode = FpsMode.vfr;
         targetFps = 60;
-        maxBitrateMbps = 60;
+        maxBitrateMbps = 80;
         hdr10Enabled = true;
         chroma444Enabled = true;
-        showToast(st('已切换「剪辑 4:4:4」：VFR · 60fps · 60Mbps'));
+        showToast(st('已切换「剪辑」：VFR · 60fps · 80Mbps'));
       case StreamPreset.gaming:
         fpsMode = FpsMode.cfr;
         targetFps = 120;
         maxBitrateMbps = 150;
         hdr10Enabled = true;
         chroma444Enabled = false;
-        showToast(st('已切换「游戏低延迟」：CFR · 120fps · 150Mbps'));
+        showToast(st('已切换「游戏」：CFR · 120fps · 150Mbps'));
     }
   }
 

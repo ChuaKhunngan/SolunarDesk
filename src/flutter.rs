@@ -203,9 +203,36 @@ lazy_static::lazy_static! {
             is_10bit: 0,
             _pad: [0; 3],
         });
+    static ref CLIENT_GAMEPAD_CLOCK_ORIGIN: std::time::Instant = std::time::Instant::now();
 }
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 static CLIENT_PHASE_CONFIG_GEN: AtomicU64 = AtomicU64::new(0);
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+static LAST_CLIENT_GAMEPAD_ACTIVITY_MS: AtomicU64 = AtomicU64::new(0);
+
+/// Records recent client gamepad activity (e.g. from Windows XInput loop) so native
+/// pacers (`solunar_win_pacer.cpp`) can feed `obs.gamepad_active` symmetrically with macOS.
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+pub fn notify_client_gamepad_activity() {
+    let now_ms = CLIENT_GAMEPAD_CLOCK_ORIGIN.elapsed().as_millis() as u64;
+    LAST_CLIENT_GAMEPAD_ACTIVITY_MS.store(now_ms.saturating_add(1), Ordering::Release);
+}
+
+/// Returns 1 if client gamepad input occurred within the last 350ms, else 0.
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[no_mangle]
+pub extern "C" fn solunar_phase_is_gamepad_active() -> u8 {
+    let last = LAST_CLIENT_GAMEPAD_ACTIVITY_MS.load(Ordering::Acquire);
+    if last == 0 {
+        return 0;
+    }
+    let now_ms = CLIENT_GAMEPAD_CLOCK_ORIGIN.elapsed().as_millis() as u64 + 1;
+    if now_ms.saturating_sub(last) <= 350 {
+        1
+    } else {
+        0
+    }
+}
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 pub fn update_client_phase_options(scene_policy: u32, fps_mode: u32, target_fps: f32) {
@@ -216,6 +243,26 @@ pub fn update_client_phase_options(scene_policy: u32, fps_mode: u32, target_fps:
             cfg.target_fps = target_fps.clamp(15.0, 480.0);
         }
         CLIENT_PHASE_CONFIG_GEN.fetch_add(1, Ordering::Release);
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+pub fn update_client_phase_scene_policy(scene_policy: u32) {
+    if let Ok(mut cfg) = CLIENT_PHASE_CONFIG.write() {
+        if cfg.scene_policy != scene_policy {
+            cfg.scene_policy = scene_policy;
+            CLIENT_PHASE_CONFIG_GEN.fetch_add(1, Ordering::Release);
+        }
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+pub fn update_client_phase_fps_mode(fps_mode: u32) {
+    if let Ok(mut cfg) = CLIENT_PHASE_CONFIG.write() {
+        if cfg.fps_mode != fps_mode {
+            cfg.fps_mode = fps_mode;
+            CLIENT_PHASE_CONFIG_GEN.fetch_add(1, Ordering::Release);
+        }
     }
 }
 
@@ -289,13 +336,14 @@ pub extern "C" fn solunar_phase_get_client_config(
 /// so `dlsym(RTLD_DEFAULT, ...)` (macOS) and `GetProcAddress` (Windows) always find them.
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 #[used]
-static SOLUNAR_PHASE_FFI_ANCHOR: [SyncFnPtr; 6] = [
+static SOLUNAR_PHASE_FFI_ANCHOR: [SyncFnPtr; 7] = [
     SyncFnPtr(solunar_phase::ffi::solunar_phase_pacer_new as *const ()),
     SyncFnPtr(solunar_phase::ffi::solunar_phase_pacer_free as *const ()),
     SyncFnPtr(solunar_phase::ffi::solunar_phase_pacer_update_config as *const ()),
     SyncFnPtr(solunar_phase::ffi::solunar_phase_pacer_step as *const ()),
     SyncFnPtr(solunar_phase_get_latest_frame_timing as *const ()),
     SyncFnPtr(solunar_phase_get_client_config as *const ()),
+    SyncFnPtr(solunar_phase_is_gamepad_active as *const ()),
 ];
 
 // Move this function into `src/platform/windows.rs` if there're more calls to load plugins.
@@ -637,7 +685,7 @@ impl Default for VideoRenderer {
         let (win_submit_texture_func, win_unregister_output_func) = {
             let pacing_opt = LocalConfig::get_option("solunar-frame-pacing");
             set_win_frame_pacing(
-                pacing_opt == "Y" || pacing_opt.eq_ignore_ascii_case("true"),
+                !(pacing_opt == "N" || pacing_opt.eq_ignore_ascii_case("false")),
             );
             match &*SELF_EXE_LIB {
                 Ok(lib) => {

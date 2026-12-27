@@ -241,14 +241,31 @@ impl ClientPhasePacer {
         let jitter_sample_us = clock_excess_us.clamp(0.0, 120_000.0);
         let (_var_us, cvar_us) = self.jitter_cvar.push(jitter_sample_us);
 
-        // Local 0ms interaction intent fast-path (fast attack ~60ms, smooth release ~1.2s).
+        // Local 0ms continuous interaction intent ODE (zero step counters; scene-tuned dynamics):
+        // - Cinema (Balanced): desensitize brief single touches (pause/volume) with slow attack & fast decay
+        //   so steady 3-4 frame buffer does not collapse into drops.
+        // - Gaming: fast attack (25ms) + slow release (4.5s) to stay locked in ultra-low latency across brief pauses.
+        let is_brief_touch = !obs.input.gamepad_active
+            && obs.input.event_count > 0
+            && obs.input.event_count <= 2
+            && obs.input.drag_velocity < 0.25;
         let raw_interact = if obs.input.gamepad_active || obs.input.event_count > 0 {
-            (0.65 + 0.08 * (obs.input.event_count as f32).min(4.0) + 0.25 * obs.input.drag_velocity)
-                .clamp(0.0, 1.0)
+            if self.scene == ScenePolicy::Balanced && is_brief_touch {
+                0.22
+            } else {
+                (0.65 + 0.08 * (obs.input.event_count as f32).min(4.0) + 0.25 * obs.input.drag_velocity)
+                    .clamp(0.0, 1.0)
+            }
         } else {
             0.0
         };
-        let tau = if raw_interact > self.interact_ewma { 0.06 } else { 1.15 };
+        let (tau_attack, tau_release) = match self.scene {
+            ScenePolicy::Balanced => (if is_brief_touch { 0.35 } else { 0.12 }, 0.45),
+            ScenePolicy::Gaming => (0.025, 4.50),
+            ScenePolicy::Office => (0.05, 1.20),
+            ScenePolicy::Editing => (0.06, 1.00),
+        };
+        let tau = if raw_interact > self.interact_ewma { tau_attack } else { tau_release };
         let alpha = 1.0 - (-dt_s / tau).exp();
         self.interact_ewma = (self.interact_ewma + alpha * (raw_interact - self.interact_ewma)).clamp(0.0, 1.0);
         let interact_prob = self.interact_ewma;
@@ -256,9 +273,9 @@ impl ClientPhasePacer {
         // Synthesize local latency/judder/tail weights (aligned with IntentAndHvsEngine).
         let (base_lat, base_jud, base_tail) = match self.scene {
             ScenePolicy::Office => (3.0, 1.5, 2.0),
-            ScenePolicy::Balanced => (2.5, 2.5, 2.5),
-            ScenePolicy::Editing => (2.0, 2.0, 2.0),
-            ScenePolicy::Gaming => (6.0, 2.2, 3.0),
+            ScenePolicy::Balanced => (1.2, 5.5, 6.0),
+            ScenePolicy::Editing => (2.0, 2.5, 2.5),
+            ScenePolicy::Gaming => (7.5, 2.0, 2.8),
         };
         let media_prob = 1.0 - interact_prob;
         let i_lat = 7.2 * interact_prob + 0.8 * media_prob;
@@ -353,8 +370,16 @@ impl ClientPhasePacer {
         dt_s: f32,
         interact_prob: f32,
     ) -> f32 {
+        // Scene-bounded pacing buffer ceiling:
+        // - Gaming: hard cap <= 1.5 frames (and <= 18ms) even at brief rest so input is always instant.
+        // - Cinema (Balanced): up to 4.0 frames steady cushion for zero-judder playback.
+        let scene_frame_cap = match self.scene {
+            ScenePolicy::Gaming => (vsync_us * 1.5).min(18_000.0),
+            ScenePolicy::Balanced => (vsync_us * 4.0).max(16_000.0),
+            ScenePolicy::Office | ScenePolicy::Editing => (vsync_us * 3.0).max(12_000.0),
+        };
         let b_max = (self.constraints.max_pacing_buffer_us as f32)
-            .min((vsync_us * 3.0).max(12_000.0))
+            .min(scene_frame_cap)
             .max(vsync_us * 0.5);
 
         let interact_cap = (vsync_us * 0.45).min(7_000.0).min(b_max);
@@ -626,15 +651,29 @@ impl HostPhaseController {
             step.round() as i32
         };
 
-        // 3. Update intent & HVS masking (lightweight arithmetic).
+        // 3. Update intent & HVS masking (continuous ODE, scene-tuned dynamics).
         let complexity = self.normalized_complexity(obs);
+        let is_brief_touch = !obs.input.gamepad_active
+            && obs.input.event_count > 0
+            && obs.input.event_count <= 2
+            && obs.input.drag_velocity < 0.25;
         let raw_interact = if obs.input.gamepad_active || obs.input.event_count > 0 {
-            (0.65 + 0.08 * (obs.input.event_count as f32).min(4.0) + 0.25 * obs.input.drag_velocity)
-                .clamp(0.0, 1.0)
+            if self.scene == ScenePolicy::Balanced && is_brief_touch {
+                0.22
+            } else {
+                (0.65 + 0.08 * (obs.input.event_count as f32).min(4.0) + 0.25 * obs.input.drag_velocity)
+                    .clamp(0.0, 1.0)
+            }
         } else {
             0.0
         };
-        let tau_int = if raw_interact > self.interact_ewma { 0.08 } else { 1.25 };
+        let (tau_attack, tau_release) = match self.scene {
+            ScenePolicy::Balanced => (if is_brief_touch { 0.35 } else { 0.14 }, 0.50),
+            ScenePolicy::Gaming => (0.025, 4.50),
+            ScenePolicy::Office => (0.06, 1.25),
+            ScenePolicy::Editing => (0.08, 1.00),
+        };
+        let tau_int = if raw_interact > self.interact_ewma { tau_attack } else { tau_release };
         let a_int = 1.0 - (-dt_s / tau_int).exp();
         self.interact_ewma = (self.interact_ewma + a_int * (raw_interact - self.interact_ewma)).clamp(0.0, 1.0);
         self.motion_ewma = self.motion_ewma * 0.85 + complexity * 0.15;
@@ -704,9 +743,27 @@ impl HostPhaseController {
             );
             self.prev_bitrate_kbps = opt_br;
 
+            // Editing scene weak-network floor: prefer shedding FPS over blurring text or
+            // introducing 10-bit color banding when link capacity drops below sharpness floor.
+            let effective_fps = if self.scene == ScenePolicy::Editing {
+                let px_scale = ((self.constraints.width as f32 * self.constraints.height as f32)
+                    / (1920.0 * 1080.0))
+                    .clamp(0.5, 6.0);
+                let bit_scale = if self.constraints.is_10bit { 1.25 } else { 1.0 };
+                let sharpness_floor_kbps = 16_000.0 * px_scale * bit_scale;
+                if opt_br < sharpness_floor_kbps {
+                    let ratio = (opt_br / sharpness_floor_kbps).clamp(0.25, 1.0);
+                    (target_fps * ratio).clamp(self.constraints.min_fps, target_fps)
+                } else {
+                    target_fps
+                }
+            } else {
+                target_fps
+            };
+
             let (vbv_window_ms, max_frame_bytes, min_qp, max_qp) = self.derive_codec_controls(
                 opt_br,
-                target_fps,
+                effective_fps,
                 &weights,
                 self.hvs_mask_ewma,
                 intent.media,
@@ -722,7 +779,7 @@ impl HostPhaseController {
 
             self.cached_decision = HostCodecDecision {
                 target_bitrate_kbps: opt_br.round() as u32,
-                target_fps,
+                target_fps: effective_fps,
                 vbv_window_ms,
                 max_frame_bytes,
                 min_qp,
@@ -847,7 +904,13 @@ impl HostPhaseController {
         };
         let eff_overshoot = 1.0 + (self.overshoot_ewma - 1.0) * os_weight;
         let safe_link_cap = ((self.link_bw_ewma_kbps * wire_headroom) / eff_overshoot).max(r_min);
-        let mut r_max = (self.constraints.max_bitrate_kbps as f32)
+        // Office scene enforces a hard bandwidth-saving ceiling (<= 5 Mbps).
+        let scene_max_kbps = if self.scene == ScenePolicy::Office {
+            (self.constraints.max_bitrate_kbps as f32).min(5_000.0)
+        } else {
+            self.constraints.max_bitrate_kbps as f32
+        };
+        let mut r_max = scene_max_kbps
             .min(safe_link_cap)
             .max(r_min);
         if obs.slnp_target_kbps > 0 {
@@ -974,7 +1037,14 @@ impl HostPhaseController {
     ) -> (u32, u32, Option<u8>, Option<u8>) {
         let frame_ms = 1_000.0 / target_fps.max(15.0);
         let vbv_frames = (1.30 + 1.05 * media_prob) * (1.0 - 0.30 * hvs_mask);
-        let vbv_window_ms = (frame_ms * vbv_frames).round().clamp(6.0, 65.0) as u32;
+        let raw_vbv_ms = (frame_ms * vbv_frames).round();
+        let vbv_window_ms = match self.scene {
+            // Cinema (Balanced): wide VBV [40, 65] ms for zero-judder smooth gradients.
+            ScenePolicy::Balanced => raw_vbv_ms.max(40.0 + 25.0 * media_prob).clamp(40.0, 65.0) as u32,
+            // Gaming: short VBV [6, 16] ms for ultra-low encode-to-wire latency.
+            ScenePolicy::Gaming => raw_vbv_ms.clamp(6.0, 16.0) as u32,
+            ScenePolicy::Office | ScenePolicy::Editing => raw_vbv_ms.clamp(12.0, 50.0) as u32,
+        };
 
         let nominal_frame_bytes = (bitrate_kbps * 125.0) / target_fps.max(15.0);
         let burst_mul = if is_vfr_wakeup {
@@ -984,19 +1054,35 @@ impl HostPhaseController {
         };
         let max_frame_bytes = (nominal_frame_bytes * burst_mul).round().max(4_096.0) as u32;
 
-        let min_qp = if w.w_color > 4.0 || self.constraints.max_bitrate_kbps >= 200_000 {
-            15
-        } else {
-            18
+        let (min_qp, eff_max_qp) = match self.scene {
+            // Office: crisp static text (max_qp=28), strong HVS relaxation (+10) during scroll/drag to save bits.
+            ScenePolicy::Office => {
+                let max_q = (28.0 + 10.0 * hvs_mask).round().clamp(26.0, 42.0) as u8;
+                (18u8, max_q)
+            }
+            // Editing: tight max_qp (25-28) to preserve color accuracy & pixel sharpness.
+            ScenePolicy::Editing => {
+                let max_q = (25.0 + 3.0 * hvs_mask).round().clamp(24.0, 30.0) as u8;
+                (14u8, max_q)
+            }
+            // Cinema & Gaming:
+            _ => {
+                let min_q = if w.w_color > 4.0 || self.constraints.max_bitrate_kbps >= 200_000 {
+                    15u8
+                } else {
+                    18u8
+                };
+                let base_max_qp = if w.w_color > 4.0 {
+                    29.0
+                } else if w.w_sharpness > 3.5 {
+                    31.0
+                } else {
+                    36.0
+                };
+                let max_q = (base_max_qp + 7.0 * hvs_mask).round().clamp(26.0, 44.0) as u8;
+                (min_q, max_q)
+            }
         };
-        let base_max_qp = if w.w_color > 4.0 {
-            29.0
-        } else if w.w_sharpness > 3.5 {
-            31.0
-        } else {
-            36.0
-        };
-        let eff_max_qp = (base_max_qp + 7.0 * hvs_mask).round().clamp(26.0, 44.0) as u8;
 
         (vbv_window_ms, max_frame_bytes, Some(min_qp), Some(eff_max_qp))
     }
@@ -1459,6 +1545,226 @@ mod tests {
             host.link_learner().wall_kbps() >= 600_000.0 || host.link_learner().wall_kbps() == 0.0,
             "learned wall must stay anchored to SLNP 800 Mbps (~720 Mbps), got {:.0}",
             host.link_learner().wall_kbps(),
+        );
+    }
+
+    #[test]
+    fn scene_office_enforces_5mbps_hard_cap_even_on_gigabit() {
+        let constraints = PipelineConstraints {
+            min_bitrate_kbps: 2_000,
+            max_bitrate_kbps: 80_000,
+            target_fps: 60.0,
+            min_fps: 15.0,
+            fps_mode: FpsMode::Vfr,
+            max_pacing_buffer_us: 45_000,
+            width: 2560,
+            height: 1600,
+            is_10bit: false,
+        };
+        let mut host = HostPhaseController::new(ScenePolicy::Office, constraints);
+        host.set_solve_interval_us(0);
+        let mut max_br = 0u32;
+        for i in 1..=30u64 {
+            let dec = host.step(&HostFrameObservation {
+                frame_id: i,
+                capture_ts_us: i * 16_667,
+                encode_us: 1_500,
+                host_convert_us: 200,
+                frame_bytes: 12_000,
+                frame_qp: 26,
+                frame_satd: 0,
+                is_key: i == 1,
+                net_rtt_us: 2_000,
+                link_bw_kbps: 900_000,
+                slnp_target_kbps: 800_000,
+                loss_permille: 0,
+                net_queue_us: 0,
+                input: InputActivity::default(),
+            });
+            max_br = max_br.max(dec.target_bitrate_kbps);
+        }
+        assert!(
+            max_br <= 5_000,
+            "Office scene must enforce <= 5 Mbps hard cap, got {} kbps",
+            max_br
+        );
+    }
+
+    #[test]
+    fn scene_cinema_desensitizes_brief_touch_and_keeps_wide_vbv() {
+        let constraints = PipelineConstraints {
+            min_bitrate_kbps: 2_000,
+            max_bitrate_kbps: 40_000,
+            target_fps: 60.0,
+            min_fps: 24.0,
+            fps_mode: FpsMode::Vfr,
+            max_pacing_buffer_us: 65_000,
+            width: 2560,
+            height: 1600,
+            is_10bit: true,
+        };
+        let mut client = ClientPhasePacer::new(ScenePolicy::Balanced, constraints);
+        for i in 1..=180u64 {
+            let _ = client.step(&ClientFrameObservation {
+                capture_ts_us: i * 16_667,
+                client_ready_ts_us: i * 16_667 + 4_000,
+                decode_us: 1_200,
+                render_us: 600,
+                vsync_period_us: 16_667,
+                vsync_phase_err_us: 0,
+                missed_vsync: false,
+                input: InputActivity::default(),
+            });
+        }
+        let touch_dec = client.step(&ClientFrameObservation {
+            capture_ts_us: 181 * 16_667,
+            client_ready_ts_us: 181 * 16_667 + 4_000,
+            decode_us: 1_200,
+            render_us: 600,
+            vsync_period_us: 16_667,
+            vsync_phase_err_us: 0,
+            missed_vsync: false,
+            input: InputActivity {
+                event_count: 1,
+                drag_velocity: 0.05,
+                gamepad_active: false,
+            },
+        });
+        assert!(
+            touch_dec.interact_prob < 0.15,
+            "Cinema brief touch must stay desensitized (<0.15), got {:.3}",
+            touch_dec.interact_prob
+        );
+
+        let mut host = HostPhaseController::new(ScenePolicy::Balanced, constraints);
+        host.set_solve_interval_us(0);
+        let dec = host.step(&HostFrameObservation {
+            frame_id: 1,
+            capture_ts_us: 16_667,
+            encode_us: 1_500,
+            host_convert_us: 200,
+            frame_bytes: 50_000,
+            frame_qp: 22,
+            frame_satd: 0,
+            is_key: false,
+            net_rtt_us: 4_000,
+            link_bw_kbps: 100_000,
+            slnp_target_kbps: 100_000,
+            loss_permille: 0,
+            net_queue_us: 0,
+            input: InputActivity::default(),
+        });
+        assert!(
+            (40..=65).contains(&dec.vbv_window_ms),
+            "Cinema scene must use wide VBV [40, 65] ms, got {} ms",
+            dec.vbv_window_ms
+        );
+    }
+
+    #[test]
+    fn scene_editing_tightens_max_qp_and_sheds_fps_on_weak_net() {
+        let constraints = PipelineConstraints {
+            min_bitrate_kbps: 2_000,
+            max_bitrate_kbps: 80_000,
+            target_fps: 60.0,
+            min_fps: 15.0,
+            fps_mode: FpsMode::Vfr,
+            max_pacing_buffer_us: 45_000,
+            width: 2560,
+            height: 1600,
+            is_10bit: true,
+        };
+        let mut host = HostPhaseController::new(ScenePolicy::Editing, constraints);
+        host.set_solve_interval_us(0);
+        let dec = host.step(&HostFrameObservation {
+            frame_id: 1,
+            capture_ts_us: 16_667,
+            encode_us: 1_500,
+            host_convert_us: 200,
+            frame_bytes: 15_000,
+            frame_qp: 28,
+            frame_satd: 0,
+            is_key: false,
+            net_rtt_us: 40_000,
+            link_bw_kbps: 6_000,
+            slnp_target_kbps: 5_000,
+            loss_permille: 5,
+            net_queue_us: 8_000,
+            input: InputActivity::default(),
+        });
+        assert!(
+            dec.max_qp.unwrap_or(99) <= 30,
+            "Editing scene must keep tight max_qp (<=30), got {:?}",
+            dec.max_qp
+        );
+        assert!(
+            dec.target_fps < 40.0,
+            "Editing scene on weak 5 Mbps 1600p10 link should shed FPS to protect sharpness, got {:.1} fps",
+            dec.target_fps
+        );
+    }
+
+    #[test]
+    fn scene_gaming_short_vbv_and_low_buffer_ceiling_even_at_rest() {
+        let constraints = PipelineConstraints {
+            min_bitrate_kbps: 2_000,
+            max_bitrate_kbps: 150_000,
+            target_fps: 120.0,
+            min_fps: 30.0,
+            fps_mode: FpsMode::Cfr,
+            max_pacing_buffer_us: 45_000,
+            width: 2560,
+            height: 1600,
+            is_10bit: true,
+        };
+        let mut host = HostPhaseController::new(ScenePolicy::Gaming, constraints);
+        host.set_solve_interval_us(0);
+        let host_dec = host.step(&HostFrameObservation {
+            frame_id: 1,
+            capture_ts_us: 8_333,
+            encode_us: 1_200,
+            host_convert_us: 200,
+            frame_bytes: 120_000,
+            frame_qp: 20,
+            frame_satd: 0,
+            is_key: false,
+            net_rtt_us: 2_000,
+            link_bw_kbps: 500_000,
+            slnp_target_kbps: 500_000,
+            loss_permille: 0,
+            net_queue_us: 0,
+            input: InputActivity {
+                event_count: 2,
+                drag_velocity: 0.6,
+                gamepad_active: false,
+            },
+        });
+        assert!(
+            (6..=16).contains(&host_dec.vbv_window_ms),
+            "Gaming scene must use short VBV [6, 16] ms, got {} ms",
+            host_dec.vbv_window_ms
+        );
+
+        let mut client = ClientPhasePacer::new(ScenePolicy::Gaming, constraints);
+        let mut max_buf_us = 0u32;
+        for i in 1..=1200u64 {
+            let jitter = if i % 10 == 0 { 25_000 } else { 0 };
+            let dec = client.step(&ClientFrameObservation {
+                capture_ts_us: i * 8_333,
+                client_ready_ts_us: i * 8_333 + 3_000 + jitter,
+                decode_us: 1_200,
+                render_us: 500,
+                vsync_period_us: 8_333,
+                vsync_phase_err_us: 0,
+                missed_vsync: false,
+                input: InputActivity::default(),
+            });
+            max_buf_us = max_buf_us.max(dec.pacing_buffer_us);
+        }
+        assert!(
+            max_buf_us <= 12_600,
+            "Gaming scene must cap pacing buffer <= 1.5 frames (~12.5ms at 120Hz), got {} us",
+            max_buf_us
         );
     }
 }

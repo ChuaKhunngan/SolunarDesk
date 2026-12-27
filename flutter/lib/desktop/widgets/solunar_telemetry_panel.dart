@@ -120,7 +120,7 @@ class _SolunarTelemetryPanelState extends State<SolunarTelemetryPanel> {
             ? localPacing
             : (await bind.mainGetOption(key: 'solunar-frame-pacing') ?? '');
         final pacing =
-            rawPacing == 'Y' || rawPacing.toLowerCase() == 'true';
+            !(rawPacing == 'N' || rawPacing.toLowerCase() == 'false');
         await SolunarDirectMetalBridge.setFramePacing(pacing);
       }
       widget.ffi.qualityMonitorModel.setHdr10(hdr10);
@@ -358,7 +358,7 @@ class _SolunarTelemetryPanelState extends State<SolunarTelemetryPanel> {
                   mutedText: mutedText,
                 ),
                 _infoRow(
-                  label: st('自适应帧步调 (AFP)'),
+                  label: st('Solunar-Phase 闭环'),
                   value: qm.framePacingDetailLabel,
                   valueColor: qm.framePacingActive ? green : mutedText,
                   mutedText: mutedText,

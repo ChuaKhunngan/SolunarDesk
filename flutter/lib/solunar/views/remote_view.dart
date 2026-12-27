@@ -636,10 +636,10 @@ class _RemoteViewState extends State<RemoteView> {
   Widget _displayContent(SolunarColors c, SolunarAppState s) {
     final isVfr = s.fpsMode == FpsMode.vfr;
     const presetLabels = {
-      StreamPreset.office: '办公节能',
-      StreamPreset.balanced: '均衡',
-      StreamPreset.editing: '剪辑 4:4:4',
-      StreamPreset.gaming: '游戏低延迟',
+      StreamPreset.office: '办公',
+      StreamPreset.balanced: '电影',
+      StreamPreset.editing: '剪辑',
+      StreamPreset.gaming: '游戏',
     };
 
     return Column(

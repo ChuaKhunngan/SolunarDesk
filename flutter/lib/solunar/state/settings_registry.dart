@@ -105,7 +105,7 @@ class SettingsRegistry {
     SettingSpec(key: 'allow-ask-for-note', layer: SettingStorageLayer.localL2),
     SettingSpec(key: 'allow-auto-record-outgoing', layer: SettingStorageLayer.localL2),
     SettingSpec(key: 'allow-terminal-clipboard-write', layer: SettingStorageLayer.localL2),
-    SettingSpec(key: 'solunar-frame-pacing', layer: SettingStorageLayer.localL2, defaultTrue: false, autoManaged: true),
+    SettingSpec(key: 'solunar-frame-pacing', layer: SettingStorageLayer.localL2, defaultTrue: true, autoManaged: true),
 
     // --- Dual L1 + L3 ---
     SettingSpec(key: 'custom-fps', layer: SettingStorageLayer.dualL1AndL3, autoManaged: true),
@@ -199,69 +199,72 @@ class StreamSceneSpec {
 class StreamSceneRegistry {
   StreamSceneRegistry._();
 
-  static const String defaultSceneId = 'balanced';
+  static const String defaultSceneId = 'cinema';
 
   static const StreamSceneSpec office = StreamSceneSpec(
     id: 'office',
-    title: '办公节能',
-    subtitle: '文字清晰 · 静止自动降帧省流量',
-    fpsMode: 'vfr',
-    fpsCap: 30,
-    bitrateMbps: 15,
-    imageQuality: 'balanced',
-    codec: 'auto',
-    i444: false,
-    hdr10: false,
-    abr: true,
-    framePacing: false,
-  );
-
-  static const StreamSceneSpec balanced = StreamSceneSpec(
-    id: 'balanced',
-    title: '均衡',
-    subtitle: '默认推荐 · 兼顾清晰度、流畅度与带宽',
+    title: '办公',
+    subtitle: '极致省流 ≤ 5 Mbps · 静止文字锐利 · 4:2:0 8-bit',
     fpsMode: 'vfr',
     fpsCap: 60,
-    bitrateMbps: 30,
+    bitrateMbps: 4,
     imageQuality: 'balanced',
     codec: 'auto',
     i444: false,
     hdr10: false,
     abr: true,
-    framePacing: false,
+    framePacing: true,
   );
+
+  static const StreamSceneSpec cinema = StreamSceneSpec(
+    id: 'cinema',
+    title: '电影',
+    subtitle: '零掉帧无色带 · 宽 VBV 稳态缓冲 · 抗偶发轻触',
+    fpsMode: 'vfr',
+    fpsCap: 60,
+    bitrateMbps: 40,
+    imageQuality: 'balanced',
+    codec: 'auto',
+    i444: false,
+    hdr10: true,
+    abr: true,
+    framePacing: true,
+  );
+
+  /// Backward-compatible alias for legacy callers referencing `balanced`.
+  static const StreamSceneSpec balanced = cinema;
 
   static const StreamSceneSpec editing = StreamSceneSpec(
     id: 'editing',
-    title: '剪辑 4:4:4',
-    subtitle: '真彩色无损色度 · 保持原始画面色彩',
+    title: '剪辑',
+    subtitle: '4:4:4 + 10-bit 精准色彩 · 弱网宁降帧不糊字',
     fpsMode: 'vfr',
     fpsCap: 60,
-    bitrateMbps: 60,
+    bitrateMbps: 80,
     imageQuality: 'best',
     codec: 'auto',
     i444: true,
     hdr10: true,
     abr: true,
-    framePacing: false,
+    framePacing: true,
   );
 
   static const StreamSceneSpec gaming = StreamSceneSpec(
     id: 'gaming',
-    title: '游戏低延迟',
-    subtitle: '恒定高帧率 · 直通低延迟优先',
+    title: '游戏',
+    subtitle: 'CFR 锁定高刷 · 短 VBV 极速跟手 · 帧率不断档',
     fpsMode: 'cfr',
     fpsCap: 120,
     bitrateMbps: 150,
     imageQuality: 'balanced',
     codec: 'auto',
     i444: false,
-    hdr10: false,
+    hdr10: true,
     abr: true,
-    framePacing: false,
+    framePacing: true,
   );
 
-  static const List<StreamSceneSpec> all = [office, balanced, editing, gaming];
+  static const List<StreamSceneSpec> all = [office, cinema, editing, gaming];
 
   static StreamSceneSpec byId(String? id) {
     switch (id?.trim().toLowerCase()) {
@@ -271,8 +274,10 @@ class StreamSceneRegistry {
         return editing;
       case 'gaming':
         return gaming;
+      case 'cinema':
+      case 'balanced':
       default:
-        return balanced;
+        return cinema;
     }
   }
 }

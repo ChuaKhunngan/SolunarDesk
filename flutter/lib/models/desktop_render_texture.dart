@@ -127,7 +127,7 @@ class SolunarDirectMetalBridge {
     });
   }
 
-  static bool framePacingEnabled = false;
+  static bool framePacingEnabled = true;
   static bool framePacingInitialized = false;
   static bool rawFullscreenInputEnabled = true;
   static final Set<String> _rawInputSuspendSources = <String>{};

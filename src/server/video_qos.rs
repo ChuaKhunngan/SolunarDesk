@@ -112,6 +112,7 @@ impl ScenePolicy {
             "office" => Self::Office,
             "editing" => Self::Editing,
             "gaming" => Self::Gaming,
+            "cinema" | "balanced" => Self::Balanced,
             _ => Self::Balanced,
         }
     }
@@ -350,6 +351,7 @@ struct UserData {
     custom_fps: Option<u32>,
     fps_mode: FpsMode,
     scene_policy: ScenePolicy,
+    phase_v2_enabled: Option<bool>,
     max_bitrate_kbps: Option<u32>,
     quality: Option<(i64, Quality)>, // (time, quality)
     delay: UserDelay,
@@ -601,6 +603,15 @@ impl VideoQoS {
     pub fn user_scene_policy(&mut self, id: i32, policy: ScenePolicy) {
         if let Some(user) = self.users.get_mut(&id) {
             user.scene_policy = policy;
+        }
+    }
+
+    pub fn user_phase_v2_enabled(&mut self, id: i32, enabled: bool) {
+        if let Some(user) = self.users.get_mut(&id) {
+            user.phase_v2_enabled = Some(enabled);
+        }
+        if !self.phase_v2_active() {
+            self.phase_last_decision = None;
         }
     }
 
@@ -1476,7 +1487,11 @@ impl VideoQoS {
         if self.test_now.is_some() {
             return false;
         }
-        is_phase_v2_enabled()
+        if !is_phase_v2_enabled() {
+            return false;
+        }
+        self.users.is_empty()
+            || self.users.values().any(|u| u.phase_v2_enabled.unwrap_or(true))
     }
 
     fn map_scene_policy(p: ScenePolicy) -> solunar_phase::ScenePolicy {
@@ -1501,18 +1516,29 @@ impl VideoQoS {
         height: u32,
         is_10bit: bool,
     ) -> solunar_phase::PipelineConstraints {
+        let scene = self.effective_scene_policy();
         let target_fps = self.target_fps_cap().clamp(15, MAX_FPS) as f32;
-        let max_bitrate_kbps = self
+        let raw_max_kbps = self
             .effective_max_bitrate_kbps()
-            .unwrap_or(800_000)
+            .unwrap_or(if scene == ScenePolicy::Office { 4_000 } else { 800_000 })
             .clamp(2_000, 1_000_000);
+        let max_bitrate_kbps = if scene == ScenePolicy::Office {
+            raw_max_kbps.min(5_000)
+        } else {
+            raw_max_kbps
+        };
+        let max_pacing_buffer_us = match scene {
+            ScenePolicy::Balanced => 65_000,
+            ScenePolicy::Gaming => 18_000,
+            ScenePolicy::Office | ScenePolicy::Editing => 45_000,
+        };
         solunar_phase::PipelineConstraints {
             min_bitrate_kbps: 2_000,
             max_bitrate_kbps,
             target_fps,
             min_fps: (target_fps * 0.25).clamp(15.0, 60.0),
             fps_mode: Self::map_fps_mode(self.effective_fps_mode()),
-            max_pacing_buffer_us: 45_000,
+            max_pacing_buffer_us,
             width: width.max(640),
             height: height.max(360),
             is_10bit,

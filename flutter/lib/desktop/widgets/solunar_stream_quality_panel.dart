@@ -29,7 +29,7 @@ class _SolunarStreamQualityPanelState extends State<SolunarStreamQualityPanel> {
   static const _kOptMaxBitrateKbps = 'solunar-max-bitrate-kbps';
   static const _kOptScenePolicy = 'solunar-scene-policy';
   static const List<int> _kBitrateStopsMbps = [
-    0, 5, 10, 15, 20, 25, 30, 40, 50, 60, 80, 100, 125, 150, 200, 250, 300,
+    0, 3, 4, 5, 10, 15, 20, 25, 30, 40, 50, 60, 80, 100, 125, 150, 200, 250, 300,
     400, 500, 600, 750, 1000,
   ];
   static const List<int> _kFpsStops = [30, 60, 90, 120, 144, 240, 360, 480];
@@ -134,7 +134,7 @@ class _SolunarStreamQualityPanelState extends State<SolunarStreamQualityPanel> {
             ? localPacing
             : (await bind.mainGetOption(key: 'solunar-frame-pacing') ?? '');
         final pacing =
-            pacingRaw == 'Y' || pacingRaw.toLowerCase() == 'true';
+            !(pacingRaw == 'N' || pacingRaw.toLowerCase() == 'false');
         await SolunarDirectMetalBridge.setFramePacing(pacing);
       }
       final framePacing = SolunarDirectMetalBridge.framePacingEnabled;
@@ -216,12 +216,14 @@ class _SolunarStreamQualityPanelState extends State<SolunarStreamQualityPanel> {
     };
 
     final needToggleI444 = _i444 != spec.i444;
+    final wantSdr10bit = spec.id != 'office';
     setState(() {
       _fpsMode = spec.fpsMode;
       _fpsCap = spec.fpsCap;
       _bitrateMbps = spec.bitrateMbps;
       _i444 = spec.i444;
       _hdr10 = spec.hdr10;
+      _sdr10bit = wantSdr10bit;
       _framePacing = spec.framePacing;
       _codec = wantCodec;
     });
@@ -244,10 +246,17 @@ class _SolunarStreamQualityPanelState extends State<SolunarStreamQualityPanel> {
         sessionId: _sessionId,
         name: 'solunar-hdr10',
         value: spec.hdr10 ? 'Y' : 'N');
-    // Apply scene's rendering pipeline defaults (Frame Pacer) live
-    // for the current session without altering global Auto mode.
-    SolunarDirectMetalBridge.setFramePacing(spec.framePacing);
+    await bind.sessionPeerOption(
+        sessionId: _sessionId,
+        name: 'solunar-allow-8bit-fallback',
+        value: wantSdr10bit ? 'N' : 'Y');
+    // Sync Solunar-Phase switch to both client pacer and host controller.
+    await SolunarDirectMetalBridge.setFramePacing(spec.framePacing);
     widget.ffi.qualityMonitorModel.setFramePacing(spec.framePacing);
+    await bind.mainSetLocalOption(
+      key: 'solunar-frame-pacing',
+      value: spec.framePacing ? 'Y' : 'N',
+    );
     if (needToggleI444) {
       await bind.sessionToggleOption(sessionId: _sessionId, value: 'i444');
       widget.ffi.qualityMonitorModel.setI444(spec.i444);
@@ -394,10 +403,10 @@ class _SolunarStreamQualityPanelState extends State<SolunarStreamQualityPanel> {
                   bg: surfaceCard,
                   selectedBg: selectedBg,
                   items: [
-                    _SegItem('office', st('办公节能')),
-                    _SegItem('balanced', st('均衡')),
-                    _SegItem('editing', st('剪辑 4:4:4')),
-                    _SegItem('gaming', st('游戏低延迟')),
+                    _SegItem('office', st('办公')),
+                    _SegItem('cinema', st('电影')),
+                    _SegItem('editing', st('剪辑')),
+                    _SegItem('gaming', st('游戏')),
                   ],
                   selected: _activePreset,
                   onTap: _applyPreset,
@@ -563,7 +572,7 @@ class _SolunarStreamQualityPanelState extends State<SolunarStreamQualityPanel> {
                     ),
                   ),
                 _toggleRow(
-                  label: st('自适应帧步调稳帧 (Frame Pacer)'),
+                  label: st('Solunar-Phase 智能闭环引擎'),
                   value: _framePacing,
                   enabled: true,
                   onChanged: _toggleFramePacing,

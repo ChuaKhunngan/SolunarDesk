@@ -4337,7 +4337,7 @@ class QualityMonitorModel with ChangeNotifier {
           ? localPacing
           : (await bind.mainGetOption(key: 'solunar-frame-pacing') ?? '');
       final pacing =
-          rawPacing == 'Y' || rawPacing.toLowerCase() == 'true';
+          !(rawPacing == 'N' || rawPacing.toLowerCase() == 'false');
       await SolunarDirectMetalBridge.setFramePacing(pacing);
     }
     final pacing = SolunarDirectMetalBridge.framePacingEnabled;

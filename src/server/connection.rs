@@ -5578,6 +5578,7 @@ impl Connection<'_> {
             let mut fps_mode_opt = None;
             let mut max_bitrate_opt = None;
             let mut scene_policy_opt = None;
+            let mut phase_v2_opt = None;
             let mut mute_speakers_opt = None;
             let mut hdr10_opt = None;
             let mut allow_8bit_fallback_opt = None;
@@ -5622,19 +5623,18 @@ impl Connection<'_> {
                             });
                         }
                     } else if field_num == solunar_transport::OPTION_FRAME_PACING_FIELD {
+                        let enabled = v != 1;
+                        phase_v2_opt = Some(enabled);
                         #[cfg(target_os = "macos")]
                         {
-                            let enabled = v == 2;
                             scrap::quartz::set_adaptive_pacing_active(enabled);
                             log::info!(
-                                "Solunar macOS adaptive frame pacing synced to {} -> SCK queueDepth={} (conn {})",
+                                "Solunar-Phase synced to {} -> macOS SCK queueDepth={} (conn {})",
                                 enabled,
                                 scrap::quartz::sck_queue_depth(),
                                 self.inner.id()
                             );
                         }
-                        #[cfg(not(target_os = "macos"))]
-                        let _ = v;
                     } else if field_num == solunar_transport::OPTION_AUDIO_CHANNEL_MODE_FIELD {
                         let mode = solunar_transport::audio_mode::AudioChannelMode::from_wire(v);
                         super::audio_service::set_audio_channel_mode(mode);
@@ -5690,13 +5690,18 @@ impl Connection<'_> {
                     );
                 }
             }
-            if fps_mode_opt.is_some() || max_bitrate_opt.is_some() || scene_policy_opt.is_some() {
+            if fps_mode_opt.is_some()
+                || max_bitrate_opt.is_some()
+                || scene_policy_opt.is_some()
+                || phase_v2_opt.is_some()
+            {
                 log::info!(
-                    "Solunar stream option applied (conn {}): fps_mode={:?}, max_bitrate_kbps={:?}, scene={:?}",
+                    "Solunar stream option applied (conn {}): fps_mode={:?}, max_bitrate_kbps={:?}, scene={:?}, phase_v2={:?}",
                     self.inner.id(),
                     fps_mode_opt,
                     max_bitrate_opt,
-                    scene_policy_opt
+                    scene_policy_opt,
+                    phase_v2_opt
                 );
                 let mut qos = video_service::VIDEO_QOS.lock().unwrap();
                 if let Some(mode) = fps_mode_opt {
@@ -5707,6 +5712,9 @@ impl Connection<'_> {
                 }
                 if let Some(policy) = scene_policy_opt {
                     qos.user_scene_policy(self.inner.id(), policy);
+                }
+                if let Some(enabled) = phase_v2_opt {
+                    qos.user_phase_v2_enabled(self.inner.id(), enabled);
                 }
             }
         }

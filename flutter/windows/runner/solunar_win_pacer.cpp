@@ -291,6 +291,7 @@ struct PhasePacerApi {
   using SubmitFbFn = void (*)(const uint8_t*, size_t);
   using GetTimingFn = int32_t (*)(uint64_t*, uint32_t*, uint32_t*);
   using GetConfigFn = uint64_t (*)(SolunarPhaseConfigC*);
+  using IsGamepadActiveFn = uint8_t (*)();
 
   NewFn create = nullptr;
   FreeFn destroy = nullptr;
@@ -299,6 +300,7 @@ struct PhasePacerApi {
   SubmitFbFn submit_feedback = nullptr;
   GetTimingFn get_timing = nullptr;
   GetConfigFn get_config = nullptr;
+  IsGamepadActiveFn is_gamepad_active = nullptr;
 
   bool ready() const { return create && destroy && step; }
 };
@@ -322,6 +324,8 @@ const PhasePacerApi& GetPhasePacerApi() {
         GetProcAddress(mod, "solunar_phase_get_latest_frame_timing"));
     a.get_config = reinterpret_cast<PhasePacerApi::GetConfigFn>(
         GetProcAddress(mod, "solunar_phase_get_client_config"));
+    a.is_gamepad_active = reinterpret_cast<PhasePacerApi::IsGamepadActiveFn>(
+        GetProcAddress(mod, "solunar_phase_is_gamepad_active"));
     return a;
   }();
   return api;
@@ -528,16 +532,16 @@ double ComputeBaseCadence(OutputStreamState& st, double period) {
 
 double ComputeTargetCushion(double jitter_envelope, double base_cadence) {
   if (jitter_envelope >= 0.022 || jitter_envelope >= base_cadence * 2.2) {
-    return 5.0;
+    return 4.0;
   }
   if (jitter_envelope >= 0.015 || jitter_envelope >= base_cadence * 1.5) {
-    return 3.75;
+    return 3.0;
   }
   if (jitter_envelope >= 0.010 || jitter_envelope >= base_cadence * 1.0) {
-    return 2.75;
+    return 2.25;
   }
   if (jitter_envelope >= 0.006 || jitter_envelope >= base_cadence * 0.65) {
-    return 1.75;
+    return 1.5;
   }
   if (jitter_envelope >= 0.003 || jitter_envelope >= base_cadence * 0.30) {
     return 1.0;
@@ -966,6 +970,9 @@ class SolunarWinFramePacer {
               obs.input_event_count = input_events;
               obs.drag_velocity = drag_vel;
               obs.missed_vsync = 0;
+              obs.gamepad_active = phase_api.is_gamepad_active
+                                       ? phase_api.is_gamepad_active()
+                                       : 0;
               SolunarPhaseClientDecisionC dec{};
               if (phase_api.step(st.phase_pacer.ptr, &obs, &dec) == 0) {
                 const double base_cad = (st.last_base_cadence > 0.0)
@@ -1313,6 +1320,9 @@ class SolunarWinFramePacer {
                       obs.input_event_count = input_events;
                       obs.drag_velocity = drag_vel;
                       obs.missed_vsync = 1;
+                      obs.gamepad_active = phase_api.is_gamepad_active
+                                               ? phase_api.is_gamepad_active()
+                                               : 0;
                       SolunarPhaseClientDecisionC dec{};
                       if (phase_api.step(st.phase_pacer.ptr, &obs, &dec) == 0) {
                         st.phase_cushion_frames =
