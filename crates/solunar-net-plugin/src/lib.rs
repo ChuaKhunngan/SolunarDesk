@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2026 SolunarDesk Contributors (ChuaKhunngan/SolunarDesk)
+
 //! Hot-swappable `libsolunar_net` dynamic library plugin (Mihomo-style network kernel).
 //!
 //! Build independently without touching the desktop app or Flutter UI:

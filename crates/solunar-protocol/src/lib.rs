@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2026 SolunarDesk Contributors (ChuaKhunngan/SolunarDesk)
+
 //! Zero-dependency paired wire protocol shared by:
 //! - `solunar-transport` (client & host transport core)
 //! - `solunar-net-plugin` (hot-swappable `cdylib` transport plugin)

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2026 SolunarDesk Contributors (ChuaKhunngan/SolunarDesk)
+
 //! Strictly Convex End-to-End Perceptual Optimizer (Solunar-Phase 2.0).
 //!
 //! Solves two coupled strictly convex subproblems on every control tick (< 10 us, zero heap alloc):

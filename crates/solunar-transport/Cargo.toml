@@ -3,7 +3,7 @@ name = "solunar-transport"
 version = "0.5.5"
 edition = "2021"
 description = "Standalone paired P2P punching, rendezvous probing, and multi-lane KCP transport core for SolunarDesk"
-license = "AGPL-3.0"
+license = "AGPL-3.0-only"
 
 [features]
 default = []

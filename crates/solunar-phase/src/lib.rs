@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2026 SolunarDesk Contributors (ChuaKhunngan/SolunarDesk)
+
 //! **Solunar-Phase 2.0** — End-to-End Human-Perceptual Convex Optimization Controller.
 //!
 //! Unifies SLNP (network + hardware codec control/telemetry) and AFP (Adaptive Frame Pacing)

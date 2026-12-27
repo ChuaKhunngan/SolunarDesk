@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2026 SolunarDesk Contributors (ChuaKhunngan/SolunarDesk)
+
 //! Online empirical CVaR (Conditional Value-at-Risk) tail-jitter estimator.
 //!
 //! Why CVaR instead of raw percentile (VaR) or standard deviation?

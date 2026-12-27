@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2026 SolunarDesk Contributors (ChuaKhunngan/SolunarDesk)
+
 //! Unified Delay-Gradient & Continuous Acceleration/Deceleration Congestion Controller
 //! for Solunar Pulse v1.7 (Wired 1G/2.5G, Strong/Weak Wi-Fi, and WAN).
 //!

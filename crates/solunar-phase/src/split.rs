@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2026 SolunarDesk Contributors (ChuaKhunngan/SolunarDesk)
+
 //! Production Split Dual-End Architecture for Solunar-Phase 2.0.
 //!
 //! Real remote desktop runs across two physically separated machines (Host <-> Client)

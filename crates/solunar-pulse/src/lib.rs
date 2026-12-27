@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2026 SolunarDesk Contributors (ChuaKhunngan/SolunarDesk)
+
 //! **Solunar Pulse** (`solunar-pulse`) — pure-Rust next-generation remote desktop
 //! transport kernel exported over SolunarDesk C-ABI v4 (Mihomo hot-swappable plugin).
 //!

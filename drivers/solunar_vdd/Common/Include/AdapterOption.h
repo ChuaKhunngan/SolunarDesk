@@ -1,3 +1,7 @@
+// Copyright (c) Microsoft Corporation
+// Copyright (c) SudoMaker (SudoVDA, MIT/CC0)
+// Copyright (c) 2026 SolunarDesk Contributors (ChuaKhunngan/SolunarDesk)
+
 #pragma once
 
 #include <wrl/client.h>

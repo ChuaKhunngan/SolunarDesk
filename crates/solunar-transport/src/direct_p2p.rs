@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2026 SolunarDesk Contributors (ChuaKhunngan/SolunarDesk)
+
 //! Direct-path helpers for the punch: port-prediction spray, and a gateway
 //! mapping (UPnP IGD, NAT-PMP, PCP) the controlled side can publish.
 //!

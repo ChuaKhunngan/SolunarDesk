@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2026 SolunarDesk Contributors (ChuaKhunngan/SolunarDesk)
+
 //! Standalone diagnostic, loopback benchmark, and dynamic plugin verifier for `solunar-transport`.
 //!
 //! Run independently of the main desktop app and Flutter UI:

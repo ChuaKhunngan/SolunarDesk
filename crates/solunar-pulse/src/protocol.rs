@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2026 SolunarDesk Contributors (ChuaKhunngan/SolunarDesk)
+
 //! `SLNP` — Solunar Pulse Protocol v1 wire framing.
 //!
 //! Compact 24-byte header, zero IP fragmentation (max 1320B payload),

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2026 SolunarDesk Contributors (ChuaKhunngan/SolunarDesk)
+
 //! Zero-allocation C-ABI bindings for `ClientPhasePacer` (Solunar-Phase 2.0).
 //!
 //! Dynamically loaded via `GetProcAddress` on Windows (`solunar_win_pacer.cpp`)

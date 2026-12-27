@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2026 SolunarDesk Contributors (ChuaKhunngan/SolunarDesk)
+
 import 'package:flutter/foundation.dart';
 import 'package:window_size/window_size.dart' as window_size;
 

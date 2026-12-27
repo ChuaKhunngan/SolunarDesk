@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2026 SolunarDesk Contributors (ChuaKhunngan/SolunarDesk)
+
 //! Stable C-ABI v1 for hot-swappable `libsolunar_net` transport plugins.
 //!
 //! Both the plugin (`crates/solunar-net-plugin`) and the host loader

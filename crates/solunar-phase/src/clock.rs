@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2026 SolunarDesk Contributors (ChuaKhunngan/SolunarDesk)
+
 //! NTP-free relative monotonic clock offset & drift estimator using Min-OWD envelope.
 //!
 //! Tracks `client_ts - server_ts = offset_us + drift_ppm * dt` by anchoring on the

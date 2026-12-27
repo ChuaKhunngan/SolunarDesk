@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2026 SolunarDesk Contributors (ChuaKhunngan/SolunarDesk)
+
 //! Core data types for Solunar-Phase 2.0 end-to-end convex perceptual control.
 
 /// User-facing high-level scene intent preset (maps to base perceptual weights).

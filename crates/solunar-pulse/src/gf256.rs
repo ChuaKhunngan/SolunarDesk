@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2026 SolunarDesk Contributors (ChuaKhunngan/SolunarDesk)
+
 //! Pure-Rust GF(256) arithmetic (`x^8 + x^4 + x^3 + x^2 + 1`, primitive poly `0x11D`)
 //! and Sliding-Window Systematic RLNC (Random Linear Network Coding) FEC.
 //!

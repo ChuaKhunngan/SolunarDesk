@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2026 SolunarDesk Contributors (ChuaKhunngan/SolunarDesk)
+
 //! Pick a rendezvous port group when the ID server was configured without one.
 //!
 //! The office path blocks 21116 and reaches the same hbbs on 31116. An explicit

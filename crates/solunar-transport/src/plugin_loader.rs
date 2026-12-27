@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2026 SolunarDesk Contributors (ChuaKhunngan/SolunarDesk)
+
 //! Runtime `dlopen` loader for hot-swappable `libsolunar_net.{dylib,so,dll}` plugins.
 //!
 //! Resolution order for [`LoadedNetPlugin::load_default`]:

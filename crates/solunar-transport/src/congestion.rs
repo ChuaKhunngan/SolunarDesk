@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2026 SolunarDesk Contributors (ChuaKhunngan/SolunarDesk)
+
 //! Delay-gradient + packet-loss congestion controller and sender pacer for SolunarDesk.
 //!
 //! Designed for low-latency interactive remote desktop streaming:

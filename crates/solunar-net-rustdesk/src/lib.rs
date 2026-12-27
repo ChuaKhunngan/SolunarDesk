@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2026 SolunarDesk Contributors (ChuaKhunngan/SolunarDesk)
+
 //! Hot-swappable `libsolunar_net_rustdesk` C-ABI v4 dynamic library plugin.
 //!
 //! Implements vanilla RustDesk-compatible network behavior as an external Mihomo-style

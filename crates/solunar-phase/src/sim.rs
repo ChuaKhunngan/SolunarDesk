@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2026 SolunarDesk Contributors (ChuaKhunngan/SolunarDesk)
+
 //! Comprehensive 3-Way End-to-End Pipeline Simulator (Solunar-Phase 2.0).
 //!
 //! Runs long steady-state simulations (45–60s per scenario, excluding the first 10s cold-start

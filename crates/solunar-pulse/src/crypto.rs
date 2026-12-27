@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2026 SolunarDesk Contributors (ChuaKhunngan/SolunarDesk)
+
 //! PQC-ready Key Schedule (HKDF-SHA256) and Stateless Explicit-Nonce AES-256-GCM
 //! data-plane cipher for Solunar Pulse (SLNP v2.0).
 //!

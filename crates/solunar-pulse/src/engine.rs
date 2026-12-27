@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2026 SolunarDesk Contributors (ChuaKhunngan/SolunarDesk)
+
 //! Full-duplex `PulseEngine` — pure-Rust transport core replacing KCP/TCP.
 //!
 //! Combines:
