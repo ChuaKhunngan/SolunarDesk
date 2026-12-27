@@ -28,14 +28,16 @@ Windows User-Mode Indirect Display Driver (**UMDF 2.25 / `IddCx 1.10+`**) for **
 
 ---
 
-## 2. Built-In Curated Mode Table (`SolunarVDD/Driver.cpp`)
+## 2. Arbitrary Custom Modes &amp; Built-In Presets (`SolunarVDD/Driver.cpp`)
 
-In addition to any custom `(Width, Height, RefreshRate)` requested via `IOCTL_ADD_VIRTUAL_DISPLAY` — for which the driver automatically synthesizes `50%`, `75%`, `100%`, `125%`, and `150%` scaled resolutions at `1×` and `2×` refresh rates — `SolunarVDD` ships with curated default modes tailored for `SolunarCanvas`:
+**No hard refresh-rate ceiling**: Via `IOCTL_ADD_VIRTUAL_DISPLAY`, `SolunarVDD` accepts **any custom `(Width, Height, RefreshRate)`** (e.g. `360 Hz`, `480 Hz`, or non-standard rates — bounded only by Windows DWM/IddCx and GPU throughput, with `2560×1600 @ 480 Hz` verified live in `solunar-hwcodec`), and automatically synthesizes `50%`, `75%`, `100%`, `125%`, and `150%` scaled resolutions at `1×` and `2×` the requested refresh rate.
 
-| Category | Built-In Resolutions | Refresh Rates |
+In addition to arbitrary IOCTL-requested modes, `s_DefaultModes[]` provides curated built-in presets for `SolunarCanvas`:
+
+| Category | Built-In Default Presets (`s_DefaultModes`) | Default Preset Refresh Rates *(arbitrary rates supported via IOCTL)* |
 | :--- | :--- | :--- |
 | **Standard 4:3 / 16:9** | `800×600`, `1280×720`, `1366×768`, `1920×1080`, `2560×1440`, `3840×2160` | `30`, `59.94`, `60`, `72`, `90`, `120`, `144`, `240 Hz` |
-| **16:10 Retina / Laptop** | `1920×1200`, `2560×1600`, `2880×1800`, `3840×2400` | `60`, `120`, `144`, `240 Hz` *(up to `120 Hz` on `3840×2400` default; custom rates supported)* |
+| **16:10 Retina / Laptop** | `1920×1200`, `2560×1600`, `2880×1800`, `3840×2400` | `60`, `120`, `144`, `240 Hz` |
 | **Ultrawide (21:9 / 32:9)** | `2560×1080`, `3440×1440`, `3840×1600`, `5120×1440` | `60`, `120`, `144 Hz` |
 | **Native Portrait (9:16 / 10:16)** | `1080×1920`, `1200×1920`, `1440×2560`, `1600×2560`, `2160×3840` | `60`, `120`, `144 Hz` |
 

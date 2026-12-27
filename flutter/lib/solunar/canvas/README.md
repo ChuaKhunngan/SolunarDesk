@@ -50,7 +50,7 @@ On Windows hosts, `SolunarCanvas` ships with [**`SolunarVDD v0.6.11.0`**](../../
 | **10-Bit HDR10 / FP16** | ✅ **True 10-bit PQ HDR10** (CTA-861 static metadata EDID + `FP16` on Win11 24H2+) | ✅ `IddCx 1.10` HDR10 / `FP16` | ❌ 8-bit SDR only |
 | **Hardware Cursor Separation** | ✅ Dedicated 64×64 alpha/XOR HW cursor plane | ✅ HW cursor plane | ⚠️ Basic / OS-managed |
 | **Built-In Canvas Modes (16:10 / Ultrawide / Portrait)** | ✅ Built-in 16:10 (`3840×2400`, `2560×1600`), 21:9/32:9 (`3440×1440`, `5120×1440`), &amp; native Portrait (`1080×1920`–`2160×3840`) + 50–150% scale modes | ⚠️ Custom preferred mode via IOCTL *(no built-in SolunarCanvas ultrawide/portrait mode table)* | ⚠️ Fixed standard modes only |
-| **Max Refresh Rate** | Up to **240 Hz+** *(custom preferred modes supported)* | Up to **240 Hz+** | Up to **60–120 Hz** *(mode-dependent)* |
+| **Max Refresh Rate** | **Arbitrary custom Hz via IOCTL** *(no hard cap; `480 Hz` verified live; `30–240 Hz` static presets)* | **Arbitrary custom Hz via IOCTL** | Up to **60–120 Hz** *(fixed driver modes)* |
 | **90° Rotation &amp; Canvas Linkage** | ✅ Live mid-session 90° rotation, 1-click CCD activation, &amp; zero-exposure Privacy Mode coexistence | ⚠️ Manual / host-app managed | ⚠️ Standard OS rotation only |
 | **GPU Binding &amp; Multi-Monitor** | ✅ Up to 10 virtual monitors + explicit DXGI GPU LUID binding (`IOCTL_SET_RENDER_ADAPTER`) + `solunar-hwcodec` IDD proxy filtering | ✅ Explicit GPU LUID binding via registry / IOCTL | ⚠️ Up to 4 monitors; no explicit GPU LUID binding |
 | **Watchdog &amp; Auto-Cleanup** | ✅ Built-in 3 s watchdog cleanly unplugs monitors on unexpected host exit | ✅ Built-in watchdog | ⚠️ Service/manual teardown |
