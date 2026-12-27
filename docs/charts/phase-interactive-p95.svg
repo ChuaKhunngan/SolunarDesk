@@ -1,0 +1,130 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 390" width="880" height="390" role="img" aria-label="Solunar-Phase 2.0 Interactive Tail Latency p95 Comparison">
+  <defs>
+    <linearGradient id="bgGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0E111C"/>
+      <stop offset="100%" stop-color="#131829"/>
+    </linearGradient>
+    <linearGradient id="phaseBar" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#34D399"/>
+      <stop offset="100%" stop-color="#10B981"/>
+    </linearGradient>
+    <linearGradient id="afpOnBar" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#818CF8" stop-opacity="0.72"/>
+      <stop offset="100%" stop-color="#6366F1" stop-opacity="0.52"/>
+    </linearGradient>
+    <linearGradient id="afpOffBar" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#64748B" stop-opacity="0.55"/>
+      <stop offset="100%" stop-color="#475569" stop-opacity="0.40"/>
+    </linearGradient>
+  </defs>
+
+  <rect x="0.5" y="0.5" width="879" height="389" rx="16" fill="url(#bgGrad)" stroke="#232B45" stroke-width="1"/>
+
+  <!-- Header -->
+  <text x="32" y="38" fill="#F1F5F9" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, sans-serif" font-size="16" font-weight="600">Interactive Motion-to-Photon Latency (p95, ms)</text>
+  <text x="32" y="58" fill="#94A3B8" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, sans-serif" font-size="12">phase-sim v2.0.0 · 45–60s steady-state Monte Carlo (10 seeds/scenario) · lower is better</text>
+
+  <!-- Callout Pill -->
+  <rect x="692" y="22" width="156" height="28" rx="14" fill="#10B981" fill-opacity="0.14" stroke="#10B981" stroke-opacity="0.45" stroke-width="1"/>
+  <text x="770" y="40" text-anchor="middle" fill="#34D399" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, sans-serif" font-size="12" font-weight="600">Up to 7.2× Lower p95</text>
+
+  <!-- Legend -->
+  <g transform="translate(32, 76)" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, sans-serif" font-size="11.5" fill="#CBD5E1">
+    <rect x="0" y="0" width="10" height="10" rx="3" fill="url(#afpOffBar)"/>
+    <text x="16" y="9">SLNP + AFP-OFF</text>
+    <rect x="136" y="0" width="10" height="10" rx="3" fill="url(#afpOnBar)"/>
+    <text x="152" y="9">SLNP + AFP-ON</text>
+    <rect x="270" y="0" width="10" height="10" rx="3" fill="url(#phaseBar)"/>
+    <text x="286" y="9" fill="#F8FAFC" font-weight="600">Solunar-Phase 2.0 (Split 4Hz)</text>
+  </g>
+
+  <!-- Gridlines (chart area: y=110 to y=320, height=210, max=300ms -> 0.70 px/ms) -->
+  <g stroke="#1E2640" stroke-width="1" stroke-dasharray="3,4">
+    <line x1="68" y1="320" x2="848" y2="320" stroke-dasharray="none" stroke="#283252"/>
+    <line x1="68" y1="267.5" x2="848" y2="267.5"/>
+    <line x1="68" y1="215.0" x2="848" y2="215.0"/>
+    <line x1="68" y1="162.5" x2="848" y2="162.5"/>
+    <line x1="68" y1="110.0" x2="848" y2="110.0"/>
+  </g>
+
+  <!-- Y-Axis Labels -->
+  <g font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5" fill="#64748B" text-anchor="end">
+    <text x="58" y="324">0</text>
+    <text x="58" y="271">75</text>
+    <text x="58" y="219">150</text>
+    <text x="58" y="166">225</text>
+    <text x="58" y="114">300</text>
+  </g>
+
+  <!-- Group 1: 1080p60 VFR Wi-Fi Office (192.8, 192.8, 27.0) -->
+  <g transform="translate(92, 0)">
+    <rect x="0" y="185.0" width="22" height="135.0" rx="4" fill="url(#afpOffBar)"/>
+    <text x="11" y="179" text-anchor="middle" font-family="ui-monospace, monospace" font-size="9.5" fill="#94A3B8">192.8</text>
+    <rect x="30" y="185.0" width="22" height="135.0" rx="4" fill="url(#afpOnBar)"/>
+    <text x="41" y="179" text-anchor="middle" font-family="ui-monospace, monospace" font-size="9.5" fill="#A5B4FC">192.8</text>
+    <rect x="60" y="301.1" width="22" height="18.9" rx="4" fill="url(#phaseBar)"/>
+    <text x="71" y="295" text-anchor="middle" font-family="ui-monospace, monospace" font-size="9.5" font-weight="700" fill="#34D399">27.0</text>
+    <text x="41" y="344" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, sans-serif" font-size="11.5" fill="#CBD5E1">1080p60 VFR</text>
+    <text x="41" y="360" text-anchor="middle" font-family="ui-monospace, monospace" font-size="9.5" fill="#64748B">Wi-Fi Office</text>
+  </g>
+
+  <!-- Group 2: 4K60 VFR Wi-Fi Editing (288.4, 288.4, 58.0) -->
+  <g transform="translate(222, 0)">
+    <rect x="0" y="118.1" width="22" height="201.9" rx="4" fill="url(#afpOffBar)"/>
+    <text x="11" y="112" text-anchor="middle" font-family="ui-monospace, monospace" font-size="9.5" fill="#94A3B8">288.4</text>
+    <rect x="30" y="118.1" width="22" height="201.9" rx="4" fill="url(#afpOnBar)"/>
+    <text x="41" y="112" text-anchor="middle" font-family="ui-monospace, monospace" font-size="9.5" fill="#A5B4FC">288.4</text>
+    <rect x="60" y="279.4" width="22" height="40.6" rx="4" fill="url(#phaseBar)"/>
+    <text x="71" y="273" text-anchor="middle" font-family="ui-monospace, monospace" font-size="9.5" font-weight="700" fill="#34D399">58.0</text>
+    <text x="41" y="344" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, sans-serif" font-size="11.5" fill="#CBD5E1">4K60 VFR</text>
+    <text x="41" y="360" text-anchor="middle" font-family="ui-monospace, monospace" font-size="9.5" fill="#64748B">Wi-Fi Editing</text>
+  </g>
+
+  <!-- Group 3: 1440p60 WAN 35M (150.2, 150.2, 65.3) -->
+  <g transform="translate(352, 0)">
+    <rect x="0" y="214.9" width="22" height="105.1" rx="4" fill="url(#afpOffBar)"/>
+    <text x="11" y="209" text-anchor="middle" font-family="ui-monospace, monospace" font-size="9.5" fill="#94A3B8">150.2</text>
+    <rect x="30" y="214.9" width="22" height="105.1" rx="4" fill="url(#afpOnBar)"/>
+    <text x="41" y="209" text-anchor="middle" font-family="ui-monospace, monospace" font-size="9.5" fill="#A5B4FC">150.2</text>
+    <rect x="60" y="274.3" width="22" height="45.7" rx="4" fill="url(#phaseBar)"/>
+    <text x="71" y="268" text-anchor="middle" font-family="ui-monospace, monospace" font-size="9.5" font-weight="700" fill="#34D399">65.3</text>
+    <text x="41" y="344" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, sans-serif" font-size="11.5" fill="#CBD5E1">1440p60 WAN</text>
+    <text x="41" y="360" text-anchor="middle" font-family="ui-monospace, monospace" font-size="9.5" fill="#64748B">35M · 24ms</text>
+  </g>
+
+  <!-- Group 4: 1080p240 Wi-Fi 6E (100.3, 100.3, 20.8) -->
+  <g transform="translate(482, 0)">
+    <rect x="0" y="249.8" width="22" height="70.2" rx="4" fill="url(#afpOffBar)"/>
+    <text x="11" y="244" text-anchor="middle" font-family="ui-monospace, monospace" font-size="9.5" fill="#94A3B8">100.3</text>
+    <rect x="30" y="249.8" width="22" height="70.2" rx="4" fill="url(#afpOnBar)"/>
+    <text x="41" y="244" text-anchor="middle" font-family="ui-monospace, monospace" font-size="9.5" fill="#A5B4FC">100.3</text>
+    <rect x="60" y="305.4" width="22" height="14.6" rx="4" fill="url(#phaseBar)"/>
+    <text x="71" y="299" text-anchor="middle" font-family="ui-monospace, monospace" font-size="9.5" font-weight="700" fill="#34D399">20.8</text>
+    <text x="41" y="344" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, sans-serif" font-size="11.5" fill="#CBD5E1">1080p240 W6E</text>
+    <text x="41" y="360" text-anchor="middle" font-family="ui-monospace, monospace" font-size="9.5" fill="#64748B">800M Cap</text>
+  </g>
+
+  <!-- Group 5: 1080p120 macOS VT (89.0, 89.0, 34.8) -->
+  <g transform="translate(612, 0)">
+    <rect x="0" y="257.7" width="22" height="62.3" rx="4" fill="url(#afpOffBar)"/>
+    <text x="11" y="252" text-anchor="middle" font-family="ui-monospace, monospace" font-size="9.5" fill="#94A3B8">89.0</text>
+    <rect x="30" y="257.7" width="22" height="62.3" rx="4" fill="url(#afpOnBar)"/>
+    <text x="41" y="252" text-anchor="middle" font-family="ui-monospace, monospace" font-size="9.5" fill="#A5B4FC">89.0</text>
+    <rect x="60" y="295.6" width="22" height="24.4" rx="4" fill="url(#phaseBar)"/>
+    <text x="71" y="290" text-anchor="middle" font-family="ui-monospace, monospace" font-size="9.5" font-weight="700" fill="#34D399">34.8</text>
+    <text x="41" y="344" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, sans-serif" font-size="11.5" fill="#CBD5E1">1080p120 VT</text>
+    <text x="41" y="360" text-anchor="middle" font-family="ui-monospace, monospace" font-size="9.5" fill="#64748B">macOS Wi-Fi</text>
+  </g>
+
+  <!-- Group 6: 1080p60 CFR Wi-Fi Mix (96.6, 99.9, 55.5) -->
+  <g transform="translate(742, 0)">
+    <rect x="0" y="252.4" width="22" height="67.6" rx="4" fill="url(#afpOffBar)"/>
+    <text x="11" y="246" text-anchor="middle" font-family="ui-monospace, monospace" font-size="9.5" fill="#94A3B8">96.6</text>
+    <rect x="30" y="250.1" width="22" height="69.9" rx="4" fill="url(#afpOnBar)"/>
+    <text x="41" y="244" text-anchor="middle" font-family="ui-monospace, monospace" font-size="9.5" fill="#A5B4FC">99.9</text>
+    <rect x="60" y="281.1" width="22" height="38.9" rx="4" fill="url(#phaseBar)"/>
+    <text x="71" y="275" text-anchor="middle" font-family="ui-monospace, monospace" font-size="9.5" font-weight="700" fill="#34D399">55.5</text>
+    <text x="41" y="344" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, sans-serif" font-size="11.5" fill="#CBD5E1">1080p60 Mix</text>
+    <text x="41" y="360" text-anchor="middle" font-family="ui-monospace, monospace" font-size="9.5" fill="#64748B">CFR Wi-Fi</text>
+  </g>
+</svg>

@@ -1,0 +1,155 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 390" width="880" height="390" role="img" aria-label="Solunar-Phase 2.0 Ultra-High-Refresh LAN and CPU Overhead">
+  <defs>
+    <linearGradient id="bgGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0E111C"/>
+      <stop offset="100%" stop-color="#131829"/>
+    </linearGradient>
+    <linearGradient id="phaseBar" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#34D399"/>
+      <stop offset="100%" stop-color="#10B981"/>
+    </linearGradient>
+    <linearGradient id="indigoBar" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#818CF8" stop-opacity="0.82"/>
+      <stop offset="100%" stop-color="#6366F1" stop-opacity="0.62"/>
+    </linearGradient>
+    <linearGradient id="slateBar" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#64748B" stop-opacity="0.55"/>
+      <stop offset="100%" stop-color="#475569" stop-opacity="0.40"/>
+    </linearGradient>
+  </defs>
+
+  <rect x="0.5" y="0.5" width="879" height="389" rx="16" fill="url(#bgGrad)" stroke="#232B45" stroke-width="1"/>
+
+  <!-- Header -->
+  <text x="32" y="38" fill="#F1F5F9" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, sans-serif" font-size="16" font-weight="600">Ultra-High-Refresh LAN (800 Mbps) &amp; Single-Core CPU Budget</text>
+  <text x="32" y="58" fill="#94A3B8" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, sans-serif" font-size="12">phase-sim v2.0.0 (Apple M1 Pro Release) · 0 heap allocations · 22 B @ 4 Hz piggybacked</text>
+
+  <!-- Callout Pill -->
+  <rect x="646" y="22" width="202" height="28" rx="14" fill="#10B981" fill-opacity="0.14" stroke="#10B981" stroke-opacity="0.45" stroke-width="1"/>
+  <text x="747" y="40" text-anchor="middle" fill="#34D399" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, sans-serif" font-size="12" font-weight="600">0.00% LAN Miss · &lt;0.014% CPU</text>
+
+  <!-- Vertical Split Divider -->
+  <line x1="444" y1="88" x2="444" y2="366" stroke="#232B45" stroke-width="1" stroke-dasharray="4,5"/>
+
+  <!-- ================= LEFT PANEL: Clean LAN Interactive p95 (ms) ================= -->
+  <text x="32" y="88" fill="#E2E8F0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, sans-serif" font-size="12.5" font-weight="600">Clean LAN Interactive p95 (ms, lower is better)</text>
+
+  <!-- Left Legend -->
+  <g transform="translate(32, 98)" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, sans-serif" font-size="10.5" fill="#CBD5E1">
+    <rect x="0" y="0" width="9" height="9" rx="2.5" fill="url(#slateBar)"/>
+    <text x="14" y="8.5">AFP-OFF</text>
+    <rect x="74" y="0" width="9" height="9" rx="2.5" fill="url(#indigoBar)"/>
+    <text x="88" y="8.5">AFP-ON</text>
+    <rect x="144" y="0" width="9" height="9" rx="2.5" fill="url(#phaseBar)"/>
+    <text x="158" y="8.5" fill="#F8FAFC" font-weight="600">Phase 2.0 (0.00% miss)</text>
+  </g>
+
+  <!-- Left Gridlines (y=130 to y=320, height=190, max=25ms -> 7.6 px/ms) -->
+  <g stroke="#1E2640" stroke-width="1" stroke-dasharray="3,4">
+    <line x1="64" y1="320" x2="420" y2="320" stroke-dasharray="none" stroke="#283252"/>
+    <line x1="64" y1="282" x2="420" y2="282"/>
+    <line x1="64" y1="244" x2="420" y2="244"/>
+    <line x1="64" y1="206" x2="420" y2="206"/>
+    <line x1="64" y1="168" x2="420" y2="168"/>
+    <line x1="64" y1="130" x2="420" y2="130"/>
+  </g>
+  <g font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10" fill="#64748B" text-anchor="end">
+    <text x="56" y="324">0</text>
+    <text x="56" y="286">5</text>
+    <text x="56" y="248">10</text>
+    <text x="56" y="210">15</text>
+    <text x="56" y="172">20</text>
+    <text x="56" y="134">25</text>
+  </g>
+
+  <!-- Left Group 1: 4K@120Hz 800M (18.43, 22.42, 16.88) -->
+  <g transform="translate(106, 0)">
+    <rect x="0" y="179.9" width="28" height="140.1" rx="4" fill="url(#slateBar)"/>
+    <text x="14" y="174" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10" fill="#94A3B8">18.4</text>
+    <rect x="36" y="149.6" width="28" height="170.4" rx="4" fill="url(#indigoBar)"/>
+    <text x="50" y="144" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10" fill="#A5B4FC">22.4</text>
+    <rect x="72" y="191.7" width="28" height="128.3" rx="4" fill="url(#phaseBar)"/>
+    <text x="86" y="186" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10" font-weight="700" fill="#34D399">16.9</text>
+    <text x="50" y="344" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, sans-serif" font-size="11.5" fill="#CBD5E1">4K @ 120 Hz</text>
+    <text x="50" y="360" text-anchor="middle" font-family="ui-monospace, monospace" font-size="9.5" fill="#64748B">800 Mbps · 0.00% miss</text>
+  </g>
+
+  <!-- Left Group 2: 1080p@480Hz 800M (6.73, 7.50, 5.68) -->
+  <g transform="translate(278, 0)">
+    <rect x="0" y="268.9" width="28" height="51.1" rx="4" fill="url(#slateBar)"/>
+    <text x="14" y="263" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10" fill="#94A3B8">6.7</text>
+    <rect x="36" y="263.0" width="28" height="57.0" rx="4" fill="url(#indigoBar)"/>
+    <text x="50" y="257" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10" fill="#A5B4FC">7.5</text>
+    <rect x="72" y="276.8" width="28" height="43.2" rx="4" fill="url(#phaseBar)"/>
+    <text x="86" y="271" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10" font-weight="700" fill="#34D399">5.7</text>
+    <text x="50" y="344" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, sans-serif" font-size="11.5" fill="#CBD5E1">1080p @ 480 Hz</text>
+    <text x="50" y="360" text-anchor="middle" font-family="ui-monospace, monospace" font-size="9.5" fill="#64748B">800 Mbps · 0.00% miss</text>
+  </g>
+
+  <!-- ================= RIGHT PANEL: Single-Core CPU Overhead (%) ================= -->
+  <text x="470" y="88" fill="#E2E8F0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, sans-serif" font-size="12.5" font-weight="600">Single-Core CPU Budget (% of 1 Core, 200k frames)</text>
+
+  <!-- Right Legend -->
+  <g transform="translate(470, 98)" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, sans-serif" font-size="10.5" fill="#CBD5E1">
+    <rect x="0" y="0" width="9" height="9" rx="2.5" fill="url(#indigoBar)"/>
+    <text x="14" y="8.5">Client Pacer (282 ns · 432 B)</text>
+    <rect x="180" y="0" width="9" height="9" rx="2.5" fill="url(#phaseBar)"/>
+    <text x="194" y="8.5" fill="#F8FAFC" font-weight="600">Host Solver (56 ns · 216 B)</text>
+  </g>
+
+  <!-- Right Gridlines (y=130 to y=320, height=190, max=0.016% -> 11875 px/%) -->
+  <g stroke="#1E2640" stroke-width="1" stroke-dasharray="3,4">
+    <line x1="518" y1="320" x2="848" y2="320" stroke-dasharray="none" stroke="#283252"/>
+    <line x1="518" y1="272.5" x2="848" y2="272.5"/>
+    <line x1="518" y1="225.0" x2="848" y2="225.0"/>
+    <line x1="518" y1="177.5" x2="848" y2="177.5"/>
+    <line x1="518" y1="130.0" x2="848" y2="130.0"/>
+  </g>
+  <g font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="9.5" fill="#64748B" text-anchor="end">
+    <text x="510" y="324">0%</text>
+    <text x="510" y="276">0.004%</text>
+    <text x="510" y="229">0.008%</text>
+    <text x="510" y="181">0.012%</text>
+    <text x="510" y="134">0.016%</text>
+  </g>
+
+  <!-- Right Group 1: 60 Hz (0.00169%, 0.00034%) -->
+  <g transform="translate(534, 0)">
+    <rect x="0" y="299.9" width="24" height="20.1" rx="4" fill="url(#indigoBar)"/>
+    <text x="12" y="294" text-anchor="middle" font-family="ui-monospace, monospace" font-size="9" fill="#A5B4FC">0.0017</text>
+    <rect x="30" y="316.0" width="24" height="4.0" rx="2" fill="url(#phaseBar)"/>
+    <text x="42" y="310" text-anchor="middle" font-family="ui-monospace, monospace" font-size="9" font-weight="700" fill="#34D399">0.0003</text>
+    <text x="27" y="344" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, sans-serif" font-size="11.5" fill="#CBD5E1">60 Hz</text>
+    <text x="27" y="360" text-anchor="middle" font-family="ui-monospace, monospace" font-size="9.5" fill="#64748B">17 / 3 µs/s</text>
+  </g>
+
+  <!-- Right Group 2: 120 Hz (0.00339%, 0.00067%) -->
+  <g transform="translate(616, 0)">
+    <rect x="0" y="279.7" width="24" height="40.3" rx="4" fill="url(#indigoBar)"/>
+    <text x="12" y="274" text-anchor="middle" font-family="ui-monospace, monospace" font-size="9" fill="#A5B4FC">0.0034</text>
+    <rect x="30" y="312.0" width="24" height="8.0" rx="3" fill="url(#phaseBar)"/>
+    <text x="42" y="306" text-anchor="middle" font-family="ui-monospace, monospace" font-size="9" font-weight="700" fill="#34D399">0.0007</text>
+    <text x="27" y="344" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, sans-serif" font-size="11.5" fill="#CBD5E1">120 Hz</text>
+    <text x="27" y="360" text-anchor="middle" font-family="ui-monospace, monospace" font-size="9.5" fill="#64748B">34 / 7 µs/s</text>
+  </g>
+
+  <!-- Right Group 3: 240 Hz (0.00678%, 0.00134%) -->
+  <g transform="translate(698, 0)">
+    <rect x="0" y="239.5" width="24" height="80.5" rx="4" fill="url(#indigoBar)"/>
+    <text x="12" y="234" text-anchor="middle" font-family="ui-monospace, monospace" font-size="9" fill="#A5B4FC">0.0068</text>
+    <rect x="30" y="304.1" width="24" height="15.9" rx="3" fill="url(#phaseBar)"/>
+    <text x="42" y="298" text-anchor="middle" font-family="ui-monospace, monospace" font-size="9" font-weight="700" fill="#34D399">0.0013</text>
+    <text x="27" y="344" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, sans-serif" font-size="11.5" fill="#CBD5E1">240 Hz</text>
+    <text x="27" y="360" text-anchor="middle" font-family="ui-monospace, monospace" font-size="9.5" fill="#64748B">68 / 13 µs/s</text>
+  </g>
+
+  <!-- Right Group 4: 480 Hz (0.01356%, 0.00268%) -->
+  <g transform="translate(780, 0)">
+    <rect x="0" y="159.0" width="24" height="161.0" rx="4" fill="url(#indigoBar)"/>
+    <text x="12" y="153" text-anchor="middle" font-family="ui-monospace, monospace" font-size="9" fill="#A5B4FC">0.0136</text>
+    <rect x="30" y="288.2" width="24" height="31.8" rx="4" fill="url(#phaseBar)"/>
+    <text x="42" y="282" text-anchor="middle" font-family="ui-monospace, monospace" font-size="9" font-weight="700" fill="#34D399">0.0027</text>
+    <text x="27" y="344" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, sans-serif" font-size="11.5" fill="#CBD5E1">480 Hz</text>
+    <text x="27" y="360" text-anchor="middle" font-family="ui-monospace, monospace" font-size="9.5" fill="#64748B">136 / 27 µs/s</text>
+  </g>
+</svg>

@@ -87,9 +87,19 @@ Defined in [`src/types.rs`](src/types.rs) and [`src/split.rs`](src/split.rs), `S
 
 ## 4. Reproducible Simulation & Overhead Benchmarks (`phase-sim`)
 
-> **Methodology**: The tables below are generated directly by the built-in deterministic physics simulator and release overhead harness ([`src/bin/phase_sim.rs`](src/bin/phase_sim.rs), [`src/sim.rs`](src/sim.rs)) on an **Apple M1 Pro** (`cargo run --release --manifest-path crates/solunar-phase/Cargo.toml --bin phase-sim 10`). Each scenario runs `45–60 s` steady-state (excluding `10 s` ramp) averaged across **10 random seeds**, comparing **SLNP + AFP-OFF**, **SLNP + AFP-ON**, and **Solunar-Phase 2.0** (Split Dual-End with realistic delayed 4 Hz feedback).
+> **Methodology & Self-Contained Reproduction**: All charts and tables below are generated directly by the built-in deterministic physics simulator and release overhead harness ([`src/bin/phase_sim.rs`](src/bin/phase_sim.rs), [`src/sim.rs`](src/sim.rs)) on an **Apple M1 Pro** (`cargo run --release --manifest-path crates/solunar-phase/Cargo.toml --bin phase-sim 10`). Because `solunar-phase` has **zero external dependencies** and requires no `tools/` scripts, anyone with standard Rust/Cargo can reproduce these results offline. Each scenario runs `45–60 s` steady-state (excluding `10 s` ramp) averaged across **10 random seeds**, comparing **SLNP + AFP-OFF**, **SLNP + AFP-ON**, and **Solunar-Phase 2.0** (Split Dual-End with realistic delayed 4 Hz feedback).
 
-### 4.1 13-Scenario Monte Carlo Comparison (`10 seeds/scenario`)
+### 4.1 Multi-Angle Visual Summary
+
+| Interactive Motion-to-Photon Tail Latency (p95) | Passive Media Cadence Continuity (VSync Miss %) |
+| :---: | :---: |
+| ![Interactive p95 Latency](../../docs/charts/phase-interactive-p95.svg) | ![Media VSync Miss Rate](../../docs/charts/phase-media-smoothness.svg) |
+
+| Peak Network Queue Bloat (Max Queue, ms) | Ultra-High-Refresh LAN (800M) & Single-Core CPU Budget |
+| :---: | :---: |
+| ![Peak Network Queue Stability](../../docs/charts/phase-queue-stability.svg) | ![LAN p95 and CPU Overhead](../../docs/charts/phase-lan-and-overhead.svg) |
+
+### 4.2 Full 13-Scenario Monte Carlo Table (`10 seeds/scenario`)
 
 | Scenario | Mode | Int p50 (ms) | Int p95 (ms) | Int Miss | Med p50 (ms) | Med Miss | Steady / Peak (Mbps) | Avg QP | Max Queue (ms) |
 | :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
@@ -133,7 +143,7 @@ Defined in [`src/types.rs`](src/types.rs) and [`src/split.rs`](src/split.rs), `S
 | | SLNP+AFP-ON | 57.58 | 75.88 | 4.37% | 60.81 | 12.76% | 54.0 / 60.0 | 17.3 | 237.11 |
 | | **Phase 2.0** | **41.07** | **56.77** | 9.53% | **56.23** | **1.08%** | 52.0 / 59.9 | 17.6 | **18.97** |
 
-### 4.2 Measured Compute, Memory & Wire Overhead (`200,000` Frames @ `480 Hz` Release)
+### 4.3 Measured Compute, Memory & Wire Overhead (`200,000` Frames @ `480 Hz` Release)
 
 | Refresh Rate | Client `ClientPhasePacer::step` (`282.4 ns/frame`, `432 B` RAM) | Host `HostPhaseController::step` (`55.9 ns/frame`, `216 B` RAM) | Wire Feedback (`22 B @ 4 Hz`) |
 | :---: | :---: | :---: | :---: |
