@@ -1304,4 +1304,79 @@ mod tests {
         );
         assert!(host.link_learner().wall_confidence() < 0.05);
     }
+
+    #[test]
+    fn host_strong_wifi_periodic_220ms_awdl_scans_do_not_pin_bitrate() {
+        let constraints = PipelineConstraints {
+            min_bitrate_kbps: 2_000,
+            max_bitrate_kbps: 800_000,
+            target_fps: 120.0,
+            min_fps: 30.0,
+            fps_mode: FpsMode::Cfr,
+            max_pacing_buffer_us: 30_000,
+            width: 2560,
+            height: 1600,
+            is_10bit: true,
+        };
+        let mut host = HostPhaseController::new(ScenePolicy::Gaming, constraints);
+        let mut seq = 0u16;
+        let mut cur_br = 25_000u32;
+
+        // Simulate 10 seconds of strong Wi-Fi (900 Mbps AP) with macOS AWDL:
+        // - Baseline client CVaR_95 tail jitter is 16ms (normal strong 120Hz Wi-Fi + AWDL).
+        // - Every 2.5 seconds (300 frames), a 220ms (26-frame) AWDL off-channel scan hits:
+        //   SLNP briefly dips to 25 Mbps, queue spikes to 25ms, loss 15‰, CVaR spikes to 38ms.
+        // The fast loop must drop immediately during the 220ms scan, then rebound back to high
+        // bitrate without SessionLinkLearner latching and pinning the link at ~20 Mbps.
+        let mut post_scan_br = 0u32;
+        for i in 1..=1200u64 {
+            let ts_us = i * 8_333;
+            let cycle_pos = i % 300;
+            let in_awdl_scan = (120..146).contains(&cycle_pos);
+
+            if i % 30 == 0 {
+                seq = seq.wrapping_add(1);
+                host.on_client_feedback(
+                    ClientPhaseFeedback {
+                        feedback_seq: seq,
+                        cvar_jitter_us: if in_awdl_scan { 38_000 } else { 16_000 },
+                        decode_render_us: 2_200,
+                        vsync_period_us: 8_333,
+                        ..Default::default()
+                    },
+                    ts_us,
+                );
+            }
+
+            let enc_bytes = ((cur_br as f32 * 125.0) / 120.0).round() as u32;
+            let dec = host.step(&HostFrameObservation {
+                frame_id: i,
+                capture_ts_us: ts_us,
+                encode_us: 1_200,
+                host_convert_us: 200,
+                frame_bytes: enc_bytes,
+                frame_qp: 20,
+                frame_satd: 0,
+                is_key: i == 1,
+                net_rtt_us: if in_awdl_scan { 45_000 } else { 3_000 },
+                link_bw_kbps: if in_awdl_scan { 30_000 } else { 950_000 },
+                slnp_target_kbps: if in_awdl_scan { 25_000 } else { 900_000 },
+                loss_permille: if in_awdl_scan { 15 } else { 0 },
+                net_queue_us: if in_awdl_scan { 25_000 } else { 0 },
+                input: InputActivity::default(),
+            });
+            cur_br = dec.target_bitrate_kbps;
+            if i == 1200 {
+                post_scan_br = cur_br;
+            }
+        }
+
+        assert!(
+            post_scan_br >= 500_000,
+            "strong Wi-Fi with periodic 220ms AWDL scans must NOT get pinned at 20 Mbps, got {} kbps (wall_conf={:.2}, instab={:.2})",
+            post_scan_br,
+            host.link_learner().wall_confidence(),
+            host.link_learner().instability(),
+        );
+    }
 }
