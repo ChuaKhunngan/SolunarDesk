@@ -268,6 +268,7 @@ mod mac_vt_zc {
             min_qp: c_int,
             max_qp: c_int,
         ) -> c_int;
+        fn solunar_vt_zc_low_latency_mode(handle: *mut c_void) -> c_int;
         fn solunar_vt_zc_destroy(handle: *mut c_void);
     }
 
@@ -702,8 +703,9 @@ mod mac_vt_zc {
                 let total_emitted = self.stat_emitted + emitted_async;
                 let fps = (total_emitted as f64) * 1000.0 / (window_ms as f64);
                 let cb_avg_us = self.telemetry.avg_encode_us.load(Ordering::Relaxed);
+                let ll_mode = unsafe { solunar_vt_zc_low_latency_mode(self.handle) };
                 hbb_common::log::info!(
-                    "VT_ZC stats ({}x{}): fps={:.1}, calls={}, repeat={}, emitted={}, eagain={}, avg_us={}, max_us={}, cb_ms={:.1}, push={}, micro_paced={}",
+                    "VT_ZC stats ({}x{}): fps={:.1}, calls={}, repeat={}, emitted={}, eagain={}, avg_us={}, max_us={}, cb_ms={:.1}, ll={}, push={}, micro_paced={}",
                     self.width,
                     self.height,
                     fps,
@@ -714,6 +716,7 @@ mod mac_vt_zc {
                     avg_us,
                     self.stat_max_us,
                     (cb_avg_us as f64) / 1000.0,
+                    ll_mode,
                     self.async_ctx.is_some(),
                     paced
                 );

@@ -8,12 +8,14 @@
 #import <VideoToolbox/VideoToolbox.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
 #include <cstring>
 #include <deque>
 #include <mutex>
+#include <unordered_map>
 #include <vector>
 
 extern "C" {
@@ -39,16 +41,55 @@ int solunar_vt_zc_set_bitrate(void *handle, int kbs);
 int solunar_vt_zc_set_rate_control(void *handle, int avg_kbs, int peak_kbs,
                                    int fps, int vbv_window_ms, int min_qp,
                                    int max_qp);
+// Returns 1 if MaxFrameDelayCount=1 low-latency mode is currently active,
+// 0 if pipelined mode (MaxFrameDelayCount unset) is active.
+int solunar_vt_zc_low_latency_mode(void *handle);
 void solunar_vt_zc_destroy(void *handle);
 }
 
 namespace {
 
 static const uint8_t kAnnexBStartCode[4] = {0x00, 0x00, 0x00, 0x01};
-// Allow up to 6 frames in flight so Apple Media Engine's ~22ms (3-frame)
-// pipeline at 120fps never hits ready_cv backpressure stalls.
+// Allow up to 6 frames in flight so Apple Media Engine's pipelined encoder
+// never hits ready_cv backpressure stalls at 120-240fps.
 static constexpr int kMaxInFlightFrames = 6;
 static constexpr size_t kMaxReadyQueueFrames = 12;
+
+enum class LowLatencyState {
+  Probing,
+  LockedLowLatency,
+  RelaxedPipelined,
+};
+
+static std::mutex g_ll_cache_mu;
+static std::unordered_map<uint64_t, bool> g_ll_cache;
+
+static int FpsBucket(int fps) {
+  if (fps <= 65) return 60;
+  if (fps <= 125) return 120;
+  return 240;
+}
+
+static uint64_t MakeLowLatencyCacheKey(int width, int height, int fps,
+                                       bool is_hevc, bool is_10bit) {
+  uint64_t w = static_cast<uint64_t>(width & 0xFFFF);
+  uint64_t h = static_cast<uint64_t>(height & 0xFFFF);
+  uint64_t fb = static_cast<uint64_t>(FpsBucket(fps) & 0xFFFF);
+  uint64_t flags = (is_hevc ? 1ULL : 0ULL) | (is_10bit ? 2ULL : 0ULL);
+  return (w << 48) | (h << 32) | (fb << 16) | flags;
+}
+
+static int LookupLowLatencyCache(uint64_t key) {
+  std::lock_guard<std::mutex> lk(g_ll_cache_mu);
+  auto it = g_ll_cache.find(key);
+  if (it == g_ll_cache.end()) return -1;
+  return it->second ? 1 : 0;
+}
+
+static void StoreLowLatencyCache(uint64_t key, bool supported) {
+  std::lock_guard<std::mutex> lk(g_ll_cache_mu);
+  g_ll_cache[key] = supported;
+}
 
 struct VtZcEncodedFrame {
   std::vector<uint8_t> data;
@@ -77,8 +118,22 @@ struct SolunarVtZcEncoder {
   double applied_window_sec = 0.0;
   bool min_qp_supported = true;
   bool has_emitted_frame = false;
+  uint64_t total_emitted_frames = 0;
   std::chrono::steady_clock::time_point last_recreate_time{};
   IOSurfaceRef last_surface = nullptr;
+
+  // Hardware-agnostic closed-loop adaptive MaxFrameDelayCount probe:
+  // Starts with MaxFrameDelayCount=1 on uncached (res, fps_bucket, bitdepth)
+  // modes and relaxes permanently (process-wide cache) to pipelined mode if
+  // silicon cannot sustain >=96% real-time FPS or stalls submit (>2ms avg).
+  LowLatencyState ll_state = LowLatencyState::Probing;
+  bool use_low_latency = true;
+  std::atomic<bool> active_low_latency{false};
+  std::chrono::steady_clock::time_point probe_window_start{};
+  uint32_t probe_submitted = 0;
+  uint64_t probe_submit_us = 0;
+  uint64_t probe_emitted_base = 0;
+  int guard_consecutive_fails = 0;
 
   std::mutex encode_mu;
   std::mutex ready_mu;
@@ -108,6 +163,7 @@ static void VtZcOutputCallback(void *outputCallbackRefCon,
 
 static VTCompressionSessionRef CreateVtSession(SolunarVtZcEncoder *enc,
                                                int min_qp,
+                                               bool use_low_latency,
                                                bool *out_min_qp_applied) {
   if (out_min_qp_applied) *out_min_qp_applied = false;
   CMVideoCodecType codec_type =
@@ -115,7 +171,7 @@ static VTCompressionSessionRef CreateVtSession(SolunarVtZcEncoder *enc,
 
   // Match FFmpeg hevc_videotoolbox's hardware session specification (without
   // EnableLowLatencyRateControl, which serializes rate control on Apple
-  // Silicon and caps 3024x1964 10-bit HEVC to ~60fps / 16ms per frame).
+  // Silicon and caps high-res 10-bit HEVC throughput).
   CFMutableDictionaryRef spec = CFDictionaryCreateMutable(
       kCFAllocatorDefault, 0, &kCFTypeDictionaryKeyCallBacks,
       &kCFTypeDictionaryValueCallBacks);
@@ -141,11 +197,11 @@ static VTCompressionSessionRef CreateVtSession(SolunarVtZcEncoder *enc,
     return nullptr;
   }
 
-  // Pipelined real-time encoding for callback-driven async push:
+  // Real-time encoding for callback-driven async push:
   // - RealTime=true + AllowFrameReordering=false + PrioritizeEncodingSpeedOverQuality=true
-  // - Leave MaxFrameDelayCount unset: Apple Silicon Media Engine's pipelined
-  //   HEVC encoder runs at ~22ms (~3 frames at 120fps); setting
-  //   MaxFrameDelayCount=1 caps 3024x1964 to ~90fps and =2 stalls submit.
+  // - Adaptive MaxFrameDelayCount: set to 1 when probing/locked in low-latency
+  //   mode (~8-14ms encode latency on fast silicon or lower-load modes); leave
+  //   unset when relaxed to pipelined mode for full throughput on saturated silicon.
   // - Set MinAllowedFrameQP BEFORE VTCompressionSessionPrepareToEncodeFrames
   //   (matching Apple VTCompressionProperties.h / FFmpeg videotoolboxenc.c)
   //   so VideoToolbox respects Solunar-Phase 2.0's scene QP floor.
@@ -156,6 +212,9 @@ static VTCompressionSessionRef CreateVtSession(SolunarVtZcEncoder *enc,
   VTSessionSetProperty(session,
                        kVTCompressionPropertyKey_AllowFrameReordering,
                        kCFBooleanFalse);
+  if (use_low_latency) {
+    SetCfIntProperty(session, kVTCompressionPropertyKey_MaxFrameDelayCount, 1);
+  }
   if (@available(macOS 11.0, *)) {
     VTSessionSetProperty(
         session,
@@ -396,6 +455,7 @@ static void VtZcOutputCallback(void *outputCallbackRefCon,
     if (enc->in_flight > 0) enc->in_flight--;
     if (!enc->destroyed && !out.empty()) {
       enc->has_emitted_frame = true;
+      enc->total_emitted_frames++;
       if (enc->async_cb) {
         push_cb = enc->async_cb;
         push_user_data = enc->async_user_data;
@@ -414,6 +474,154 @@ static void VtZcOutputCallback(void *outputCallbackRefCon,
   if (push_cb && !out.empty()) {
     push_cb(out.data(), static_cast<int>(out.size()), pts_ms,
             is_keyframe ? 1 : 0, push_user_data);
+  }
+}
+
+static bool RecreateSessionLocked(SolunarVtZcEncoder *enc, int target_min_qp,
+                                  bool target_low_latency) {
+  bool qp_applied = false;
+  VTCompressionSessionRef new_session =
+      CreateVtSession(enc, target_min_qp, target_low_latency, &qp_applied);
+  if (!new_session) {
+    if (target_min_qp >= 0 && target_min_qp != enc->applied_min_qp) {
+      // Hardware/codec rejected MinAllowedFrameQP at Prepare time; disable
+      // future attempts and keep the existing session running.
+      enc->min_qp_supported = false;
+    }
+    return false;
+  }
+
+  VTCompressionSessionRef old_session = enc->session;
+  // Flush all in-flight frames from old_session before invalidating so every
+  // submitted frame completes its callback cleanly.
+  VTCompressionSessionCompleteFrames(old_session, kCMTimeInvalid);
+  VTCompressionSessionInvalidate(old_session);
+  CFRelease(old_session);
+
+  {
+    std::lock_guard<std::mutex> rlk(enc->ready_mu);
+    enc->in_flight = 0;
+    enc->has_emitted_frame = false;
+    enc->last_error = noErr;
+  }
+
+  enc->session = new_session;
+  enc->use_low_latency = target_low_latency;
+  enc->active_low_latency.store(target_low_latency, std::memory_order_relaxed);
+  enc->applied_min_qp =
+      (target_min_qp >= 0 && qp_applied) ? target_min_qp : -1;
+  enc->applied_avg_kbs = enc->kbs;
+  enc->applied_fps = enc->fps;
+  enc->applied_limit_bytes = 0.0;
+  enc->applied_window_sec = 0.0;
+  enc->last_recreate_time = std::chrono::steady_clock::now();
+  enc->probe_window_start = std::chrono::steady_clock::time_point{};
+  enc->probe_submitted = 0;
+  enc->probe_submit_us = 0;
+  enc->probe_emitted_base = 0;
+  enc->guard_consecutive_fails = 0;
+  return true;
+}
+
+static void EvaluateLowLatencyProbeLocked(SolunarVtZcEncoder *enc,
+                                          bool has_emitted,
+                                          uint64_t emitted_now,
+                                          uint64_t submit_us) {
+  if (!enc->use_low_latency ||
+      enc->ll_state == LowLatencyState::RelaxedPipelined || !has_emitted) {
+    return;
+  }
+
+  auto now = std::chrono::steady_clock::now();
+  if (enc->probe_window_start == std::chrono::steady_clock::time_point{}) {
+    enc->probe_window_start = now;
+    enc->probe_submitted = 1;
+    enc->probe_submit_us = submit_us;
+    enc->probe_emitted_base = emitted_now;
+    return;
+  }
+
+  enc->probe_submitted++;
+  enc->probe_submit_us += submit_us;
+
+  int64_t elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                           now - enc->probe_window_start)
+                           .count();
+  if (enc->probe_submitted < 30) {
+    return;
+  }
+
+  if (enc->ll_state == LowLatencyState::Probing) {
+    if (elapsed_ms < 1000) return;
+
+    double elapsed_sec = static_cast<double>(elapsed_ms) / 1000.0;
+    double submit_fps = static_cast<double>(enc->probe_submitted) / elapsed_sec;
+    uint64_t emitted_delta = (emitted_now >= enc->probe_emitted_base)
+                                 ? (emitted_now - enc->probe_emitted_base)
+                                 : 0;
+    double actual_fps = static_cast<double>(emitted_delta) / elapsed_sec;
+    uint64_t avg_submit_us = enc->probe_submit_us / enc->probe_submitted;
+    bool active_stream =
+        (submit_fps >= static_cast<double>(enc->fps) * 0.85);
+
+    if (active_stream &&
+        (actual_fps < static_cast<double>(enc->fps) * 0.96 ||
+         avg_submit_us > 2000)) {
+      uint64_t key = MakeLowLatencyCacheKey(enc->width, enc->height, enc->fps,
+                                            enc->is_hevc, enc->is_10bit);
+      StoreLowLatencyCache(key, false);
+      enc->ll_state = LowLatencyState::RelaxedPipelined;
+      RecreateSessionLocked(enc, enc->applied_min_qp, false);
+      return;
+    }
+
+    if (elapsed_ms >= 2500) {
+      if (active_stream) {
+        uint64_t key = MakeLowLatencyCacheKey(enc->width, enc->height, enc->fps,
+                                              enc->is_hevc, enc->is_10bit);
+        StoreLowLatencyCache(key, true);
+        enc->ll_state = LowLatencyState::LockedLowLatency;
+      }
+      enc->probe_window_start = now;
+      enc->probe_submitted = 0;
+      enc->probe_submit_us = 0;
+      enc->probe_emitted_base = emitted_now;
+      enc->guard_consecutive_fails = 0;
+    }
+  } else if (enc->ll_state == LowLatencyState::LockedLowLatency) {
+    if (elapsed_ms < 2000) return;
+
+    double elapsed_sec = static_cast<double>(elapsed_ms) / 1000.0;
+    double submit_fps = static_cast<double>(enc->probe_submitted) / elapsed_sec;
+    uint64_t emitted_delta = (emitted_now >= enc->probe_emitted_base)
+                                 ? (emitted_now - enc->probe_emitted_base)
+                                 : 0;
+    double actual_fps = static_cast<double>(emitted_delta) / elapsed_sec;
+    uint64_t avg_submit_us = enc->probe_submit_us / enc->probe_submitted;
+    bool active_stream =
+        (submit_fps >= static_cast<double>(enc->fps) * 0.85);
+
+    if (active_stream) {
+      if (actual_fps < static_cast<double>(enc->fps) * 0.94 ||
+          avg_submit_us > 2500) {
+        enc->guard_consecutive_fails++;
+        if (enc->guard_consecutive_fails >= 2) {
+          uint64_t key = MakeLowLatencyCacheKey(
+              enc->width, enc->height, enc->fps, enc->is_hevc, enc->is_10bit);
+          StoreLowLatencyCache(key, false);
+          enc->ll_state = LowLatencyState::RelaxedPipelined;
+          RecreateSessionLocked(enc, enc->applied_min_qp, false);
+          return;
+        }
+      } else {
+        enc->guard_consecutive_fails = 0;
+      }
+    }
+
+    enc->probe_window_start = now;
+    enc->probe_submitted = 0;
+    enc->probe_submit_us = 0;
+    enc->probe_emitted_base = emitted_now;
   }
 }
 
@@ -436,7 +644,23 @@ extern "C" void *solunar_vt_zc_create(int is_hevc, int width, int height,
   enc->is_hdr10 = (is_hdr10 != 0);
   enc->is_p3 = (is_p3 != 0);
 
-  enc->session = CreateVtSession(enc, -1, nullptr);
+  uint64_t cache_key = MakeLowLatencyCacheKey(
+      enc->width, enc->height, enc->fps, enc->is_hevc, enc->is_10bit);
+  int cached = LookupLowLatencyCache(cache_key);
+  if (cached == 0) {
+    enc->ll_state = LowLatencyState::RelaxedPipelined;
+    enc->use_low_latency = false;
+  } else if (cached == 1) {
+    enc->ll_state = LowLatencyState::LockedLowLatency;
+    enc->use_low_latency = true;
+  } else {
+    enc->ll_state = LowLatencyState::Probing;
+    enc->use_low_latency = true;
+  }
+  enc->active_low_latency.store(enc->use_low_latency,
+                                std::memory_order_relaxed);
+
+  enc->session = CreateVtSession(enc, -1, enc->use_low_latency, nullptr);
   if (!enc->session) {
     delete enc;
     return nullptr;
@@ -480,7 +704,9 @@ extern "C" int solunar_vt_zc_encode_iosurface(void *handle, void *iosurface,
   }
   if (!surf) return -2;
 
-  // Bounded async pipeline backpressure: keep up to kMaxInFlightFrames (3)
+  auto t_submit_start = std::chrono::steady_clock::now();
+
+  // Bounded async pipeline backpressure: keep up to kMaxInFlightFrames (6)
   // frames in Apple Media Engine simultaneously for full 120-240 fps throughput
   // without letting queue latency grow unbounded.
   {
@@ -524,6 +750,11 @@ extern "C" int solunar_vt_zc_encode_iosurface(void *handle, void *iosurface,
   if (frame_props) CFRelease(frame_props);
   CFRelease(pixel_buf);
 
+  uint64_t submit_us = static_cast<uint64_t>(
+      std::chrono::duration_cast<std::chrono::microseconds>(
+          std::chrono::steady_clock::now() - t_submit_start)
+          .count());
+
   if (st != noErr) {
     std::lock_guard<std::mutex> lk(enc->ready_mu);
     if (enc->in_flight > 0) enc->in_flight--;
@@ -533,6 +764,8 @@ extern "C" int solunar_vt_zc_encode_iosurface(void *handle, void *iosurface,
   // Callback-driven push mode: completed packets are delivered directly from
   // VtZcOutputCallback without waiting for the next capture tick.
   bool push_mode = false;
+  bool has_emitted = false;
+  uint64_t emitted_now = 0;
   OSStatus err = noErr;
   std::deque<VtZcEncodedFrame> to_emit;
   {
@@ -548,9 +781,16 @@ extern "C" int solunar_vt_zc_encode_iosurface(void *handle, void *iosurface,
       }
       to_emit.swap(enc->ready_frames);
     }
+    has_emitted = enc->has_emitted_frame;
+    emitted_now = enc->total_emitted_frames;
     err = enc->last_error;
     enc->last_error = noErr;
   }
+
+  // Evaluate closed-loop MaxFrameDelayCount=1 probe/guard. If silicon stalls
+  // or drops below real-time throughput, cleanly relaxes to pipelined mode and
+  // caches the result process-wide for this (res, fps_bucket, codec, bitdepth).
+  EvaluateLowLatencyProbeLocked(enc, has_emitted, emitted_now, submit_us);
 
   if (push_mode) {
     if (err != noErr) {
@@ -611,6 +851,8 @@ extern "C" int solunar_vt_zc_set_rate_control(void *handle, int avg_kbs,
       }
     }
   }
+
+  int prev_fps_bucket = FpsBucket(enc->fps);
   if (fps > 0 && fps <= 480 && fps != enc->applied_fps) {
     enc->fps = fps;
     if (SetCfIntProperty(enc->session,
@@ -620,6 +862,33 @@ extern "C" int solunar_vt_zc_set_rate_control(void *handle, int avg_kbs,
       ok = false;
     }
   }
+  int new_fps_bucket = FpsBucket(enc->fps);
+  bool need_ll_recreate = false;
+  bool target_low_latency = enc->use_low_latency;
+  if (new_fps_bucket != prev_fps_bucket) {
+    uint64_t key = MakeLowLatencyCacheKey(enc->width, enc->height, enc->fps,
+                                          enc->is_hevc, enc->is_10bit);
+    int cached = LookupLowLatencyCache(key);
+    if (cached == 0) {
+      enc->ll_state = LowLatencyState::RelaxedPipelined;
+      target_low_latency = false;
+    } else if (cached == 1) {
+      enc->ll_state = LowLatencyState::LockedLowLatency;
+      target_low_latency = true;
+    } else {
+      enc->ll_state = LowLatencyState::Probing;
+      target_low_latency = true;
+    }
+    enc->probe_window_start = std::chrono::steady_clock::time_point{};
+    enc->probe_submitted = 0;
+    enc->probe_submit_us = 0;
+    enc->probe_emitted_base = 0;
+    enc->guard_consecutive_fails = 0;
+    if (target_low_latency != enc->use_low_latency) {
+      need_ll_recreate = true;
+    }
+  }
+
   if (vbv_window_ms >= 0) {
     enc->vbv_window_ms = vbv_window_ms;
   }
@@ -654,47 +923,22 @@ extern "C" int solunar_vt_zc_set_rate_control(void *handle, int avg_kbs,
     emitted = enc->has_emitted_frame;
   }
 
-  // Recreate VTCompressionSession with the new MinAllowedFrameQP before
-  // PrepareToEncodeFrames when the scene QP floor changes (immediately before
-  // Frame 0, or with a 1.5s cooldown mid-stream to prevent oscillation).
-  if (enc->min_qp_supported && next_min_qp != enc->applied_min_qp) {
+  // Recreate VTCompressionSession when the scene QP floor changes (immediately
+  // before Frame 0, or with a 1.5s cooldown mid-stream) or when fps_bucket
+  // switches between low-latency and pipelined modes.
+  bool need_qp_recreate =
+      (enc->min_qp_supported && next_min_qp != enc->applied_min_qp);
+  if (need_qp_recreate || need_ll_recreate) {
     auto now = std::chrono::steady_clock::now();
     bool cooldown_ok =
-        !emitted ||
+        need_ll_recreate || !emitted ||
         enc->last_recreate_time == std::chrono::steady_clock::time_point{} ||
         std::chrono::duration_cast<std::chrono::milliseconds>(
             now - enc->last_recreate_time)
                 .count() >= 1500;
     if (cooldown_ok) {
-      bool qp_applied = false;
-      VTCompressionSessionRef new_session =
-          CreateVtSession(enc, next_min_qp, &qp_applied);
-      if (!new_session && next_min_qp >= 0) {
-        // Hardware/codec rejected MinAllowedFrameQP at Prepare time; disable
-        // future attempts and keep the existing session running.
-        enc->min_qp_supported = false;
-      } else if (new_session) {
-        VTCompressionSessionRef old_session = enc->session;
-        // Flush all in-flight frames from old_session before invalidating so
-        // every submitted frame completes its callback and Rust's in_flight
-        // counter stays balanced.
-        VTCompressionSessionCompleteFrames(old_session, kCMTimeInvalid);
-        VTCompressionSessionInvalidate(old_session);
-        CFRelease(old_session);
-        {
-          std::lock_guard<std::mutex> rlk(enc->ready_mu);
-          enc->in_flight = 0;
-          enc->has_emitted_frame = false;
-          enc->last_error = noErr;
-        }
-        enc->session = new_session;
-        enc->applied_min_qp =
-            (next_min_qp >= 0 && qp_applied) ? next_min_qp : -1;
-        enc->applied_avg_kbs = enc->kbs;
-        enc->applied_fps = enc->fps;
-        enc->applied_limit_bytes = 0.0;
-        enc->applied_window_sec = 0.0;
-        enc->last_recreate_time = now;
+      int target_qp = enc->min_qp_supported ? next_min_qp : enc->applied_min_qp;
+      if (RecreateSessionLocked(enc, target_qp, target_low_latency)) {
         // Return 1 to signal a clean session recreation (fresh IDR will emit
         // without DataRateLimits, and AverageBitRate/FPS/MinAllowedFrameQP are
         // already configured on new_session).
@@ -710,6 +954,12 @@ extern "C" int solunar_vt_zc_set_rate_control(void *handle, int avg_kbs,
   // bounded cleanly.
   (void)peak_kbs;
   return ok ? 0 : -1;
+}
+
+extern "C" int solunar_vt_zc_low_latency_mode(void *handle) {
+  if (!handle) return 0;
+  auto *enc = static_cast<SolunarVtZcEncoder *>(handle);
+  return enc->active_low_latency.load(std::memory_order_relaxed) ? 1 : 0;
 }
 
 extern "C" void solunar_vt_zc_destroy(void *handle) {

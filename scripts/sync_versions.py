@@ -251,7 +251,7 @@ def main() -> int:
         ("solunar-hwcodec", f"`{mods['solunar_hwcodec']}`"),
         ("solunar-phase", f"`{mods['solunar_phase']}`"),
         ("scrap", f"`{mods['scrap']}`"),
-        ("solunar-canvas", f"`{mods['solunar_canvas']}`"),
+        ("SolunarCanvas", f"`{mods['solunar_canvas']}`"),
         ("solunar-pulse", f"`{mods['solunar_pulse']}`"),
         ("solunar-protocol", f"`{mods['solunar_protocol']}`"),
         ("solunar-transport", f"`{mods['solunar_transport']}`"),
@@ -267,7 +267,7 @@ def main() -> int:
     # 6. crates/solunar-hwcodec/README.md header
     replace_regex(
         "crates/solunar-hwcodec/README.md",
-        r"^(# solunar-hwcodec \(`hwcodec` v)[0-9]+\.[0-9]+\.[0-9]+(\))",
+        r"^(# `?solunar-hwcodec`? \(`hwcodec` v)[0-9]+\.[0-9]+\.[0-9]+(\))",
         rf"\g<1>{mods['solunar_hwcodec']}\g<2>",
         changes=changes,
         check_only=args.check,
