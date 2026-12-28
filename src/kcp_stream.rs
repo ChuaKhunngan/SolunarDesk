@@ -200,10 +200,24 @@ impl KcpStream {
         .await??;
 
         let stream = lane.into_framed_stream(runtime.clone(), local_addr);
-        log::info!(
-            "Mihomo C-ABI v4 external plugin data plane active (is_server={})",
-            is_server
-        );
+        let kinfo = crate::net_kernel::get_net_kernel_info();
+        if kinfo.mode == "plugin" {
+            log::info!(
+                "External net-kernel plugin `{}` v{} data plane active (abi=v{}, is_server={})",
+                kinfo.name,
+                kinfo.version,
+                kinfo.abi_version,
+                is_server
+            );
+        } else {
+            log::info!(
+                "Built-in `{}` v{} data plane active (abi=v{}, is_server={})",
+                kinfo.name,
+                kinfo.version,
+                kinfo.abi_version,
+                is_server
+            );
+        }
         Ok((
             Self::Plugin {
                 session,

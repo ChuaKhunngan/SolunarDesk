@@ -1050,11 +1050,13 @@ impl Client {
             let tm = udp_nat_wait_from;
             // rtt is the TCP connect time. When it is too short to be a real WAN round trip it
             // says nothing about the UDP path (a TUN VPN or the LAN gateway answered the
-            // handshake, not the server), so fall back to the flat grace; otherwise trust it.
+            // handshake, not the server), so fall back to the flat grace; when it is plausible,
+            // still keep UDP_NAT_TEST_GRACE as a floor so WAN jitter (e.g. 176-198ms RTT -> 88-99ms)
+            // doesn't cut off the UDP NAT test before the reply lands.
             let udp_nat_wait = if rtt < Self::TCP_RTT_PLAUSIBLE_MIN {
                 Self::UDP_NAT_TEST_GRACE
             } else {
-                rtt / 2
+                (rtt / 2).max(Self::UDP_NAT_TEST_GRACE)
             };
             loop {
                 let port = *udp.lock().unwrap();
