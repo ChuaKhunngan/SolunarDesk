@@ -1379,9 +1379,15 @@ fn run(vs: VideoService) -> ResultType<()> {
                                     decision.min_qp,
                                     decision.max_qp,
                                 );
-                                let fps_changed = last_phase_applied_ctrl
-                                    .map(|(_, prev_fps, _, _, _, _)| prev_fps != target_fps)
-                                    .unwrap_or(true);
+                                // Only macOS VideoToolbox needs dynamic framerate sync from
+                                // HostPhaseController. Passing framerate on Windows triggers
+                                // first-frame encoder resets/reinit (notably on Intel QSV) and
+                                // can stall streams at "waiting for image".
+                                let sync_phase_fps = cfg!(target_os = "macos");
+                                let fps_changed = sync_phase_fps
+                                    && last_phase_applied_ctrl
+                                        .map(|(_, prev_fps, _, _, _, _)| prev_fps != target_fps)
+                                        .unwrap_or(true);
                                 let should_apply = match last_phase_applied_ctrl {
                                     None => true,
                                     Some((
@@ -1395,7 +1401,7 @@ fn run(vs: VideoService) -> ResultType<()> {
                                         let br_diff = prev_br.abs_diff(next_tuple.0);
                                         let mfb_diff = prev_mfb.abs_diff(next_tuple.3);
                                         br_diff * 50 >= prev_br.max(1)
-                                            || prev_fps != next_tuple.1
+                                            || (sync_phase_fps && prev_fps != next_tuple.1)
                                             || prev_vbv != next_tuple.2
                                             || mfb_diff * 20 >= prev_mfb.max(1)
                                             || prev_min_q != next_tuple.4
