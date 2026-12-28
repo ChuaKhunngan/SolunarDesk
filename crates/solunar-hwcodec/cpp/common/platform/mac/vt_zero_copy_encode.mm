@@ -45,9 +45,8 @@ void solunar_vt_zc_destroy(void *handle);
 namespace {
 
 static const uint8_t kAnnexBStartCode[4] = {0x00, 0x00, 0x00, 0x01};
-// Allow up to 6 frames in flight so Apple Media Engine's multi-stage pipeline
-// runs at full 120-240 fps without per-frame blocking stalls (matching FFmpeg
-// hevc_videotoolbox async throughput while staying zero-copy).
+// Allow up to 6 frames in flight so Apple Media Engine's ~22ms (3-frame)
+// pipeline at 120fps never hits ready_cv backpressure stalls.
 static constexpr int kMaxInFlightFrames = 6;
 static constexpr size_t kMaxReadyQueueFrames = 12;
 
@@ -63,10 +62,22 @@ struct SolunarVtZcEncoder {
   int width = 0;
   int height = 0;
   int fps = 60;
+  int gop = 0;
   int kbs = 8000;
+  bool is_10bit = false;
+  bool is_hdr10 = false;
+  bool is_p3 = false;
   int vbv_window_ms = 0;
   int min_qp = -1;
   int max_qp = -1;
+  int applied_min_qp = -1;
+  int applied_avg_kbs = -1;
+  int applied_fps = -1;
+  double applied_limit_bytes = 0.0;
+  double applied_window_sec = 0.0;
+  bool min_qp_supported = true;
+  bool has_emitted_frame = false;
+  std::chrono::steady_clock::time_point last_recreate_time{};
   IOSurfaceRef last_surface = nullptr;
 
   std::mutex encode_mu;
@@ -88,6 +99,137 @@ static bool SetCfIntProperty(VTCompressionSessionRef session, CFStringRef key,
   OSStatus st = VTSessionSetProperty(session, key, num);
   CFRelease(num);
   return st == noErr;
+}
+
+static void VtZcOutputCallback(void *outputCallbackRefCon,
+                               void *sourceFrameRefCon, OSStatus status,
+                               VTEncodeInfoFlags infoFlags,
+                               CMSampleBufferRef sampleBuffer);
+
+static VTCompressionSessionRef CreateVtSession(SolunarVtZcEncoder *enc,
+                                               int min_qp,
+                                               bool *out_min_qp_applied) {
+  if (out_min_qp_applied) *out_min_qp_applied = false;
+  CMVideoCodecType codec_type =
+      enc->is_hevc ? kCMVideoCodecType_HEVC : kCMVideoCodecType_H264;
+
+  // Match FFmpeg hevc_videotoolbox's hardware session specification (without
+  // EnableLowLatencyRateControl, which serializes rate control on Apple
+  // Silicon and caps 3024x1964 10-bit HEVC to ~60fps / 16ms per frame).
+  CFMutableDictionaryRef spec = CFDictionaryCreateMutable(
+      kCFAllocatorDefault, 0, &kCFTypeDictionaryKeyCallBacks,
+      &kCFTypeDictionaryValueCallBacks);
+  if (!spec) {
+    return nullptr;
+  }
+  CFDictionarySetValue(
+      spec,
+      kVTVideoEncoderSpecification_EnableHardwareAcceleratedVideoEncoder,
+      kCFBooleanTrue);
+  CFDictionarySetValue(
+      spec,
+      kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder,
+      kCFBooleanTrue);
+
+  VTCompressionSessionRef session = nullptr;
+  OSStatus st = VTCompressionSessionCreate(
+      kCFAllocatorDefault, enc->width, enc->height, codec_type, spec,
+      nullptr,  // Accept native IOSurface pixel formats directly (zero-copy)
+      kCFAllocatorDefault, VtZcOutputCallback, enc, &session);
+  CFRelease(spec);
+  if (st != noErr || !session) {
+    return nullptr;
+  }
+
+  // Pipelined real-time encoding for callback-driven async push:
+  // - RealTime=true + AllowFrameReordering=false + PrioritizeEncodingSpeedOverQuality=true
+  // - Leave MaxFrameDelayCount unset: Apple Silicon Media Engine's pipelined
+  //   HEVC encoder runs at ~22ms (~3 frames at 120fps); setting
+  //   MaxFrameDelayCount=1 caps 3024x1964 to ~90fps and =2 stalls submit.
+  // - Set MinAllowedFrameQP BEFORE VTCompressionSessionPrepareToEncodeFrames
+  //   (matching Apple VTCompressionProperties.h / FFmpeg videotoolboxenc.c)
+  //   so VideoToolbox respects Solunar-Phase 2.0's scene QP floor.
+  // - Do NOT set DataRateLimits: hard sliding-window DataRateLimits induces
+  //   8-13ms rate-controller stalls; AverageBitRate + MinAllowedFrameQP suffice.
+  VTSessionSetProperty(session, kVTCompressionPropertyKey_RealTime,
+                       kCFBooleanTrue);
+  VTSessionSetProperty(session,
+                       kVTCompressionPropertyKey_AllowFrameReordering,
+                       kCFBooleanFalse);
+  if (@available(macOS 11.0, *)) {
+    VTSessionSetProperty(
+        session,
+        kVTCompressionPropertyKey_PrioritizeEncodingSpeedOverQuality,
+        kCFBooleanTrue);
+  }
+  SetCfIntProperty(session, kVTCompressionPropertyKey_ExpectedFrameRate,
+                   enc->fps);
+  if (enc->gop > 0 && enc->gop < 60000) {
+    SetCfIntProperty(session, kVTCompressionPropertyKey_MaxKeyFrameInterval,
+                     enc->gop);
+  }
+  SetCfIntProperty(session, kVTCompressionPropertyKey_AverageBitRate,
+                   enc->kbs * 1000);
+
+  bool applied_qp = false;
+  if (min_qp >= 0 && enc->min_qp_supported) {
+    if (@available(macOS 13.0, *)) {
+      if (SetCfIntProperty(session, kVTCompressionPropertyKey_MinAllowedFrameQP,
+                           min_qp)) {
+        applied_qp = true;
+      } else {
+        enc->min_qp_supported = false;
+      }
+    } else {
+      enc->min_qp_supported = false;
+    }
+  }
+
+  if (enc->is_hevc) {
+    VTSessionSetProperty(
+        session, kVTCompressionPropertyKey_ProfileLevel,
+        enc->is_10bit ? kVTProfileLevel_HEVC_Main10_AutoLevel
+                      : kVTProfileLevel_HEVC_Main_AutoLevel);
+  } else {
+    VTSessionSetProperty(session, kVTCompressionPropertyKey_ProfileLevel,
+                         kVTProfileLevel_H264_High_AutoLevel);
+  }
+
+  if (enc->is_hdr10) {
+    VTSessionSetProperty(session, kVTCompressionPropertyKey_ColorPrimaries,
+                         kCVImageBufferColorPrimaries_ITU_R_2020);
+    VTSessionSetProperty(session,
+                         kVTCompressionPropertyKey_TransferFunction,
+                         kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ);
+    VTSessionSetProperty(session, kVTCompressionPropertyKey_YCbCrMatrix,
+                         kCVImageBufferYCbCrMatrix_ITU_R_2020);
+  } else if (enc->is_p3) {
+    VTSessionSetProperty(session, kVTCompressionPropertyKey_ColorPrimaries,
+                         kCVImageBufferColorPrimaries_P3_D65);
+    VTSessionSetProperty(session,
+                         kVTCompressionPropertyKey_TransferFunction,
+                         kCVImageBufferTransferFunction_ITU_R_709_2);
+    VTSessionSetProperty(session, kVTCompressionPropertyKey_YCbCrMatrix,
+                         kCVImageBufferYCbCrMatrix_ITU_R_709_2);
+  } else {
+    VTSessionSetProperty(session, kVTCompressionPropertyKey_ColorPrimaries,
+                         kCVImageBufferColorPrimaries_ITU_R_709_2);
+    VTSessionSetProperty(session,
+                         kVTCompressionPropertyKey_TransferFunction,
+                         kCVImageBufferTransferFunction_ITU_R_709_2);
+    VTSessionSetProperty(session, kVTCompressionPropertyKey_YCbCrMatrix,
+                         kCVImageBufferYCbCrMatrix_ITU_R_709_2);
+  }
+
+  st = VTCompressionSessionPrepareToEncodeFrames(session);
+  if (st != noErr) {
+    VTCompressionSessionInvalidate(session);
+    CFRelease(session);
+    return nullptr;
+  }
+
+  if (out_min_qp_applied) *out_min_qp_applied = applied_qp;
+  return session;
 }
 
 static void AppendParamSets(CMFormatDescriptionRef fmt, bool is_hevc,
@@ -253,6 +395,7 @@ static void VtZcOutputCallback(void *outputCallbackRefCon,
     std::lock_guard<std::mutex> lk(enc->ready_mu);
     if (enc->in_flight > 0) enc->in_flight--;
     if (!enc->destroyed && !out.empty()) {
+      enc->has_emitted_frame = true;
       if (enc->async_cb) {
         push_cb = enc->async_cb;
         push_user_data = enc->async_user_data;
@@ -287,109 +430,17 @@ extern "C" void *solunar_vt_zc_create(int is_hevc, int width, int height,
   enc->width = width;
   enc->height = height;
   enc->fps = (fps > 0 && fps <= 480) ? fps : 60;
+  enc->gop = gop;
   enc->kbs = (kbs > 0) ? kbs : 8000;
+  enc->is_10bit = (is_10bit != 0);
+  enc->is_hdr10 = (is_hdr10 != 0);
+  enc->is_p3 = (is_p3 != 0);
 
-  CMVideoCodecType codec_type =
-      enc->is_hevc ? kCMVideoCodecType_HEVC : kCMVideoCodecType_H264;
-
-  // Match FFmpeg hevc_videotoolbox's hardware session specification (without
-  // EnableLowLatencyRateControl, which serializes rate control on Apple
-  // Silicon and caps 3024x1964 10-bit HEVC to ~60fps / 16ms per frame).
-  CFMutableDictionaryRef spec = CFDictionaryCreateMutable(
-      kCFAllocatorDefault, 0, &kCFTypeDictionaryKeyCallBacks,
-      &kCFTypeDictionaryValueCallBacks);
-  if (!spec) {
+  enc->session = CreateVtSession(enc, -1, nullptr);
+  if (!enc->session) {
     delete enc;
     return nullptr;
   }
-  CFDictionarySetValue(
-      spec,
-      kVTVideoEncoderSpecification_EnableHardwareAcceleratedVideoEncoder,
-      kCFBooleanTrue);
-  CFDictionarySetValue(
-      spec,
-      kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder,
-      kCFBooleanTrue);
-  OSStatus st = VTCompressionSessionCreate(
-      kCFAllocatorDefault, width, height, codec_type, spec,
-      nullptr,  // Accept native IOSurface pixel formats directly (zero-copy)
-      kCFAllocatorDefault, VtZcOutputCallback, enc, &enc->session);
-  CFRelease(spec);
-  if (st != noErr || !enc->session) {
-    delete enc;
-    return nullptr;
-  }
-
-  // Pipelined real-time encoding matching FFmpeg hevc_videotoolbox throughput:
-  // - RealTime=true + AllowFrameReordering=false + PrioritizeEncodingSpeedOverQuality=true
-  // - Leave MaxFrameDelayCount unset so Apple Media Engine pipelines 2-3 frames
-  //   concurrently (120-240 fps throughput) instead of draining per frame (~20ms).
-  // - Use AverageBitRate without hard DataRateLimits so keyframe bursts at low
-  //   initial bitrates never trigger kVTEncodeInfo_FrameDropped.
-  VTSessionSetProperty(enc->session, kVTCompressionPropertyKey_RealTime,
-                       kCFBooleanTrue);
-  VTSessionSetProperty(enc->session,
-                       kVTCompressionPropertyKey_AllowFrameReordering,
-                       kCFBooleanFalse);
-  if (@available(macOS 11.0, *)) {
-    VTSessionSetProperty(
-        enc->session,
-        kVTCompressionPropertyKey_PrioritizeEncodingSpeedOverQuality,
-        kCFBooleanTrue);
-  }
-  SetCfIntProperty(enc->session, kVTCompressionPropertyKey_ExpectedFrameRate,
-                   enc->fps);
-  if (gop > 0 && gop < 60000) {
-    SetCfIntProperty(enc->session, kVTCompressionPropertyKey_MaxKeyFrameInterval,
-                     gop);
-  }
-  SetCfIntProperty(enc->session, kVTCompressionPropertyKey_AverageBitRate,
-                   enc->kbs * 1000);
-
-  if (enc->is_hevc) {
-    VTSessionSetProperty(
-        enc->session, kVTCompressionPropertyKey_ProfileLevel,
-        is_10bit ? kVTProfileLevel_HEVC_Main10_AutoLevel
-                 : kVTProfileLevel_HEVC_Main_AutoLevel);
-  } else {
-    VTSessionSetProperty(enc->session, kVTCompressionPropertyKey_ProfileLevel,
-                         kVTProfileLevel_H264_High_AutoLevel);
-  }
-
-  if (is_hdr10) {
-    VTSessionSetProperty(enc->session, kVTCompressionPropertyKey_ColorPrimaries,
-                         kCVImageBufferColorPrimaries_ITU_R_2020);
-    VTSessionSetProperty(enc->session,
-                         kVTCompressionPropertyKey_TransferFunction,
-                         kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ);
-    VTSessionSetProperty(enc->session, kVTCompressionPropertyKey_YCbCrMatrix,
-                         kCVImageBufferYCbCrMatrix_ITU_R_2020);
-  } else if (is_p3) {
-    VTSessionSetProperty(enc->session, kVTCompressionPropertyKey_ColorPrimaries,
-                         kCVImageBufferColorPrimaries_P3_D65);
-    VTSessionSetProperty(enc->session,
-                         kVTCompressionPropertyKey_TransferFunction,
-                         kCVImageBufferTransferFunction_ITU_R_709_2);
-    VTSessionSetProperty(enc->session, kVTCompressionPropertyKey_YCbCrMatrix,
-                         kCVImageBufferYCbCrMatrix_ITU_R_709_2);
-  } else {
-    VTSessionSetProperty(enc->session, kVTCompressionPropertyKey_ColorPrimaries,
-                         kCVImageBufferColorPrimaries_ITU_R_709_2);
-    VTSessionSetProperty(enc->session,
-                         kVTCompressionPropertyKey_TransferFunction,
-                         kCVImageBufferTransferFunction_ITU_R_709_2);
-    VTSessionSetProperty(enc->session, kVTCompressionPropertyKey_YCbCrMatrix,
-                         kCVImageBufferYCbCrMatrix_ITU_R_709_2);
-  }
-
-  st = VTCompressionSessionPrepareToEncodeFrames(enc->session);
-  if (st != noErr) {
-    VTCompressionSessionInvalidate(enc->session);
-    CFRelease(enc->session);
-    delete enc;
-    return nullptr;
-  }
-
   return enc;
 }
 
@@ -547,21 +598,38 @@ extern "C" int solunar_vt_zc_set_rate_control(void *handle, int avg_kbs,
   bool ok = true;
   if (avg_kbs > 0) {
     enc->kbs = avg_kbs;
-    ok &= SetCfIntProperty(enc->session,
+    int prev_kbs = enc->applied_avg_kbs;
+    bool need_br = (prev_kbs <= 0) ||
+                   (std::abs(avg_kbs - prev_kbs) * 20 >= prev_kbs);
+    if (need_br) {
+      if (SetCfIntProperty(enc->session,
                            kVTCompressionPropertyKey_AverageBitRate,
-                           avg_kbs * 1000);
+                           avg_kbs * 1000)) {
+        enc->applied_avg_kbs = avg_kbs;
+      } else {
+        ok = false;
+      }
+    }
   }
-  if (fps > 0 && fps <= 480) {
+  if (fps > 0 && fps <= 480 && fps != enc->applied_fps) {
     enc->fps = fps;
-    ok &= SetCfIntProperty(enc->session,
-                           kVTCompressionPropertyKey_ExpectedFrameRate, fps);
+    if (SetCfIntProperty(enc->session,
+                         kVTCompressionPropertyKey_ExpectedFrameRate, fps)) {
+      enc->applied_fps = fps;
+    } else {
+      ok = false;
+    }
   }
   if (vbv_window_ms >= 0) {
     enc->vbv_window_ms = vbv_window_ms;
   }
 
-  // Apply Solunar-Phase 2.0 QP bounds using the cross-vendor sentinel contract:
-  //   -1 = unchanged, -2 = disable bound, 0..51 = explicit QP bound.
+  // Track Solunar-Phase 2.0 QP bounds. On macOS VideoToolbox, setting
+  // MinAllowedFrameQP BEFORE VTCompressionSessionPrepareToEncodeFrames
+  // (matching Apple VTCompressionProperties.h / FFmpeg videotoolboxenc.c)
+  // enforces the scene QP floor cleanly without mid-flight stalls or IDR
+  // drops. MaxAllowedFrameQP is intentionally not forced because Apple's
+  // encoder may drop frames to satisfy MaxAllowedFrameQP.
   int next_min_qp = enc->min_qp;
   int next_max_qp = enc->max_qp;
   if (min_qp == -2) {
@@ -577,65 +645,70 @@ extern "C" int solunar_vt_zc_set_rate_control(void *handle, int avg_kbs,
   if (next_min_qp >= 0 && next_max_qp >= 0 && next_min_qp > next_max_qp) {
     next_min_qp = next_max_qp;
   }
-  if (next_max_qp != enc->max_qp) {
-    if (@available(macOS 12.0, *)) {
-      int vt_max_qp = (next_max_qp >= 0) ? next_max_qp : 51;
-      SetCfIntProperty(enc->session,
-                       kVTCompressionPropertyKey_MaxAllowedFrameQP, vt_max_qp);
-    }
-    enc->max_qp = next_max_qp;
-  }
-  if (next_min_qp != enc->min_qp) {
-    if (@available(macOS 13.0, *)) {
-      int vt_min_qp = (next_min_qp >= 0) ? next_min_qp : 0;
-      SetCfIntProperty(enc->session,
-                       kVTCompressionPropertyKey_MinAllowedFrameQP, vt_min_qp);
-    }
-    enc->min_qp = next_min_qp;
+  enc->min_qp = next_min_qp;
+  enc->max_qp = next_max_qp;
+
+  bool emitted = false;
+  {
+    std::lock_guard<std::mutex> rlk(enc->ready_mu);
+    emitted = enc->has_emitted_frame;
   }
 
-  // Tighten DataRateLimits [bytes_in_window, window_sec] proportionally to
-  // Solunar-Phase 2.0 vbv_window_ms so Gaming mode (6-16 ms VBV) uses a
-  // 100-128 ms sliding cap with 1.20x-1.35x peak headroom instead of a loose
-  // 1.0 s window, eliminating bitrate overshoot swings while keeping enough
-  // headroom for IDR keyframes to avoid kVTEncodeInfo_FrameDropped.
-  if (enc->kbs > 0 && (avg_kbs > 0 || peak_kbs > 0 || vbv_window_ms >= 0)) {
-    int eff_vbv = enc->vbv_window_ms;
-    double window_sec =
-        (eff_vbv > 0)
-            ? std::clamp(static_cast<double>(eff_vbv) * 0.008, 0.10, 0.50)
-            : 0.25;
-    int safe_peak_kbs = 0;
-    if (eff_vbv > 0 && eff_vbv <= 20) {
-      int min_peak = (enc->kbs * 120) / 100;
-      int max_peak = (enc->kbs * 135) / 100;
-      safe_peak_kbs =
-          (peak_kbs > 0) ? std::clamp(peak_kbs, min_peak, max_peak) : max_peak;
-    } else {
-      int min_peak = (enc->kbs * 135) / 100;
-      int max_peak = (enc->kbs * 175) / 100;
-      safe_peak_kbs =
-          (peak_kbs > 0) ? std::clamp(peak_kbs, min_peak, max_peak) : min_peak;
-    }
-    double bytes_in_window =
-        static_cast<double>(safe_peak_kbs) * 125.0 * window_sec;
-    CFNumberRef limit_bytes = CFNumberCreate(
-        kCFAllocatorDefault, kCFNumberDoubleType, &bytes_in_window);
-    CFNumberRef limit_secs =
-        CFNumberCreate(kCFAllocatorDefault, kCFNumberDoubleType, &window_sec);
-    if (limit_bytes && limit_secs) {
-      const void *vals[2] = {limit_bytes, limit_secs};
-      CFArrayRef limits = CFArrayCreate(kCFAllocatorDefault, vals, 2,
-                                        &kCFTypeArrayCallBacks);
-      if (limits) {
-        VTSessionSetProperty(enc->session,
-                             kVTCompressionPropertyKey_DataRateLimits, limits);
-        CFRelease(limits);
+  // Recreate VTCompressionSession with the new MinAllowedFrameQP before
+  // PrepareToEncodeFrames when the scene QP floor changes (immediately before
+  // Frame 0, or with a 1.5s cooldown mid-stream to prevent oscillation).
+  if (enc->min_qp_supported && next_min_qp != enc->applied_min_qp) {
+    auto now = std::chrono::steady_clock::now();
+    bool cooldown_ok =
+        !emitted ||
+        enc->last_recreate_time == std::chrono::steady_clock::time_point{} ||
+        std::chrono::duration_cast<std::chrono::milliseconds>(
+            now - enc->last_recreate_time)
+                .count() >= 1500;
+    if (cooldown_ok) {
+      bool qp_applied = false;
+      VTCompressionSessionRef new_session =
+          CreateVtSession(enc, next_min_qp, &qp_applied);
+      if (!new_session && next_min_qp >= 0) {
+        // Hardware/codec rejected MinAllowedFrameQP at Prepare time; disable
+        // future attempts and keep the existing session running.
+        enc->min_qp_supported = false;
+      } else if (new_session) {
+        VTCompressionSessionRef old_session = enc->session;
+        // Flush all in-flight frames from old_session before invalidating so
+        // every submitted frame completes its callback and Rust's in_flight
+        // counter stays balanced.
+        VTCompressionSessionCompleteFrames(old_session, kCMTimeInvalid);
+        VTCompressionSessionInvalidate(old_session);
+        CFRelease(old_session);
+        {
+          std::lock_guard<std::mutex> rlk(enc->ready_mu);
+          enc->in_flight = 0;
+          enc->has_emitted_frame = false;
+          enc->last_error = noErr;
+        }
+        enc->session = new_session;
+        enc->applied_min_qp =
+            (next_min_qp >= 0 && qp_applied) ? next_min_qp : -1;
+        enc->applied_avg_kbs = enc->kbs;
+        enc->applied_fps = enc->fps;
+        enc->applied_limit_bytes = 0.0;
+        enc->applied_window_sec = 0.0;
+        enc->last_recreate_time = now;
+        // Return 1 to signal a clean session recreation (fresh IDR will emit
+        // without DataRateLimits, and AverageBitRate/FPS/MinAllowedFrameQP are
+        // already configured on new_session).
+        return 1;
       }
     }
-    if (limit_bytes) CFRelease(limit_bytes);
-    if (limit_secs) CFRelease(limit_secs);
   }
+
+  // Intentionally do NOT set kVTCompressionPropertyKey_DataRateLimits on
+  // Apple Silicon VideoToolbox: hard sliding-window DataRateLimits induces
+  // 8-13ms per-frame rate-controller stalls and inflates pipeline lookahead
+  // latency (~30ms). AverageBitRate + MinAllowedFrameQP already keep bitrate
+  // bounded cleanly.
+  (void)peak_kbs;
   return ok ? 0 : -1;
 }
 

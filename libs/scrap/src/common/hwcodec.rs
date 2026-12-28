@@ -229,14 +229,9 @@ mod mac_vt_zc {
     use hwcodec::control::{EncoderControlParams, EncoderTelemetry};
     use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, AtomicUsize, Ordering};
     use std::sync::mpsc::{channel, Sender};
-    use std::sync::{Arc, Condvar, Mutex};
+    use std::sync::{Arc, Mutex};
     use std::thread::JoinHandle;
     use std::time::{Duration, Instant};
-
-    /// Cap in-flight frames submitted to VideoToolbox before waiting for the TX
-    /// thread to drain, preventing multi-display Media Engine queue saturation
-    /// and ensuring no encoded P-frame is ever dropped.
-    const MAX_IN_FLIGHT: usize = 3;
 
     extern "C" {
         fn solunar_vt_zc_create(
@@ -373,13 +368,13 @@ mod mac_vt_zc {
         pending_force_idr: AtomicBool,
         telemetry: Arc<VtTelemetryShared>,
         submit_times: Arc<Mutex<VecDeque<(i64, Instant)>>>,
-        in_flight: Arc<(Mutex<usize>, Condvar)>,
         async_ctx: Option<*mut AsyncPushContext>,
         async_tx_thread: Option<JoinHandle<()>>,
         async_emitted: Arc<AtomicU32>,
         async_micro_paced: Arc<AtomicU32>,
         stat_window_start: Instant,
         stat_calls: u32,
+        stat_repeats: u32,
         stat_emitted: u32,
         stat_eagain: u32,
         stat_total_us: u64,
@@ -426,13 +421,13 @@ mod mac_vt_zc {
                 pending_force_idr: AtomicBool::new(false),
                 telemetry: Arc::new(VtTelemetryShared::new(kbs, clamped_fps)),
                 submit_times: Arc::new(Mutex::new(VecDeque::with_capacity(16))),
-                in_flight: Arc::new((Mutex::new(0), Condvar::new())),
                 async_ctx: None,
                 async_tx_thread: None,
                 async_emitted: Arc::new(AtomicU32::new(0)),
                 async_micro_paced: Arc::new(AtomicU32::new(0)),
                 stat_window_start: Instant::now(),
                 stat_calls: 0,
+                stat_repeats: 0,
                 stat_emitted: 0,
                 stat_eagain: 0,
                 stat_total_us: 0,
@@ -502,7 +497,6 @@ mod mac_vt_zc {
 
             let fps_hint = self.fps_hint.clone();
             let submit_times = self.submit_times.clone();
-            let in_flight = self.in_flight.clone();
             let async_emitted = self.async_emitted.clone();
             let async_micro_paced = self.async_micro_paced.clone();
             let telemetry = self.telemetry.clone();
@@ -540,18 +534,19 @@ mod mac_vt_zc {
                             (enc_us, found.unwrap_or(pkt.ready_at))
                         };
 
-                        // Anti-clump micro-pacer: only smooth back-to-back packets when
-                        // there is no backlog queued behind this frame, capped at 3.5ms.
+                        // Light anti-burst micro-pacer: only smooth true sub-2ms
+                        // back-to-back clumps when no backlog is queued, capped at
+                        // 1.5ms so 120Hz cadence is never artificially delayed.
                         if remaining == 0 {
                             if let Some(prev) = last_send_at {
                                 let fps = fps_hint.load(Ordering::Relaxed).clamp(15, 240);
                                 let frame_us = 1_000_000u64 / (fps as u64);
-                                let min_gap_us = (frame_us * 55 / 100).min(5_500);
+                                let min_gap_us = (frame_us * 25 / 100).min(2_000);
                                 let elapsed_us = Instant::now()
                                     .saturating_duration_since(prev)
                                     .as_micros() as u64;
                                 if elapsed_us < min_gap_us {
-                                    let wait_us = (min_gap_us - elapsed_us).min(3_500);
+                                    let wait_us = (min_gap_us - elapsed_us).min(1_500);
                                     if wait_us >= 300 {
                                         std::thread::sleep(Duration::from_micros(wait_us));
                                         async_micro_paced.fetch_add(1, Ordering::Relaxed);
@@ -583,10 +578,6 @@ mod mac_vt_zc {
                         }
                         async_emitted.fetch_add(1, Ordering::Relaxed);
                         sink(vf, encode_us, submit_at);
-                        let (lock, cvar) = &*in_flight;
-                        let mut cnt = lock.lock().unwrap();
-                        *cnt = cnt.saturating_sub(1);
-                        cvar.notify_one();
                     }
                 }) {
                 Ok(handle) => handle,
@@ -658,16 +649,8 @@ mod mac_vt_zc {
             ms: i64,
         ) -> Result<Vec<EncodeFrame>, i32> {
             self.frames.clear();
-            if self.async_ctx.is_some() {
-                let (lock, cvar) = &*self.in_flight;
-                let mut cnt = lock.lock().unwrap();
-                if *cnt >= MAX_IN_FLIGHT {
-                    let (guard, _) = cvar
-                        .wait_timeout(cnt, Duration::from_millis(16))
-                        .unwrap();
-                    cnt = guard;
-                }
-                *cnt = cnt.saturating_add(1);
+            if iosurface.is_null() {
+                self.stat_repeats += 1;
             }
             let t0 = Instant::now();
             if self.async_ctx.is_some() {
@@ -718,21 +701,25 @@ mod mac_vt_zc {
                 let paced = self.async_micro_paced.swap(0, Ordering::Relaxed);
                 let total_emitted = self.stat_emitted + emitted_async;
                 let fps = (total_emitted as f64) * 1000.0 / (window_ms as f64);
+                let cb_avg_us = self.telemetry.avg_encode_us.load(Ordering::Relaxed);
                 hbb_common::log::info!(
-                    "VT_ZC stats ({}x{}): fps={:.1}, calls={}, emitted={}, eagain={}, avg_us={}, max_us={}, push={}, micro_paced={}",
+                    "VT_ZC stats ({}x{}): fps={:.1}, calls={}, repeat={}, emitted={}, eagain={}, avg_us={}, max_us={}, cb_ms={:.1}, push={}, micro_paced={}",
                     self.width,
                     self.height,
                     fps,
                     self.stat_calls,
+                    self.stat_repeats,
                     total_emitted,
                     self.stat_eagain,
                     avg_us,
                     self.stat_max_us,
+                    (cb_avg_us as f64) / 1000.0,
                     self.async_ctx.is_some(),
                     paced
                 );
                 self.stat_window_start = Instant::now();
                 self.stat_calls = 0;
+                self.stat_repeats = 0;
                 self.stat_emitted = 0;
                 self.stat_eagain = 0;
                 self.stat_total_us = 0;
@@ -807,6 +794,8 @@ mod mac_vt_zc {
                 || max_qp != -1
                 || params.max_frame_bytes.is_some()
             {
+                let first_rc = self.telemetry.reconfig_count.load(Ordering::Relaxed) == 0;
+                let t_rc = Instant::now();
                 let ret = unsafe {
                     solunar_vt_zc_set_rate_control(
                         self.handle,
@@ -818,7 +807,20 @@ mod mac_vt_zc {
                         max_qp,
                     )
                 };
-                if ret != 0 {
+                if first_rc || ret != 0 {
+                    hbb_common::log::info!(
+                        "VT_ZC set_rate_control ret={} in {}us (avg={}kbps, peak={}kbps, fps={}, vbv={}ms, qp={}..{})",
+                        ret,
+                        t_rc.elapsed().as_micros(),
+                        avg_kbs,
+                        peak_kbs,
+                        fps,
+                        vbv_window_ms,
+                        min_qp,
+                        max_qp
+                    );
+                }
+                if ret < 0 {
                     return Err(());
                 }
                 if avg_kbs > 0 {
