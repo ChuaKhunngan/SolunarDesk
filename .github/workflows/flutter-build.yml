@@ -445,7 +445,7 @@ jobs:
           }
 
           New-Item -ItemType Directory -Force -Path "./MsixOutput" | Out-Null
-          $msixOut = "./MsixOutput/solunardesk-$solunarVersion-${{ matrix.job.arch }}.msix"
+          $msixOut = "./MsixOutput/solunardesk-windows-$solunarVersion-${{ matrix.job.arch }}.msix"
           & $makeappx.FullName pack /d $msixDir /p $msixOut /o
           if ($LASTEXITCODE -ne 0) {
             throw "makeappx pack failed with exit code $LASTEXITCODE"
@@ -456,7 +456,7 @@ jobs:
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: solunardesk-windows-${{ matrix.job.arch }}-msix
-          path: ./MsixOutput/solunardesk-*-${{ matrix.job.arch }}.msix
+          path: ./MsixOutput/solunardesk-windows-*-${{ matrix.job.arch }}.msix
           if-no-files-found: error
           retention-days: 7
 
@@ -529,14 +529,14 @@ jobs:
           popd
           git checkout -- res/manifest.xml || true
           mkdir -p ./SignOutput
-          mv ./target/release/rustdesk-portable-packer.exe "./SignOutput/solunardesk-${SOLUNAR_VERSION}-${{ matrix.job.arch }}${OUT_SUFFIX}.exe"
+          mv ./target/release/rustdesk-portable-packer.exe "./SignOutput/solunardesk-windows-${SOLUNAR_VERSION}-${{ matrix.job.arch }}${OUT_SUFFIX}.exe"
 
       - name: Upload Windows one-click installer EXE
         if: ${{ inputs.build-installer && inputs.desktop-test-artifacts }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: solunardesk-windows-${{ matrix.job.arch }}-installer
-          path: ./SignOutput/solunardesk-*-${{ matrix.job.arch }}-install.exe
+          path: ./SignOutput/solunardesk-windows-*-${{ matrix.job.arch }}-install.exe
           if-no-files-found: error
           retention-days: 7
 
@@ -561,8 +561,8 @@ jobs:
           $msiPlatform = if ('${{ matrix.job.arch }}' -eq 'aarch64') { 'ARM64' } else { 'x64' }
           msbuild msi.sln -p:Configuration=Release -p:Platform=$msiPlatform /p:TargetVersion=Windows10
           $msi = Get-ChildItem ./Package/bin/*/Release/en-us/Package.msi | Select-Object -First 1
-          mv $msi.FullName ../../SignOutput/solunardesk-${{ env.APP_VERSION }}-${{ matrix.job.arch }}.msi
-          sha256sum ../../SignOutput/solunardesk-*.msi
+          mv $msi.FullName ../../SignOutput/solunardesk-windows-${{ env.APP_VERSION }}-${{ matrix.job.arch }}.msi
+          sha256sum ../../SignOutput/solunardesk-windows-*.msi
 
       - name: Build pre-built MSI template
         # Two things this works around: preprocess.py rewrites res/msi in place, so the
@@ -623,7 +623,7 @@ jobs:
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: windows-flutter-${{ matrix.job.arch }}-exe
-          path: ./SignOutput/solunardesk-${{ env.APP_VERSION }}-${{ matrix.job.arch }}.exe
+          path: ./SignOutput/solunardesk-windows-${{ env.APP_VERSION }}-${{ matrix.job.arch }}.exe
           if-no-files-found: error
 
       - name: Upload signed Windows Flutter MSI
@@ -631,7 +631,7 @@ jobs:
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: windows-flutter-${{ matrix.job.arch }}-msi
-          path: ./SignOutput/solunardesk-${{ env.APP_VERSION }}-${{ matrix.job.arch }}.msi
+          path: ./SignOutput/solunardesk-windows-${{ env.APP_VERSION }}-${{ matrix.job.arch }}.msi
           if-no-files-found: error
 
       - name: Publish Release
@@ -641,8 +641,8 @@ jobs:
           prerelease: true
           tag_name: ${{ env.TAG_NAME }}
           files: |
-            ./SignOutput/solunardesk-*.msi
-            ./SignOutput/solunardesk-*.exe
+            ./SignOutput/solunardesk-windows-*.msi
+            ./SignOutput/solunardesk-windows-*.exe
 
   build-for-macOS:
     if: ${{ inputs.build-macos }}
@@ -984,7 +984,7 @@ jobs:
           sed -i -e 's/MAXIMUM_UNMOUNTING_ATTEMPTS=3/MAXIMUM_UNMOUNTING_ATTEMPTS=7/' "$CREATE_DMG"
 
           mkdir -p ./DmgOutput
-          DMG_PATH="./DmgOutput/solunardesk-${SOLUNAR_VERSION}-${ARCH}.dmg"
+          DMG_PATH="./DmgOutput/solunardesk-macOS-${SOLUNAR_VERSION}-${ARCH}.dmg"
           rm -f "$DMG_PATH"
           create-dmg \
             --volname "SolunarDesk" \
@@ -1029,7 +1029,7 @@ jobs:
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: solunardesk-macOS-${{ matrix.job.arch }}-dmg
-          path: ./DmgOutput/solunardesk-*-${{ matrix.job.arch }}.dmg
+          path: ./DmgOutput/solunardesk-macOS-*-${{ matrix.job.arch }}.dmg
           if-no-files-found: error
           retention-days: 7
 
@@ -1039,14 +1039,14 @@ jobs:
           CREATE_DMG="$(command -v create-dmg)"
           CREATE_DMG="$(readlink -f "$CREATE_DMG")"
           sed -i -e 's/MAXIMUM_UNMOUNTING_ATTEMPTS=3/MAXIMUM_UNMOUNTING_ATTEMPTS=7/' "$CREATE_DMG"
-          create-dmg --icon "SolunarDesk.app" 200 190 --hide-extension "SolunarDesk.app" --window-size 800 400 --app-drop-link 600 185 solunardesk-${{ env.APP_VERSION }}-${{ matrix.job.arch }}.dmg ./flutter/build/macos/Build/Products/Release/SolunarDesk.app
+          create-dmg --icon "SolunarDesk.app" 200 190 --hide-extension "SolunarDesk.app" --window-size 800 400 --app-drop-link 600 185 solunardesk-macOS-${{ env.APP_VERSION }}-${{ matrix.job.arch }}.dmg ./flutter/build/macos/Build/Products/Release/SolunarDesk.app
 
       - name: Upload unsigned macOS app
         if: env.UPLOAD_ARTIFACT == 'true'
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: solunardesk-unsigned-macos-${{ matrix.job.arch }}
-          path: solunardesk-${{ env.APP_VERSION }}-${{ matrix.job.arch }}.dmg # can not upload the directory directly or tar.gz, which destroy the link structure, causing the codesign failed
+          path: solunardesk-macOS-${{ env.APP_VERSION }}-${{ matrix.job.arch }}.dmg # can not upload the directory directly or tar.gz, which destroy the link structure, causing the codesign failed
 
       - name: Codesign app and create signed dmg
         if: env.MACOS_P12_BASE64 != null && env.UPLOAD_ARTIFACT == 'true'
@@ -1085,16 +1085,16 @@ jobs:
           ARCH: ${{ matrix.job.arch }}
         run: |
           if [ -f "solunardesk-${VERSION}.dmg" ]; then
-              mv "solunardesk-${VERSION}.dmg" "solunardesk-${VERSION}-${ARCH}.dmg"
+              mv "solunardesk-${VERSION}.dmg" "solunardesk-macOS-${VERSION}-${ARCH}.dmg"
           fi
-          test -f "solunardesk-${VERSION}-${ARCH}.dmg"
+          test -f "solunardesk-macOS-${VERSION}-${ARCH}.dmg"
 
       - name: Upload signed macOS DMG
         if: env.UPLOAD_ARTIFACT == 'true' && env.PUBLISH_UPDATE_METADATA == 'true' && env.MACOS_P12_BASE64 != null
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: macos-${{ matrix.job.arch }}-dmg
-          path: ./solunardesk-${{ env.APP_VERSION }}-${{ matrix.job.arch }}.dmg
+          path: ./solunardesk-macOS-${{ env.APP_VERSION }}-${{ matrix.job.arch }}.dmg
           if-no-files-found: error
 
       - name: Publish DMG package
@@ -1104,7 +1104,7 @@ jobs:
           prerelease: true
           tag_name: ${{ env.TAG_NAME }}
           files: |
-            solunardesk*-${{ matrix.job.arch }}.dmg
+            solunardesk-macOS-*-${{ matrix.job.arch }}.dmg
 
   build-solunardesk-linux:
     if: ${{ inputs.build-linux && (!inputs.desktop-test-artifacts || inputs.p2p-client) }}
