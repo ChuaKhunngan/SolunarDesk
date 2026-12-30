@@ -262,7 +262,7 @@ def main() -> int:
         ("SolunarVDD", f"`{mods['solunar_vdd']}`"),
         ("solunar-net-plugin", f"`{mods['solunar_net_plugin']}`"),
         ("solunar-net-rustdesk", f"`{mods['solunar_net_rustdesk']}`"),
-        ("solunar-signal / solunar-relay", f"`{mods['solunar_server']}` *(base `1.1.17`)*"),
+        ("solunar-server", f"`{mods['solunar_server']}`"),
     ]
     for label, cell in readme_rows:
         sync_readme_module_row(label, cell, changes=changes, check_only=args.check)
