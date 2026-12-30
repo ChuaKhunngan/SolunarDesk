@@ -10,7 +10,7 @@
 
 <p>
   <a href="https://github.com/ChuaKhunngan/SolunarDesk/releases">
-    <img src="https://img.shields.io/badge/release-v0.7.0-6B7CFF?style=flat-square" alt="Release v0.7.0" />
+    <img src="https://img.shields.io/badge/release-v1.0.0-6B7CFF?style=flat-square" alt="Release v1.0.0" />
   </a>&nbsp;
   <a href="crates/solunar-pulse/README.md">
     <img src="https://img.shields.io/badge/transport-Solunar%20Pulse%20v1.8.0%20(SLNP)-10B981?style=flat-square" alt="Solunar Pulse v1.8.0 SLNP" />
@@ -153,19 +153,19 @@ Every major subsystem in SolunarDesk is engineered as an independent, parameteri
 
 | Module | Path | Version | ABI / Proto | Role |
 | :--- | :--- | :---: | :---: | :--- |
-| **SolunarDesk Client** | `Cargo.toml` / `flutter/pubspec.yaml` | `0.7.0` *(base `1.5.4`)* | — | Desktop Host &amp; Viewer (Windows x64 Portable/MSIX/Installer, macOS arm64) |
+| **SolunarDesk Client** | `Cargo.toml` / `flutter/pubspec.yaml` | `1.0.0` *(base `1.5.4`)* | — | Desktop Host &amp; Viewer (Windows x64 Portable/MSIX/Installer, macOS arm64) |
 | **solunar-hwcodec** | [`crates/solunar-hwcodec`](crates/solunar-hwcodec/README.md) | `1.1.0` | — | Native 3-vendor Windows D3D11 zero-copy encode/decode + macOS async `VT_ZC` |
 | **solunar-phase** | [`crates/solunar-phase`](crates/solunar-phase/README.md) | `2.0.0` | `Phase API v2` | Split end-to-end convex perceptual optimizer, `SessionLinkLearner`, C-ABI pacer &amp; `phase-sim` |
-| **solunar-pulse** | [`crates/solunar-pulse`](crates/solunar-pulse/README.md) | `1.8.0` | `ABI v4 / SLNP v2.0` | Default pure-Rust PQC (`X25519+ML-KEM-768`) 4-lane transport &amp; 4 Hz congestion engine |
+| **solunar-pulse** | [`crates/solunar-pulse`](crates/solunar-pulse/README.md) | `2.0.0` | `ABI v4 / SLNP v2.0` | Default pure-Rust PQC (`X25519+ML-KEM-768`) 4-lane transport &amp; 4 Hz congestion engine |
 | **SolunarCanvas** | [`flutter/lib/solunar/canvas`](flutter/lib/solunar/canvas/README.md) | `1.0.1` | — | Physical-space multi-display orchestrator, per-window direct scanout &amp; UV-crop planner |
 | **SolunarVDD** | [`drivers/solunar_vdd`](drivers/solunar_vdd/README.md) | `0.6.11.0` | `IddCx 1.10+` | Built-in Windows HDR10 virtual display driver (arbitrary custom Hz, 90° rotation, HW cursor) |
 | **scrap** | `libs/scrap` | `0.5.3` | — | Cross-platform screen capture (`DXGI` / `ScreenCaptureKit`), capability discovery &amp; hot `force_idr` |
-| **solunar-protocol** | `crates/solunar-protocol` | `0.2.4` | `ABI v4 / Proto v1` | Shared wire constants (`OptionMessage`, `TestDelay`, `LANE_INPUT` rumble/gyro) &amp; C-ABI v4 vtable |
-| **solunar-transport** | `crates/solunar-transport` | `0.5.5` | `ABI v4` | Multi-egress NAT punch, Proxy TUN bypass (`172.18/19` + delayed TCP fallback), C-ABI v4 loader |
-| **hbb_common** | `libs/hbb_common` | `0.1.1` | — | Shared configuration store, protobuf schema, logging, and runtime utilities |
+| **solunar-protocol** | `crates/solunar-protocol` | `0.3.0` | `ABI v4 / Proto v1` | Shared wire constants (`OptionMessage`, `TestDelay`, `LANE_INPUT` rumble/gyro) &amp; C-ABI v4 vtable |
+| **solunar-transport** | `crates/solunar-transport` | `0.6.0` | `ABI v4` | Multi-egress NAT punch, Proxy TUN bypass (`172.18/19` + delayed TCP fallback), C-ABI v4 loader |
+| **hbb_common** | `libs/hbb_common` | `0.1.2` | — | Shared configuration store, protobuf schema, logging, and runtime utilities |
 | **solunar-net-plugin** | `crates/solunar-net-plugin` | `0.6.1` | `ABI v4` | Optional hot-swappable Hybrid KCP + dual-lane adaptive plugin |
 | **solunar-net-rustdesk** | `crates/solunar-net-rustdesk` | `0.5.1` | `ABI v4` | Optional hot-swappable upstream RustDesk-compatible KCP plugin |
-| **solunar-signal / solunar-relay** | [`deploy/README.md`](deploy/README.md) | `0.3.0` *(base `1.1.17`)* | `Proto v1` | Standalone decoupled Linux P2P Signal &amp; Relay servers + one-click installer |
+| **solunar-signal / solunar-relay** | [`deploy/README.md`](deploy/README.md) | `2.0.0` *(base `1.1.17`)* | `Proto v1` | Standalone decoupled Linux P2P Signal &amp; Relay servers + one-click installer |
 
 </details>
 

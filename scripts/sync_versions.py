@@ -15,6 +15,7 @@ Reads `versions.toml` at the repository root and synchronizes (or checks):
       crates/solunar-transport/Cargo.toml
       crates/solunar-net-plugin/Cargo.toml
       crates/solunar-net-rustdesk/Cargo.toml
+      crates/solunar-server/Cargo.toml
       libs/scrap/Cargo.toml
       libs/hbb_common/Cargo.toml
   - Dart modules:
@@ -199,7 +200,9 @@ def main() -> int:
         ("crates/solunar-transport/Cargo.toml", mods["solunar_transport"]),
         ("crates/solunar-net-plugin/Cargo.toml", mods["solunar_net_plugin"]),
         ("crates/solunar-net-rustdesk/Cargo.toml", mods["solunar_net_rustdesk"]),
+        ("crates/solunar-server/Cargo.toml", mods["solunar_server"]),
         ("libs/scrap/Cargo.toml", mods["scrap"]),
+
         ("libs/hbb_common/Cargo.toml", mods["hbb_common"]),
     ]
     for rel, ver in cargo_targets:
@@ -318,6 +321,8 @@ def main() -> int:
             "solunar-net-plugin",
             "-p",
             "solunar-net-rustdesk",
+            "-p",
+            "solunar-server",
         ]
         subprocess.run(cmd, cwd=REPO_ROOT, check=False)
 
