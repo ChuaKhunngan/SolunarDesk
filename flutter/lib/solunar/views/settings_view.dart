@@ -948,8 +948,6 @@ class _GeneralPane extends StatelessWidget {
   final SolunarAppState state;
 
   static const _sessionHelperGeneralKeys = [
-    '在新标签页中打开连接',
-    '关闭多个标签页前确认',
     '允许远程工具栏停靠到任意窗口边缘',
     '折叠工具栏时自动贴边隐藏',
     '连接结束时询问备注',
@@ -1052,7 +1050,7 @@ class _GeneralPane extends StatelessWidget {
           children: [
             _CollapsibleDrawer(
               showTopDivider: false,
-              title: '标签页、工具栏与剪贴板细节',
+              title: '工具栏、剪贴板与终端细节',
               summary: st('已开启 {enabled} / {total} 项', {
                 'enabled': '$enabledHelpers',
                 'total': '${sessionHelperItems.length}',
@@ -1756,16 +1754,16 @@ class _NetworkPaneState extends State<_NetworkPane> {
               child: Column(
                 children: [
                   _netFieldRow(c, 'Signal 服务器', _idCtrl,
-                      hint: 'signal.example.com (可不填端口)'),
+                      hint: '留空使用官方信令 · 自建填域名或 IP (可不填端口)'),
                   const SizedBox(height: 10),
-                  _netFieldRow(c, 'Signal 公钥 (Key)', _keyCtrl,
-                      hint: 'ed25519 public key', obscure: true),
+                  _netFieldRow(c, 'Signal 密钥 (Key)', _keyCtrl,
+                      hint: '可选 · 自建信令密钥 / 原版内核公钥', obscure: true),
                   const SizedBox(height: 10),
                   _netFieldRow(c, 'Relay 中继服务器', _relayCtrl,
-                      hint: '可选 · 独立中继地址 (可不填端口)'),
+                      hint: '可选 · 留空仅直连，自建填域名或 IP (可不填端口)'),
                   const SizedBox(height: 10),
-                  _netFieldRow(c, 'Relay 公钥 (Key)', _relayKeyCtrl,
-                      hint: '可选 · 留空默认沿用 Signal 公钥', obscure: true),
+                  _netFieldRow(c, 'Relay 密钥 (Key)', _relayKeyCtrl,
+                      hint: '私有中继防白嫖密钥 · 留空沿用 Signal 密钥', obscure: true),
                 ],
               ),
             ),
@@ -1780,64 +1778,12 @@ class _NetworkPaneState extends State<_NetworkPane> {
                 onChanged: state.setBypassTun,
               ),
             ),
-            _CollapsibleDrawer(
-              title: '代理与协议底层选项',
-              summary: st('代理：{proxy} · WebSocket / TLS / UDP 已开启 {enabled} / 3 项', {
-                'proxy': state.proxyAddr.trim().isEmpty ? st('直连') : st('已配置'),
-                'enabled': '$protoEnabled',
-              }),
-              child: Column(
-                children: [
-                  _SettingRow(
-                    title: 'SOCKS5 / HTTP(S) 代理',
-                    hint: 'Socks5/Http(s) proxy · 留空表示直连不走代理',
-                    trailing: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        _monoField(c, _proxyCtrl,
-                            hint: '例如 socks5://127.0.0.1:7890'),
-                        const SizedBox(width: 8),
-                        SolunarButton(
-                          label: '应用',
-                          small: true,
-                          onPressed: _applyServerFields,
-                        ),
-                      ],
-                    ),
-                  ),
-                  _SettingRow(
-                    title: '使用 WebSocket',
-                    hint: 'Use WebSocket · 通过 WS/WSS 隧道穿透受限网络',
-                    trailing: SolunarSwitch(
-                      value: state.netUseWebSocket,
-                      onChanged: (v) => state.setNetOption(ws: v),
-                    ),
-                  ),
-                  _SettingRow(
-                    title: '允许不安全的 TLS 回退',
-                    hint: 'Allow insecure TLS fallback · 仅在自签名或旧环境需要时开启',
-                    trailing: SolunarSwitch(
-                      value: state.netInsecureTls,
-                      onChanged: (v) => state.setNetOption(tls: v),
-                    ),
-                  ),
-                  _SettingRow(
-                    title: '禁用 UDP',
-                    hint: 'Disable UDP · 强制仅使用 TCP 进行信令与传输',
-                    showDivider: false,
-                    trailing: SolunarSwitch(
-                      value: state.netDisableUdp,
-                      onChanged: (v) => state.setNetOption(noUdp: v),
-                    ),
-                  ),
-                ],
-              ),
-            ),
           ],
         ),
 
         // Kernel-conditional compatibility card: ONLY visible when RustDesk Native
-        // is selected, preventing accidental WebRTC->TCP fallback on Solunar Pulse.
+        // is selected, preventing accidental WebRTC->TCP fallback or unused
+        // legacy proxy/WS/TLS/UDP toggles on Solunar Pulse.
         if (isRustDeskNative) ...[
           const _SectionTitle('RustDesk 原生内核兼容选项',
               icon: Icons.extension_outlined),
@@ -1866,6 +1812,59 @@ class _NetworkPaneState extends State<_NetworkPane> {
                     k: state.generalOtherOptions[k] ?? false,
                 },
                 onToggle: state.toggleGeneralOption,
+              ),
+              _CollapsibleDrawer(
+                title: '代理与协议底层选项',
+                summary: st('代理：{proxy} · WebSocket / TLS / UDP 已开启 {enabled} / 3 项', {
+                  'proxy': state.proxyAddr.trim().isEmpty ? st('直连') : st('已配置'),
+                  'enabled': '$protoEnabled',
+                }),
+                child: Column(
+                  children: [
+                    _SettingRow(
+                      title: 'SOCKS5 / HTTP(S) 代理',
+                      hint: 'Socks5/Http(s) proxy · 留空表示直连不走代理',
+                      trailing: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          _monoField(c, _proxyCtrl,
+                              hint: '例如 socks5://127.0.0.1:7890'),
+                          const SizedBox(width: 8),
+                          SolunarButton(
+                            label: '应用',
+                            small: true,
+                            onPressed: _applyServerFields,
+                          ),
+                        ],
+                      ),
+                    ),
+                    _SettingRow(
+                      title: '使用 WebSocket',
+                      hint: 'Use WebSocket · 通过 WS/WSS 隧道穿透受限网络',
+                      trailing: SolunarSwitch(
+                        value: state.netUseWebSocket,
+                        onChanged: (v) => state.setNetOption(ws: v),
+                      ),
+                    ),
+                    _SettingRow(
+                      title: '允许不安全的 TLS 回退',
+                      hint: 'Allow insecure TLS fallback · 仅在自签名或旧环境需要时开启',
+                      trailing: SolunarSwitch(
+                        value: state.netInsecureTls,
+                        onChanged: (v) => state.setNetOption(tls: v),
+                      ),
+                    ),
+                    _SettingRow(
+                      title: '禁用 UDP',
+                      hint: 'Disable UDP · 强制仅使用 TCP 进行信令与传输',
+                      showDivider: false,
+                      trailing: SolunarSwitch(
+                        value: state.netDisableUdp,
+                        onChanged: (v) => state.setNetOption(noUdp: v),
+                      ),
+                    ),
+                  ],
+                ),
               ),
             ],
           ),

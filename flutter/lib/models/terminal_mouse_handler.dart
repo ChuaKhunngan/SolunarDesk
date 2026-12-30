@@ -22,6 +22,8 @@ class TerminalMouseInteraction extends StatefulWidget {
     this.focusNode,
     this.autofocus = false,
     this.textStyle = const TerminalStyle(),
+    this.theme,
+    this.cursorType = TerminalCursorType.block,
     this.deleteDetection = false,
     this.reportTouchInput = false,
     this.shortcuts,
@@ -36,6 +38,8 @@ class TerminalMouseInteraction extends StatefulWidget {
   final FocusNode? focusNode;
   final bool autofocus;
   final TerminalStyle textStyle;
+  final TerminalTheme? theme;
+  final TerminalCursorType cursorType;
   final bool deleteDetection;
   final bool reportTouchInput;
   final Map<ShortcutActivator, Intent>? shortcuts;
@@ -282,6 +286,8 @@ class _TerminalMouseInteractionState extends State<TerminalMouseInteraction> {
         focusNode: widget.focusNode,
         autofocus: widget.autofocus,
         textStyle: widget.textStyle,
+        theme: widget.theme ?? TerminalThemes.defaultTheme,
+        cursorType: widget.cursorType,
         deleteDetection: widget.deleteDetection,
         backgroundOpacity: widget.backgroundOpacity,
         padding: widget.padding,

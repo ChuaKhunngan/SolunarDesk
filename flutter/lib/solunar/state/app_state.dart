@@ -14,6 +14,7 @@ import '../backend/mock_solunar_backend.dart';
 import '../backend/solunar_backend.dart';
 import '../i18n/solunar_i18n.dart';
 import '../services/solunar_display_layout_manager.dart';
+import '../services/solunar_ssh_service.dart';
 import 'settings_registry.dart';
 
 enum AppView { home, remote, terminal, files, settings }
@@ -99,19 +100,25 @@ class SolunarSessionTab {
     this.password,
     this.terminalId = 1,
     this.displayIndex,
+    this.sshProfile,
+    this.sshConnection,
   });
 
   final String key;
   final String peerId;
   final String peerName;
 
-  /// 'control' | 'file' | 'terminal' | 'camera'
+  /// 'control' | 'file' | 'terminal' | 'camera' | 'ssh_terminal' | 'sftp'
   final String mode;
   final String? password;
   final int terminalId;
 
   /// Non-null when windowed multi-display tab splitting is active for this peer.
   final int? displayIndex;
+
+  /// Non-null for persistent SSH Terminal / SFTP tabs.
+  final SshConnectionProfile? sshProfile;
+  final SolunarSshConnection? sshConnection;
 
   String get tabDisplayLabel => displayIndex != null
       ? '$peerName · ${st('屏')} ${displayIndex! + 1}'
@@ -130,7 +137,7 @@ class SolunarAppState extends ChangeNotifier {
   StreamSubscription<TelemetrySnapshot>? _telemetrySub;
   Timer? _livePollTimer;
 
-  static const String _fallbackAppVersion = '0.7.0';
+  static const String _fallbackAppVersion = '1.0.0';
   static String _resolvedAppVersion = '';
 
   static String get appVersion {
@@ -168,6 +175,7 @@ class SolunarAppState extends ChangeNotifier {
   final List<SolunarSessionTab> openSessions = [];
   String? activeSessionKey;
   int _nextTerminalId = 1;
+  int _nextSshSessionId = 1;
 
   SolunarSessionTab? get activeSession {
     if (activeSessionKey == null) return null;
@@ -252,11 +260,9 @@ class SolunarAppState extends ChangeNotifier {
   }
 
   static const Map<String, ({String key, bool defaultTrue})> _generalOptionKeys = {
-    '关闭多个标签页前确认': (key: 'enable-confirm-closing-tabs', defaultTrue: true),
     '允许远程工具栏停靠到任意窗口边缘': (key: 'allow-multi-edge-toolbar-dock', defaultTrue: false),
     '折叠工具栏时自动贴边隐藏': (key: 'allow-toolbar-collapse-edge-hide', defaultTrue: false),
     '自适应码率': (key: 'enable-abr', defaultTrue: true),
-    '在新标签页中打开连接': (key: 'enable-open-new-connections-in-tabs', defaultTrue: true),
     '端口转发复用同一连接': (key: 'enable-port-forward-mux', defaultTrue: true),
     '使用纹理渲染': (key: 'use-texture-render', defaultTrue: true),
     '启动时检查软件更新': (key: 'enable-check-update', defaultTrue: true),
@@ -801,11 +807,9 @@ class SolunarAppState extends ChangeNotifier {
   bool autoRecordSession = false;
   String videoSaveDirectory = '';
   final Map<String, bool> generalOtherOptions = {
-    '关闭多个标签页前确认': true,
     '允许远程工具栏停靠到任意窗口边缘': false,
     '折叠工具栏时自动贴边隐藏': false,
     '自适应码率': true,
-    '在新标签页中打开连接': true,
     '端口转发复用同一连接': true,
     '使用纹理渲染': true,
     '启动时检查软件更新': true,
@@ -1089,7 +1093,10 @@ class SolunarAppState extends ChangeNotifier {
     if (view != AppView.remote && isRemoteFullscreen) {
       setRemoteFullscreen(false, notifyToast: false);
     }
-    if (view == AppView.home || view == AppView.settings) {
+    if (view == AppView.home ||
+        view == AppView.settings ||
+        view == AppView.terminal ||
+        view == AppView.files) {
       activeSessionKey = null;
     }
     currentView = view;
@@ -1155,6 +1162,50 @@ class SolunarAppState extends ChangeNotifier {
     } else {
       SolunarDirectMetalBridge.disable();
     }
+  }
+
+  /// Opens a persistent SSH Terminal (`'ssh_terminal'`) or SFTP (`'sftp'`) tab
+  /// that stays alive in [openSessions] until explicitly closed by the user.
+  /// When reusing an existing [SolunarSshConnection] across modes, increments
+  /// its reference count or focuses an already-open tab of the same mode.
+  void openSshSessionTab({
+    required SshConnectionProfile profile,
+    required SolunarSshConnection connection,
+    required String mode,
+  }) {
+    final normalizedMode = mode == 'sftp' ? 'sftp' : 'ssh_terminal';
+    for (final existing in openSessions) {
+      if (identical(existing.sshConnection, connection) &&
+          existing.mode == normalizedMode) {
+        activeSessionKey = existing.key;
+        SolunarDirectMetalBridge.disable();
+        notifyListeners();
+        return;
+      }
+    }
+    final alreadyTracked = openSessions.any(
+      (t) => identical(t.sshConnection, connection),
+    );
+    if (alreadyTracked) {
+      connection.retain();
+    }
+    final displayName = profile.alias.trim().isNotEmpty
+        ? profile.alias.trim()
+        : profile.displayLabel;
+    final tabKey =
+        '${normalizedMode}_${_nextSshSessionId++}_${profile.host}_${profile.port}';
+    final tab = SolunarSessionTab(
+      key: tabKey,
+      peerId: profile.displayLabel,
+      peerName: displayName,
+      mode: normalizedMode,
+      sshProfile: profile,
+      sshConnection: connection,
+    );
+    openSessions.add(tab);
+    activeSessionKey = tab.key;
+    SolunarDirectMetalBridge.disable();
+    notifyListeners();
   }
 
   void selectSessionTab(String key) {

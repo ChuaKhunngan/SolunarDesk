@@ -1,5 +1,7 @@
 import 'dart:async';
+import 'dart:io';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_hbb/desktop/pages/file_manager_page.dart';
 import 'package:flutter_hbb/desktop/pages/remote_page.dart';
 import 'package:flutter_hbb/desktop/pages/terminal_connection_manager.dart';
@@ -9,10 +11,14 @@ import 'package:flutter_hbb/desktop/widgets/remote_toolbar.dart';
 import 'package:flutter_hbb/desktop/widgets/tabbar_widget.dart';
 import 'package:flutter_hbb/models/state_model.dart';
 import 'package:get/get.dart';
+import 'package:xterm/xterm.dart' as xterm;
 import '../i18n/solunar_i18n.dart';
 import '../state/app_state.dart';
 import '../theme/solunar_theme.dart';
+import '../views/files_view.dart';
+import '../views/terminal_view.dart';
 import 'common_widgets.dart';
+import 'solunar_terminal_themes.dart';
 
 /// Custom [DesktopTabController] bridging RustDesk's embedded session pages
 /// (`RemotePage`, `FileManagerPage`, `TerminalPage`, `ViewCameraPage`) into
@@ -316,6 +322,20 @@ class _SolunarEmbeddedSessionHostState
           tab: tab,
           tabController: _tabController,
         );
+      case 'ssh_terminal':
+        return TerminalView(
+          key: ValueKey(tab.key),
+          state: widget.state,
+          initialConnection: tab.sshConnection,
+          onRequestClose: () => widget.state.closeEmbeddedSession(tab.key),
+        );
+      case 'sftp':
+        return FilesView(
+          key: ValueKey(tab.key),
+          state: widget.state,
+          initialConnection: tab.sshConnection,
+          onRequestClose: () => widget.state.closeEmbeddedSession(tab.key),
+        );
       case 'camera':
         return ViewCameraPage(
           key: ValueKey(tab.key),
@@ -403,10 +423,10 @@ class _SolunarEmbeddedChromeWrapper extends StatelessWidget {
                               vertical: 2,
                             ),
                             decoration: BoxDecoration(
-                              color: c.statusOnline.withOpacity(0.14),
+                              color: c.statusOnline.withValues(alpha: 0.14),
                               borderRadius: BorderRadius.circular(99),
                               border: Border.all(
-                                color: c.statusOnline.withOpacity(0.28),
+                                color: c.statusOnline.withValues(alpha: 0.28),
                               ),
                             ),
                             child: Row(
@@ -488,9 +508,26 @@ class _SolunarEmbeddedChromeWrapper extends StatelessWidget {
   }
 }
 
-/// Full Remote Terminal workspace matching the SolunarUI design mockup
-/// (`.term-wrap` + `.workspace-header` + `.term-box`), hosting multiple real
-/// [TerminalPage] shells multiplexed over the same peer connection.
+class _EmbeddedFindIntent extends Intent {
+  const _EmbeddedFindIntent();
+}
+
+class _EmbeddedClearIntent extends Intent {
+  const _EmbeddedClearIntent();
+}
+
+class _EmbeddedZoomInIntent extends Intent {
+  const _EmbeddedZoomInIntent();
+}
+
+class _EmbeddedZoomOutIntent extends Intent {
+  const _EmbeddedZoomOutIntent();
+}
+
+/// Full Remote Terminal workspace unified with the modern SSH `TerminalView`
+/// design (4 TrueColor themes, font zoom, `Cmd/Ctrl+F` buffer search, Split
+/// Pane, vertical bar cursor), hosting multiple real [TerminalPage] shells
+/// multiplexed over the same peer connection.
 class _SolunarEmbeddedTerminalPanel extends StatefulWidget {
   const _SolunarEmbeddedTerminalPanel({
     required this.state,
@@ -515,6 +552,22 @@ class _SolunarEmbeddedTerminalPanelState
   final Map<int, TerminalPage> _pages = {};
   final Map<int, bool> _shellOpened = {};
 
+  // Modern terminal UX state unified with SSH `TerminalView`.
+  String _themeId = SolunarTerminalThemes.lunarId;
+  double _fontSize = 13.5;
+  bool _splitPane = false;
+  int? _secondaryShellId;
+  bool _showSearch = false;
+  final _searchCtrl = TextEditingController();
+  final _searchFocus = FocusNode();
+
+  @override
+  void dispose() {
+    _searchCtrl.dispose();
+    _searchFocus.dispose();
+    super.dispose();
+  }
+
   static String _formatPeerId(String raw) {
     final digits = raw.replaceAll(RegExp(r'\s+'), '');
     if (digits.length == 9 && RegExp(r'^\d{9}$').hasMatch(digits)) {
@@ -523,25 +576,27 @@ class _SolunarEmbeddedTerminalPanelState
     return raw;
   }
 
-  TerminalPage _pageFor(int shellId) {
-    return _pages.putIfAbsent(
-      shellId,
-      () => TerminalPage(
-        key: ValueKey('${widget.tab.peerId}_shell_$shellId'),
-        id: widget.tab.peerId,
-        password: widget.tab.password,
-        tabController: widget.tabController,
-        isSharedPassword: false,
-        terminalId: shellId,
-        tabKey: widget.tab.key,
-        onOpenedChanged: (opened) {
-          if (!mounted) return;
-          if (_shellOpened[shellId] != opened) {
-            setState(() => _shellOpened[shellId] = opened);
-          }
-        },
-      ),
+  TerminalPage _buildPage(int shellId, SolunarTerminalThemePreset preset) {
+    final page = TerminalPage(
+      key: ValueKey('${widget.tab.peerId}_shell_$shellId'),
+      id: widget.tab.peerId,
+      password: widget.tab.password,
+      tabController: widget.tabController,
+      isSharedPassword: false,
+      terminalId: shellId,
+      tabKey: widget.tab.key,
+      theme: preset.theme,
+      fontSize: _fontSize,
+      cursorType: xterm.TerminalCursorType.block,
+      onOpenedChanged: (opened) {
+        if (!mounted) return;
+        if (_shellOpened[shellId] != opened) {
+          setState(() => _shellOpened[shellId] = opened);
+        }
+      },
     );
+    _pages[shellId] = page;
+    return page;
   }
 
   void _addShell() {
@@ -550,6 +605,35 @@ class _SolunarEmbeddedTerminalPanelState
       _shellIds.add(id);
       _activeShellId = id;
     });
+  }
+
+  void _toggleSplitPane() {
+    if (_splitPane) {
+      setState(() {
+        _splitPane = false;
+        _secondaryShellId = null;
+      });
+      return;
+    }
+    if (_shellIds.length < 2) {
+      final prevId = _activeShellId;
+      final id = _nextShellId++;
+      setState(() {
+        _shellIds.add(id);
+        _splitPane = true;
+        _activeShellId = prevId;
+        _secondaryShellId = id;
+      });
+    } else {
+      final other = _shellIds.firstWhere(
+        (id) => id != _activeShellId,
+        orElse: () => _shellIds.first,
+      );
+      setState(() {
+        _splitPane = true;
+        _secondaryShellId = other;
+      });
+    }
   }
 
   void _closeShell(int shellId) {
@@ -562,6 +646,33 @@ class _SolunarEmbeddedTerminalPanelState
       if (_activeShellId == shellId) {
         _activeShellId = _shellIds[(idx - 1).clamp(0, _shellIds.length - 1)];
       }
+      if (_shellIds.length < 2 || _secondaryShellId == shellId) {
+        _splitPane = false;
+        _secondaryShellId = null;
+      }
+    });
+  }
+
+  void _openSearch() {
+    setState(() => _showSearch = true);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _searchFocus.requestFocus();
+    });
+  }
+
+  void _runSearch(String query) {
+    final page = _activePage;
+    if (page == null) return;
+    if (query.trim().isEmpty) {
+      page.clearSelection();
+      return;
+    }
+    page.findInBuffer(query);
+  }
+
+  void _adjustFontSize(double delta) {
+    setState(() {
+      _fontSize = (_fontSize + delta).clamp(11.0, 20.0);
     });
   }
 
@@ -571,232 +682,459 @@ class _SolunarEmbeddedTerminalPanelState
   @override
   Widget build(BuildContext context) {
     final c = context.solunar;
+    final preset = SolunarTerminalThemes.byId(_themeId);
     final activeIdx =
         _shellIds.indexOf(_activeShellId).clamp(0, _shellIds.length - 1);
     final isConnected = _isActiveShellOpened;
     final formattedId = _formatPeerId(widget.tab.peerId);
+    final secondaryId = (_splitPane &&
+            _secondaryShellId != null &&
+            _shellIds.contains(_secondaryShellId))
+        ? _secondaryShellId
+        : null;
 
-    return Container(
-      color: c.bgWindow,
-      padding: const EdgeInsets.fromLTRB(24, 20, 24, 20),
-      child: Column(
-        children: [
-          // Workspace header matching SolunarUI `.workspace-header`
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.center,
-            children: [
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      children: [
-                        Flexible(
-                          child: Text(
-                            '${st('远程终端')} · ${widget.tab.peerName}',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontSize: 19,
-                              fontWeight: FontWeight.w700,
-                              letterSpacing: -0.35,
-                              color: c.textPrimary,
-                            ),
-                          ),
-                        ),
-                        const SizedBox(width: 10),
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 8,
-                            vertical: 2,
-                          ),
-                          decoration: BoxDecoration(
-                            color: isConnected
-                                ? c.statusOnlineSoft
-                                : c.accentSolarSoft,
-                            borderRadius: BorderRadius.circular(99),
-                          ),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Container(
-                                width: 6,
-                                height: 6,
-                                decoration: BoxDecoration(
-                                  color: isConnected
-                                      ? c.statusOnline
-                                      : c.accentSolar,
-                                  shape: BoxShape.circle,
-                                ),
-                              ),
-                              const SizedBox(width: 5),
-                              Text(
-                                isConnected ? st('已连接') : st('连接中'),
-                                style: TextStyle(
-                                  fontSize: 10.5,
-                                  fontWeight: FontWeight.w600,
-                                  color: isConnected
-                                      ? c.statusOnline
-                                      : c.accentSolar,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 3),
-                    Text.rich(
-                      TextSpan(
-                        style: TextStyle(
-                          fontSize: 12,
-                          color: c.textTertiary,
-                        ),
-                        children: [
-                          TextSpan(text: '${st('目标 ID')}：'),
-                          TextSpan(
-                            text: formattedId,
-                            style: TextStyle(
-                              fontFamily: SolunarTheme.monoFont,
-                              color: c.textSecondary,
-                            ),
-                          ),
-                          TextSpan(
-                            text:
-                                ' · ${st('无需开启 SSH，直接通过端到端加密通道交互 Shell')}',
-                          ),
-                        ],
-                      ),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(width: 16),
-              SolunarButton(
-                label: '文件传输',
-                small: true,
-                variant: SolunarButtonVariant.secondary,
-                onPressed: () => widget.state.openEmbeddedSession(
-                  peerId: widget.tab.peerId,
-                  mode: 'file',
-                  password: widget.tab.password,
-                ),
-              ),
-              const SizedBox(width: 8),
-              SolunarButton(
-                label: '切回远程桌面',
-                small: true,
-                variant: SolunarButtonVariant.primary,
-                onPressed: () => widget.state.openEmbeddedSession(
-                  peerId: widget.tab.peerId,
-                  mode: 'control',
-                  password: widget.tab.password,
-                ),
-              ),
-            ],
+    final isMac = Platform.isMacOS;
+    final shortcuts = isMac
+        ? const <ShortcutActivator, Intent>{
+            SingleActivator(LogicalKeyboardKey.keyF, meta: true):
+                _EmbeddedFindIntent(),
+            SingleActivator(LogicalKeyboardKey.keyK, meta: true):
+                _EmbeddedClearIntent(),
+            SingleActivator(LogicalKeyboardKey.equal, meta: true):
+                _EmbeddedZoomInIntent(),
+            SingleActivator(LogicalKeyboardKey.numpadAdd, meta: true):
+                _EmbeddedZoomInIntent(),
+            SingleActivator(LogicalKeyboardKey.minus, meta: true):
+                _EmbeddedZoomOutIntent(),
+            SingleActivator(LogicalKeyboardKey.numpadSubtract, meta: true):
+                _EmbeddedZoomOutIntent(),
+          }
+        : const <ShortcutActivator, Intent>{
+            SingleActivator(LogicalKeyboardKey.keyF, control: true, shift: true):
+                _EmbeddedFindIntent(),
+            SingleActivator(LogicalKeyboardKey.keyK, control: true, shift: true):
+                _EmbeddedClearIntent(),
+            SingleActivator(LogicalKeyboardKey.equal, control: true):
+                _EmbeddedZoomInIntent(),
+            SingleActivator(LogicalKeyboardKey.numpadAdd, control: true):
+                _EmbeddedZoomInIntent(),
+            SingleActivator(LogicalKeyboardKey.minus, control: true):
+                _EmbeddedZoomOutIntent(),
+            SingleActivator(LogicalKeyboardKey.numpadSubtract, control: true):
+                _EmbeddedZoomOutIntent(),
+          };
+
+    return Shortcuts(
+      shortcuts: shortcuts,
+      child: Actions(
+        actions: {
+          _EmbeddedFindIntent: CallbackAction<_EmbeddedFindIntent>(
+            onInvoke: (_) {
+              _openSearch();
+              return null;
+            },
           ),
-          const SizedBox(height: 14),
-          // Terminal card matching SolunarUI `.term-box`
-          Expanded(
-            child: Container(
-              decoration: BoxDecoration(
-                color: const Color(0xFF090C12),
-                borderRadius: BorderRadius.circular(12),
-                border: Border.all(color: c.borderDefault),
-              ),
-              clipBehavior: Clip.antiAlias,
-              child: Column(
+          _EmbeddedClearIntent: CallbackAction<_EmbeddedClearIntent>(
+            onInvoke: (_) {
+              _activePage?.clearScreen();
+              return null;
+            },
+          ),
+          _EmbeddedZoomInIntent: CallbackAction<_EmbeddedZoomInIntent>(
+            onInvoke: (_) {
+              _adjustFontSize(1);
+              return null;
+            },
+          ),
+          _EmbeddedZoomOutIntent: CallbackAction<_EmbeddedZoomOutIntent>(
+            onInvoke: (_) {
+              _adjustFontSize(-1);
+              return null;
+            },
+          ),
+        },
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(24, 18, 24, 18),
+          child: Column(
+            children: [
+              // Workspace header unified with SSH TerminalView
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.center,
                 children: [
-                  // Multi-terminal tab bar matching `.term-tabs-bar`
-                  Container(
-                    height: 38,
-                    padding: const EdgeInsets.symmetric(horizontal: 10),
-                    decoration: BoxDecoration(
-                      color: const Color(0xFF10141F),
-                      border: Border(
-                        bottom: BorderSide(
-                          color: Colors.white.withOpacity(0.06),
-                        ),
-                      ),
-                    ),
-                    child: Row(
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Expanded(
-                          child: SingleChildScrollView(
-                            scrollDirection: Axis.horizontal,
-                            child: Row(
-                              children: [
-                                for (int i = 0; i < _shellIds.length; i++) ...[
-                                  _TermShellTab(
-                                    label: 'Shell ${i + 1}',
-                                    active: _shellIds[i] == _activeShellId,
-                                    connected:
-                                        _shellOpened[_shellIds[i]] ?? false,
-                                    closable: _shellIds.length > 1,
-                                    onSelect: () => setState(
-                                        () => _activeShellId = _shellIds[i]),
-                                    onClose: () => _closeShell(_shellIds[i]),
-                                  ),
-                                  const SizedBox(width: 4),
-                                ],
-                                _TermAddTabButton(
-                                  tooltip: st('新建终端'),
-                                  onTap: _addShell,
+                        Row(
+                          children: [
+                            Flexible(
+                              child: Text(
+                                '${st('远程终端')} · ${widget.tab.peerName}',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontFamily: SolunarTheme.monoFont,
+                                  fontSize: 16.5,
+                                  fontWeight: FontWeight.w700,
+                                  color: c.textPrimary,
                                 ),
-                              ],
+                              ),
                             ),
-                          ),
-                        ),
-                        const SizedBox(width: 10),
-                        _TermToolButton(
-                          label: st('清屏'),
-                          onTap: () => _activePage?.clearScreen(),
-                        ),
-                        const SizedBox(width: 4),
-                        _TermToolButton(
-                          label: st('复制'),
-                          onTap: () => _activePage?.copySelection(),
-                        ),
-                        const SizedBox(width: 4),
-                        _TermToolButton(
-                          label: st('粘贴'),
-                          onTap: () => _activePage?.pasteClipboard(),
-                        ),
-                        const SizedBox(width: 4),
-                        _TermToolButton(
-                          label: st('重连'),
-                          onTap: () => _activePage?.reconnect(),
+                            const SizedBox(width: 8),
+                            PillTag(
+                              label: isConnected
+                                  ? '● ${st('已连接')}'
+                                  : '● ${st('连接中')}',
+                              online: isConnected,
+                            ),
+                            const SizedBox(width: 6),
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 8,
+                                vertical: 2,
+                              ),
+                              decoration: BoxDecoration(
+                                color: c.accentPrimarySoft,
+                                borderRadius: BorderRadius.circular(99),
+                                border: Border.all(color: c.borderAccent),
+                              ),
+                              child: Text(
+                                formattedId,
+                                style: TextStyle(
+                                  fontFamily: SolunarTheme.monoFont,
+                                  fontSize: 10.5,
+                                  color: c.accentPrimary,
+                                ),
+                              ),
+                            ),
+                          ],
                         ),
                       ],
                     ),
                   ),
-                  // Active PTY shells kept alive via IndexedStack
-                  Expanded(
-                    child: IndexedStack(
-                      index: activeIdx,
-                      children: [
-                        for (final shellId in _shellIds) _pageFor(shellId),
-                      ],
+                  const SizedBox(width: 12),
+                  SolunarButton(
+                    label: st('文件传输'),
+                    small: true,
+                    onPressed: () => widget.state.openEmbeddedSession(
+                      peerId: widget.tab.peerId,
+                      mode: 'file',
+                      password: widget.tab.password,
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  SolunarButton(
+                    label: st('切回远程桌面'),
+                    small: true,
+                    variant: SolunarButtonVariant.primary,
+                    onPressed: () => widget.state.openEmbeddedSession(
+                      peerId: widget.tab.peerId,
+                      mode: 'control',
+                      password: widget.tab.password,
                     ),
                   ),
                 ],
               ),
-            ),
+              const SizedBox(height: 12),
+              // Modern themed terminal card
+              Expanded(
+                child: Container(
+                  decoration: BoxDecoration(
+                    color: preset.surfaceColor,
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(color: preset.borderColor),
+                    boxShadow: [
+                      BoxShadow(
+                        color: preset.isDark
+                            ? const Color(0x70000000)
+                            : const Color(0x140F172A),
+                        blurRadius: 22,
+                        offset: const Offset(0, 8),
+                      ),
+                    ],
+                  ),
+                  clipBehavior: Clip.antiAlias,
+                  child: Column(
+                    children: [
+                      // Modern multi-tab & tool chrome bar
+                      Container(
+                        height: 40,
+                        padding: const EdgeInsets.symmetric(horizontal: 10),
+                        decoration: BoxDecoration(
+                          color: preset.chromeColor,
+                          border: Border(
+                            bottom: BorderSide(color: preset.borderColor),
+                          ),
+                        ),
+                        child: Row(
+                          children: [
+                            Expanded(
+                              child: SingleChildScrollView(
+                                scrollDirection: Axis.horizontal,
+                                child: Row(
+                                  children: [
+                                    for (int i = 0; i < _shellIds.length; i++) ...[
+                                      _TermShellTab(
+                                        label: 'Shell ${i + 1}',
+                                        active:
+                                            _shellIds[i] == _activeShellId ||
+                                                (_splitPane &&
+                                                    _shellIds[i] ==
+                                                        secondaryId),
+                                        connected:
+                                            _shellOpened[_shellIds[i]] ?? false,
+                                        closable: _shellIds.length > 1,
+                                        preset: preset,
+                                        onSelect: () => setState(() =>
+                                            _activeShellId = _shellIds[i]),
+                                        onClose: () =>
+                                            _closeShell(_shellIds[i]),
+                                      ),
+                                      const SizedBox(width: 4),
+                                    ],
+                                    IconButton(
+                                      icon: Icon(
+                                        Icons.add_rounded,
+                                        size: 16,
+                                        color: preset.mutedColor,
+                                      ),
+                                      tooltip: st('新建终端'),
+                                      padding: EdgeInsets.zero,
+                                      constraints: const BoxConstraints(
+                                        minWidth: 26,
+                                        minHeight: 26,
+                                      ),
+                                      onPressed: _addShell,
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 6),
+                            // Theme selector
+                            PopupMenuButton<String>(
+                              tooltip: st('终端配色'),
+                              onSelected: (id) =>
+                                  setState(() => _themeId = id),
+                              itemBuilder: (_) => [
+                                for (final p in SolunarTerminalThemes.presets)
+                                  PopupMenuItem(
+                                    value: p.id,
+                                    child: Row(
+                                      children: [
+                                        Container(
+                                          width: 12,
+                                          height: 12,
+                                          decoration: BoxDecoration(
+                                            color: p.surfaceColor,
+                                            borderRadius:
+                                                BorderRadius.circular(3),
+                                            border: Border.all(
+                                              color: p.borderColor,
+                                            ),
+                                          ),
+                                        ),
+                                        const SizedBox(width: 8),
+                                        Text(
+                                          p.label,
+                                          style: const TextStyle(fontSize: 12),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                              ],
+                              child: Padding(
+                                padding:
+                                    const EdgeInsets.symmetric(horizontal: 6),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Icon(
+                                      Icons.palette_outlined,
+                                      size: 14,
+                                      color: preset.mutedColor,
+                                    ),
+                                    const SizedBox(width: 4),
+                                    Text(
+                                      preset.label.replaceFirst('Solunar ', ''),
+                                      style: TextStyle(
+                                        fontSize: 11,
+                                        color: preset.mutedColor,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                            _TermToolButton(
+                              label: 'A-',
+                              preset: preset,
+                              onTap: () => _adjustFontSize(-1),
+                            ),
+                            _TermToolButton(
+                              label: 'A+',
+                              preset: preset,
+                              onTap: () => _adjustFontSize(1),
+                            ),
+                            _TermChromeIconButton(
+                              icon: Icons.vertical_split_rounded,
+                              tooltip:
+                                  _splitPane ? st('关闭分屏') : st('左右分屏'),
+                              active: _splitPane,
+                              preset: preset,
+                              onTap: _toggleSplitPane,
+                            ),
+                            _TermChromeIconButton(
+                              icon: Icons.search_rounded,
+                              tooltip: isMac
+                                  ? st('搜索 (⌘F)')
+                                  : st('搜索 (Ctrl+Shift+F)'),
+                              active: _showSearch,
+                              preset: preset,
+                              onTap: () => _showSearch
+                                  ? setState(() => _showSearch = false)
+                                  : _openSearch(),
+                            ),
+                            Tooltip(
+                              message: isMac
+                                  ? st('清屏 (⌘K)')
+                                  : st('清屏 (Ctrl+Shift+K)'),
+                              child: _TermToolButton(
+                                label: st('清屏'),
+                                preset: preset,
+                                onTap: () => _activePage?.clearScreen(),
+                              ),
+                            ),
+                            _TermToolButton(
+                              label: st('复制'),
+                              preset: preset,
+                              onTap: () => _activePage?.copySelection(),
+                            ),
+                            _TermToolButton(
+                              label: st('粘贴'),
+                              preset: preset,
+                              onTap: () => _activePage?.pasteClipboard(),
+                            ),
+                            _TermToolButton(
+                              label: st('重连'),
+                              preset: preset,
+                              onTap: () => _activePage?.reconnect(),
+                            ),
+                          ],
+                        ),
+                      ),
+                      if (_showSearch)
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 12,
+                            vertical: 6,
+                          ),
+                          decoration: BoxDecoration(
+                            color: preset.chromeColor,
+                            border: Border(
+                              bottom: BorderSide(color: preset.borderColor),
+                            ),
+                          ),
+                          child: Row(
+                            children: [
+                              Icon(
+                                Icons.search_rounded,
+                                size: 14,
+                                color: preset.mutedColor,
+                              ),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: TextField(
+                                  controller: _searchCtrl,
+                                  focusNode: _searchFocus,
+                                  onChanged: _runSearch,
+                                  onSubmitted: _runSearch,
+                                  style: TextStyle(
+                                    fontFamily: SolunarTheme.monoFont,
+                                    fontSize: 12,
+                                    color: preset.textColor,
+                                  ),
+                                  decoration: InputDecoration(
+                                    isDense: true,
+                                    border: InputBorder.none,
+                                    hintText: st('在当前终端缓冲区中搜索...'),
+                                    hintStyle: TextStyle(
+                                      fontSize: 12,
+                                      color: preset.mutedColor,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                              IconButton(
+                                icon: Icon(
+                                  Icons.close_rounded,
+                                  size: 15,
+                                  color: preset.mutedColor,
+                                ),
+                                padding: EdgeInsets.zero,
+                                constraints: const BoxConstraints(
+                                  minWidth: 24,
+                                  minHeight: 24,
+                                ),
+                                onPressed: () {
+                                  _searchCtrl.clear();
+                                  _activePage?.clearSelection();
+                                  setState(() => _showSearch = false);
+                                },
+                              ),
+                            ],
+                          ),
+                        ),
+                      // Active PTY shells (single or side-by-side split pane)
+                      Expanded(
+                        child: secondaryId != null
+                            ? Row(
+                                children: [
+                                  Expanded(
+                                    child: Container(
+                                      color: preset.surfaceColor,
+                                      child: _buildPage(_activeShellId, preset),
+                                    ),
+                                  ),
+                                  Container(
+                                    width: 1,
+                                    color: preset.borderColor,
+                                  ),
+                                  Expanded(
+                                    child: Container(
+                                      color: preset.surfaceColor,
+                                      child: _buildPage(secondaryId, preset),
+                                    ),
+                                  ),
+                                ],
+                              )
+                            : IndexedStack(
+                                index: activeIdx,
+                                children: [
+                                  for (final shellId in _shellIds)
+                                    _buildPage(shellId, preset),
+                                ],
+                              ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
           ),
-        ],
+        ),
       ),
     );
   }
 }
 
-class _TermShellTab extends StatefulWidget {
+class _TermShellTab extends StatelessWidget {
   const _TermShellTab({
     required this.label,
     required this.active,
     required this.connected,
     required this.closable,
+    required this.preset,
     required this.onSelect,
     required this.onClose,
   });
@@ -805,48 +1143,33 @@ class _TermShellTab extends StatefulWidget {
   final bool active;
   final bool connected;
   final bool closable;
+  final SolunarTerminalThemePreset preset;
   final VoidCallback onSelect;
   final VoidCallback onClose;
 
   @override
-  State<_TermShellTab> createState() => _TermShellTabState();
-}
-
-class _TermShellTabState extends State<_TermShellTab> {
-  bool _hovered = false;
-
-  @override
   Widget build(BuildContext context) {
-    final bg = widget.active
-        ? const Color(0xFF1A2133)
-        : (_hovered ? Colors.white.withOpacity(0.06) : Colors.transparent);
-    final fg = widget.active
-        ? const Color(0xFFEEF1F8)
-        : (_hovered ? const Color(0xFFD5DDF0) : const Color(0xFF8C96AC));
-
     return MouseRegion(
       cursor: SystemMouseCursors.click,
-      onEnter: (_) => setState(() => _hovered = true),
-      onExit: (_) => setState(() => _hovered = false),
       child: GestureDetector(
-        onTap: widget.onSelect,
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 140),
+        onTap: onSelect,
+        child: Container(
           height: 26,
           padding: const EdgeInsets.symmetric(horizontal: 10),
           decoration: BoxDecoration(
-            color: bg,
+            color: active ? preset.surfaceColor : Colors.transparent,
             borderRadius: BorderRadius.circular(6),
+            border: active ? Border.all(color: preset.borderColor) : null,
           ),
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              if (widget.active) ...[
+              if (active) ...[
                 Container(
                   width: 6,
                   height: 6,
                   decoration: BoxDecoration(
-                    color: widget.connected
+                    color: connected
                         ? const Color(0xFF34D399)
                         : const Color(0xFFF5B963),
                     shape: BoxShape.circle,
@@ -855,24 +1178,21 @@ class _TermShellTabState extends State<_TermShellTab> {
                 const SizedBox(width: 6),
               ],
               Text(
-                widget.label,
+                label,
                 style: TextStyle(
                   fontFamily: SolunarTheme.monoFont,
                   fontSize: 11.5,
-                  fontWeight: widget.active ? FontWeight.w500 : FontWeight.w400,
-                  color: fg,
+                  color: active ? preset.textColor : preset.mutedColor,
                 ),
               ),
-              if (widget.closable) ...[
+              if (closable) ...[
                 const SizedBox(width: 6),
                 GestureDetector(
-                  onTap: widget.onClose,
+                  onTap: onClose,
                   child: Icon(
                     Icons.close_rounded,
                     size: 12,
-                    color: widget.active || _hovered
-                        ? const Color(0xFF8C96AC)
-                        : const Color(0xFF616B82),
+                    color: preset.mutedColor,
                   ),
                 ),
               ],
@@ -884,44 +1204,36 @@ class _TermShellTabState extends State<_TermShellTab> {
   }
 }
 
-class _TermAddTabButton extends StatefulWidget {
-  const _TermAddTabButton({required this.tooltip, required this.onTap});
+class _TermToolButton extends StatelessWidget {
+  const _TermToolButton({
+    required this.label,
+    required this.preset,
+    required this.onTap,
+  });
 
-  final String tooltip;
+  final String label;
+  final SolunarTerminalThemePreset preset;
   final VoidCallback onTap;
 
   @override
-  State<_TermAddTabButton> createState() => _TermAddTabButtonState();
-}
-
-class _TermAddTabButtonState extends State<_TermAddTabButton> {
-  bool _hovered = false;
-
-  @override
   Widget build(BuildContext context) {
-    return Tooltip(
-      message: widget.tooltip,
-      child: MouseRegion(
-        cursor: SystemMouseCursors.click,
-        onEnter: (_) => setState(() => _hovered = true),
-        onExit: (_) => setState(() => _hovered = false),
-        child: GestureDetector(
-          onTap: widget.onTap,
-          child: AnimatedContainer(
-            duration: const Duration(milliseconds: 140),
-            width: 24,
-            height: 24,
-            alignment: Alignment.center,
-            decoration: BoxDecoration(
-              color: _hovered
-                  ? Colors.white.withOpacity(0.08)
-                  : Colors.transparent,
-              borderRadius: BorderRadius.circular(6),
-            ),
-            child: Icon(
-              Icons.add_rounded,
-              size: 15,
-              color: _hovered ? Colors.white : const Color(0xFF8C96AC),
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      child: GestureDetector(
+        onTap: onTap,
+        child: Container(
+          height: 24,
+          padding: const EdgeInsets.symmetric(horizontal: 7),
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(5),
+          ),
+          child: Text(
+            label,
+            style: TextStyle(
+              fontSize: 11.5,
+              fontWeight: FontWeight.w500,
+              color: preset.mutedColor,
             ),
           ),
         ),
@@ -930,44 +1242,41 @@ class _TermAddTabButtonState extends State<_TermAddTabButton> {
   }
 }
 
-class _TermToolButton extends StatefulWidget {
-  const _TermToolButton({required this.label, required this.onTap});
+class _TermChromeIconButton extends StatelessWidget {
+  const _TermChromeIconButton({
+    required this.icon,
+    required this.tooltip,
+    required this.active,
+    required this.preset,
+    required this.onTap,
+  });
 
-  final String label;
+  final IconData icon;
+  final String tooltip;
+  final bool active;
+  final SolunarTerminalThemePreset preset;
   final VoidCallback onTap;
 
   @override
-  State<_TermToolButton> createState() => _TermToolButtonState();
-}
-
-class _TermToolButtonState extends State<_TermToolButton> {
-  bool _hovered = false;
-
-  @override
   Widget build(BuildContext context) {
-    return MouseRegion(
-      cursor: SystemMouseCursors.click,
-      onEnter: (_) => setState(() => _hovered = true),
-      onExit: (_) => setState(() => _hovered = false),
-      child: GestureDetector(
-        onTap: widget.onTap,
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 140),
-          height: 24,
-          padding: const EdgeInsets.symmetric(horizontal: 8),
-          alignment: Alignment.center,
-          decoration: BoxDecoration(
-            color:
-                _hovered ? Colors.white.withOpacity(0.08) : Colors.transparent,
-            borderRadius: BorderRadius.circular(5),
-          ),
-          child: Text(
-            widget.label,
-            style: TextStyle(
-              fontSize: 11.5,
-              fontWeight: FontWeight.w500,
-              color:
-                  _hovered ? const Color(0xFFEEF1F8) : const Color(0xFF8C96AC),
+    return Tooltip(
+      message: tooltip,
+      child: MouseRegion(
+        cursor: SystemMouseCursors.click,
+        child: GestureDetector(
+          onTap: onTap,
+          child: Container(
+            width: 26,
+            height: 24,
+            alignment: Alignment.center,
+            decoration: BoxDecoration(
+              color: active ? preset.surfaceColor : Colors.transparent,
+              borderRadius: BorderRadius.circular(5),
+            ),
+            child: Icon(
+              icon,
+              size: 14,
+              color: active ? preset.textColor : preset.mutedColor,
             ),
           ),
         ),

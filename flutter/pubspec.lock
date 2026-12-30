@@ -49,6 +49,14 @@ packages:
       url: "https://pub.dev"
     source: hosted
     version: "2.7.0"
+  asn1lib:
+    dependency: transitive
+    description:
+      name: asn1lib
+      sha256: ee77cac69a65f809e24c902f68c0e7c733312d301b367cc698cc3aed8b6c884a
+      url: "https://pub.dev"
+    source: hosted
+    version: "1.6.9"
   async:
     dependency: transitive
     description:
@@ -297,6 +305,14 @@ packages:
       url: "https://pub.dev"
     source: hosted
     version: "2.3.6"
+  dartssh2:
+    dependency: "direct main"
+    description:
+      name: dartssh2
+      sha256: c9adc044f62646bda97e288d0f8f28d12284615aa7f0aa33788e8e9f00302a50
+      url: "https://pub.dev"
+    source: hosted
+    version: "4.5.1"
   dash_chat_2:
     dependency: "direct main"
     description:
@@ -334,8 +350,8 @@ packages:
     dependency: "direct main"
     description:
       path: "."
-      ref: 27d0a46fcff13153b46e0777fe92ff03a5834286
-      resolved-ref: 27d0a46fcff13153b46e0777fe92ff03a5834286
+      ref: "27d0a46fcff13153b46e0777fe92ff03a5834286"
+      resolved-ref: "27d0a46fcff13153b46e0777fe92ff03a5834286"
       url: "https://github.com/rustdesk-org/rustdesk_desktop_multi_window"
     source: git
     version: "0.1.0"
@@ -1058,6 +1074,14 @@ packages:
       url: "https://pub.dev"
     source: hosted
     version: "6.0.2"
+  pinenacl:
+    dependency: transitive
+    description:
+      name: pinenacl
+      sha256: "75c313c8887b91e993e055740c865a25486db38e701aef9887a752a1ea2a19af"
+      url: "https://pub.dev"
+    source: hosted
+    version: "0.7.0"
   platform:
     dependency: transitive
     description:
@@ -1074,6 +1098,14 @@ packages:
       url: "https://pub.dev"
     source: hosted
     version: "2.1.8"
+  pointycastle:
+    dependency: transitive
+    description:
+      name: pointycastle
+      sha256: "92aa3841d083cc4b0f4709b5c74fd6409a3e6ba833ffc7dc6a8fee096366acf5"
+      url: "https://pub.dev"
+    source: hosted
+    version: "4.0.0"
   pool:
     dependency: transitive
     description:

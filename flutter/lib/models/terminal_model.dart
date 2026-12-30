@@ -82,6 +82,9 @@ class TerminalModel with ChangeNotifier {
   bool _suppressTerminalOutput = false;
   bool _suppressNextTerminalDataOutput = false;
 
+  int _lastSentCols = 0;
+  int _lastSentRows = 0;
+
   void Function(int w, int h, int pw, int ph)? onResizeExternal;
 
   /// Called when the terminal session ends (shell exits).
@@ -90,6 +93,34 @@ class TerminalModel with ChangeNotifier {
 
   ValueChanged<String>? onClipboardWriteBlocked;
   ValueChanged<String>? onClipboardWriteSucceeded;
+
+  Future<void> _sendResize(int cols, int rows) async {
+    if (_disposed || !_terminalOpened || cols <= 0 || rows <= 0) return;
+    if (cols == _lastSentCols && rows == _lastSentRows) return;
+    _lastSentCols = cols;
+    _lastSentRows = rows;
+    try {
+      await bind.sessionResizeTerminal(
+        sessionId: parent.sessionId,
+        terminalId: terminalId,
+        rows: rows,
+        cols: cols,
+      );
+    } catch (e) {
+      debugPrint('[TerminalModel] Error resizing terminal: $e');
+    }
+  }
+
+  /// Re-syncs the current rendered terminal dimensions to the remote PTY.
+  Future<void> syncResize() async {
+    final cols = terminal.viewWidth;
+    final rows = terminal.viewHeight;
+    if (cols > 0 && rows > 0) {
+      _lastSentCols = 0;
+      _lastSentRows = 0;
+      await _sendResize(cols, rows);
+    }
+  }
 
   Future<void> _handleInput(String data) async {
     // xterm can complete asynchronous input after the Flutter page has gone
@@ -198,16 +229,7 @@ class TerminalModel with ChangeNotifier {
 
         if (_terminalOpened) {
           // Notify remote terminal of resize
-          try {
-            await bind.sessionResizeTerminal(
-              sessionId: parent.sessionId,
-              terminalId: terminalId,
-              rows: h,
-              cols: w,
-            );
-          } catch (e) {
-            debugPrint('[TerminalModel] Error resizing terminal: $e');
-          }
+          await _sendResize(w, h);
         }
       } else {
         debugPrint(
@@ -242,6 +264,8 @@ class TerminalModel with ChangeNotifier {
     if (terminal.viewWidth > 0) {
       cols = terminal.viewWidth;
     }
+    _lastSentCols = cols;
+    _lastSentRows = rows;
 
     debugPrint(
         '[TerminalModel] Opening terminal $terminalId, sessionId: ${parent.sessionId}, size: ${cols}x$rows');
@@ -426,6 +450,12 @@ class TerminalModel with ChangeNotifier {
 
     if (success) {
       _terminalOpened = true;
+
+      // If layout finished while openTerminal() was in flight, the remote PTY
+      // may still be stuck at the fallback 80x24 size. Push real dimensions now.
+      if (terminal.viewWidth > 0 && terminal.viewHeight > 0) {
+        _sendResize(terminal.viewWidth, terminal.viewHeight);
+      }
 
       // On reconnect, the server may replay recent output. That replay can include
       // terminal queries like DSR/DA; xterm answers them through onOutput as

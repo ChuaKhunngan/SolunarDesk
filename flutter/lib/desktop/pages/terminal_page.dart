@@ -25,6 +25,9 @@ class TerminalPage extends StatefulWidget {
     this.onClipboardWriteBlocked,
     this.onClipboardWriteSucceeded,
     this.onOpenedChanged,
+    this.theme,
+    this.fontSize = 13.5,
+    this.cursorType = TerminalCursorType.block,
   }) : super(key: key);
   final String id;
   final String? password;
@@ -36,6 +39,9 @@ class TerminalPage extends StatefulWidget {
   final ValueChanged<String>? onClipboardWriteBlocked;
   final ValueChanged<String>? onClipboardWriteSucceeded;
   final ValueChanged<bool>? onOpenedChanged;
+  final TerminalTheme? theme;
+  final double fontSize;
+  final TerminalCursorType cursorType;
   final int terminalId;
 
   /// Tab key for focus management, passed from parent to avoid duplicate construction
@@ -59,8 +65,16 @@ class TerminalPage extends StatefulWidget {
   void clearScreen() {
     final s = _lastState.value;
     if (s is _TerminalPageState && s.mounted) {
-      s._terminalModel.terminal.write('\x1b[2J\x1b[H');
+      s._terminalModel.terminal.buffer.clear();
+      s._terminalModel.terminal.buffer.setCursor(0, 0);
       s._terminalModel.terminal.onOutput?.call('\x0c');
+    }
+  }
+
+  void syncResize() {
+    final s = _lastState.value;
+    if (s is _TerminalPageState && s.mounted) {
+      s._terminalModel.syncResize();
     }
   }
 
@@ -95,6 +109,35 @@ class TerminalPage extends StatefulWidget {
     }
   }
 
+  void findInBuffer(String query) {
+    final s = _lastState.value;
+    if (s is! _TerminalPageState || !s.mounted) return;
+    if (query.trim().isEmpty) {
+      s._terminalModel.terminalController.clearSelection();
+      return;
+    }
+    final lines = s._terminalModel.terminal.buffer.lines;
+    final needle = query.toLowerCase();
+    for (int y = lines.length - 1; y >= 0; y--) {
+      final rowText = lines[y].getText().toLowerCase();
+      final col = rowText.indexOf(needle);
+      if (col >= 0) {
+        s._terminalModel.terminalController.setSelection(
+          s._terminalModel.terminal.buffer.createAnchor(col, y),
+          s._terminalModel.terminal.buffer.createAnchor(col + needle.length, y),
+        );
+        return;
+      }
+    }
+  }
+
+  void clearSelection() {
+    final s = _lastState.value;
+    if (s is _TerminalPageState && s.mounted) {
+      s._terminalModel.terminalController.clearSelection();
+    }
+  }
+
   @override
   State<TerminalPage> createState() {
     final state = _TerminalPageState();
@@ -116,8 +159,26 @@ class _TerminalPageState extends State<TerminalPage>
   StreamSubscription<DesktopTabState>? _tabStateSubscription;
 
   @override
+  void didUpdateWidget(covariant TerminalPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    // Keep the latest widget instance bound to this live State so toolbar
+    // buttons (clear, copy, paste, reconnect, search) never hit a null handle
+    // after parent rebuilds.
+    widget._lastState.value = this;
+    if (oldWidget._lastState.value == this) {
+      oldWidget._lastState.value = null;
+    }
+    if (oldWidget.fontSize != widget.fontSize) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _terminalModel.syncResize();
+      });
+    }
+  }
+
+  @override
   void initState() {
     super.initState();
+    widget._lastState.value = this;
 
     // Listen for tab selection changes to request focus
     _tabStateSubscription = widget.tabController.state.listen(_onTabStateChanged);
@@ -272,8 +333,9 @@ class _TerminalPageState extends State<TerminalPage>
   @override
   Widget build(BuildContext context) {
     super.build(context);
+    final bg = widget.theme?.background ?? const Color(0xFF0B0F19);
     return Scaffold(
-      backgroundColor: const Color(0xFF090C12),
+      backgroundColor: bg,
       body: LayoutBuilder(
         builder: (context, constraints) {
           final heightPx = constraints.maxHeight;
@@ -281,9 +343,12 @@ class _TerminalPageState extends State<TerminalPage>
             _terminalModel.terminal,
             controller: _terminalModel.terminalController,
             focusNode: _terminalFocusNode,
+            theme: widget.theme,
+            cursorType: widget.cursorType,
             textStyle: TerminalStyle(
               fontFamily: SolunarTheme.monoFont,
-              fontSize: 13.0,
+              fontFamilyFallback: SolunarTheme.monoFontFallback,
+              fontSize: widget.fontSize,
               height: 1.35,
             ),
             // Note: autofocus is not used here because focus is managed manually

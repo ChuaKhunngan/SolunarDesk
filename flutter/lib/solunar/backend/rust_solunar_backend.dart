@@ -15,9 +15,42 @@ import 'solunar_backend.dart';
 /// Production Rust FFI backend bridging the new SolunarDesk Flutter shell
 /// to the existing `libsolunardesk` + `solunar-transport` core.
 class RustSolunarBackend extends SolunarBackend {
+  static const Duration _foregroundOnlinePollInterval = Duration(seconds: 90);
+  static bool _isWindowForeground = true;
+  static bool _forceOnlineQueryOnce = true;
+  static DateTime _lastWindowRestoreTime = DateTime.fromMillisecondsSinceEpoch(0);
+  static Set<String> _sharedPeerIds = {};
+
   DateTime _lastOnlineQuery = DateTime.fromMillisecondsSinceEpoch(0);
   DateTime _lastLanDiscover = DateTime.fromMillisecondsSinceEpoch(0);
   Set<String> _lastQueriedPeerIds = {};
+  int _lastConnectStatus = 0;
+
+  /// Called by the main window lifecycle/focus listener so background or
+  /// minimized windows never wake the signaling server for presence polling,
+  /// while returning to foreground triggers an immediate one-shot refresh.
+  static void setWindowForeground(bool focused, {bool isRestore = false}) {
+    if (isRestore && Platform.isWindows) {
+      _lastWindowRestoreTime = DateTime.now();
+    }
+    if (!focused && Platform.isWindows) {
+      // Windows fires onWindowBlur right next to onWindowRestore.
+      if (DateTime.now().difference(_lastWindowRestoreTime) <
+          const Duration(milliseconds: 300)) {
+        return;
+      }
+    }
+    final wasFocused = _isWindowForeground;
+    _isWindowForeground = focused;
+    if (focused && !wasFocused) {
+      _forceOnlineQueryOnce = true;
+      if (_sharedPeerIds.isNotEmpty) {
+        try {
+          bind.queryOnlines(ids: _sharedPeerIds.toList(growable: false));
+        } catch (_) {}
+      }
+    }
+  }
 
   @override
   String get backendName => 'Solunar Rust Core (FFI)';
@@ -640,13 +673,23 @@ class RustSolunarBackend extends SolunarBackend {
         if (p.id.isNotEmpty) allPeerIds.add(p.id);
       }
       final now = DateTime.now();
+      _sharedPeerIds = allPeerIds;
+      final connectStatus = gFFI.serverModel.connectStatus;
+      final isReady = connectStatus == 1;
+      final becameReady = isReady && _lastConnectStatus != 1;
+      _lastConnectStatus = connectStatus;
       final idsChanged = allPeerIds.length != _lastQueriedPeerIds.length ||
           !allPeerIds.containsAll(_lastQueriedPeerIds);
-      if (allPeerIds.isNotEmpty &&
-          (idsChanged ||
-              now.difference(_lastOnlineQuery) >= const Duration(seconds: 6))) {
+      if (_isWindowForeground &&
+          isReady &&
+          allPeerIds.isNotEmpty &&
+          (becameReady ||
+              idsChanged ||
+              _forceOnlineQueryOnce ||
+              now.difference(_lastOnlineQuery) >= _foregroundOnlinePollInterval)) {
         _lastOnlineQuery = now;
         _lastQueriedPeerIds = allPeerIds;
+        _forceOnlineQueryOnce = false;
         try {
           bind.queryOnlines(ids: allPeerIds.toList(growable: false));
         } catch (_) {}

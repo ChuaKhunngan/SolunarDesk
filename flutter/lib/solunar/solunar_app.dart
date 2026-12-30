@@ -12,6 +12,7 @@ import 'package:flutter_hbb/utils/multi_window_manager.dart';
 import 'package:window_manager/window_manager.dart';
 import 'package:window_size/window_size.dart' as window_size;
 import 'backend/mock_solunar_backend.dart';
+import 'backend/rust_solunar_backend.dart';
 import 'backend/solunar_backend.dart';
 import 'services/solunar_display_layout_manager.dart';
 import 'package:flutter_hbb/solunar/canvas/solunar_canvas_compositor.dart';
@@ -82,7 +83,7 @@ class SolunarDeskShellHost extends StatefulWidget {
 }
 
 class _SolunarDeskShellHostState extends State<SolunarDeskShellHost>
-    with WindowListener {
+    with WindowListener, WidgetsBindingObserver {
   late final SolunarAppState _state = SolunarAppState(backend: widget.backend);
   late final ThemeData _darkTheme = SolunarTheme.build(true).copyWith(
     cardColor: const Color(0xFF131826),
@@ -107,6 +108,7 @@ class _SolunarDeskShellHostState extends State<SolunarDeskShellHost>
       Get.delete<SolunarAppState>(force: true);
     }
     Get.put<SolunarAppState>(_state);
+    WidgetsBinding.instance.addObserver(this);
     windowManager.addListener(this);
     if (isDesktop && isMainDesktopWindow) {
       rustDeskWinManager.registerActiveWindow(kMainWindowId);
@@ -120,12 +122,40 @@ class _SolunarDeskShellHostState extends State<SolunarDeskShellHost>
       rustDeskWinManager.setMethodHandler(null);
     }
     windowManager.removeListener(this);
+    WidgetsBinding.instance.removeObserver(this);
     if (Get.isRegistered<SolunarAppState>() &&
         identical(Get.find<SolunarAppState>(), _state)) {
       Get.delete<SolunarAppState>(force: true);
     }
     _state.dispose();
     super.dispose();
+  }
+
+  @override
+  void onWindowFocus() {
+    RustSolunarBackend.setWindowForeground(true);
+  }
+
+  @override
+  void onWindowBlur() {
+    RustSolunarBackend.setWindowForeground(false);
+  }
+
+  @override
+  void onWindowMinimize() {
+    RustSolunarBackend.setWindowForeground(false);
+  }
+
+  @override
+  void onWindowRestore() {
+    RustSolunarBackend.setWindowForeground(true, isRestore: true);
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    super.didChangeAppLifecycleState(state);
+    if (isDesktop) return;
+    RustSolunarBackend.setWindowForeground(state == AppLifecycleState.resumed);
   }
 
   Future<dynamic> _handleMultiWindowMethod(

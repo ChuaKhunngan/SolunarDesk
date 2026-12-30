@@ -5,7 +5,6 @@ import '../i18n/solunar_i18n.dart';
 import '../state/app_state.dart';
 import '../theme/solunar_theme.dart';
 import 'common_widgets.dart';
-import 'modals.dart';
 
 class SolunarSidebar extends StatelessWidget {
   const SolunarSidebar({
@@ -88,13 +87,7 @@ class SolunarSidebar extends StatelessWidget {
                   active: state.activeSession?.mode == 'file' ||
                       (state.activeSession == null &&
                           state.currentView == AppView.files),
-                  onTap: () {
-                    if (state.isLiveBackend) {
-                      showConnectModal(context, state, initialMode: 'file');
-                    } else {
-                      state.setView(AppView.files);
-                    }
-                  },
+                  onTap: () => state.setView(AppView.files),
                 ),
                 const SizedBox(height: 2),
                 _SidebarNavItem(
@@ -103,13 +96,7 @@ class SolunarSidebar extends StatelessWidget {
                   active: state.activeSession?.mode == 'terminal' ||
                       (state.activeSession == null &&
                           state.currentView == AppView.terminal),
-                  onTap: () {
-                    if (state.isLiveBackend) {
-                      showConnectModal(context, state, initialMode: 'terminal');
-                    } else {
-                      state.setView(AppView.terminal);
-                    }
-                  },
+                  onTap: () => state.setView(AppView.terminal),
                 ),
                 const SizedBox(height: 2),
                 _SidebarNavItem(

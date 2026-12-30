@@ -98,11 +98,15 @@ class SolunarTitlebar extends StatelessWidget {
                           'file' => '${st('文件')} · ${tab.peerName}',
                           'terminal' => '${st('终端')} · ${tab.peerName}',
                           'camera' => '${st('摄像头')} · ${tab.peerName}',
+                          'ssh_terminal' => 'SSH · ${tab.peerName}',
+                          'sftp' => 'SFTP · ${tab.peerName}',
                           _ => tab.tabDisplayLabel,
                         },
                         active: state.activeSessionKey == tab.key,
-                        onlineDot:
-                            tab.mode == 'control' || tab.mode == 'camera',
+                        onlineDot: tab.mode == 'control' ||
+                            tab.mode == 'camera' ||
+                            tab.mode == 'ssh_terminal' ||
+                            tab.mode == 'sftp',
                         onTap: () => state.selectSessionTab(tab.key),
                         onClose: () => state.closeEmbeddedSession(tab.key),
                       )

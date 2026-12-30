@@ -128,8 +128,12 @@ class _PeersViewState extends State<_PeersView>
 
   @override
   void onWindowFocus() {
+    final wasActive = _isActive;
     _queryCount = 0;
     _isActive = true;
+    if (!wasActive) {
+      _queryOnlines(false);
+    }
   }
 
   @override
@@ -153,9 +157,13 @@ class _PeersViewState extends State<_PeersView>
     // Window restore (on MacOS and Linux) also triggers `onWindowFocus()`.
     // But on Windows, it triggers `onWindowBlur()`, mybe it's a bug of the window manager.
     if (!isWindows) return;
+    final wasActive = _isActive;
     _queryCount = 0;
     _isActive = true;
     _lastWindowRestoreTime = DateTime.now();
+    if (!wasActive) {
+      _queryOnlines(false);
+    }
   }
 
   @override
@@ -310,13 +318,13 @@ class _PeersViewState extends State<_PeersView>
     return body;
   }
 
-  var _queryInterval = const Duration(seconds: 20);
+  var _queryInterval = const Duration(seconds: 90);
 
   void _startCheckOnlines() {
     () async {
       final p = await bind.mainIsUsingPublicServer();
       if (!p) {
-        _queryInterval = const Duration(seconds: 6);
+        _queryInterval = const Duration(seconds: 90);
       }
       while (!_exit) {
         final now = DateTime.now();
