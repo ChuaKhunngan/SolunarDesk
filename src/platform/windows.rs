@@ -92,7 +92,8 @@ use windows::Win32::{
 use windows_service::{
     define_windows_service,
     service::{
-        ServiceAccess, ServiceControl, ServiceControlAccept, ServiceExitCode, ServiceStartType,
+        ServiceAccess, ServiceAction, ServiceActionType, ServiceControl, ServiceControlAccept,
+        ServiceExitCode, ServiceFailureActions, ServiceFailureResetPeriod, ServiceStartType,
         ServiceState, ServiceStatus, ServiceType,
     },
     service_control_handler::{self, ServiceControlHandlerResult},
@@ -728,6 +729,59 @@ fn delete_self_service() {
     }
 }
 
+fn ensure_service_failure_recovery() {
+    let service_name = crate::get_app_name();
+    let manager = match ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT) {
+        Ok(m) => m,
+        Err(err) => {
+            log::warn!(
+                "Failed to open SCM to configure failure recovery for '{}': {:?}",
+                service_name,
+                err
+            );
+            return;
+        }
+    };
+    let service = match manager.open_service(
+        &service_name,
+        ServiceAccess::START | ServiceAccess::CHANGE_CONFIG,
+    ) {
+        Ok(s) => s,
+        Err(err) => {
+            log::warn!(
+                "Failed to open Windows service '{}' for failure recovery config: {:?}",
+                service_name,
+                err
+            );
+            return;
+        }
+    };
+    let restart_action = ServiceAction {
+        action_type: ServiceActionType::Restart,
+        delay: std::time::Duration::from_secs(5),
+    };
+    let failure_actions = ServiceFailureActions {
+        reset_period: ServiceFailureResetPeriod::After(std::time::Duration::from_secs(86400)),
+        reboot_msg: None,
+        command: None,
+        actions: Some(vec![restart_action; 3]),
+    };
+    if let Err(err) = service.update_failure_actions(failure_actions) {
+        log::warn!(
+            "Failed to update failure actions for Windows service '{}': {:?}",
+            service_name,
+            err
+        );
+    }
+    if let Err(err) = service.set_failure_actions_on_non_crash_failures(true) {
+        log::warn!(
+            "Failed to enable non-crash failure actions for Windows service '{}': {:?}",
+            service_name,
+            err
+        );
+    }
+}
+
 #[tokio::main(flavor = "current_thread")]
 async fn run_service(_arguments: Vec<OsString>) -> ResultType<()> {
     let event_handler = move |control_event| -> ServiceControlHandlerResult {
@@ -763,6 +817,7 @@ async fn run_service(_arguments: Vec<OsString>) -> ResultType<()> {
 
     // Tell the system that the service is running now
     status_handle.set_service_status(next_status)?;
+    ensure_service_failure_recovery();
 
     let mut session_id = unsafe { get_current_session(share_rdp()) };
     log::info!("session id {}", session_id);
@@ -4497,6 +4552,8 @@ if exist \"%PROGRAMDATA%\\Microsoft\\Windows\\Start Menu\\Programs\\Startup\\{ap
         let exe = escape_nested_cmd_ampersands(exe);
         format!("
 sc create {app_name} binpath= \"\\\"{exe}\\\" --service\" start= auto DisplayName= \"{app_name} Service\"
+sc failure {app_name} reset= 86400 actions= restart/5000/restart/5000/restart/5000
+sc failureflag {app_name} 1
 sc start {app_name}
 ",
     app_name = crate::get_app_name())
@@ -5492,6 +5549,19 @@ mod tests {
         std::fs::remove_file(path).expect("VBS file should be removed");
 
         assert_eq!(bytes, EXPECTED);
+    }
+
+    #[test]
+    fn create_service_script_configures_failure_recovery() {
+        if config::is_outgoing_only() || Config::get_option("stop-service") == "Y" {
+            return;
+        }
+        let script = get_create_service(r"C:\Program Files\SolunarDesk\SolunarDesk.exe");
+        let app_name = crate::get_app_name();
+        assert!(script.contains(&format!(
+            "sc failure {app_name} reset= 86400 actions= restart/5000/restart/5000/restart/5000"
+        )));
+        assert!(script.contains(&format!("sc failureflag {app_name} 1")));
     }
 
     #[cfg(not(target_pointer_width = "64"))]

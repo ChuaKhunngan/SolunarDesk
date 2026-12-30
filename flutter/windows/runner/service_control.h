@@ -82,6 +82,34 @@ inline DWORD RemoveService(const wchar_t* name) {
   return error == ERROR_SERVICE_MARKED_FOR_DELETE ? ERROR_SUCCESS : error;
 }
 
+inline void ConfigureServiceFailureRecovery(SC_HANDLE service) {
+  SC_ACTION restart_actions[3] = {
+      {SC_ACTION_RESTART, 5000},
+      {SC_ACTION_RESTART, 5000},
+      {SC_ACTION_RESTART, 5000},
+  };
+  SERVICE_FAILURE_ACTIONSW failure_actions{};
+  failure_actions.dwResetPeriod = 86400;
+  failure_actions.cActions = 3;
+  failure_actions.lpsaActions = restart_actions;
+  if (!ChangeServiceConfig2W(service, SERVICE_CONFIG_FAILURE_ACTIONS,
+                             &failure_actions)) {
+    std::fwprintf(stderr,
+                  L"ChangeServiceConfig2W(FAILURE_ACTIONS) failed: %lu\n",
+                  GetLastError());
+  }
+
+  SERVICE_FAILURE_ACTIONS_FLAG failure_flag{};
+  failure_flag.fFailureActionsOnNonCrashFailures = TRUE;
+  if (!ChangeServiceConfig2W(service, SERVICE_CONFIG_FAILURE_ACTIONS_FLAG,
+                             &failure_flag)) {
+    std::fwprintf(
+        stderr,
+        L"ChangeServiceConfig2W(FAILURE_ACTIONS_FLAG) failed: %lu\n",
+        GetLastError());
+  }
+}
+
 inline DWORD InstallService(const wchar_t* name, const wchar_t* executable,
                             bool rollback_on_failure) {
   if (!*executable || wcschr(executable, L'"')) {
@@ -99,20 +127,25 @@ inline DWORD InstallService(const wchar_t* name, const wchar_t* executable,
   }
   ServiceHandle service(
       CreateServiceW(manager.get(), name, display_name.c_str(),
-                     SERVICE_START | DELETE, SERVICE_WIN32_OWN_PROCESS,
-                     SERVICE_AUTO_START, SERVICE_ERROR_NORMAL,
-                     binary_path.c_str(), nullptr,
+                     SERVICE_START | SERVICE_CHANGE_CONFIG | DELETE,
+                     SERVICE_WIN32_OWN_PROCESS, SERVICE_AUTO_START,
+                     SERVICE_ERROR_NORMAL, binary_path.c_str(), nullptr,
                      nullptr, nullptr, nullptr, nullptr),
       CloseServiceHandle);
   const bool created = service != nullptr;
   // --after-install can reuse a registration. Preserve its executable and
   // account, as the previous create-then-start script did.
   if (!service && GetLastError() == ERROR_SERVICE_EXISTS) {
-    service.reset(OpenServiceW(manager.get(), name, SERVICE_START));
+    service.reset(OpenServiceW(manager.get(), name,
+                               SERVICE_START | SERVICE_CHANGE_CONFIG));
+    if (!service) {
+      service.reset(OpenServiceW(manager.get(), name, SERVICE_START));
+    }
   }
   if (!service) {
     return GetLastError();
   }
+  ConfigureServiceFailureRecovery(service.get());
   if (StartServiceW(service.get(), 0, nullptr)) {
     return ERROR_SUCCESS;
   }

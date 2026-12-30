@@ -300,16 +300,89 @@ pub fn is_installed_daemon(prompt: bool) -> bool {
                 let installed = std::path::Path::new(&agent_plist_file).exists();
                 log::info!("Agent file {} installed: {}", agent_plist_file, installed);
                 if installed {
-                    log::info!("launch server");
-                    std::process::Command::new("launchctl")
-                        .args(&["load", "-w", &agent_plist_file])
-                        .status()
-                        .ok();
+                    let agent_label = format!("{}_server", crate::get_full_name());
+                    load_launch_agent(&agent_plist_file, &agent_label);
                 }
             }
         }
     });
     false
+}
+
+fn current_gui_uid() -> Option<String> {
+    let uid = get_active_userid();
+    if !uid.is_empty() && uid != "0" {
+        return Some(uid);
+    }
+    let euid = unsafe { hbb_common::libc::getuid() };
+    if euid != 0 {
+        return Some(euid.to_string());
+    }
+    None
+}
+
+fn load_launch_agent(agent_plist_file: &str, agent_label: &str) {
+    log::info!("launch server via launchctl: {}", agent_plist_file);
+    if let Some(uid) = current_gui_uid() {
+        let domain = format!("gui/{}", uid);
+        let target = format!("{}/{}", domain, agent_label);
+        // Re-enable in case the agent was previously disabled in launchd's overrides.
+        let _ = Command::new("/bin/launchctl")
+            .args(["enable", &target])
+            .status();
+        // Boot out any stale registration before bootstrapping the updated plist.
+        let _ = Command::new("/bin/launchctl")
+            .args(["bootout", &target])
+            .status();
+        match Command::new("/bin/launchctl")
+            .args(["bootstrap", &domain, agent_plist_file])
+            .output()
+        {
+            Ok(output) if output.status.success() => {
+                let _ = Command::new("/bin/launchctl")
+                    .args(["kickstart", "-k", &target])
+                    .status();
+                return;
+            }
+            Ok(output) => {
+                log::warn!(
+                    "launchctl bootstrap {} failed ({}): {}; falling back to load -w",
+                    domain,
+                    output.status,
+                    String::from_utf8_lossy(&output.stderr).trim()
+                );
+            }
+            Err(err) => {
+                log::warn!(
+                    "failed to spawn launchctl bootstrap: {}; falling back to load -w",
+                    err
+                );
+            }
+        }
+    }
+    if let Err(err) = Command::new("/bin/launchctl")
+        .args(["load", "-w", agent_plist_file])
+        .status()
+    {
+        log::error!("launchctl load -w failed: {}", err);
+    }
+}
+
+fn unload_launch_agent(agent_label: &str) {
+    if let Some(uid) = current_gui_uid() {
+        let target = format!("gui/{}/{}", uid, agent_label);
+        if let Ok(status) = Command::new("/bin/launchctl")
+            .args(["bootout", &target])
+            .status()
+        {
+            if status.success() {
+                return;
+            }
+        }
+    }
+    let _ = Command::new("/bin/launchctl")
+        .args(["remove", agent_label])
+        .status();
 }
 
 fn is_launchctl_disabled(domain: &str, label: &str) -> bool {
@@ -566,10 +639,8 @@ pub fn uninstall_service(show_new_window: bool, sync: bool) -> bool {
                         std::thread::sleep(std::time::Duration::from_millis(300));
                     }
                     crate::ipc::set_option("stop-service", "Y");
-                    std::process::Command::new("launchctl")
-                        .args(&["remove", &format!("{}_server", crate::get_full_name())])
-                        .status()
-                        .ok();
+                    let agent_label = format!("{}_server", crate::get_full_name());
+                    unload_launch_agent(&agent_label);
                     if show_new_window {
                         std::process::Command::new("open")
                             .arg("-n")
@@ -2071,8 +2142,65 @@ pub fn handle_application_should_open_untitled_file() {
     hbb_common::log::debug!("icon clicked on finder");
     let x = std::env::args().nth(1).unwrap_or_default();
     if x == "--server" || x == "--cm" || x == "--tray" {
-        std::thread::spawn(move || crate::handle_url_scheme("".to_lowercase()));
+        std::thread::spawn(move || crate::handle_url_scheme(String::new()));
     }
+}
+
+/// FFI callback invoked by `tao`'s macOS `TaoAppDelegateParent` (`application:openURLs:`).
+///
+/// Must remain exported as a C symbol because macOS builds link with `-Wl,-undefined,dynamic_lookup`;
+/// removing this symbol causes a runtime `dyld` abort whenever the `--server` process receives a URL.
+#[no_mangle]
+pub extern "C" fn handle_open_urls(
+    _self: &objc::runtime::Object,
+    _cmd: objc::runtime::Sel,
+    _: id,
+    urls: id,
+) {
+    use cocoa::foundation::{NSArray, NSURL};
+    use std::ffi::CStr;
+
+    if urls == nil {
+        return;
+    }
+    autoreleasepool(|| unsafe {
+        let count = NSArray::count(urls);
+        for i in 0..count {
+            let url_obj = urls.objectAtIndex(i);
+            if url_obj == nil {
+                continue;
+            }
+            let abs_str = url_obj.absoluteString();
+            if abs_str == nil {
+                continue;
+            }
+            let c_str = abs_str.UTF8String();
+            if c_str.is_null() {
+                continue;
+            }
+            let url = CStr::from_ptr(c_str).to_string_lossy().into_owned();
+            log::debug!("URL received by service delegate: {}", url);
+            std::thread::spawn(move || crate::handle_url_scheme(url));
+        }
+    });
+}
+
+/// FFI callback invoked by `tao`'s macOS `TaoAppDelegateParent`
+/// (`applicationShouldHandleReopen:hasVisibleWindows:`).
+///
+/// Triggered when the user clicks the Dock or `/Applications` icon while the Flutter main window
+/// is closed and `--server` is the active process for this bundle identifier.
+#[no_mangle]
+pub extern "C" fn service_should_handle_reopen(
+    _obj: &objc::runtime::Object,
+    _sel: objc::runtime::Sel,
+    _sender: id,
+    _has_visible_windows: BOOL,
+) -> BOOL {
+    log::debug!("Service delegate received reopen; invoking main window");
+    std::thread::spawn(move || crate::handle_url_scheme(String::new()));
+    // Prevent default tao/AppKit reopen behavior on the headless `--server` process.
+    NO
 }
 
 /// Get all resolutions of the display. The resolutions are:
@@ -2358,5 +2486,39 @@ mod update_tests {
         }
 
         std::fs::remove_dir_all(test_dir).unwrap();
+    }
+
+    #[test]
+    fn agent_plist_enforces_unconditional_keep_alive() {
+        let agent_plist = PRIVILEGES_SCRIPTS_DIR
+            .get_file("agent.plist")
+            .expect("embedded agent.plist")
+            .contents_utf8()
+            .expect("utf8 agent.plist");
+        assert!(
+            agent_plist.contains("<key>KeepAlive</key>\n        <true />"),
+            "agent.plist should set KeepAlive to true so launchd always restarts --server"
+        );
+        assert!(
+            !agent_plist.contains("AfterInitialDemand"),
+            "agent.plist should not contain deprecated AfterInitialDemand key"
+        );
+    }
+
+    #[test]
+    fn tao_delegate_ffi_symbols_are_exported_and_null_safe() {
+        // Ensures both extern "C" callbacks required by tao's macOS AppDelegate remain linked.
+        let reopen_fn: extern "C" fn(&objc::runtime::Object, objc::runtime::Sel, id, BOOL) -> BOOL =
+            service_should_handle_reopen;
+        let open_urls_fn: extern "C" fn(&objc::runtime::Object, objc::runtime::Sel, id, id) =
+            handle_open_urls;
+        assert_ne!(reopen_fn as usize, 0);
+        assert_ne!(open_urls_fn as usize, 0);
+
+        // Passing nil URLs array must be a safe no-op.
+        unsafe {
+            let dummy_obj = &*(std::ptr::NonNull::<objc::runtime::Object>::dangling().as_ptr());
+            open_urls_fn(dummy_obj, sel!(application:openURLs:), nil, nil);
+        }
     }
 }

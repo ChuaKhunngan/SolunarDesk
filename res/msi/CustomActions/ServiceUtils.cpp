@@ -47,6 +47,27 @@ bool MyCreateServiceW(LPCWSTR serviceName, LPCWSTR displayName, LPCWSTR binaryPa
     else
     {
         WcaLog(LOGMSG_STANDARD, "Service installed successfully\n");
+
+        SC_ACTION restartActions[3] = {
+            { SC_ACTION_RESTART, 5000 },
+            { SC_ACTION_RESTART, 5000 },
+            { SC_ACTION_RESTART, 5000 }
+        };
+        SERVICE_FAILURE_ACTIONSW failureActions = {};
+        failureActions.dwResetPeriod = 86400;
+        failureActions.cActions = 3;
+        failureActions.lpsaActions = restartActions;
+        if (!ChangeServiceConfig2W(schService, SERVICE_CONFIG_FAILURE_ACTIONS, &failureActions))
+        {
+            WcaLog(LOGMSG_STANDARD, "ChangeServiceConfig2W(FAILURE_ACTIONS) failed (%d)\n", GetLastError());
+        }
+
+        SERVICE_FAILURE_ACTIONS_FLAG failureFlag = {};
+        failureFlag.fFailureActionsOnNonCrashFailures = TRUE;
+        if (!ChangeServiceConfig2W(schService, SERVICE_CONFIG_FAILURE_ACTIONS_FLAG, &failureFlag))
+        {
+            WcaLog(LOGMSG_STANDARD, "ChangeServiceConfig2W(FAILURE_ACTIONS_FLAG) failed (%d)\n", GetLastError());
+        }
     }
 
     CloseServiceHandle(schService);
