@@ -52,7 +52,22 @@ The wizard walks you through:
 | **Relay v2** *(optional)* | `21127` | **TCP** | Private authenticated fallback relay (BYOR) |
 | **STUN** *(optional)* | `3478` | **UDP** | RFC 5389 NAT reflexive address discovery |
 
-### 4. Configure SolunarDesk Clients
+### 4. Reconfigure, Export JSON, or Uninstall Anytime
+
+The installer automatically saves a copy of itself to `/opt/solunar/install-solunar-server.sh`. Re-running it on an installed host opens an interactive management menu (works on both `systemd` and `OpenRC` Linux distros):
+
+```sh
+sudo sh /opt/solunar/install-solunar-server.sh
+```
+
+- **Reconfigure / Redeploy / Switch Role**: stops and removes the old role service first so ports don't shift and duplicate services aren't left behind, while preserving your previous ports, host, and Relay secret as defaults.
+- **View Status & Export Client JSON**: checks `systemd` / `OpenRC` service status and reprints the one-click import JSON.
+- **Restart Service**: restarts the active service.
+- **One-Click Uninstall**: stops, disables, and removes the service unit and binary, with an option to remove or keep `/opt/solunar`.
+
+Non-interactive flags are also supported: `--install`, `--status`, `--restart`, `--uninstall`, `--en` / `--zh`, and `-y`.
+
+### 5. Configure SolunarDesk Clients
 
 Enter the printed values into **SolunarDesk → Settings → Network** (or via environment variables):
 
