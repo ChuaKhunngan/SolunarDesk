@@ -129,6 +129,7 @@ pub fn init_sodium() {
 }
 
 pub fn global_init() -> bool {
+    hbb_common::verifier::ensure_default_crypto_provider();
     init_sodium();
     #[cfg(all(target_os = "linux", feature = "drm"))]
     crate::platform::linux::dispatch_wayland_display_probe();

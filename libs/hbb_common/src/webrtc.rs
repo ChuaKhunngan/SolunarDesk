@@ -652,6 +652,10 @@ impl WebRTCStream {
         // connection so the option takes effect on the next session, not the next start.
         webrtc::sctp::association::set_no_congestion_control(!Self::get_cc_enabled());
 
+        // Ensure rustls has a process-wide CryptoProvider before webrtc-dtls starts
+        // when both `ring` and `aws-lc-rs` crate features are active.
+        crate::verifier::ensure_default_crypto_provider();
+
         // Create the API object
         let api = APIBuilder::new().with_setting_engine(s).build();
 
