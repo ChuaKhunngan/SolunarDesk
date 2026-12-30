@@ -83,7 +83,16 @@ class _SolunarDualConnectPanelState extends State<SolunarDualConnectPanel> {
   final _jumpPassphraseCtrl = TextEditingController();
   bool _jumpUseKeyAuth = false;
 
+  // Optional SOCKS5 / HTTP Proxy fields
+  bool _useProxy = false;
+  SshProxyType _proxyType = SshProxyType.socks5;
+  final _proxyHostCtrl = TextEditingController(text: '127.0.0.1');
+  final _proxyPortCtrl = TextEditingController(text: '7890');
+  final _proxyUserCtrl = TextEditingController();
+  final _proxyPwCtrl = TextEditingController();
+
   final _hostListScrollCtrl = ScrollController();
+  final _sshFormScrollCtrl = ScrollController();
 
   List<SshConfigHostEntry> _sshConfigHosts = const [];
   List<SshConnectionProfile> _savedHosts = const [];
@@ -124,7 +133,12 @@ class _SolunarDualConnectPanelState extends State<SolunarDualConnectPanel> {
     _jumpPwCtrl.dispose();
     _jumpKeyPathCtrl.dispose();
     _jumpPassphraseCtrl.dispose();
+    _proxyHostCtrl.dispose();
+    _proxyPortCtrl.dispose();
+    _proxyUserCtrl.dispose();
+    _proxyPwCtrl.dispose();
     _hostListScrollCtrl.dispose();
+    _sshFormScrollCtrl.dispose();
     super.dispose();
   }
 
@@ -141,7 +155,10 @@ class _SolunarDualConnectPanelState extends State<SolunarDualConnectPanel> {
     );
   }
 
-  SshConnectionProfile? _buildProfile({bool requireJump = true}) {
+  SshConnectionProfile? _buildProfile({
+    bool requireJump = true,
+    bool requireProxy = true,
+  }) {
     final host = _hostCtrl.text.trim();
     final user = _userCtrl.text.trim();
     final port = int.tryParse(_portCtrl.text.trim()) ?? 22;
@@ -175,6 +192,25 @@ class _SolunarDualConnectPanelState extends State<SolunarDualConnectPanel> {
       }
     }
 
+    SshProxyConfig? proxy;
+    if (_useProxy) {
+      final pHost = _proxyHostCtrl.text.trim();
+      final pPort = int.tryParse(_proxyPortCtrl.text.trim()) ?? 0;
+      if (requireProxy && (pHost.isEmpty || pPort <= 0 || pPort > 65535)) {
+        widget.state.showToast(st('请完整填写有效的代理地址与端口'));
+        return null;
+      }
+      if (pHost.isNotEmpty && pPort > 0 && pPort <= 65535) {
+        proxy = SshProxyConfig(
+          type: _proxyType,
+          host: pHost,
+          port: pPort,
+          username: _proxyUserCtrl.text.trim(),
+          password: _proxyPwCtrl.text,
+        );
+      }
+    }
+
     return SshConnectionProfile(
       alias: _aliasCtrl.text.trim().isNotEmpty ? _aliasCtrl.text.trim() : host,
       host: host,
@@ -184,6 +220,7 @@ class _SolunarDualConnectPanelState extends State<SolunarDualConnectPanel> {
       privateKeyPath: _useKeyAuth ? _keyPathCtrl.text.trim() : '',
       passphrase: _useKeyAuth ? _passphraseCtrl.text : '',
       jumpHost: jump,
+      proxy: proxy,
     );
   }
 
@@ -194,7 +231,7 @@ class _SolunarDualConnectPanelState extends State<SolunarDualConnectPanel> {
   }
 
   Future<void> _saveCurrentHost() async {
-    final profile = _buildProfile(requireJump: false);
+    final profile = _buildProfile(requireJump: false, requireProxy: false);
     if (profile == null) return;
     await SolunarSshHostStore.saveHost(
       profile,
@@ -278,6 +315,16 @@ class _SolunarDualConnectPanelState extends State<SolunarDualConnectPanel> {
       } else {
         _useJumpHost = false;
       }
+      if (entry.parsedProxy != null && entry.parsedProxy!.isValid) {
+        _useProxy = true;
+        _proxyType = entry.parsedProxy!.type;
+        _proxyHostCtrl.text = entry.parsedProxy!.host;
+        _proxyPortCtrl.text = entry.parsedProxy!.port.toString();
+        _proxyUserCtrl.text = entry.parsedProxy!.username;
+        _proxyPwCtrl.text = entry.parsedProxy!.password;
+      } else {
+        _useProxy = false;
+      }
     });
   }
 
@@ -294,7 +341,8 @@ class _SolunarDualConnectPanelState extends State<SolunarDualConnectPanel> {
       _rememberPassword = p.password.isNotEmpty ||
           p.passphrase.isNotEmpty ||
           (p.jumpHost?.password.isNotEmpty ?? false) ||
-          (p.jumpHost?.passphrase.isNotEmpty ?? false);
+          (p.jumpHost?.passphrase.isNotEmpty ?? false) ||
+          (p.proxy?.password.isNotEmpty ?? false);
       if (p.jumpHost != null) {
         _useJumpHost = true;
         _jumpHostCtrl.text = p.jumpHost!.host;
@@ -308,6 +356,18 @@ class _SolunarDualConnectPanelState extends State<SolunarDualConnectPanel> {
         _useJumpHost = false;
         _jumpPwCtrl.clear();
         _jumpPassphraseCtrl.clear();
+      }
+      if (p.proxy != null && p.proxy!.isValid) {
+        _useProxy = true;
+        _proxyType = p.proxy!.type;
+        _proxyHostCtrl.text = p.proxy!.host;
+        _proxyPortCtrl.text = p.proxy!.port.toString();
+        _proxyUserCtrl.text = p.proxy!.username;
+        _proxyPwCtrl.text = p.proxy!.password;
+      } else {
+        _useProxy = false;
+        _proxyUserCtrl.clear();
+        _proxyPwCtrl.clear();
       }
     });
   }
@@ -652,14 +712,20 @@ class _SolunarDualConnectPanelState extends State<SolunarDualConnectPanel> {
         ),
       );
       for (final h in _savedHosts) {
+        final badge = h.jumpHost != null
+            ? 'via ${h.jumpHost!.host}'
+            : (h.proxy != null && h.proxy!.isValid ? h.proxy!.badgeLabel : null);
+        final icon = h.jumpHost != null
+            ? Icons.alt_route_rounded
+            : (h.proxy != null && h.proxy!.isValid
+                ? Icons.vpn_lock_rounded
+                : Icons.dns_outlined);
         items.add(
           _HostLibraryTile(
             title: h.alias.isNotEmpty ? h.alias : h.host,
             subtitle: h.displayLabel,
-            badge: h.jumpHost != null ? 'via ${h.jumpHost!.host}' : null,
-            icon: h.jumpHost != null
-                ? Icons.alt_route_rounded
-                : Icons.dns_outlined,
+            badge: badge,
+            icon: icon,
             selected: currentHost == h.host && currentUser == h.username,
             onTap: () => _applySavedHost(h),
             onDelete: () => _deleteSavedHost(h),
@@ -697,14 +763,20 @@ class _SolunarDualConnectPanelState extends State<SolunarDualConnectPanel> {
         ),
       );
       for (final h in _sshConfigHosts) {
+        final badge = h.proxyJump.isNotEmpty
+            ? 'via ${h.proxyJump}'
+            : h.parsedProxy?.badgeLabel;
+        final icon = h.proxyJump.isNotEmpty
+            ? Icons.alt_route_rounded
+            : (h.parsedProxy != null
+                ? Icons.vpn_lock_rounded
+                : Icons.terminal_rounded);
         items.add(
           _HostLibraryTile(
             title: h.alias,
             subtitle: '${h.user.isNotEmpty ? '${h.user}@' : ''}${h.hostName}',
-            badge: h.proxyJump.isNotEmpty ? 'via ${h.proxyJump}' : null,
-            icon: h.proxyJump.isNotEmpty
-                ? Icons.alt_route_rounded
-                : Icons.terminal_rounded,
+            badge: badge,
+            icon: icon,
             selected: currentHost == h.hostName &&
                 (h.user.isEmpty || currentUser == h.user),
             onTap: () => _applyConfigHost(h),
@@ -841,9 +913,15 @@ class _SolunarDualConnectPanelState extends State<SolunarDualConnectPanel> {
   }
 
   Widget _buildSshFormBody(SolunarColors c) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
+    return Scrollbar(
+      controller: _sshFormScrollCtrl,
+      thumbVisibility: false,
+      child: SingleChildScrollView(
+        controller: _sshFormScrollCtrl,
+        padding: const EdgeInsets.only(right: 6),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
         // Row 1: Host + Port
         Row(
           children: [
@@ -1255,7 +1333,132 @@ class _SolunarDualConnectPanelState extends State<SolunarDualConnectPanel> {
             ],
           ),
         ),
+        const SizedBox(height: 8),
+        // Compact SOCKS5 / HTTP Proxy box
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+          decoration: BoxDecoration(
+            color: c.bgInput,
+            borderRadius: BorderRadius.circular(9),
+            border: Border.all(
+              color: _useProxy ? c.borderAccent : c.borderSubtle,
+            ),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                children: [
+                  Icon(
+                    Icons.vpn_lock_rounded,
+                    size: 14,
+                    color: _useProxy ? c.accentPrimary : c.textSecondary,
+                  ),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      st('经由代理 (SOCKS5 / HTTP)'),
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w600,
+                        color: c.textPrimary,
+                      ),
+                    ),
+                  ),
+                  SolunarSwitch(
+                    value: _useProxy,
+                    onChanged: (v) => setState(() => _useProxy = v),
+                  ),
+                ],
+              ),
+              if (_useProxy) ...[
+                const SizedBox(height: 7),
+                Row(
+                  children: [
+                    ChoiceChip(
+                      visualDensity: VisualDensity.compact,
+                      label: const Text('SOCKS5',
+                          style: TextStyle(fontSize: 10.5)),
+                      selected: _proxyType == SshProxyType.socks5,
+                      onSelected: (_) =>
+                          setState(() => _proxyType = SshProxyType.socks5),
+                    ),
+                    const SizedBox(width: 4),
+                    ChoiceChip(
+                      visualDensity: VisualDensity.compact,
+                      label:
+                          const Text('HTTP', style: TextStyle(fontSize: 10.5)),
+                      selected: _proxyType == SshProxyType.http,
+                      onSelected: (_) =>
+                          setState(() => _proxyType = SshProxyType.http),
+                    ),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: TextField(
+                        controller: _proxyHostCtrl,
+                        style: TextStyle(
+                          fontFamily: SolunarTheme.monoFont,
+                          fontSize: 12,
+                          color: c.textPrimary,
+                        ),
+                        decoration: _inputDecoration(c, hint: '127.0.0.1'),
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    SizedBox(
+                      width: 66,
+                      child: TextField(
+                        controller: _proxyPortCtrl,
+                        keyboardType: TextInputType.number,
+                        style: TextStyle(
+                          fontFamily: SolunarTheme.monoFont,
+                          fontSize: 12,
+                          color: c.textPrimary,
+                        ),
+                        decoration: _inputDecoration(c, hint: '7890'),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 6),
+                Row(
+                  children: [
+                    Expanded(
+                      child: TextField(
+                        controller: _proxyUserCtrl,
+                        style: TextStyle(
+                          fontFamily: SolunarTheme.monoFont,
+                          fontSize: 12,
+                          color: c.textPrimary,
+                        ),
+                        decoration:
+                            _inputDecoration(c, hint: st('代理用户名（可选）')),
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: TextField(
+                        controller: _proxyPwCtrl,
+                        obscureText: true,
+                        style: TextStyle(
+                          fontFamily: SolunarTheme.monoFont,
+                          fontSize: 12,
+                          color: c.textPrimary,
+                        ),
+                        decoration:
+                            _inputDecoration(c, hint: st('代理密码（可选）')),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 2),
+              ],
+            ],
+          ),
+        ),
       ],
+        ),
+      ),
     );
   }
 
