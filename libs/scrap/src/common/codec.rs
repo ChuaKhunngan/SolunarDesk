@@ -1866,11 +1866,25 @@ pub fn local_hardware_profile_json() -> String {
         }
 
         #[allow(unused_mut, unused_assignments)]
-        let (mut enc_h264, mut enc_h265, mut enc_av1, mut enc_i444, mut enc_hdr10) =
-            (false, false, false, false, false);
+        let (
+            mut enc_h264,
+            mut enc_h265,
+            mut enc_av1,
+            mut enc_sdr10,
+            mut enc_hdr10,
+            mut enc_i444_8bit,
+            mut enc_i444_10bit,
+        ) = (false, false, false, false, false, false, false);
         #[allow(unused_mut, unused_assignments)]
-        let (mut dec_h264, mut dec_h265, mut dec_av1, mut dec_hdr10) =
-            (false, false, false, false);
+        let (
+            mut dec_h264,
+            mut dec_h265,
+            mut dec_av1,
+            mut dec_sdr10,
+            mut dec_hdr10,
+            mut dec_i444_8bit,
+            mut dec_i444_10bit,
+        ) = (false, false, false, false, false, false, false);
         #[allow(unused_mut)]
         let mut vendors = Vec::<&'static str>::new();
 
@@ -1882,29 +1896,42 @@ pub fn local_hardware_profile_json() -> String {
             enc_h264 = !v_e264.is_empty();
             enc_h265 = !v_e265.is_empty();
             enc_av1 = !v_eav1.is_empty();
-            enc_i444 = v_e264
-                .iter()
-                .chain(v_e265.iter())
-                .any(|c| c.vendor == crate::vram::Driver::NV);
-            enc_hdr10 = enc_h265 || enc_av1;
+
+            let win_caps = ::hwcodec::common::query_windows_hardware_caps();
+
+            // AMD AMF and Intel QSV native encoders support 10-bit P010 for HEVC/AV1,
+            // while NVIDIA NVENC 10-bit and 4:4:4 are queried directly from nvEncGetEncodeCaps.
+            let has_non_nv_10bit_enc = v_e265.iter().chain(v_eav1.iter()).any(|c| {
+                matches!(c.vendor, crate::vram::Driver::AMF | crate::vram::Driver::MFX)
+            });
+            enc_sdr10 = win_caps.enc_nv_10bit || has_non_nv_10bit_enc;
+            enc_hdr10 = enc_sdr10;
+            enc_i444_8bit = win_caps.enc_nv_i444_8bit;
+            enc_i444_10bit = win_caps.enc_nv_i444_10bit;
 
             let vram_decodes = crate::hwcodec::HwCodecConfig::get().vram_decode;
-            dec_h264 = vram_decodes.iter().any(|d| {
-                d.driver == crate::vram::Driver::FFMPEG
-                    && d.luid != 0
-                    && d.data_format == hwcodec::common::DataFormat::H264
-            });
-            dec_h265 = vram_decodes.iter().any(|d| {
-                d.driver == crate::vram::Driver::FFMPEG
-                    && d.luid != 0
-                    && d.data_format == hwcodec::common::DataFormat::H265
-            });
-            dec_av1 = vram_decodes.iter().any(|d| {
-                d.driver == crate::vram::Driver::FFMPEG
-                    && d.luid != 0
-                    && d.data_format == hwcodec::common::DataFormat::AV1
-            });
-            dec_hdr10 = dec_h265 || dec_av1;
+            dec_h264 = win_caps.dec_h264
+                || vram_decodes.iter().any(|d| {
+                    d.driver == crate::vram::Driver::FFMPEG
+                        && d.luid != 0
+                        && d.data_format == hwcodec::common::DataFormat::H264
+                });
+            dec_h265 = win_caps.dec_h265
+                || vram_decodes.iter().any(|d| {
+                    d.driver == crate::vram::Driver::FFMPEG
+                        && d.luid != 0
+                        && d.data_format == hwcodec::common::DataFormat::H265
+                });
+            dec_av1 = win_caps.dec_av1
+                || vram_decodes.iter().any(|d| {
+                    d.driver == crate::vram::Driver::FFMPEG
+                        && d.luid != 0
+                        && d.data_format == hwcodec::common::DataFormat::AV1
+                });
+            dec_sdr10 = win_caps.dec_sdr10;
+            dec_hdr10 = win_caps.dec_hdr10;
+            dec_i444_8bit = win_caps.dec_i444_8bit;
+            dec_i444_10bit = win_caps.dec_i444_10bit;
 
             for drv in v_e265
                 .iter()
@@ -1923,6 +1950,8 @@ pub fn local_hardware_profile_json() -> String {
                 }
             }
         }
+        let enc_i444 = enc_i444_8bit || enc_i444_10bit;
+        let dec_i444 = dec_i444_8bit || dec_i444_10bit;
         let engine = if vendors.is_empty() {
             "Software Fallback".to_string()
         } else {
@@ -1937,15 +1966,21 @@ pub fn local_hardware_profile_json() -> String {
                 "h264": enc_h264,
                 "h265": enc_h265,
                 "av1": enc_av1,
+                "sdr10": enc_sdr10,
                 "hdr10": enc_hdr10,
                 "i444": enc_i444,
+                "i444_8bit": enc_i444_8bit,
+                "i444_10bit": enc_i444_10bit,
             },
             "decode": {
                 "h264": dec_h264,
                 "h265": dec_h265,
                 "av1": dec_av1,
+                "sdr10": dec_sdr10,
                 "hdr10": dec_hdr10,
-                "i444": dec_h264 || dec_h265,
+                "i444": dec_i444,
+                "i444_8bit": dec_i444_8bit,
+                "i444_10bit": dec_i444_10bit,
             },
         })
         .to_string();
@@ -1986,15 +2021,21 @@ pub fn local_hardware_profile_json() -> String {
                     "h264": p.enc_h264,
                     "h265": p.enc_h265,
                     "av1": p.enc_av1,
+                    "sdr10": p.enc_sdr10,
                     "hdr10": p.enc_hdr10,
                     "i444": p.enc_i444,
+                    "i444_8bit": p.enc_i444_8bit,
+                    "i444_10bit": p.enc_i444_10bit,
                 },
                 "decode": {
                     "h264": p.dec_h264,
                     "h265": p.dec_h265,
                     "av1": p.dec_av1,
+                    "sdr10": p.dec_sdr10,
                     "hdr10": p.dec_hdr10,
                     "i444": p.dec_i444,
+                    "i444_8bit": p.dec_i444_8bit,
+                    "i444_10bit": p.dec_i444_10bit,
                 },
             })
             .to_string();
@@ -2010,15 +2051,21 @@ pub fn local_hardware_profile_json() -> String {
                     "h264": false,
                     "h265": false,
                     "av1": false,
+                    "sdr10": false,
                     "hdr10": false,
                     "i444": false,
+                    "i444_8bit": false,
+                    "i444_10bit": false,
                 },
                 "decode": {
                     "h264": false,
                     "h265": false,
                     "av1": false,
+                    "sdr10": false,
                     "hdr10": false,
                     "i444": false,
+                    "i444_8bit": false,
+                    "i444_10bit": false,
                 },
             })
             .to_string();

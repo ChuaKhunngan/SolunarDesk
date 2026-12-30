@@ -189,6 +189,19 @@ extern "C" int32_t hwcodec_is_physical_render_adapter(int64_t luid);
 extern "C" int32_t hwcodec_enum_dxgi_adapters(int64_t *luids, int32_t *vendors,
                                               int32_t max_count);
 
+typedef struct WinD3D11DecodeCapsFFI {
+  int32_t dec_h264;
+  int32_t dec_h265;
+  int32_t dec_av1;
+  int32_t dec_sdr10;
+  int32_t dec_hdr10;
+  int32_t dec_i444_8bit;
+  int32_t dec_i444_10bit;
+} WinD3D11DecodeCapsFFI;
+
+extern "C" void
+hwcodec_windows_query_d3d11_decode_caps(WinD3D11DecodeCapsFFI *out);
+
 extern "C" int32_t add_process_to_new_job(DWORD process_id);
 
 #endif

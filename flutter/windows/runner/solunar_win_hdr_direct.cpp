@@ -241,13 +241,23 @@ cbuffer HdrParams : register(b0) {
   float4 uv_rect;
 };
 
-float3 ycbcr_bt2020_to_rgb(float y, float2 cbcr) {
-  float yf = (y - 64.0 / 1023.0) * (1023.0 / 876.0);
-  float cb = (cbcr.x - 512.0 / 1023.0) * (1023.0 / 896.0);
-  float cr = (cbcr.y - 512.0 / 1023.0) * (1023.0 / 896.0);
+float3 ycbcr_bt2020_p010_to_rgb(float y, float2 cbcr) {
+  float yf = (y - 4096.0 / 65535.0) * (65535.0 / 56064.0);
+  float cb = (cbcr.x - 32768.0 / 65535.0) * (65535.0 / 57344.0);
+  float cr = (cbcr.y - 32768.0 / 65535.0) * (65535.0 / 57344.0);
   float r = yf + 1.4746 * cr;
   float g = yf - 0.164553 * cb - 0.571353 * cr;
   float b = yf + 1.8814 * cb;
+  return saturate(float3(r, g, b));
+}
+
+float3 ycbcr_bt709_p010_to_rgb(float y, float2 cbcr) {
+  float yf = (y - 4096.0 / 65535.0) * (65535.0 / 56064.0);
+  float cb = (cbcr.x - 32768.0 / 65535.0) * (65535.0 / 57344.0);
+  float cr = (cbcr.y - 32768.0 / 65535.0) * (65535.0 / 57344.0);
+  float r = yf + 1.5748 * cr;
+  float g = yf - 0.187324 * cb - 0.468124 * cr;
+  float b = yf + 1.8556 * cb;
   return saturate(float3(r, g, b));
 }
 
@@ -265,7 +275,8 @@ float3 sample_source(float2 uv) {
   if (input_mode == 1u) {
     float y = tex0.SampleLevel(lin_sampler, uv, 0).r;
     float2 cbcr = tex1.SampleLevel(lin_sampler, uv, 0).rg;
-    return ycbcr_bt2020_to_rgb(y, cbcr);
+    return (source_is_pq != 0u) ? ycbcr_bt2020_p010_to_rgb(y, cbcr)
+                                : ycbcr_bt709_p010_to_rgb(y, cbcr);
   } else if (input_mode == 2u) {
     float y = tex0.SampleLevel(lin_sampler, uv, 0).r;
     float2 cbcr = tex1.SampleLevel(lin_sampler, uv, 0).rg;
@@ -642,13 +653,23 @@ class HwndDirectPresenter {
 
     // Resolve the first available D3D11 texture to identify the GPU adapter.
     ID3D11Texture2D* first_tex = nullptr;
+    bool any_10bit_input = false;
     for (const auto& p : pieces_) {
       auto oit = tex_to_output.find(p.texture_id);
       if (oit == tex_to_output.end()) continue;
       auto tit = output_textures.find(oit->second);
       if (tit != output_textures.end() && tit->second.texture) {
-        first_tex = tit->second.texture.Get();
-        break;
+        ID3D11Texture2D* tex = tit->second.texture.Get();
+        if (!first_tex) {
+          first_tex = tex;
+        }
+        D3D11_TEXTURE2D_DESC td{};
+        tex->GetDesc(&td);
+        if (td.Format == DXGI_FORMAT_P010 ||
+            td.Format == DXGI_FORMAT_R10G10B10A2_UNORM ||
+            td.Format == DXGI_FORMAT_R16G16B16A16_FLOAT) {
+          any_10bit_input = true;
+        }
       }
     }
     if (!first_tex) {
@@ -684,7 +705,8 @@ class HwndDirectPresenter {
     QueryPerformanceCounter(&t0);
 
     if (!EnsurePipeline(src_adapter.Get(), src_luid, target_w, target_h,
-                        hdr_stream_active, max_cll, max_fall)) {
+                        hdr_stream_active, any_10bit_input, max_cll,
+                        max_fall)) {
       if (DetachVisualOnly() && out_need_ui_sync) {
         *out_need_ui_sync = true;
       }
@@ -893,6 +915,7 @@ class HwndDirectPresenter {
     sc_width_ = 0;
     sc_height_ = 0;
     output_is_hdr_ = false;
+    output_is_10bit_ = false;
     dirty_ = false;
   }
 
@@ -1106,6 +1129,7 @@ class HwndDirectPresenter {
                       UINT width,
                       UINT height,
                       bool hdr_stream_active,
+                      bool prefer_10bit_sdr,
                       uint32_t max_cll,
                       uint32_t max_fall) {
     if (!underlay_hwnd_ || !IsWindow(underlay_hwnd_)) {
@@ -1129,9 +1153,14 @@ class HwndDirectPresenter {
       return false;
     }
 
+    if (!has_adapter_luid_ || !SameLuid(adapter_luid_, adapter_luid)) {
+      sdr10_swapchain_unsupported_ = false;
+    }
     const bool hdr_out = cached_monitor_hdr_ && hdr_stream_active;
+    const bool want_sdr10 = !hdr_out && prefer_10bit_sdr && !sdr10_swapchain_unsupported_;
+    const bool want_10bit = hdr_out || want_sdr10;
     if (device_ && has_adapter_luid_ && SameLuid(adapter_luid_, adapter_luid) &&
-        swap_chain_ && output_is_hdr_ == hdr_out) {
+        swap_chain_ && output_is_hdr_ == hdr_out && output_is_10bit_ == want_10bit) {
       if (sc_width_ == width && sc_height_ == height) {
         return true;
       }
@@ -1194,8 +1223,8 @@ class HwndDirectPresenter {
     DXGI_SWAP_CHAIN_DESC1 sc_desc{};
     sc_desc.Width = width;
     sc_desc.Height = height;
-    sc_desc.Format = hdr_out ? DXGI_FORMAT_R10G10B10A2_UNORM
-                             : DXGI_FORMAT_B8G8R8A8_UNORM;
+    sc_desc.Format = want_10bit ? DXGI_FORMAT_R10G10B10A2_UNORM
+                                : DXGI_FORMAT_B8G8R8A8_UNORM;
     sc_desc.Stereo = FALSE;
     sc_desc.SampleDesc.Count = 1;
     sc_desc.SampleDesc.Quality = 0;
@@ -1206,9 +1235,19 @@ class HwndDirectPresenter {
     sc_desc.AlphaMode = DXGI_ALPHA_MODE_IGNORE;
     sc_desc.Flags = 0u;
 
+    bool actual_10bit = want_10bit;
     ComPtr<IDXGISwapChain1> sc1;
     hr = factory2->CreateSwapChainForComposition(device_.Get(), &sc_desc,
                                                  nullptr, &sc1);
+    if ((FAILED(hr) || !sc1) && want_sdr10) {
+      // Safe fallback to 8-bit BGRA if driver/MPO rejects SDR R10G10B10A2_UNORM.
+      sdr10_swapchain_unsupported_ = true;
+      actual_10bit = false;
+      sc_desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+      EmitDirectLog("[SolunarDirectDComp] SDR 10-bit SwapChain unsupported, falling back to B8G8R8A8_UNORM");
+      hr = factory2->CreateSwapChainForComposition(device_.Get(), &sc_desc,
+                                                   nullptr, &sc1);
+    }
     if (FAILED(hr) || !sc1) {
       ResetSwapChain();
       return false;
@@ -1220,9 +1259,12 @@ class HwndDirectPresenter {
     }
 
     output_is_hdr_ = hdr_out;
+    output_is_10bit_ = actual_10bit;
     if (output_is_hdr_) {
       swap_chain_->SetColorSpace1(DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020);
       ApplyHdrMetaData(max_cll, max_fall);
+    } else if (output_is_10bit_) {
+      swap_chain_->SetColorSpace1(DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709);
     }
 
     if (FAILED(DCompositionCreateDevice(dxgi_dev.Get(),
@@ -1321,6 +1363,8 @@ class HwndDirectPresenter {
   UINT sc_width_ = 0;
   UINT sc_height_ = 0;
   bool output_is_hdr_ = false;
+  bool output_is_10bit_ = false;
+  bool sdr10_swapchain_unsupported_ = false;
   bool dirty_ = false;
   bool visual_attached_ = false;
   bool hwnd_transparent_applied_ = false;

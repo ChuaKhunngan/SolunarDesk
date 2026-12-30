@@ -15,6 +15,7 @@
 #include <dxgi.h>
 
 #include "win.h"
+#include <cstring>
 #include "util.h"
 
 #define LOG_MODULE "WIN"
@@ -509,11 +510,11 @@ bool NativeDevice::ConvertScRgbFp16ToP010(ID3D11Texture2D *fp16In,
         return pow((c1 + c2 * Lm1) / (1.0 + c3 * Lm1), m2);
       }
       float4 main(float4 pos : SV_Position) : SV_Target {
-        float3 rgb709 = max(srcTex.Load(int3(int2(pos.xy), 0)).rgb, 0.0);
+        float3 rgb709 = srcTex.Load(int3(int2(pos.xy), 0)).rgb;
         float3 rgb2020 = max(mul(REC709_TO_REC2020, rgb709), 0.0);
         float3 pq = LinearToPQ(clamp(rgb2020 * (80.0 / 10000.0), 0.0, 1.0));
         float y = dot(pq, float3(0.2627, 0.6780, 0.0593));
-        float y16 = (64.0 + 876.0 * y) * (64.0 / 65535.0);
+        float y16 = round(clamp(64.0 + 876.0 * y, 64.0, 940.0)) * (64.0 / 65535.0);
         return float4(y16, 0.0, 0.0, 1.0);
       }
     )";
@@ -536,26 +537,27 @@ bool NativeDevice::ConvertScRgbFp16ToP010(ID3D11Texture2D *fp16In,
       }
       float3 SampleLinear709(int2 coord, int2 maxCoord) {
         int2 c = clamp(coord, int2(0, 0), maxCoord);
-        return max(srcTex.Load(int3(c, 0)).rgb, 0.0);
+        return srcTex.Load(int3(c, 0)).rgb;
       }
       float4 main(float4 pos : SV_Position) : SV_Target {
         uint texW = 0, texH = 0;
         srcTex.GetDimensions(texW, texH);
         int2 maxCoord = int2(max((int)texW - 1, 0), max((int)texH - 1, 0));
         int2 base = int2(pos.xy) * 2;
-        float3 rgb709 = 0.25 * (
-          SampleLinear709(base, maxCoord) +
-          SampleLinear709(base + int2(1, 0), maxCoord) +
-          SampleLinear709(base + int2(0, 1), maxCoord) +
-          SampleLinear709(base + int2(1, 1), maxCoord)
-        );
+        float3 row0 = 0.25 * SampleLinear709(base + int2(-1, 0), maxCoord) +
+                      0.50 * SampleLinear709(base, maxCoord) +
+                      0.25 * SampleLinear709(base + int2(1, 0), maxCoord);
+        float3 row1 = 0.25 * SampleLinear709(base + int2(-1, 1), maxCoord) +
+                      0.50 * SampleLinear709(base + int2(0, 1), maxCoord) +
+                      0.25 * SampleLinear709(base + int2(1, 1), maxCoord);
+        float3 rgb709 = 0.5 * (row0 + row1);
         float3 rgb2020 = max(mul(REC709_TO_REC2020, rgb709), 0.0);
         float3 pq = LinearToPQ(clamp(rgb2020 * (80.0 / 10000.0), 0.0, 1.0));
         float y = dot(pq, float3(0.2627, 0.6780, 0.0593));
         float cb = (pq.b - y) / 1.8814;
         float cr = (pq.r - y) / 1.4746;
-        float cb16 = (512.0 + 896.0 * cb) * (64.0 / 65535.0);
-        float cr16 = (512.0 + 896.0 * cr) * (64.0 / 65535.0);
+        float cb16 = round(clamp(512.0 + 896.0 * cb, 64.0, 960.0)) * (64.0 / 65535.0);
+        float cr16 = round(clamp(512.0 + 896.0 * cr, 64.0, 960.0)) * (64.0 / 65535.0);
         return float4(cb16, cr16, 0.0, 1.0);
       }
     )";
@@ -783,7 +785,7 @@ bool NativeDevice::ConvertScRgbFp16ToPq10(ID3D11Texture2D *fp16In, int width,
         return pow((c1 + c2 * Lm1) / (1.0 + c3 * Lm1), m2);
       }
       float4 main(float4 pos : SV_Position) : SV_Target {
-        float3 rgb709 = max(srcTex.Load(int3(int2(pos.xy), 0)).rgb, 0.0);
+        float3 rgb709 = srcTex.Load(int3(int2(pos.xy), 0)).rgb;
         float3 rgb2020 = mul(REC709_TO_REC2020, rgb709);
         float3 norm = clamp(rgb2020 * (80.0 / 10000.0), 0.0, 1.0);
         return float4(LinearToPQ(norm), 1.0);
@@ -936,18 +938,18 @@ bool NativeDevice::ConvertBgra8ToP010(ID3D11Texture2D *bgraIn,
       }
     )";
 
-    // Exact BT.709 Studio Range 10-bit P010 (Y in [64, 940], shifted << 6 into UNORM16).
+    // Exact BT.709 Studio Range 10-bit P010 (Y in [64, 940], rounded and shifted << 6 into UNORM16).
     static const char *kSdrYPsSrc = R"(
       Texture2D<float4> srcTex : register(t0);
       float4 main(float4 pos : SV_Position) : SV_Target {
         float3 rgb = saturate(srcTex.Load(int3(int2(pos.xy), 0)).rgb);
         float y = dot(rgb, float3(0.2126, 0.7152, 0.0722));
-        float y16 = clamp(64.0 + 876.0 * y, 64.0, 940.0) * (64.0 / 65535.0);
+        float y16 = round(clamp(64.0 + 876.0 * y, 64.0, 940.0)) * (64.0 / 65535.0);
         return float4(y16, 0.0, 0.0, 1.0);
       }
     )";
 
-    // Exact BT.709 Studio Range 10-bit P010 (Cb/Cr in [64, 960], 2x2 box average, shifted << 6 into UNORM16).
+    // Exact BT.709 Studio Range 10-bit P010 (Cb/Cr in [64, 960], LEFT-sited 6-tap filter, rounded and shifted << 6 into UNORM16).
     static const char *kSdrUvPsSrc = R"(
       Texture2D<float4> srcTex : register(t0);
       float3 SampleRgb(int2 coord, int2 maxCoord) {
@@ -959,17 +961,18 @@ bool NativeDevice::ConvertBgra8ToP010(ID3D11Texture2D *bgraIn,
         srcTex.GetDimensions(texW, texH);
         int2 maxCoord = int2(max((int)texW - 1, 0), max((int)texH - 1, 0));
         int2 base = int2(pos.xy) * 2;
-        float3 rgb = 0.25 * (
-          SampleRgb(base, maxCoord) +
-          SampleRgb(base + int2(1, 0), maxCoord) +
-          SampleRgb(base + int2(0, 1), maxCoord) +
-          SampleRgb(base + int2(1, 1), maxCoord)
-        );
+        float3 row0 = 0.25 * SampleRgb(base + int2(-1, 0), maxCoord) +
+                      0.50 * SampleRgb(base, maxCoord) +
+                      0.25 * SampleRgb(base + int2(1, 0), maxCoord);
+        float3 row1 = 0.25 * SampleRgb(base + int2(-1, 1), maxCoord) +
+                      0.50 * SampleRgb(base + int2(0, 1), maxCoord) +
+                      0.25 * SampleRgb(base + int2(1, 1), maxCoord);
+        float3 rgb = 0.5 * (row0 + row1);
         float y = dot(rgb, float3(0.2126, 0.7152, 0.0722));
         float cb = (rgb.b - y) / 1.8556;
         float cr = (rgb.r - y) / 1.5748;
-        float cb16 = clamp(512.0 + 896.0 * cb, 64.0, 960.0) * (64.0 / 65535.0);
-        float cr16 = clamp(512.0 + 896.0 * cr, 64.0, 960.0) * (64.0 / 65535.0);
+        float cb16 = round(clamp(512.0 + 896.0 * cb, 64.0, 960.0)) * (64.0 / 65535.0);
+        float cr16 = round(clamp(512.0 + 896.0 * cr, 64.0, 960.0)) * (64.0 / 65535.0);
         return float4(cb16, cr16, 0.0, 1.0);
       }
     )";
@@ -1853,4 +1856,135 @@ int32_t add_process_to_new_job(DWORD process_id) {
   CloseHandle(process_handle);
 
   return 0;
+}
+
+extern "C" void
+hwcodec_windows_query_d3d11_decode_caps(WinD3D11DecodeCapsFFI *out) {
+  if (!out)
+    return;
+  std::memset(out, 0, sizeof(WinD3D11DecodeCapsFFI));
+
+  // Standard DXVA / D3D11VA hardware decoder profile GUIDs:
+  // AV1 Main Profile 0 (8-bit & 10-bit 4:2:0)
+  static const GUID kAv1Profile0 = {
+      0xb8be4ccb, 0xcf53, 0x46ba, {0x8d, 0x59, 0xd6, 0xb8, 0xa6, 0xda, 0x5d, 0x2a}};
+  // DXVA_ModeHEVC_VLD_Main_444 (8-bit 4:4:4)
+  static const GUID kHevcMain444 = {
+      0x4008018f, 0xf537, 0x4b36, {0x98, 0xcf, 0x61, 0xaf, 0x8a, 0x2c, 0x1a, 0x33}};
+  // DXVA_ModeHEVC_VLD_Main10_444 (10-bit 4:4:4 standard DXVA)
+  static const GUID kHevcMain10_444 = {
+      0x0dabeffa, 0x4458, 0x4602, {0xbc, 0x03, 0x07, 0x95, 0x65, 0x9d, 0x61, 0x7c}};
+  // DXVA2_HEVC_VLD_Main444_10_Intel (10-bit 4:4:4 Intel Gen12+/Xe/Arc RExt)
+  static const GUID kHevcMain444_10_Intel = {
+      0x6a6a81ba, 0x912a, 0x485d, {0xb5, 0x7f, 0xcc, 0xd2, 0xd3, 0x7b, 0x8d, 0x94}};
+
+  auto isHybridHevc = [](UINT vendorId, UINT deviceId) -> bool {
+    if (vendorId == ADAPTER_VENDOR_INTEL) {
+      switch (deviceId & 0xFF00) {
+      case 0x0400:
+      case 0x0A00:
+      case 0x0D00:
+      case 0x1600:
+      case 0x2200:
+        return true;
+      default:
+        return false;
+      }
+    } else if (vendorId == ADAPTER_VENDOR_NVIDIA) {
+      if ((deviceId >= 0x1180 && deviceId <= 0x11BF) ||
+          (deviceId >= 0x11C0 && deviceId <= 0x11FF) ||
+          (deviceId >= 0x0FC0 && deviceId <= 0x0FFF) ||
+          (deviceId >= 0x1000 && deviceId <= 0x103F) ||
+          (deviceId >= 0x1280 && deviceId <= 0x12BF) ||
+          (deviceId >= 0x1340 && deviceId <= 0x137F) ||
+          (deviceId >= 0x1380 && deviceId <= 0x13BF) ||
+          (deviceId >= 0x13C0 && deviceId <= 0x13FF) ||
+          (deviceId >= 0x1617 && deviceId <= 0x161A) ||
+          (deviceId == 0x1667) ||
+          (deviceId >= 0x17C0 && deviceId <= 0x17FF)) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  ComPtr<IDXGIFactory1> factory;
+  if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&factory))) || !factory) {
+    return;
+  }
+
+  for (UINT idx = 0;; ++idx) {
+    ComPtr<IDXGIAdapter1> adapter;
+    if (factory->EnumAdapters1(idx, &adapter) == DXGI_ERROR_NOT_FOUND)
+      break;
+    if (!adapter)
+      continue;
+
+    DXGI_ADAPTER_DESC1 desc = {};
+    if (FAILED(adapter->GetDesc1(&desc)))
+      continue;
+    if (desc.VendorId == 0x1414 ||
+        (desc.Flags & (DXGI_ADAPTER_FLAG_SOFTWARE | DXGI_ADAPTER_FLAG_REMOTE))) {
+      continue;
+    }
+    int64_t luid = (((int64_t)desc.AdapterLuid.HighPart << 32) |
+                    (uint32_t)desc.AdapterLuid.LowPart);
+    if (luid != 0 && !hwcodec_is_physical_render_adapter(luid)) {
+      continue;
+    }
+
+    ComPtr<ID3D11Device> dev;
+    D3D_FEATURE_LEVEL fl = D3D_FEATURE_LEVEL_11_0;
+    if (FAILED(D3D11CreateDevice(adapter.Get(), D3D_DRIVER_TYPE_UNKNOWN,
+                                 nullptr, D3D11_CREATE_DEVICE_VIDEO_SUPPORT,
+                                 nullptr, 0, D3D11_SDK_VERSION, &dev, &fl,
+                                 nullptr)) ||
+        !dev) {
+      continue;
+    }
+
+    ComPtr<ID3D11VideoDevice> vdev;
+    if (FAILED(dev.As(&vdev)) || !vdev) {
+      continue;
+    }
+
+    const bool hybridHevc = isHybridHevc(desc.VendorId, desc.DeviceId);
+    const UINT count = vdev->GetVideoDecoderProfileCount();
+    for (UINT p = 0; p < count; ++p) {
+      GUID prof = {};
+      if (FAILED(vdev->GetVideoDecoderProfile(p, &prof)))
+        continue;
+
+      if (std::memcmp(&prof, &D3D11_DECODER_PROFILE_H264_VLD_NOFGT,
+                      sizeof(GUID)) == 0) {
+        out->dec_h264 = 1;
+      } else if (!hybridHevc &&
+                 std::memcmp(&prof, &D3D11_DECODER_PROFILE_HEVC_VLD_MAIN,
+                             sizeof(GUID)) == 0) {
+        out->dec_h265 = 1;
+      } else if (!hybridHevc &&
+                 std::memcmp(&prof, &D3D11_DECODER_PROFILE_HEVC_VLD_MAIN10,
+                             sizeof(GUID)) == 0) {
+        out->dec_sdr10 = 1;
+        out->dec_hdr10 = 1;
+      } else if (std::memcmp(&prof, &kAv1Profile0, sizeof(GUID)) == 0) {
+        out->dec_av1 = 1;
+        BOOL p010Sup = FALSE;
+        if (vdev->CheckVideoDecoderFormat(&kAv1Profile0, DXGI_FORMAT_P010,
+                                          &p010Sup) == S_OK &&
+            p010Sup) {
+          out->dec_sdr10 = 1;
+          out->dec_hdr10 = 1;
+        }
+      } else if (!hybridHevc &&
+                 std::memcmp(&prof, &kHevcMain444, sizeof(GUID)) == 0) {
+        out->dec_i444_8bit = 1;
+      } else if (!hybridHevc &&
+                 (std::memcmp(&prof, &kHevcMain10_444, sizeof(GUID)) == 0 ||
+                  std::memcmp(&prof, &kHevcMain444_10_Intel, sizeof(GUID)) ==
+                      0)) {
+        out->dec_i444_10bit = 1;
+      }
+    }
+  }
 }

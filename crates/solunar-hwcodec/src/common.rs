@@ -112,13 +112,19 @@ pub struct MacHardwareProfile {
     pub enc_h264: bool,
     pub enc_h265: bool,
     pub enc_av1: bool,
+    pub enc_sdr10: bool,
     pub enc_hdr10: bool,
     pub enc_i444: bool,
+    pub enc_i444_8bit: bool,
+    pub enc_i444_10bit: bool,
     pub dec_h264: bool,
     pub dec_h265: bool,
     pub dec_av1: bool,
+    pub dec_sdr10: bool,
     pub dec_hdr10: bool,
     pub dec_i444: bool,
+    pub dec_i444_8bit: bool,
+    pub dec_i444_10bit: bool,
 }
 
 #[cfg(target_os = "macos")]
@@ -137,13 +143,19 @@ pub fn query_macos_hardware_profile() -> MacHardwareProfile {
         enc_h264: i32,
         enc_h265: i32,
         enc_av1: i32,
+        enc_sdr10: i32,
         enc_hdr10: i32,
         enc_i444: i32,
+        enc_i444_8bit: i32,
+        enc_i444_10bit: i32,
         dec_h264: i32,
         dec_h265: i32,
         dec_av1: i32,
+        dec_sdr10: i32,
         dec_hdr10: i32,
         dec_i444: i32,
+        dec_i444_8bit: i32,
+        dec_i444_10bit: i32,
     }
 
     extern "C" {
@@ -174,14 +186,93 @@ pub fn query_macos_hardware_profile() -> MacHardwareProfile {
         enc_h264: raw.enc_h264 != 0,
         enc_h265: raw.enc_h265 != 0,
         enc_av1: raw.enc_av1 != 0,
+        enc_sdr10: raw.enc_sdr10 != 0,
         enc_hdr10: raw.enc_hdr10 != 0,
         enc_i444: raw.enc_i444 != 0,
+        enc_i444_8bit: raw.enc_i444_8bit != 0,
+        enc_i444_10bit: raw.enc_i444_10bit != 0,
         dec_h264: raw.dec_h264 != 0,
         dec_h265: raw.dec_h265 != 0,
         dec_av1: raw.dec_av1 != 0,
+        dec_sdr10: raw.dec_sdr10 != 0,
         dec_hdr10: raw.dec_hdr10 != 0,
         dec_i444: raw.dec_i444 != 0,
+        dec_i444_8bit: raw.dec_i444_8bit != 0,
+        dec_i444_10bit: raw.dec_i444_10bit != 0,
     }
+}
+
+#[cfg(windows)]
+#[derive(Debug, Clone, Default)]
+pub struct WinHardwareCaps {
+    pub enc_nv_10bit: bool,
+    pub enc_nv_i444_8bit: bool,
+    pub enc_nv_i444_10bit: bool,
+    pub dec_h264: bool,
+    pub dec_h265: bool,
+    pub dec_av1: bool,
+    pub dec_sdr10: bool,
+    pub dec_hdr10: bool,
+    pub dec_i444_8bit: bool,
+    pub dec_i444_10bit: bool,
+}
+
+#[cfg(windows)]
+pub fn query_windows_hardware_caps() -> WinHardwareCaps {
+    #[repr(C)]
+    struct WinD3D11DecodeCapsFFI {
+        dec_h264: i32,
+        dec_h265: i32,
+        dec_av1: i32,
+        dec_sdr10: i32,
+        dec_hdr10: i32,
+        dec_i444_8bit: i32,
+        dec_i444_10bit: i32,
+    }
+
+    extern "C" {
+        fn hwcodec_windows_query_d3d11_decode_caps(out: *mut WinD3D11DecodeCapsFFI);
+    }
+
+    let mut d3d: WinD3D11DecodeCapsFFI = unsafe { std::mem::zeroed() };
+    unsafe {
+        hwcodec_windows_query_d3d11_decode_caps(&mut d3d as *mut _);
+    }
+
+    let mut out = WinHardwareCaps {
+        enc_nv_10bit: false,
+        enc_nv_i444_8bit: false,
+        enc_nv_i444_10bit: false,
+        dec_h264: d3d.dec_h264 != 0,
+        dec_h265: d3d.dec_h265 != 0,
+        dec_av1: d3d.dec_av1 != 0,
+        dec_sdr10: d3d.dec_sdr10 != 0,
+        dec_hdr10: d3d.dec_hdr10 != 0,
+        dec_i444_8bit: d3d.dec_i444_8bit != 0,
+        dec_i444_10bit: d3d.dec_i444_10bit != 0,
+    };
+
+    #[cfg(feature = "vram")]
+    {
+        let mut nv: crate::vram::nv::NvHwCaps = unsafe { std::mem::zeroed() };
+        if unsafe { crate::vram::nv::nv_query_hw_caps(&mut nv as *mut _) } == 0 {
+            out.enc_nv_10bit = nv.enc_10bit != 0;
+            out.enc_nv_i444_8bit = nv.enc_i444_8bit != 0;
+            out.enc_nv_i444_10bit = nv.enc_i444_10bit != 0;
+            if nv.dec_10bit != 0 {
+                out.dec_sdr10 = true;
+                out.dec_hdr10 = true;
+            }
+            if nv.dec_i444_8bit != 0 {
+                out.dec_i444_8bit = true;
+            }
+            if nv.dec_i444_10bit != 0 {
+                out.dec_i444_10bit = true;
+            }
+        }
+    }
+
+    out
 }
 
 pub fn get_gpu_signature() -> u64 {

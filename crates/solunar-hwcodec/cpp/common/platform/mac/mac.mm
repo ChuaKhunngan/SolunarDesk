@@ -117,6 +117,9 @@ static int32_t hasHardwareEncoderProfile(CMVideoCodecType codecType, CFStringRef
         return 0;
     }
 
+    // Match real-time streaming path when probing profile support (best-effort).
+    VTSessionSetProperty(session, kVTCompressionPropertyKey_RealTime, kCFBooleanTrue);
+
     st = VTSessionSetProperty(session, kVTCompressionPropertyKey_ProfileLevel, profileLevel);
     if (st != noErr) {
         VTCompressionSessionInvalidate(session);
@@ -175,13 +178,19 @@ typedef struct MacHardwareProfileFFI {
     int32_t enc_h264;
     int32_t enc_h265;
     int32_t enc_av1;
+    int32_t enc_sdr10;
     int32_t enc_hdr10;
     int32_t enc_i444;
+    int32_t enc_i444_8bit;
+    int32_t enc_i444_10bit;
     int32_t dec_h264;
     int32_t dec_h265;
     int32_t dec_av1;
+    int32_t dec_sdr10;
     int32_t dec_hdr10;
     int32_t dec_i444;
+    int32_t dec_i444_8bit;
+    int32_t dec_i444_10bit;
 } MacHardwareProfileFFI;
 
 extern "C" void hwcodec_macos_query_hardware_profile(MacHardwareProfileFFI *out) {
@@ -215,18 +224,21 @@ extern "C" void hwcodec_macos_query_hardware_profile(MacHardwareProfileFFI *out)
     out->enc_h264 = hasHardwareEncoderForCodec(kCMVideoCodecType_H264);
     out->enc_h265 = hasHardwareEncoderForCodec(kCMVideoCodecType_HEVC);
     out->enc_av1 = hasHardwareEncoderForCodec(kSolunarCodecAV1);
-    out->enc_hdr10 = (out->enc_h265 && hasHardwareEncoderProfile(kCMVideoCodecType_HEVC, kVTProfileLevel_HEVC_Main10_AutoLevel)) ? 1 : 0;
-    out->enc_i444 = (out->enc_h265 && (
-        hasHardwareEncoderProfile(kCMVideoCodecType_HEVC, CFSTR("HEVC_Main444_AutoLevel")) ||
-        hasHardwareEncoderProfile(kCMVideoCodecType_HEVC, CFSTR("HEVC_Main44410_AutoLevel"))
-    )) ? 1 : 0;
+    out->enc_sdr10 = (out->enc_h265 && hasHardwareEncoderProfile(kCMVideoCodecType_HEVC, kVTProfileLevel_HEVC_Main10_AutoLevel)) ? 1 : 0;
+    out->enc_hdr10 = out->enc_sdr10;
+    out->enc_i444_8bit = (out->enc_h265 && hasHardwareEncoderProfile(kCMVideoCodecType_HEVC, CFSTR("HEVC_Main444_AutoLevel"))) ? 1 : 0;
+    out->enc_i444_10bit = (out->enc_h265 && hasHardwareEncoderProfile(kCMVideoCodecType_HEVC, CFSTR("HEVC_Main44410_AutoLevel"))) ? 1 : 0;
+    out->enc_i444 = (out->enc_i444_8bit || out->enc_i444_10bit) ? 1 : 0;
 
     out->dec_h264 = VTIsHardwareDecodeSupported(kCMVideoCodecType_H264) ? 1 : 0;
     out->dec_h265 = VTIsHardwareDecodeSupported(kCMVideoCodecType_HEVC) ? 1 : 0;
     out->dec_av1 = VTIsHardwareDecodeSupported(kSolunarCodecAV1) ? 1 : 0;
-    // VideoToolbox HEVC Main10 and AV1 hardware decoders natively output 10-bit P010 HDR10.
-    out->dec_hdr10 = (out->dec_h265 || out->dec_av1) ? 1 : 0;
-    out->dec_i444 = out->enc_i444;
+    // VideoToolbox HEVC Main10 and AV1 hardware decoders natively output 10-bit P010.
+    out->dec_sdr10 = (out->dec_h265 || out->dec_av1) ? 1 : 0;
+    out->dec_hdr10 = out->dec_sdr10;
+    out->dec_i444_8bit = out->enc_i444_8bit;
+    out->dec_i444_10bit = out->enc_i444_10bit;
+    out->dec_i444 = (out->dec_i444_8bit || out->dec_i444_10bit) ? 1 : 0;
 }
 
 extern "C" uint64_t GetHwcodecGpuSignature() {

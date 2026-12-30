@@ -62,9 +62,20 @@ typedef struct NvdecNativeTelemetry {
   int32_t direct_interop;        // 1 if direct zero-copy onto D3D11 ring, 0 if staging copy
 } NvdecNativeTelemetry;
 
+typedef struct NvHwCaps {
+  int32_t enc_10bit;
+  int32_t enc_i444_8bit;
+  int32_t enc_i444_10bit;
+  int32_t dec_10bit;
+  int32_t dec_i444_8bit;
+  int32_t dec_i444_10bit;
+} NvHwCaps;
+
 int nv_encode_driver_support();
 
 int nv_decode_driver_support();
+
+int nv_query_hw_caps(NvHwCaps *out);
 
 // --- Native NVENC Encoder ---
 void *nvenc_native_new_encoder(void *handle, int64_t luid, int32_t dataFormat,

@@ -172,8 +172,8 @@ const CudaApi *GetCudaApi() {
   return &g_cuda_api;
 }
 
-// Embedded PTX 6.0 (sm_50+) kernels for BT.601 studio-range BGRA <-> YUV444P
-// conversion entirely inside GPU VRAM.
+// Embedded PTX 6.0 (sm_50+) kernels for BT.709 studio-range BGRA <-> YUV444P
+// conversion entirely inside GPU VRAM (matching NVENC BT.709 VUI metadata).
 constexpr char kSolunarYuv444Ptx[] = R"PTX(
 .version 6.0
 .target sm_50
@@ -224,17 +224,17 @@ constexpr char kSolunarYuv444Ptx[] = R"PTX(
     ld.global.u8 %r14, [%rd4+1];
     ld.global.u8 %r15, [%rd4+2];
 
-    mul.lo.s32 %r16, %r15, 66;
-    mad.lo.s32 %r16, %r14, 129, %r16;
-    mad.lo.s32 %r16, %r13, 25, %r16;
+    mul.lo.s32 %r16, %r15, 47;
+    mad.lo.s32 %r16, %r14, 157, %r16;
+    mad.lo.s32 %r16, %r13, 16, %r16;
     add.s32 %r16, %r16, 128;
     shr.s32 %r16, %r16, 8;
     add.s32 %r16, %r16, 16;
     max.s32 %r16, %r16, 16;
     min.s32 %r16, %r16, 235;
 
-    mul.lo.s32 %r17, %r15, -38;
-    mad.lo.s32 %r17, %r14, -74, %r17;
+    mul.lo.s32 %r17, %r15, -26;
+    mad.lo.s32 %r17, %r14, -86, %r17;
     mad.lo.s32 %r17, %r13, 112, %r17;
     add.s32 %r17, %r17, 128;
     shr.s32 %r17, %r17, 8;
@@ -243,8 +243,8 @@ constexpr char kSolunarYuv444Ptx[] = R"PTX(
     min.s32 %r17, %r17, 240;
 
     mul.lo.s32 %r18, %r15, 112;
-    mad.lo.s32 %r18, %r14, -94, %r18;
-    mad.lo.s32 %r18, %r13, -18, %r18;
+    mad.lo.s32 %r18, %r14, -102, %r18;
+    mad.lo.s32 %r18, %r13, -10, %r18;
     add.s32 %r18, %r18, 128;
     shr.s32 %r18, %r18, 8;
     add.s32 %r18, %r18, 128;
@@ -341,21 +341,21 @@ DONE_ENC:
     mul.lo.s32 %r20, %r17, 298;
     add.s32 %r20, %r20, 128;
 
-    // R = clamp((298*C + 409*E + 128) >> 8, 0, 255)
-    mad.lo.s32 %r21, %r19, 409, %r20;
+    // R = clamp((298*C + 459*E + 128) >> 8, 0, 255)
+    mad.lo.s32 %r21, %r19, 459, %r20;
     shr.s32 %r21, %r21, 8;
     max.s32 %r21, %r21, 0;
     min.s32 %r21, %r21, 255;
 
-    // G = clamp((298*C - 100*D - 208*E + 128) >> 8, 0, 255)
-    mad.lo.s32 %r22, %r18, -100, %r20;
-    mad.lo.s32 %r22, %r19, -208, %r22;
+    // G = clamp((298*C - 55*D - 136*E + 128) >> 8, 0, 255)
+    mad.lo.s32 %r22, %r18, -55, %r20;
+    mad.lo.s32 %r22, %r19, -136, %r22;
     shr.s32 %r22, %r22, 8;
     max.s32 %r22, %r22, 0;
     min.s32 %r22, %r22, 255;
 
-    // B = clamp((298*C + 516*D + 128) >> 8, 0, 255)
-    mad.lo.s32 %r23, %r18, 516, %r20;
+    // B = clamp((298*C + 541*D + 128) >> 8, 0, 255)
+    mad.lo.s32 %r23, %r18, 541, %r20;
     shr.s32 %r23, %r23, 8;
     max.s32 %r23, %r23, 0;
     min.s32 %r23, %r23, 255;

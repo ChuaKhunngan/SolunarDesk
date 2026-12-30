@@ -39,9 +39,13 @@ struct VertexOut {
 struct SolunarDirectUniforms {
     uint fullRange;
     uint colorMatrix; // 0 = BT.601 (SMPTE170M), 1 = BT.709
-    uint _pad0;
-    uint _pad1;
-    float4 uvRect; // (originX, originY, width, height) in normalized [0, 1]
+    uint is10Bit;     // 0 = 8-bit UNORM, 1 = 10-bit P010 (UNORM16 << 6)
+    uint isP3;        // 0 = sRGB/BT.709 primaries, 1 = Display P3 primaries
+    float4 uvRect;    // (originX, originY, width, height) in normalized [0, 1]
+    float edrHeadroom; // Live NSScreen.maximumExtendedDynamicRangeColorComponentValue (>= 1.0)
+    float _pad2;
+    float _pad3;
+    float _pad4;
 };
 
 inline float2 map_uv(float2 baseUv, float4 uvRect) {
@@ -61,10 +65,15 @@ vertex VertexOut solunar_fullscreen_vs(uint vid [[vertex_id]]) {
     return out;
 }
 
-inline float3 ycbcr_to_rgb(float y, float2 cbcr, uint fullRange, uint colorMatrix) {
+inline float3 ycbcr_to_rgb(float y, float2 cbcr, uint fullRange, uint colorMatrix, uint is10Bit) {
     if (fullRange == 0u) {
-        y = (y - (16.0 / 255.0)) * (255.0 / 219.0);
-        cbcr *= (255.0 / 224.0);
+        if (is10Bit != 0u) {
+            y = (y - (4096.0 / 65535.0)) * (65535.0 / 56064.0);
+            cbcr *= (65535.0 / 57344.0);
+        } else {
+            y = (y - (16.0 / 255.0)) * (255.0 / 219.0);
+            cbcr *= (255.0 / 224.0);
+        }
     }
     float r, g, b;
     if (colorMatrix == 1u) {
@@ -86,10 +95,12 @@ inline float3 sample_nv12(texture2d<float, access::sample> texY,
                           sampler s,
                           float2 uv,
                           uint fullRange,
-                          uint colorMatrix) {
+                          uint colorMatrix,
+                          uint is10Bit) {
     float y = texY.sample(s, uv).r;
-    float2 cbcr = texUV.sample(s, uv).rg - float2(0.5, 0.5);
-    return ycbcr_to_rgb(y, cbcr, fullRange, colorMatrix);
+    float mid = (is10Bit != 0u) ? (32768.0 / 65535.0) : (128.0 / 255.0);
+    float2 cbcr = texUV.sample(s, uv).rg - float2(mid, mid);
+    return ycbcr_to_rgb(y, cbcr, fullRange, colorMatrix, is10Bit);
 }
 
 fragment float4 solunar_nv12_fs(VertexOut in [[stage_in]],
@@ -98,7 +109,7 @@ fragment float4 solunar_nv12_fs(VertexOut in [[stage_in]],
                                     sampler linSampler [[sampler(0)]],
                                     constant SolunarDirectUniforms& u [[buffer(0)]]) {
     float2 uv = map_uv(in.uv, u.uvRect);
-    float3 c = sample_nv12(texY, texUV, linSampler, uv, u.fullRange, u.colorMatrix);
+    float3 c = sample_nv12(texY, texUV, linSampler, uv, u.fullRange, u.colorMatrix, u.is10Bit);
     return float4(c, 1.0);
 }
 
@@ -150,7 +161,18 @@ fragment float4 solunar_p010_pq_fs(VertexOut in [[stage_in]],
                                        constant SolunarDirectUniforms& u [[buffer(0)]]) {
     float2 uv = map_uv(in.uv, u.uvRect);
     float3 c = sample_p010_bt2020(texY, texUV, linSampler, uv, u.fullRange);
-    return float4(pq_to_linear_edr(c), 1.0);
+    float3 lin2020 = pq_to_linear_edr(c);
+    float maxHeadroom = max(u.edrHeadroom, 1.0);
+    // Luminance-preserving soft shoulder roll-off into the display's live EDR headroom.
+    // Below 85% of live headroom: exact 1:1 passthrough with C1-continuous knee.
+    float lum = dot(lin2020, float3(0.2627, 0.6780, 0.0593));
+    float knee = maxHeadroom * 0.85;
+    if (lum > knee && maxHeadroom > knee + 1e-4) {
+        float span = maxHeadroom - knee;
+        float mappedLum = knee + span * tanh((lum - knee) / max(span, 1e-4));
+        lin2020 *= (mappedLum / max(lum, 1e-6));
+    }
+    return float4(max(lin2020, float3(0.0)), 1.0);
 }
 
 fragment float4 solunar_p010_pq_tonemap_fs(VertexOut in [[stage_in]],
@@ -187,9 +209,9 @@ inline float3 sample_yuv444(texture2d<float, access::sample> texY,
                             uint fullRange,
                             uint colorMatrix) {
     float y = texY.sample(s, uv).r;
-    float cb = texU.sample(s, uv).r - 0.5;
-    float cr = texV.sample(s, uv).r - 0.5;
-    return ycbcr_to_rgb(y, float2(cb, cr), fullRange, colorMatrix);
+    float cb = texU.sample(s, uv).r - (128.0 / 255.0);
+    float cr = texV.sample(s, uv).r - (128.0 / 255.0);
+    return ycbcr_to_rgb(y, float2(cb, cr), fullRange, colorMatrix, 0u);
 }
 
 fragment float4 solunar_yuv444_fs(VertexOut in [[stage_in]],
@@ -203,14 +225,24 @@ fragment float4 solunar_yuv444_fs(VertexOut in [[stage_in]],
     return float4(c, 1.0);
 }
 
-inline float3 srgb_to_linear_bt2020(float3 srgb) {
-    float3 lin709 = select(srgb / 12.92, pow((srgb + 0.055) / 1.055, float3(2.4)), srgb > float3(0.04045));
-    // Linear Rec.709 (sRGB) -> Linear ITU-R BT.2020 (D65) for EDR rgba16Float output
-    float3 lin2020 = float3(
-        0.6274040 * lin709.r + 0.3292820 * lin709.g + 0.0433136 * lin709.b,
-        0.0690970 * lin709.r + 0.9195400 * lin709.g + 0.0113612 * lin709.b,
-        0.0163916 * lin709.r + 0.0880132 * lin709.g + 0.8955950 * lin709.b
-    );
+inline float3 sdr_to_linear_bt2020(float3 sdr, uint isP3) {
+    float3 lin = select(sdr / 12.92, pow((sdr + 0.055) / 1.055, float3(2.4)), sdr > float3(0.04045));
+    float3 lin2020;
+    if (isP3 != 0u) {
+        // Linear Display P3 (D65) -> Linear ITU-R BT.2020 (D65) for EDR rgba16Float output
+        lin2020 = float3(
+             0.7538330 * lin.r + 0.1985974 * lin.g + 0.0475696 * lin.b,
+             0.0457438 * lin.r + 0.9417772 * lin.g + 0.0124790 * lin.b,
+            -0.0012103 * lin.r + 0.0176017 * lin.g + 0.9836086 * lin.b
+        );
+    } else {
+        // Linear Rec.709 (sRGB) -> Linear ITU-R BT.2020 (D65) for EDR rgba16Float output
+        lin2020 = float3(
+            0.6274040 * lin.r + 0.3292820 * lin.g + 0.0433136 * lin.b,
+            0.0690970 * lin.r + 0.9195400 * lin.g + 0.0113612 * lin.b,
+            0.0163916 * lin.r + 0.0880132 * lin.g + 0.8955950 * lin.b
+        );
+    }
     return max(lin2020, float3(0.0));
 }
 
@@ -220,8 +252,8 @@ fragment float4 solunar_nv12_edr_fs(VertexOut in [[stage_in]],
                                         sampler linSampler [[sampler(0)]],
                                         constant SolunarDirectUniforms& u [[buffer(0)]]) {
     float2 uv = map_uv(in.uv, u.uvRect);
-    float3 c = sample_nv12(texY, texUV, linSampler, uv, u.fullRange, u.colorMatrix);
-    return float4(srgb_to_linear_bt2020(c), 1.0);
+    float3 c = sample_nv12(texY, texUV, linSampler, uv, u.fullRange, u.colorMatrix, u.is10Bit);
+    return float4(sdr_to_linear_bt2020(c, u.isP3), 1.0);
 }
 
 fragment float4 solunar_bgra_edr_fs(VertexOut in [[stage_in]],
@@ -230,7 +262,7 @@ fragment float4 solunar_bgra_edr_fs(VertexOut in [[stage_in]],
                                         constant SolunarDirectUniforms& u [[buffer(0)]]) {
     float2 uv = map_uv(in.uv, u.uvRect);
     float3 c = texRGBA.sample(linSampler, uv).rgb;
-    return float4(srgb_to_linear_bt2020(c), 1.0);
+    return float4(sdr_to_linear_bt2020(c, u.isP3), 1.0);
 }
 
 fragment float4 solunar_yuv444_edr_fs(VertexOut in [[stage_in]],
@@ -241,19 +273,23 @@ fragment float4 solunar_yuv444_edr_fs(VertexOut in [[stage_in]],
                                           constant SolunarDirectUniforms& u [[buffer(0)]]) {
     float2 uv = map_uv(in.uv, u.uvRect);
     float3 c = sample_yuv444(texY, texU, texV, linSampler, uv, u.fullRange, u.colorMatrix);
-    return float4(srgb_to_linear_bt2020(c), 1.0);
+    return float4(sdr_to_linear_bt2020(c, u.isP3), 1.0);
 }
 """
 
 private struct SolunarDirectUniformsSwift {
     var fullRange: UInt32
     var colorMatrix: UInt32
-    var _pad0: UInt32 = 0
-    var _pad1: UInt32 = 0
+    var is10Bit: UInt32 = 0
+    var isP3: UInt32 = 0
     var uvX: Float = 0.0
     var uvY: Float = 0.0
     var uvW: Float = 1.0
     var uvH: Float = 1.0
+    var edrHeadroom: Float = 1.0
+    var _pad2: Float = 0.0
+    var _pad3: Float = 0.0
+    var _pad4: Float = 0.0
 }
 
 /// Native CAMetalLayer NSView mounted underneath FlutterView for zero-compositor
@@ -310,6 +346,10 @@ final class SolunarMetalDirectRenderer {
     private let hdr10PqPipeline: MTLRenderPipelineState?
     private let hdr10PqTonemapPipeline: MTLRenderPipelineState?
     private let yuv444Pipeline: MTLRenderPipelineState?
+    private let nv12Pipeline10: MTLRenderPipelineState?
+    private let bgraPipeline10: MTLRenderPipelineState?
+    private let hdr10PqTonemapPipeline10: MTLRenderPipelineState?
+    private let yuv444Pipeline10: MTLRenderPipelineState?
     private let nv12EdrPipeline: MTLRenderPipelineState?
     private let bgraEdrPipeline: MTLRenderPipelineState?
     private let yuv444EdrPipeline: MTLRenderPipelineState?
@@ -393,12 +433,16 @@ final class SolunarMetalDirectRenderer {
                 d1.fragmentFunction = fsNv12
                 d1.colorAttachments[0].pixelFormat = .bgra8Unorm
                 self.nv12Pipeline = try? dev.makeRenderPipelineState(descriptor: d1)
+                d1.colorAttachments[0].pixelFormat = .bgr10a2Unorm
+                self.nv12Pipeline10 = try? dev.makeRenderPipelineState(descriptor: d1)
 
                 let d2 = MTLRenderPipelineDescriptor()
                 d2.vertexFunction = vs
                 d2.fragmentFunction = fsBgra
                 d2.colorAttachments[0].pixelFormat = .bgra8Unorm
                 self.bgraPipeline = try? dev.makeRenderPipelineState(descriptor: d2)
+                d2.colorAttachments[0].pixelFormat = .bgr10a2Unorm
+                self.bgraPipeline10 = try? dev.makeRenderPipelineState(descriptor: d2)
 
                 if let fsHdr = lib.makeFunction(name: "solunar_p010_pq_fs") {
                     let d3 = MTLRenderPipelineDescriptor()
@@ -416,8 +460,11 @@ final class SolunarMetalDirectRenderer {
                     d3Tm.fragmentFunction = fsHdrTm
                     d3Tm.colorAttachments[0].pixelFormat = .bgra8Unorm
                     self.hdr10PqTonemapPipeline = try? dev.makeRenderPipelineState(descriptor: d3Tm)
+                    d3Tm.colorAttachments[0].pixelFormat = .bgr10a2Unorm
+                    self.hdr10PqTonemapPipeline10 = try? dev.makeRenderPipelineState(descriptor: d3Tm)
                 } else {
                     self.hdr10PqTonemapPipeline = nil
+                    self.hdr10PqTonemapPipeline10 = nil
                 }
 
                 if let fs444 = lib.makeFunction(name: "solunar_yuv444_fs") {
@@ -426,8 +473,11 @@ final class SolunarMetalDirectRenderer {
                     d4.fragmentFunction = fs444
                     d4.colorAttachments[0].pixelFormat = .bgra8Unorm
                     self.yuv444Pipeline = try? dev.makeRenderPipelineState(descriptor: d4)
+                    d4.colorAttachments[0].pixelFormat = .bgr10a2Unorm
+                    self.yuv444Pipeline10 = try? dev.makeRenderPipelineState(descriptor: d4)
                 } else {
                     self.yuv444Pipeline = nil
+                    self.yuv444Pipeline10 = nil
                 }
 
                 if let fsNv12Edr = lib.makeFunction(name: "solunar_nv12_edr_fs") {
@@ -465,6 +515,10 @@ final class SolunarMetalDirectRenderer {
                 self.hdr10PqPipeline = nil
                 self.hdr10PqTonemapPipeline = nil
                 self.yuv444Pipeline = nil
+                self.nv12Pipeline10 = nil
+                self.bgraPipeline10 = nil
+                self.hdr10PqTonemapPipeline10 = nil
+                self.yuv444Pipeline10 = nil
                 self.nv12EdrPipeline = nil
                 self.bgraEdrPipeline = nil
                 self.yuv444EdrPipeline = nil
@@ -480,6 +534,10 @@ final class SolunarMetalDirectRenderer {
             self.hdr10PqPipeline = nil
             self.hdr10PqTonemapPipeline = nil
             self.yuv444Pipeline = nil
+            self.nv12Pipeline10 = nil
+            self.bgraPipeline10 = nil
+            self.hdr10PqTonemapPipeline10 = nil
+            self.yuv444Pipeline10 = nil
             self.nv12EdrPipeline = nil
             self.bgraEdrPipeline = nil
             self.yuv444EdrPipeline = nil
@@ -755,7 +813,12 @@ final class SolunarMetalDirectRenderer {
             || fmt == kCVPixelFormatType_420YpCbCr10BiPlanarFullRange
             || fmt == OSType(0x34343466)) ? 1 : 0
         let colorMatrix = detectYuvMatrixMode(for: pixelBuffer)
-        var uniforms = SolunarDirectUniformsSwift(fullRange: fullRange, colorMatrix: colorMatrix)
+        var uniforms = SolunarDirectUniformsSwift(
+            fullRange: fullRange,
+            colorMatrix: colorMatrix,
+            is10Bit: isP010 ? 1 : 0,
+            isP3: isDisplayP3(pixelBuffer) ? 1 : 0
+        )
 
         if isNv12_8 || isBiPlanar444 || isP010 {
             guard let pipe = (isHdr10Pq ? (self.hdr10PqTonemapPipeline ?? self.nv12Pipeline) : self.nv12Pipeline) else {
@@ -1173,16 +1236,24 @@ final class SolunarMetalDirectRenderer {
         isYuv444Planar: Bool,
         isHdr10Pq: Bool
     ) {
-        // Query per-screen EDR/HDR capability so mixed XDR + SDR monitors each get
-        // their optimal pipeline (true HDR10 EDR vs soft-shoulder SDR tonemap).
+        // Query per-screen EDR/HDR capability and live headroom so mixed XDR + SDR monitors
+        // get their optimal pipeline (dynamic EDR headroom roll-off vs soft-shoulder SDR tonemap).
         let screenSupportsHdr: Bool = {
             if let scr = entry.window?.screen {
                 return scr.maximumPotentialExtendedDynamicRangeColorComponentValue > 1.05
             }
             return false
         }()
+        let edrHeadroom: Float = {
+            if let scr = entry.window?.screen {
+                return max(Float(scr.maximumExtendedDynamicRangeColorComponentValue), 1.0)
+            }
+            return 1.0
+        }()
         let useNativeHdr = isHdr10Pq && screenSupportsHdr && self.hdr10PqPipeline != nil
         let useTonemapHdr = isHdr10Pq && !useNativeHdr && self.hdr10PqTonemapPipeline != nil
+        let useSdr10 = !useNativeHdr && isP010 && self.nv12Pipeline10 != nil
+            && (!useTonemapHdr || self.hdr10PqTonemapPipeline10 != nil)
         let chromaStr = (isBiPlanar444 || isYuv444Planar) ? "4:4:4" : ((isNv12_8 || isP010) ? "4:2:0" : "")
         os_unfair_lock_lock(&self.lock)
         entry.screenSupportsHdr = screenSupportsHdr
@@ -1203,7 +1274,7 @@ final class SolunarMetalDirectRenderer {
                   let cache = self.textureCache,
                   let sampler = self.sampler else { return }
             let layer = metalView.metalLayer
-            let targetFmt: MTLPixelFormat = useNativeHdr ? .rgba16Float : .bgra8Unorm
+            let targetFmt: MTLPixelFormat = useNativeHdr ? .rgba16Float : (useSdr10 ? .bgr10a2Unorm : .bgra8Unorm)
             if layer.pixelFormat != targetFmt {
                 layer.pixelFormat = targetFmt
             }
@@ -1231,12 +1302,13 @@ final class SolunarMetalDirectRenderer {
             var uniforms = SolunarDirectUniformsSwift(
                 fullRange: fullRange,
                 colorMatrix: colorMatrix,
-                _pad0: 0,
-                _pad1: 0,
+                is10Bit: isP010 ? 1 : 0,
+                isP3: self.isDisplayP3(pixelBuffer) ? 1 : 0,
                 uvX: Float(uvRect.origin.x),
                 uvY: Float(uvRect.origin.y),
                 uvW: Float(uvRect.size.width),
-                uvH: Float(uvRect.size.height)
+                uvH: Float(uvRect.size.height),
+                edrHeadroom: edrHeadroom
             )
 
             var retainedTextures: [CVMetalTexture] = []
@@ -1245,9 +1317,9 @@ final class SolunarMetalDirectRenderer {
                 if useNativeHdr {
                     chosenPipe = self.hdr10PqPipeline
                 } else if useTonemapHdr {
-                    chosenPipe = self.hdr10PqTonemapPipeline
+                    chosenPipe = useSdr10 ? self.hdr10PqTonemapPipeline10 : self.hdr10PqTonemapPipeline
                 } else {
-                    chosenPipe = self.nv12Pipeline
+                    chosenPipe = useSdr10 ? self.nv12Pipeline10 : self.nv12Pipeline
                 }
                 guard let pipe = chosenPipe else {
                     enc.endEncoding()
@@ -1365,6 +1437,12 @@ final class SolunarMetalDirectRenderer {
             }
             return false
         }()
+        let edrHeadroom: Float = {
+            if let scr = entry.window?.screen {
+                return max(Float(scr.maximumExtendedDynamicRangeColorComponentValue), 1.0)
+            }
+            return 1.0
+        }()
         os_unfair_lock_lock(&self.lock)
         let ownerKey = entry.key
         let pieces = entry.pieces
@@ -1378,6 +1456,8 @@ final class SolunarMetalDirectRenderer {
         os_unfair_lock_unlock(&self.lock)
 
         var anyHdr10Pq = false
+        var anyP010 = false
+        var anyYuv444Planar = false
         var detectedChroma = ""
         for item in resolved {
             let fmt = CVPixelBufferGetPixelFormatType(item.pb)
@@ -1385,10 +1465,14 @@ final class SolunarMetalDirectRenderer {
                 || fmt == kCVPixelFormatType_420YpCbCr10BiPlanarFullRange
             let isBiPlanar444 = fmt == OSType(0x34343476) || fmt == OSType(0x34343466)
             let isYuv444Planar = CVPixelBufferGetPlaneCount(item.pb) == 3 && self.yuv444Pipeline != nil
+            if isYuv444Planar {
+                anyYuv444Planar = true
+            }
             if detectedChroma.isEmpty {
                 detectedChroma = (isBiPlanar444 || isYuv444Planar) ? "4:4:4" : "4:2:0"
             }
             if isP010 {
+                anyP010 = true
                 if let trc = CVBufferGetAttachment(item.pb, kCVImageBufferTransferFunctionKey, nil)?.takeUnretainedValue(),
                    CFEqual(trc, kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ) {
                     anyHdr10Pq = true
@@ -1397,6 +1481,9 @@ final class SolunarMetalDirectRenderer {
         }
 
         let useNativeHdr = anyHdr10Pq && screenSupportsHdr && self.hdr10PqPipeline != nil
+        let useSdr10 = !useNativeHdr && anyP010 && self.nv12Pipeline10 != nil && self.bgraPipeline10 != nil
+            && (!anyHdr10Pq || self.hdr10PqTonemapPipeline10 != nil)
+            && (!anyYuv444Planar || self.yuv444Pipeline10 != nil)
         os_unfair_lock_lock(&self.lock)
         entry.screenSupportsHdr = screenSupportsHdr
         entry.streamIsHdr10Pq = anyHdr10Pq
@@ -1417,14 +1504,15 @@ final class SolunarMetalDirectRenderer {
                   let cache = self.textureCache,
                   let sampler = self.sampler else { return }
             let layer = metalView.metalLayer
-            let targetFmt: MTLPixelFormat = useNativeHdr ? .rgba16Float : .bgra8Unorm
+            let targetFmt: MTLPixelFormat = useNativeHdr ? .rgba16Float : (useSdr10 ? .bgr10a2Unorm : .bgra8Unorm)
             if layer.pixelFormat != targetFmt {
                 layer.pixelFormat = targetFmt
             }
+            let allSdrP3 = !resolved.isEmpty && resolved.allSatisfy { self.isDisplayP3($0.pb) }
             let targetColorSpace: CGColorSpace?
             if useNativeHdr {
                 targetColorSpace = self.hdrColorSpace
-            } else if anyHdr10Pq {
+            } else if anyHdr10Pq || allSdrP3 {
                 targetColorSpace = self.sdrP3ColorSpace ?? self.sdrSrgbColorSpace
             } else {
                 targetColorSpace = self.sdrSrgbColorSpace
@@ -1475,20 +1563,21 @@ final class SolunarMetalDirectRenderer {
                 var uniforms = SolunarDirectUniformsSwift(
                     fullRange: fullRange,
                     colorMatrix: colorMatrix,
-                    _pad0: 0,
-                    _pad1: 0,
+                    is10Bit: isP010 ? 1 : 0,
+                    isP3: self.isDisplayP3(pb) ? 1 : 0,
                     uvX: Float(piece.srcUv.origin.x),
                     uvY: Float(piece.srcUv.origin.y),
                     uvW: Float(piece.srcUv.size.width),
-                    uvH: Float(piece.srcUv.size.height)
+                    uvH: Float(piece.srcUv.size.height),
+                    edrHeadroom: edrHeadroom
                 )
 
                 if isNv12_8 || isBiPlanar444 || isP010 {
                     let chosenPipe: MTLRenderPipelineState?
                     if pieceIsHdr10Pq {
-                        chosenPipe = useNativeHdr ? self.hdr10PqPipeline : self.hdr10PqTonemapPipeline
+                        chosenPipe = useNativeHdr ? self.hdr10PqPipeline : (useSdr10 ? self.hdr10PqTonemapPipeline10 : self.hdr10PqTonemapPipeline)
                     } else {
-                        chosenPipe = useNativeHdr ? (self.nv12EdrPipeline ?? self.nv12Pipeline) : self.nv12Pipeline
+                        chosenPipe = useNativeHdr ? (self.nv12EdrPipeline ?? self.nv12Pipeline) : (useSdr10 ? self.nv12Pipeline10 : self.nv12Pipeline)
                     }
                     guard let pipe = chosenPipe else { continue }
                     let wY = CVPixelBufferGetWidthOfPlane(pb, 0)
@@ -1514,7 +1603,7 @@ final class SolunarMetalDirectRenderer {
                     enc.setFragmentBytes(&uniforms, length: MemoryLayout<SolunarDirectUniformsSwift>.size, index: 0)
                     enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
                 } else if isYuv444Planar {
-                    guard let pipe = useNativeHdr ? (self.yuv444EdrPipeline ?? self.yuv444Pipeline) : self.yuv444Pipeline else { continue }
+                    guard let pipe = useNativeHdr ? (self.yuv444EdrPipeline ?? self.yuv444Pipeline) : (useSdr10 ? self.yuv444Pipeline10 : self.yuv444Pipeline) else { continue }
                     let wY = CVPixelBufferGetWidthOfPlane(pb, 0)
                     let hY = CVPixelBufferGetHeightOfPlane(pb, 0)
                     let wU = CVPixelBufferGetWidthOfPlane(pb, 1)
@@ -1543,7 +1632,7 @@ final class SolunarMetalDirectRenderer {
                     enc.setFragmentBytes(&uniforms, length: MemoryLayout<SolunarDirectUniformsSwift>.size, index: 0)
                     enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
                 } else {
-                    guard let pipe = useNativeHdr ? (self.bgraEdrPipeline ?? self.bgraPipeline) : self.bgraPipeline else { continue }
+                    guard let pipe = useNativeHdr ? (self.bgraEdrPipeline ?? self.bgraPipeline) : (useSdr10 ? self.bgraPipeline10 : self.bgraPipeline) else { continue }
                     let w = CVPixelBufferGetWidth(pb)
                     let h = CVPixelBufferGetHeight(pb)
                     var cvTex: CVMetalTexture?
