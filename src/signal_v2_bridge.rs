@@ -55,7 +55,7 @@ use solunar_pulse::protocol::{
 };
 use solunar_transport::direct_p2p::{
     advertise_udp, bind_udp_to_physical_nic, bind_udp_to_physical_nic_for,
-    connect_tcp_to_physical_nic, egress_varies, is_fake_tun_ip, is_lan_ip,
+    connect_tcp_to_physical_nic, egress_varies, is_fake_tun_ip, is_lan_ip, is_tun_active,
     local_global_ipv6_addrs, normalize_socket_addr, note_egress, our_direct_info,
     outbound_lan_ip, punch_candidates, spawn_birthday_sockets, warm_gateway, PortHint, PunchPlan,
 };
@@ -801,20 +801,45 @@ fn parse_ws_host_port(url: &str) -> Option<(String, u16)> {
 }
 
 fn should_try_direct_bypass_tun_wss(addr: &str) -> bool {
-    if Config::get_socks().is_some()
-        || Config::get_option("solunar-bypass-tun").eq_ignore_ascii_case("N")
-    {
+    if Config::get_socks().is_some() {
+        return false;
+    }
+    if is_tun_active() && Config::get_option("solunar-bypass-tun").eq_ignore_ascii_case("N") {
         return false;
     }
     !is_local_signal_addr(addr)
 }
 
-/// Connect Signal v2 WSS directly over the host's physical NIC (bypassing proxy TUN
-/// and Fake-IP DNS). Callers fall back to the OS/TUN route if the corporate firewall
-/// resets TLS SNI or blocks direct egress.
+/// Dial TCP to the resolved Signal v2 IP:
+/// - When a proxy TUN is active, bind to the physical NIC to bypass TUN.
+/// - When no TUN is active, dial via the normal OS route so TLS 1.3 ECH still
+///   protects the handshake against enterprise/ISP SNI resets.
+async fn connect_direct_signal_tcp(
+    target: SocketAddr,
+    wait: Duration,
+) -> ResultType<(TcpStream, String)> {
+    match connect_tcp_to_physical_nic(target, wait).await {
+        Ok((tcp, nic)) => Ok((tcp, format!("physical NIC {nic} (bypassing TUN)"))),
+        Err(phys_err) => {
+            if is_tun_active() {
+                return Err(phys_err);
+            }
+            let tcp = timeout(wait, TcpStream::connect(target))
+                .await
+                .context("direct OS-route TCP connect timeout")?
+                .with_context(|| format!("direct OS-route TCP connect failed ({target})"))?;
+            let _ = tcp.set_nodelay(true);
+            Ok((tcp, "direct OS route".to_owned()))
+        }
+    }
+}
+
+/// Connect Signal v2 WSS directly (binding to the physical NIC when a proxy TUN
+/// is active, or using the OS default route when TUN is off) with native TLS 1.3
+/// ECH first so enterprise/ISP SNI filters never reset the handshake.
 async fn connect_ws_bypass_tun(addr: &str) -> ResultType<WsFramedStream> {
     let (host, port) = parse_ws_host_port(addr)
-        .ok_or_else(|| anyhow!("invalid WSS URL for bypass-TUN: {addr}"))?;
+        .ok_or_else(|| anyhow!("invalid WSS URL for direct/ECH WSS: {addr}"))?;
     let is_wss = addr.starts_with("wss://");
     let (targets, ech_config): (Vec<SocketAddr>, Option<Vec<u8>>) = if let Ok(ip) = host.parse::<IpAddr>() {
         (vec![SocketAddr::new(ip, port)], None)
@@ -824,7 +849,7 @@ async fn connect_ws_bypass_tun(addr: &str) -> ResultType<WsFramedStream> {
             resolve_host_ech_bypass_fake_ip(&host, SIGNAL_DIRECT_DNS_TIMEOUT),
         );
         if ips.is_empty() {
-            bail!("bypass-TUN DNS returned no IPv4 for {host}");
+            bail!("direct DNS returned no IPv4 for {host}");
         }
         (
             ips.into_iter()
@@ -836,7 +861,7 @@ async fn connect_ws_bypass_tun(addr: &str) -> ResultType<WsFramedStream> {
     } else {
         let ips = resolve_host_v4_bypass_fake_ip(&host, SIGNAL_DIRECT_DNS_TIMEOUT).await;
         if ips.is_empty() {
-            bail!("bypass-TUN DNS returned no IPv4 for {host}");
+            bail!("direct DNS returned no IPv4 for {host}");
         }
         (
             ips.into_iter()
@@ -847,26 +872,26 @@ async fn connect_ws_bypass_tun(addr: &str) -> ResultType<WsFramedStream> {
         )
     };
     let ws_timeout_ms = SIGNAL_DIRECT_WS_TIMEOUT.as_millis() as u64;
-    let mut last_err = anyhow!("no physical-NIC target for {addr}");
+    let mut last_err = anyhow!("no direct target for {addr}");
     for target in targets {
         // 1) Try TLS 1.3 ECH first when DNS HTTPS RR published an ECHConfigList
         //    so enterprise SNI filters never see the real signaling domain.
         if let Some(ref ech) = ech_config {
-            match connect_tcp_to_physical_nic(target, SIGNAL_DIRECT_TCP_TIMEOUT).await {
-                Ok((tcp, nic)) => {
+            match connect_direct_signal_tcp(target, SIGNAL_DIRECT_TCP_TIMEOUT).await {
+                Ok((tcp, route_desc)) => {
                     match WsFramedStream::new_with_tcp_ech(addr, tcp, Some(ech), ws_timeout_ms).await {
                         Ok(ws) => {
                             log::info!(
-                                "signal_v2: WSS connected directly via physical NIC {nic} -> {target} (bypassing TUN, TLS ECH enabled)"
+                                "signal_v2: WSS connected directly via {route_desc} -> {target} (TLS ECH enabled)"
                             );
                             return Ok(ws);
                         }
                         Err(err) => {
                             log::info!(
-                                "signal_v2: physical-NIC ECH WSS failed via {nic} -> {target}: {err:#}; trying standard TLS"
+                                "signal_v2: direct ECH WSS failed via {route_desc} -> {target}: {err:#}; trying standard TLS"
                             );
                             last_err = anyhow!(
-                                "physical-NIC ECH WSS failed via {nic} -> {target}: {err:#}"
+                                "direct ECH WSS failed via {route_desc} -> {target}: {err:#}"
                             );
                         }
                     }
@@ -877,19 +902,19 @@ async fn connect_ws_bypass_tun(addr: &str) -> ResultType<WsFramedStream> {
                 }
             }
         }
-        // 2) Standard TLS over physical NIC (handles networks without ECH or ECH-stripping firewalls).
-        match connect_tcp_to_physical_nic(target, SIGNAL_DIRECT_TCP_TIMEOUT).await {
-            Ok((tcp, nic)) => {
+        // 2) Standard TLS over the direct socket (handles networks without ECH or ECH-stripping firewalls).
+        match connect_direct_signal_tcp(target, SIGNAL_DIRECT_TCP_TIMEOUT).await {
+            Ok((tcp, route_desc)) => {
                 match WsFramedStream::new_with_tcp(addr, tcp, ws_timeout_ms).await {
                     Ok(ws) => {
                         log::info!(
-                            "signal_v2: WSS connected directly via physical NIC {nic} -> {target} (bypassing TUN)"
+                            "signal_v2: WSS connected directly via {route_desc} -> {target}"
                         );
                         return Ok(ws);
                     }
                     Err(err) => {
                         last_err = anyhow!(
-                            "physical-NIC WSS/TLS handshake failed via {nic} -> {target}: {err:#}"
+                            "direct WSS/TLS handshake failed via {route_desc} -> {target}: {err:#}"
                         );
                     }
                 }
@@ -910,7 +935,7 @@ impl SignalConn {
                     Ok(ws) => return Ok(Self::Ws(ws)),
                     Err(err) => {
                         log::info!(
-                            "signal_v2: physical-NIC direct WSS failed ({addr}): {err:#}; falling back to OS/TUN route"
+                            "signal_v2: direct/ECH WSS failed ({addr}): {err:#}; falling back to OS/TUN route"
                         );
                     }
                 }
