@@ -13,7 +13,11 @@ use crate::{
 };
 use async_recursion::async_recursion;
 use bytes::{Bytes, BytesMut};
-use futures::{future::Either, SinkExt, StreamExt};
+use futures::{
+    future::Either,
+    stream::{SplitSink, SplitStream},
+    SinkExt, StreamExt,
+};
 use std::{
     io::{self, Error, ErrorKind},
     net::SocketAddr,
@@ -85,6 +89,70 @@ pub struct WsFramedStream {
     addr: SocketAddr,
     encrypt: Option<Encrypt>,
     send_timeout: u64,
+}
+
+pub struct WsFramedReadHalf {
+    stream: SplitStream<WsStream>,
+}
+
+pub struct WsFramedWriteHalf {
+    sink: SplitSink<WsStream, WsMessage>,
+    send_timeout: u64,
+}
+
+impl WsFramedReadHalf {
+    #[inline]
+    pub async fn next(&mut self) -> Option<Result<BytesMut, Error>> {
+        while let Some(msg) = self.stream.next().await {
+            let msg = match msg {
+                Ok(msg) => msg,
+                Err(e) => {
+                    log::error!("{}", e);
+                    return Some(Err(match e {
+                        tungstenite::Error::Io(err) => err,
+                        err => Error::new(ErrorKind::Other, err),
+                    }));
+                }
+            };
+            match msg {
+                WsMessage::Binary(data) => return Some(Ok(BytesMut::from(&data[..]))),
+                WsMessage::Text(text) => return Some(Ok(BytesMut::from(text.as_bytes()))),
+                WsMessage::Close(_) => return None,
+                _ => continue,
+            }
+        }
+        None
+    }
+}
+
+impl WsFramedWriteHalf {
+    pub async fn send_bytes(&mut self, bytes: Bytes) -> ResultType<()> {
+        let msg = WsMessage::Binary(bytes);
+        if self.send_timeout > 0 {
+            timeout(
+                Duration::from_millis(self.send_timeout),
+                self.sink.send(msg),
+            )
+            .await??
+        } else {
+            self.sink.send(msg).await?
+        };
+        Ok(())
+    }
+
+    pub async fn send_text(&mut self, text: impl Into<String>) -> ResultType<()> {
+        let msg = WsMessage::Text(text.into().into());
+        if self.send_timeout > 0 {
+            timeout(
+                Duration::from_millis(self.send_timeout),
+                self.sink.send(msg),
+            )
+            .await??
+        } else {
+            self.sink.send(msg).await?
+        };
+        Ok(())
+    }
 }
 
 impl WsFramedStream {
@@ -200,7 +268,7 @@ impl WsFramedStream {
             .await??
             .map(Either::Right)
         } else {
-            let disable_nagle = false;
+            let disable_nagle = true;
             timeout(
                 Duration::from_millis(ms_timeout),
                 connect_async_tls_with_config(request, ws_config, disable_nagle, connector),
@@ -318,6 +386,19 @@ impl WsFramedStream {
         Ok(ws)
     }
 
+    /// Split an unencrypted WebSocket stream into independent read/write halves
+    /// so full-duplex tasks never cancel `next()` during `send()`.
+    pub fn into_split(self) -> (WsFramedReadHalf, WsFramedWriteHalf) {
+        let (sink, stream) = self.stream.split();
+        (
+            WsFramedReadHalf { stream },
+            WsFramedWriteHalf {
+                sink,
+                send_timeout: self.send_timeout,
+            },
+        )
+    }
+
     #[inline]
     pub fn set_raw(&mut self) {
         self.encrypt = None;
@@ -386,6 +467,20 @@ impl WsFramedStream {
 
     pub async fn send_bytes(&mut self, bytes: Bytes) -> ResultType<()> {
         let msg = WsMessage::Binary(bytes);
+        if self.send_timeout > 0 {
+            timeout(
+                Duration::from_millis(self.send_timeout),
+                self.stream.send(msg),
+            )
+            .await??
+        } else {
+            self.stream.send(msg).await?
+        };
+        Ok(())
+    }
+
+    pub async fn send_text(&mut self, text: impl Into<String>) -> ResultType<()> {
+        let msg = WsMessage::Text(text.into().into());
         if self.send_timeout > 0 {
             timeout(
                 Duration::from_millis(self.send_timeout),

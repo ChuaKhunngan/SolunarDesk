@@ -1365,7 +1365,7 @@ fn local_lan_sockets(udp_port: u16) -> Vec<SocketAddr> {
     out
 }
 
-fn outbound_lan_ip() -> Option<IpAddr> {
+pub fn outbound_lan_ip() -> Option<IpAddr> {
     // Prefer an active physical NIC's private IPv4 address first so a proxy TUN
     // (198.18.0.1 or 172.19.0.1/30) owning the default route never shadows the LAN IP.
     #[cfg(not(target_os = "ios"))]

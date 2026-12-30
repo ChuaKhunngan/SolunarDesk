@@ -3708,7 +3708,7 @@ checksum = "5971ac85611da7067dbfcabef3c70ebb5606018acd9e2a3903a0da507521e0d5"
 
 [[package]]
 name = "hbb_common"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "anyhow",
  "async-recursion",
@@ -7906,11 +7906,11 @@ version = "2.0.0"
 
 [[package]]
 name = "solunar-protocol"
-version = "0.2.4"
+version = "0.3.0"
 
 [[package]]
 name = "solunar-pulse"
-version = "1.8.0"
+version = "2.0.0"
 dependencies = [
  "aes-gcm",
  "bytes",
@@ -7925,8 +7925,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "solunar-server"
+version = "2.0.0"
+dependencies = [
+ "bytes",
+ "sha2",
+ "solunar-protocol",
+ "solunar-pulse",
+ "solunar-transport",
+ "tokio",
+]
+
+[[package]]
 name = "solunar-transport"
-version = "0.5.5"
+version = "0.6.0"
 dependencies = [
  "default-net",
  "dlopen",
@@ -8024,6 +8036,7 @@ dependencies = [
  "shutdown_hooks",
  "softbuffer",
  "solunar-phase",
+ "solunar-protocol",
  "solunar-pulse",
  "solunar-transport",
  "stunclient",

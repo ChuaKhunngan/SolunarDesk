@@ -1,27 +1,28 @@
 #!/bin/sh
-# SolunarDesk Interactive Server Installer (Signal / Relay / Signal + Relay)
+# SolunarDesk v2 Interactive Server Installer (Signal v2 / BYOR Relay v2 / All-in-One)
 #
 # POSIX sh compatible: works on Debian/Ubuntu/CentOS (systemd) and Alpine Linux (OpenRC)
 # without requiring bash.
 #
 # Features:
 #   - Bilingual interactive wizard (starts in English: English / 简体中文).
-#   - Role selector: Signal only / Relay only / Signal + Relay (All-in-One).
-#   - Ed25519 key wizard: auto-detect existing keys, reuse / generate fresh / paste custom.
-#   - Busy-port avoidance (`ss` / `netstat`) for dedicated non-443 ports.
-#   - Auto-detects systemd vs OpenRC, enables & starts services, prints ready-to-paste JSON.
+#   - Role selector: Signal only / Relay only / Signal + Relay + STUN (All-in-One).
+#   - Relay HMAC secret wizard: auto-detect existing secret, generate strong random secret, or paste custom.
+#   - Busy-port avoidance (`ss` / `netstat`) with sensible defaults (Signal 21126, Relay 21127, STUN 3478).
+#   - Auto-detects systemd vs OpenRC, enables & starts services, prints ready-to-use v2 client settings.
 
 set -eu
 
 INSTALL_DIR="${SOLUNAR_INSTALL_DIR:-/opt/solunar}"
 BIN_DIR="${SOLUNAR_BIN_DIR:-/usr/local/bin}"
 SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
+ENV_FILE="${INSTALL_DIR}/solunar-server.env"
 
 # ---------------------------------------------------------------------------
 # Language Selection (starts in English)
 # ---------------------------------------------------------------------------
 echo "================================================================"
-echo "  SolunarDesk Server Installer (Signal / Relay)"
+echo "  SolunarDesk v2 Server Installer (Signal v2 / Relay v2)"
 echo "================================================================"
 echo "Select language / 选择语言:"
 echo "  1) English (default)"
@@ -33,7 +34,6 @@ case "${LANG_CHOICE}" in
   *) UI_LANG="en" ;;
 esac
 
-# Bilingual print helper: msg "English text" "中文文本"
 msg() {
   if [ "${UI_LANG}" = "zh" ]; then
     printf '%s\n' "$2"
@@ -73,20 +73,22 @@ echo ""
 # Role Selection
 # ---------------------------------------------------------------------------
 msg "Select deployment role:" "请选择部署角色:"
-msg "  1) Signal only     (solunar-signal · P2P signaling & NAT punch)" "  1) 仅部署 Signal   (solunar-signal · P2P 信令与打洞协调)"
-msg "  2) Relay only      (solunar-relay  · dedicated relay node)"      "  2) 仅部署 Relay    (solunar-relay  · 独立中继转发节点)"
-msg "  3) Signal + Relay  (All-in-One on this server)"                  "  3) Signal + Relay  (同机合体部署)"
+msg "  1) Signal v2 only          (P2P E2E blind-forwarding signaling)" "  1) 仅部署 Signal v2       (P2P 端到端盲转发信令节点)"
+msg "  2) Relay v2 only           (Dedicated private BYOR relay node)"  "  2) 仅部署 Relay v2        (独立私有中继转发节点)"
+msg "  3) Signal + Relay + STUN   (All-in-One on this VPS, default)"    "  3) Signal + Relay + STUN  (同机合体部署，默认)"
 echo ""
 prompt "Enter choice [1/2/3] (default: 3): " "请输入选项 [1/2/3] (默认: 3): "
 read -r ROLE_CHOICE || ROLE_CHOICE="3"
 [ -z "${ROLE_CHOICE}" ] && ROLE_CHOICE="3"
 
+MODE=""
 DEPLOY_SIGNAL=0
 DEPLOY_RELAY=0
+DEPLOY_STUN=0
 case "${ROLE_CHOICE}" in
-  1) DEPLOY_SIGNAL=1 ;;
-  2) DEPLOY_RELAY=1 ;;
-  3) DEPLOY_SIGNAL=1; DEPLOY_RELAY=1 ;;
+  1) MODE="signal"; DEPLOY_SIGNAL=1 ;;
+  2) MODE="relay";  DEPLOY_RELAY=1 ;;
+  3) MODE="all";    DEPLOY_SIGNAL=1; DEPLOY_RELAY=1; DEPLOY_STUN=1 ;;
   *)
     msg "[ERROR] Invalid choice: ${ROLE_CHOICE}" "[错误] 无效选项: ${ROLE_CHOICE}"
     exit 1
@@ -94,314 +96,258 @@ case "${ROLE_CHOICE}" in
 esac
 
 mkdir -p "${INSTALL_DIR}" "${BIN_DIR}"
-
-install_binary() {
-  bin_name="$1"
-  if [ -f "${SCRIPT_DIR}/${bin_name}" ]; then
-    chmod 755 "${SCRIPT_DIR}/${bin_name}"
-    cp "${SCRIPT_DIR}/${bin_name}" "${BIN_DIR}/${bin_name}"
-    chmod 755 "${BIN_DIR}/${bin_name}"
-    msg "[OK] Installed ${bin_name} -> ${BIN_DIR}/${bin_name}" "[完成] 已安装 ${bin_name} -> ${BIN_DIR}/${bin_name}"
-  elif [ -x "${BIN_DIR}/${bin_name}" ]; then
-    msg "[OK] Using existing ${BIN_DIR}/${bin_name}" "[完成] 沿用已安装的 ${BIN_DIR}/${bin_name}"
-  else
-    msg "[ERROR] Binary '${bin_name}' not found in ${SCRIPT_DIR} or ${BIN_DIR}." "[错误] 在 ${SCRIPT_DIR} 或 ${BIN_DIR} 中未找到二进制文件 '${bin_name}'。"
-    msg "        Download 'solunar-server-linux-x86_64-musl' from GitHub Actions and place '${bin_name}' next to this script." "        请从 GitHub Actions 下载 'solunar-server-linux-x86_64-musl' 并将 '${bin_name}' 放在本脚本同级目录后重试。"
-    exit 1
-  fi
-}
-
-[ "${DEPLOY_SIGNAL}" -eq 1 ] && install_binary "solunar-signal"
-[ "${DEPLOY_RELAY}" -eq 1 ] && install_binary "solunar-relay"
+chmod 750 "${INSTALL_DIR}"
 
 # ---------------------------------------------------------------------------
-# Key Management Wizard (Reuse / Generate Fresh / Paste Custom)
+# Install `solunar-server` Binary
 # ---------------------------------------------------------------------------
-echo ""
-msg "--- Key Management (Ed25519) ---" "--- 密钥管理 (Ed25519) ---"
-
-EXISTING_KEY_DIR=""
-for candidate in "${INSTALL_DIR}" "/var/lib/solunar-signal" "/var/lib/rustdesk-server" "/opt/rustdesk" "/root"; do
-  if [ -f "${candidate}/id_ed25519" ] && [ -f "${candidate}/id_ed25519.pub" ]; then
-    EXISTING_KEY_DIR="${candidate}"
-    break
-  fi
-done
-
-if [ -n "${EXISTING_KEY_DIR}" ]; then
-  PUB_PREVIEW="$(tr -d '\r\n' < "${EXISTING_KEY_DIR}/id_ed25519.pub")"
-  msg "Detected existing Ed25519 keypair in: ${EXISTING_KEY_DIR}" "检测到已有 Ed25519 密钥对: ${EXISTING_KEY_DIR}"
-  msg "  Public Key: ${PUB_PREVIEW}" "  公钥: ${PUB_PREVIEW}"
-  echo ""
-  msg "  1) Reuse existing keypair (recommended if upgrading/migrating)" "  1) 沿用已有密钥（升级/迁移推荐，客户端无需换 Key）"
-  msg "  2) Generate brand-new keypair (clients must update key)"        "  2) 重新生成全新密钥（客户端需同步更新公钥）"
-  msg "  3) Paste/import a custom keypair manually"                      "  3) 手动粘贴导入已有密钥对"
-  prompt "Select key option [1/2/3] (default: 1): " "请选择密钥方式 [1/2/3] (默认: 1): "
-  read -r KEY_CHOICE || KEY_CHOICE="1"
-  [ -z "${KEY_CHOICE}" ] && KEY_CHOICE="1"
+if [ -f "${SCRIPT_DIR}/solunar-server" ]; then
+  chmod 755 "${SCRIPT_DIR}/solunar-server"
+  cp "${SCRIPT_DIR}/solunar-server" "${BIN_DIR}/solunar-server"
+  chmod 755 "${BIN_DIR}/solunar-server"
+  msg "[OK] Installed solunar-server -> ${BIN_DIR}/solunar-server" "[完成] 已安装 solunar-server -> ${BIN_DIR}/solunar-server"
+elif [ -x "${BIN_DIR}/solunar-server" ]; then
+  msg "[OK] Using existing ${BIN_DIR}/solunar-server" "[完成] 沿用已安装的 ${BIN_DIR}/solunar-server"
 else
-  msg "No existing Ed25519 keypair found." "未检测到已有 Ed25519 密钥对。"
-  msg "  1) Generate brand-new keypair automatically (default)" "  1) 自动生成全新密钥对（默认）"
-  msg "  2) Paste/import an existing keypair manually"          "  2) 手动粘贴导入已有密钥对"
-  prompt "Select key option [1/2] (default: 1): " "请选择密钥方式 [1/2] (默认: 1): "
-  read -r KEY_CHOICE_NEW || KEY_CHOICE_NEW="1"
-  [ -z "${KEY_CHOICE_NEW}" ] && KEY_CHOICE_NEW="1"
-  if [ "${KEY_CHOICE_NEW}" = "1" ]; then
-    KEY_CHOICE="2"
-  else
-    KEY_CHOICE="3"
-  fi
+  msg "[ERROR] Binary 'solunar-server' not found in ${SCRIPT_DIR} or ${BIN_DIR}." "[错误] 在 ${SCRIPT_DIR} 或 ${BIN_DIR} 中未找到二进制文件 'solunar-server'。"
+  msg "        Download 'solunar-server-v2-linux-<arch>-musl' from GitHub Releases/Actions and place 'solunar-server' next to this script." "        请从 GitHub Releases/Actions 下载 'solunar-server-v2-linux-<arch>-musl' 并将 'solunar-server' 放在本脚本同级目录后重试。"
+  exit 1
 fi
 
-case "${KEY_CHOICE}" in
-  1)
-    if [ "${EXISTING_KEY_DIR}" != "${INSTALL_DIR}" ]; then
-      cp "${EXISTING_KEY_DIR}/id_ed25519" "${INSTALL_DIR}/id_ed25519"
-      cp "${EXISTING_KEY_DIR}/id_ed25519.pub" "${INSTALL_DIR}/id_ed25519.pub"
-      chmod 600 "${INSTALL_DIR}/id_ed25519"
-      chmod 644 "${INSTALL_DIR}/id_ed25519.pub"
-    fi
-    msg "[OK] Reusing keypair in ${INSTALL_DIR}" "[完成] 将沿用 ${INSTALL_DIR} 中的密钥对"
-    ;;
-  2)
-    rm -f "${INSTALL_DIR}/id_ed25519" "${INSTALL_DIR}/id_ed25519.pub"
-    msg "[OK] Will auto-generate a fresh Ed25519 keypair on first start." "[完成] 首次启动时将自动生成全新的 Ed25519 密钥对。"
-    ;;
-  3)
-    prompt "Paste private key (base64, id_ed25519): " "请粘贴私钥 (base64, id_ed25519): "
-    read -r PRIV_IN
-    prompt "Paste public key  (base64, id_ed25519.pub): " "请粘贴公钥 (base64, id_ed25519.pub): "
-    read -r PUB_IN
-    printf '%s' "${PRIV_IN}" > "${INSTALL_DIR}/id_ed25519"
-    printf '%s' "${PUB_IN}" > "${INSTALL_DIR}/id_ed25519.pub"
-    chmod 600 "${INSTALL_DIR}/id_ed25519"
-    chmod 644 "${INSTALL_DIR}/id_ed25519.pub"
-    msg "[OK] Imported custom keypair into ${INSTALL_DIR}" "[完成] 已将自定义密钥对写入 ${INSTALL_DIR}"
-    ;;
-  *)
-    msg "[ERROR] Invalid key option" "[错误] 无效的密钥选项"
-    exit 1
-    ;;
-esac
-
 # ---------------------------------------------------------------------------
-# Smart Port Allocation (Avoids occupied host ports)
+# Port Helpers
 # ---------------------------------------------------------------------------
 is_port_busy() {
   port="$1"
   if command -v ss >/dev/null 2>&1; then
-    ss -tuln 2>/dev/null | awk '{print $5}' | grep -Eq "(^|:)${port}$"
+    ss -H -tuln 2>/dev/null | awk '{print $5}' | grep -Eq "(:|])${port}$"
   elif command -v netstat >/dev/null 2>&1; then
-    netstat -tuln 2>/dev/null | awk '{print $4}' | grep -Eq "(^|:)${port}$"
+    netstat -tuln 2>/dev/null | awk '{print $4}' | grep -Eq "(:|])${port}$"
   else
     return 1
-  fi
-}
-
-rand_high_port() {
-  if [ -r /dev/urandom ] && command -v od >/dev/null 2>&1; then
-    num="$(od -An -N2 -tu2 /dev/urandom | tr -d ' \n')"
-    echo $(( 32000 + (num % 16000) ))
-  else
-    echo $(( 32000 + ($$ % 16000) ))
   fi
 }
 
 pick_free_port() {
   for p in "$@"; do
     if ! is_port_busy "$p"; then
-      echo "$p"
+      printf '%s' "$p"
       return 0
     fi
   done
-  i=0
-  while [ "$i" -lt 40 ]; do
-    candidate="$(rand_high_port)"
-    if ! is_port_busy "${candidate}"; then
-      echo "${candidate}"
-      return 0
-    fi
-    i=$((i + 1))
-  done
-  echo "$1"
+  printf '%s' "$1"
 }
 
+SIGNAL_PORT="$(pick_free_port 21126 31126 443 8443)"
+RELAY_PORT="$(pick_free_port 21127 31127 8444 9443)"
+STUN_PORT="$(pick_free_port 3478 3479 13478)"
+
 echo ""
-msg "--- Port Configuration ---" "--- 端口配置 ---"
-msg "  1) Anti-firewall 443-first (Signal=443, Relay=8443; auto-skips occupied host ports)" "  1) 抗封锁 443 优先（Signal=443，Relay=8443；自动避开本机已占用端口）"
-msg "  2) Standard + Smart Free Ports (auto-picks free ports from 21116/31116/8443/3478)"   "  2) 标准与智能空闲端口（从 21116/31116/8443/3478 自动挑选空闲端口）"
-msg "  3) Custom ports"                                                                     "  3) 手动指定端口"
-prompt "Select port profile [1/2/3] (default: 1): " "请选择端口方案 [1/2/3] (默认: 1): "
-read -r PORT_PROFILE || PORT_PROFILE="1"
-[ -z "${PORT_PROFILE}" ] && PORT_PROFILE="1"
+msg "Port configuration:" "端口配置:"
+if [ "${DEPLOY_SIGNAL}" -eq 1 ]; then
+  prompt "  Signal v2 TCP port [default: ${SIGNAL_PORT}]: " "  Signal v2 TCP 端口 [默认: ${SIGNAL_PORT}]: "
+  read -r INPUT_SIGNAL_PORT || INPUT_SIGNAL_PORT=""
+  [ -n "${INPUT_SIGNAL_PORT}" ] && SIGNAL_PORT="${INPUT_SIGNAL_PORT}"
+fi
+if [ "${DEPLOY_RELAY}" -eq 1 ]; then
+  prompt "  Relay v2 TCP port  [default: ${RELAY_PORT}]: " "  Relay v2 TCP 端口  [默认: ${RELAY_PORT}]: "
+  read -r INPUT_RELAY_PORT || INPUT_RELAY_PORT=""
+  [ -n "${INPUT_RELAY_PORT}" ] && RELAY_PORT="${INPUT_RELAY_PORT}"
+fi
+if [ "${DEPLOY_STUN}" -eq 1 ]; then
+  prompt "  STUN UDP port      [default: ${STUN_PORT}]: " "  STUN UDP 端口      [默认: ${STUN_PORT}]: "
+  read -r INPUT_STUN_PORT || INPUT_STUN_PORT=""
+  [ -n "${INPUT_STUN_PORT}" ] && STUN_PORT="${INPUT_STUN_PORT}"
+fi
 
-SIGNAL_PORT=""
-RELAY_PORT=""
-case "${PORT_PROFILE}" in
-  1)
-    if [ "${DEPLOY_SIGNAL}" -eq 1 ]; then
-      SIGNAL_PORT="$(pick_free_port 443 8443 3478 21116 31116)"
-    fi
-    if [ "${DEPLOY_RELAY}" -eq 1 ]; then
-      if [ "${DEPLOY_SIGNAL}" -eq 1 ] && [ "${SIGNAL_PORT}" = "443" ]; then
-        RELAY_PORT="$(pick_free_port 8443 3479 21117 31117)"
-      else
-        RELAY_PORT="$(pick_free_port 443 8443 21117 31117)"
-      fi
-    fi
-    ;;
-  2)
-    [ "${DEPLOY_SIGNAL}" -eq 1 ] && SIGNAL_PORT="$(pick_free_port 21116 31116 3478 8443)"
-    [ "${DEPLOY_RELAY}" -eq 1 ] && RELAY_PORT="$(pick_free_port 21117 31117 3479 8444)"
-    ;;
-  3)
-    if [ "${DEPLOY_SIGNAL}" -eq 1 ]; then
-      prompt "Signal port (default 443): " "Signal 端口 (默认 443): "
-      read -r SIGNAL_PORT || SIGNAL_PORT="443"
-      [ -z "${SIGNAL_PORT}" ] && SIGNAL_PORT="443"
-    fi
-    if [ "${DEPLOY_RELAY}" -eq 1 ]; then
-      prompt "Relay port (default 8443): " "Relay 端口 (默认 8443): "
-      read -r RELAY_PORT || RELAY_PORT="8443"
-      [ -z "${RELAY_PORT}" ] && RELAY_PORT="8443"
-    fi
-    ;;
-  *)
-    msg "[ERROR] Invalid port profile" "[错误] 无效的端口方案"
+# ---------------------------------------------------------------------------
+# Relay Secret Wizard (when Relay is enabled)
+# ---------------------------------------------------------------------------
+gen_secret() {
+  if command -v openssl >/dev/null 2>&1; then
+    openssl rand -hex 32
+  elif [ -r /dev/urandom ]; then
+    od -An -tx1 -N32 /dev/urandom | tr -d ' \n'
+  else
+    date +%s%N | sha256sum | awk '{print $1}'
+  fi
+}
+
+RELAY_SECRET=""
+if [ "${DEPLOY_RELAY}" -eq 1 ]; then
+  EXISTING_SECRET=""
+  if [ -f "${ENV_FILE}" ]; then
+    EXISTING_SECRET="$(grep -E '^SOLUNAR_RELAY_SECRET=' "${ENV_FILE}" | head -n1 | cut -d= -f2- || true)"
+  fi
+  echo ""
+  msg "Relay v2 authentication secret (SOLUNAR_RELAY_SECRET):" "Relay v2 鉴权密钥 (SOLUNAR_RELAY_SECRET):"
+  if [ -n "${EXISTING_SECRET}" ]; then
+    msg "  1) Reuse existing secret from ${ENV_FILE} (default)" "  1) 沿用 ${ENV_FILE} 中已有的密钥 (默认)"
+    msg "  2) Generate a brand-new random 64-char secret"       "  2) 重新生成 64 位随机密钥"
+    msg "  3) Paste custom secret"                              "  3) 手动粘贴自定义密钥"
+    prompt "Enter choice [1/2/3] (default: 1): " "请输入选项 [1/2/3] (默认: 1): "
+    read -r SEC_CHOICE || SEC_CHOICE="1"
+    [ -z "${SEC_CHOICE}" ] && SEC_CHOICE="1"
+    case "${SEC_CHOICE}" in
+      1) RELAY_SECRET="${EXISTING_SECRET}" ;;
+      2) RELAY_SECRET="$(gen_secret)" ;;
+      3)
+        prompt "Paste secret: " "请粘贴密钥: "
+        read -r RELAY_SECRET
+        ;;
+      *) RELAY_SECRET="${EXISTING_SECRET}" ;;
+    esac
+  else
+    msg "  1) Auto-generate strong random 64-char secret (default)" "  1) 自动生成 64 位高强度随机密钥 (默认)"
+    msg "  2) Paste custom secret"                                  "  2) 手动粘贴自定义密钥"
+    prompt "Enter choice [1/2] (default: 1): " "请输入选项 [1/2] (默认: 1): "
+    read -r SEC_CHOICE || SEC_CHOICE="1"
+    [ -z "${SEC_CHOICE}" ] && SEC_CHOICE="1"
+    case "${SEC_CHOICE}" in
+      2)
+        prompt "Paste secret: " "请粘贴密钥: "
+        read -r RELAY_SECRET
+        ;;
+      *) RELAY_SECRET="$(gen_secret)" ;;
+    esac
+  fi
+  if [ -z "${RELAY_SECRET}" ]; then
+    msg "[ERROR] Relay secret cannot be empty." "[错误] Relay 密钥不能为空。"
     exit 1
-    ;;
-esac
+  fi
+fi
 
-PUBLIC_HOST=""
+# ---------------------------------------------------------------------------
+# Public IP / Domain Detection
+# ---------------------------------------------------------------------------
+DETECTED_IP=""
 if command -v curl >/dev/null 2>&1; then
-  PUBLIC_HOST="$(curl -4 -fsSL --max-time 3 https://api.ipify.org 2>/dev/null || true)"
-elif command -v wget >/dev/null 2>&1; then
-  PUBLIC_HOST="$(wget -qO- --timeout=3 https://api.ipify.org 2>/dev/null || true)"
+  DETECTED_IP="$(curl -4 -fsS --max-time 4 https://api.ipify.org 2>/dev/null || curl -4 -fsS --max-time 4 https://ifconfig.me 2>/dev/null || true)"
 fi
+echo ""
+prompt "Public domain or IP for clients [default: ${DETECTED_IP:-your-vps-ip}]: " "供客户端填写的公网域名或 IP [默认: ${DETECTED_IP:-your-vps-ip}]: "
+read -r PUBLIC_HOST || PUBLIC_HOST=""
 if [ -z "${PUBLIC_HOST}" ]; then
-  PUBLIC_HOST="$(hostname -i 2>/dev/null | awk '{print $1}' || echo "127.0.0.1")"
+  PUBLIC_HOST="${DETECTED_IP:-your-vps-ip}"
 fi
-prompt "Public domain or IP for client config (default: ${PUBLIC_HOST}): " "客户端连接的公网域名或 IP (默认: ${PUBLIC_HOST}): "
-read -r USER_HOST || USER_HOST=""
-[ -n "${USER_HOST}" ] && PUBLIC_HOST="${USER_HOST}"
 
 # ---------------------------------------------------------------------------
-# Service Installation (systemd / OpenRC)
+# Write Environment File & Register Service
 # ---------------------------------------------------------------------------
-install_service() {
-  svc_name="$1"
-  svc_desc="$2"
-  svc_bin="$3"
-  svc_args="$4"
+umask 077
+cat > "${ENV_FILE}" <<EOF
+SOLUNAR_MODE=${MODE}
+SOLUNAR_SIGNAL_BIND=0.0.0.0:${SIGNAL_PORT}
+SOLUNAR_RELAY_BIND=0.0.0.0:${RELAY_PORT}
+SOLUNAR_STUN_BIND=0.0.0.0:${STUN_PORT}
+SOLUNAR_RELAY_SECRET=${RELAY_SECRET}
+EOF
+chmod 600 "${ENV_FILE}"
 
-  if [ "${INIT_SYS}" = "systemd" ]; then
-    cat > "/etc/systemd/system/${svc_name}.service" <<EOF
+EXEC_ARGS="--mode ${MODE}"
+[ "${DEPLOY_SIGNAL}" -eq 1 ] && EXEC_ARGS="${EXEC_ARGS} --signal-bind 0.0.0.0:${SIGNAL_PORT}"
+[ "${DEPLOY_RELAY}" -eq 1 ]  && EXEC_ARGS="${EXEC_ARGS} --relay-bind 0.0.0.0:${RELAY_PORT}"
+[ "${DEPLOY_STUN}" -eq 1 ]   && EXEC_ARGS="${EXEC_ARGS} --stun-bind 0.0.0.0:${STUN_PORT}"
+
+SERVICE_NAME="solunar-server"
+if [ "${DEPLOY_SIGNAL}" -eq 1 ] && [ "${DEPLOY_RELAY}" -eq 0 ]; then
+  SERVICE_NAME="solunar-signal-v2"
+elif [ "${DEPLOY_RELAY}" -eq 1 ] && [ "${DEPLOY_SIGNAL}" -eq 0 ]; then
+  SERVICE_NAME="solunar-relay-v2"
+fi
+
+if [ "${INIT_SYS}" = "systemd" ]; then
+  UNIT_FILE="/etc/systemd/system/${SERVICE_NAME}.service"
+  cat > "${UNIT_FILE}" <<EOF
 [Unit]
-Description=${svc_desc}
+Description=SolunarDesk v2 Server (${MODE})
 After=network-online.target
 Wants=network-online.target
 
 [Service]
 Type=simple
 WorkingDirectory=${INSTALL_DIR}
-ExecStart=${svc_bin} ${svc_args}
+EnvironmentFile=${ENV_FILE}
+ExecStart=${BIN_DIR}/solunar-server ${EXEC_ARGS}
 Restart=always
 RestartSec=3
-LimitNOFILE=1048576
+LimitNOFILE=65536
 
 [Install]
 WantedBy=multi-user.target
 EOF
-    systemctl daemon-reload
-    systemctl enable --now "${svc_name}.service"
-    systemctl restart "${svc_name}.service"
-  elif [ "${INIT_SYS}" = "openrc" ]; then
-    cat > "/etc/init.d/${svc_name}" <<EOF
+  systemctl daemon-reload
+  systemctl enable "${SERVICE_NAME}" >/dev/null 2>&1 || true
+  systemctl restart "${SERVICE_NAME}"
+  msg "[OK] systemd service '${SERVICE_NAME}' started." "[完成] systemd 服务 '${SERVICE_NAME}' 已启动。"
+elif [ "${INIT_SYS}" = "openrc" ]; then
+  RC_FILE="/etc/init.d/${SERVICE_NAME}"
+  cat > "${RC_FILE}" <<EOF
 #!/sbin/openrc-run
-
-name="${svc_name}"
-description="${svc_desc}"
-command="${svc_bin}"
-command_args="${svc_args}"
+name="${SERVICE_NAME}"
+description="SolunarDesk v2 Server (${MODE})"
+command="${BIN_DIR}/solunar-server"
+command_args="${EXEC_ARGS}"
 command_background="yes"
+pidfile="/run/${SERVICE_NAME}.pid"
 directory="${INSTALL_DIR}"
-pidfile="/run/${svc_name}.pid"
-output_log="/var/log/${svc_name}.log"
-error_log="/var/log/${svc_name}.err"
+
+start_pre() {
+  if [ -f "${ENV_FILE}" ]; then
+    set -a
+    . "${ENV_FILE}"
+    set +a
+  fi
+}
 
 depend() {
-    need net
-    after firewall
+  need net
 }
 EOF
-    chmod 755 "/etc/init.d/${svc_name}"
-    rc-update add "${svc_name}" default >/dev/null 2>&1 || true
-    rc-service "${svc_name}" restart
-  else
-    msg "[WARN] Neither systemd nor OpenRC detected; starting ${svc_name} in background via nohup." "[警告] 未检测到 systemd 或 OpenRC，将通过 nohup 后台启动 ${svc_name}。"
-    (cd "${INSTALL_DIR}" && nohup "${svc_bin}" ${svc_args} >/var/log/"${svc_name}".log 2>&1 &)
-  fi
-}
-
-if [ "${DEPLOY_SIGNAL}" -eq 1 ]; then
-  SIGNAL_ARGS="-p ${SIGNAL_PORT} -k _"
-  if [ "${DEPLOY_RELAY}" -eq 1 ]; then
-    SIGNAL_ARGS="${SIGNAL_ARGS} -r ${PUBLIC_HOST}:${RELAY_PORT}"
-  fi
-  install_service "solunar-signal" "SolunarDesk Signal Server" "${BIN_DIR}/solunar-signal" "${SIGNAL_ARGS}"
-  msg "[OK] solunar-signal is running on port ${SIGNAL_PORT} (TCP+UDP)" "[完成] solunar-signal 已启动，监听端口 ${SIGNAL_PORT} (TCP+UDP)"
-fi
-
-if [ "${DEPLOY_RELAY}" -eq 1 ]; then
-  RELAY_ARGS="-p ${RELAY_PORT} -k _"
-  install_service "solunar-relay" "SolunarDesk Relay Server" "${BIN_DIR}/solunar-relay" "${RELAY_ARGS}"
-  msg "[OK] solunar-relay is running on port ${RELAY_PORT} (TCP)" "[完成] solunar-relay 已启动，监听端口 ${RELAY_PORT} (TCP)"
-fi
-
-# Wait briefly for key generation if fresh
-i=0
-while [ "$i" -lt 15 ]; do
-  [ -f "${INSTALL_DIR}/id_ed25519.pub" ] && break
-  sleep 0.3
-  i=$((i + 1))
-done
-
-PUB_KEY=""
-if [ -f "${INSTALL_DIR}/id_ed25519.pub" ]; then
-  PUB_KEY="$(tr -d '\r\n' < "${INSTALL_DIR}/id_ed25519.pub")"
-fi
-
-echo ""
-echo "================================================================"
-msg "  Deployment Complete!" "  部署完成！"
-echo "================================================================"
-msg "  Working Dir : ${INSTALL_DIR}" "  工作目录    : ${INSTALL_DIR}"
-msg "  Public Key  : ${PUB_KEY}"     "  服务器公钥  : ${PUB_KEY}"
-if [ "${DEPLOY_SIGNAL}" -eq 1 ]; then
-  SIGNAL_ONLINE_PORT=$((SIGNAL_PORT - 1))
-  msg "  Signal Port : ${SIGNAL_PORT} (TCP & UDP) + ${SIGNAL_ONLINE_PORT} (TCP, online status & NAT test)" \
-      "  Signal 端口 : ${SIGNAL_PORT}（放行 TCP 与 UDP）+ ${SIGNAL_ONLINE_PORT}（放行 TCP，用于设备在线状态与 NAT 检测）"
-fi
-if [ "${DEPLOY_RELAY}" -eq 1 ]; then
-  msg "  Relay Port  : ${RELAY_PORT} (open TCP in firewall / cloud SG)"        "  Relay 端口  : ${RELAY_PORT}（请在防火墙/云安全组放行 TCP）"
-fi
-echo ""
-msg "  Copy & click [Import] in SolunarDesk -> Settings -> Network:" "  复制下面 JSON，在 SolunarDesk -> 设置 -> 网络 点击「导入」即可一键配置:"
-echo ""
-if [ "${DEPLOY_SIGNAL}" -eq 1 ] && [ "${DEPLOY_RELAY}" -eq 1 ]; then
-  printf '{"signal_server":"%s","signal_key":"%s","relay_server":"%s:%s","relay_key":""}\n' "${PUBLIC_HOST}" "${PUB_KEY}" "${PUBLIC_HOST}" "${RELAY_PORT}"
-elif [ "${DEPLOY_SIGNAL}" -eq 1 ]; then
-  printf '{"signal_server":"%s","signal_key":"%s","relay_server":"","relay_key":""}\n' "${PUBLIC_HOST}" "${PUB_KEY}"
+  chmod 755 "${RC_FILE}"
+  rc-update add "${SERVICE_NAME}" default >/dev/null 2>&1 || true
+  rc-service "${SERVICE_NAME}" restart
+  msg "[OK] OpenRC service '${SERVICE_NAME}' started." "[完成] OpenRC 服务 '${SERVICE_NAME}' 已启动。"
 else
-  printf '{"relay_server":"%s:%s","relay_key":"%s"}\n' "${PUBLIC_HOST}" "${RELAY_PORT}" "${PUB_KEY}"
+  msg "[WARN] No systemd/OpenRC detected. Start manually with:" "[提示] 未检测到 systemd/OpenRC，可手动运行："
+  echo "  set -a && . ${ENV_FILE} && set +a && ${BIN_DIR}/solunar-server ${EXEC_ARGS}"
+fi
+
+# ---------------------------------------------------------------------------
+# Summary & Client Configuration
+# ---------------------------------------------------------------------------
+echo ""
+echo "================================================================"
+msg "  SolunarDesk v2 Deployment Complete!" "  SolunarDesk v2 部署完成！"
+echo "================================================================"
+msg "Open these ports in your firewall / cloud security group:" "请在服务器防火墙与云安全组中放行以下端口："
+[ "${DEPLOY_SIGNAL}" -eq 1 ] && echo "  - Signal v2 : ${SIGNAL_PORT}/TCP"
+[ "${DEPLOY_RELAY}" -eq 1 ]  && echo "  - Relay v2  : ${RELAY_PORT}/TCP"
+[ "${DEPLOY_STUN}" -eq 1 ]   && echo "  - STUN      : ${STUN_PORT}/UDP"
+echo ""
+msg "Client settings (SolunarDesk 1.0+ -> Settings -> Network):" "客户端配置（SolunarDesk 1.0+ → 设置 → 网络）："
+JSON_SIGNAL=""
+JSON_RELAY=""
+JSON_RELAY_KEY=""
+if [ "${DEPLOY_SIGNAL}" -eq 1 ]; then
+  JSON_SIGNAL="${PUBLIC_HOST}:${SIGNAL_PORT}"
+  echo "  Signal Server : ${JSON_SIGNAL}"
+fi
+if [ "${DEPLOY_RELAY}" -eq 1 ]; then
+  JSON_RELAY="${PUBLIC_HOST}:${RELAY_PORT}"
+  JSON_RELAY_KEY="${RELAY_SECRET}"
+  echo "  Relay Server  : ${JSON_RELAY}"
+  echo "  Relay Key     : ${JSON_RELAY_KEY}"
 fi
 echo ""
-msg "  Useful commands:" "  常用查看日志命令:"
+msg "One-click import JSON (copy & click Import in Settings -> Network):" "一键导入 JSON（复制后在「设置 → 网络」点导入即可）："
+printf '{"signal_server":"%s","signal_key":"","relay_server":"%s","relay_key":"%s"}\n' \
+  "${JSON_SIGNAL}" "${JSON_RELAY}" "${JSON_RELAY_KEY}"
+echo ""
+msg "Service logs:" "查看运行日志："
 if [ "${INIT_SYS}" = "systemd" ]; then
-  [ "${DEPLOY_SIGNAL}" -eq 1 ] && echo "    journalctl -u solunar-signal -f"
-  [ "${DEPLOY_RELAY}" -eq 1 ] && echo "    journalctl -u solunar-relay -f"
+  echo "  journalctl -u ${SERVICE_NAME} -f"
 elif [ "${INIT_SYS}" = "openrc" ]; then
-  [ "${DEPLOY_SIGNAL}" -eq 1 ] && echo "    rc-service solunar-signal status && tail -f /var/log/solunar-signal.log"
-  [ "${DEPLOY_RELAY}" -eq 1 ] && echo "    rc-service solunar-relay status && tail -f /var/log/solunar-relay.log"
+  echo "  rc-service ${SERVICE_NAME} status"
 fi
 echo "================================================================"

@@ -180,6 +180,49 @@ lazy_static::lazy_static! {
     static ref CLIPBOARD_STATE: Arc<Mutex<ClipboardState>> = Arc::new(Mutex::new(ClipboardState::new()));
 }
 
+/// How long a peer's specific WAN egress IP stays demoted after a direct
+/// connection completes the crypto handshake but stalls before delivering
+/// application data (e.g. multi-egress NAT / firewall UDP data blackhole).
+const STALLED_DIRECT_IP_TTL: Duration = Duration::from_secs(10 * 60);
+
+lazy_static::lazy_static! {
+    static ref STALLED_DIRECT_IPS: Mutex<HashMap<(String, std::net::IpAddr), Instant>> =
+        Mutex::new(HashMap::new());
+}
+
+pub(crate) fn record_stalled_direct_ip(peer_id: &str, ip: std::net::IpAddr) {
+    if base::fs::is_lan_ip(ip) || ip.is_unspecified() || ip.is_loopback() {
+        return;
+    }
+    let now = Instant::now();
+    let mut map = STALLED_DIRECT_IPS.lock().unwrap();
+    map.retain(|_, recorded_at| now.saturating_duration_since(*recorded_at) < STALLED_DIRECT_IP_TTL);
+    map.insert((peer_id.to_owned(), ip), now);
+}
+
+pub(crate) fn clear_stalled_direct_ip(peer_id: &str, ip: std::net::IpAddr) {
+    STALLED_DIRECT_IPS
+        .lock()
+        .unwrap()
+        .remove(&(peer_id.to_owned(), ip));
+}
+
+pub(crate) fn is_stalled_direct_ip(peer_id: &str, ip: std::net::IpAddr) -> bool {
+    if base::fs::is_lan_ip(ip) {
+        return false;
+    }
+    let now = Instant::now();
+    let mut map = STALLED_DIRECT_IPS.lock().unwrap();
+    match map.get(&(peer_id.to_owned(), ip)).copied() {
+        Some(recorded_at) if now.saturating_duration_since(recorded_at) < STALLED_DIRECT_IP_TTL => true,
+        Some(_) => {
+            map.remove(&(peer_id.to_owned(), ip));
+            false
+        }
+        None => false,
+    }
+}
+
 const PUBLIC_SERVER: &str = "public";
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -395,6 +438,12 @@ impl Client {
         debug_assert!(peer == interface.get_id());
         interface.update_direct(None);
         interface.update_received(false);
+        {
+            let lch = interface.get_lch();
+            let mut lc = lch.write().unwrap();
+            lc.awaiting_user_auth = false;
+            lc.last_direct_peer_ip = None;
+        }
         match Self::_start(peer, key, token, conn_type, interface.clone(), true).await {
             Err(err) => {
                 let err_str = err.to_string();
@@ -406,13 +455,15 @@ impl Client {
             }
             Ok(x) => {
                 // Set x.2 to true only in the connect() function to indicate that direct_failures needs to be updated; everywhere else it should be set to false.
+                // Only record relay fallback (`!direct`) here; clearing `direct_failures` back to 0
+                // is deferred until `io_loop` actually receives `PeerInfo`, so a direct link that
+                // completes handshake but blackholes post-handshake data cannot wipe its failure record.
                 if x.2 {
                     let direct_failures = interface.get_lch().read().unwrap().direct_failures;
                     let direct = x.0 .1;
-                    if !interface.is_force_relay() && (direct_failures == 0) != direct {
-                        let n = if direct { 0 } else { 1 };
-                        log::info!("direct_failures updated to {}", n);
-                        interface.get_lch().write().unwrap().set_direct_failure(n);
+                    if !interface.is_force_relay() && !direct && direct_failures == 0 {
+                        log::info!("direct_failures updated to 1");
+                        interface.get_lch().write().unwrap().set_direct_failure(1);
                     }
                 }
                 Ok((x.0, x.1))
@@ -494,6 +545,28 @@ impl Client {
                 (0, "".to_owned()),
                 false,
             ));
+        }
+
+        // Solunar Signal v2 + optional BYOR Relay v2 route (active by default;
+        // bypassed only when the user explicitly switches to `rustdesk-native` profile).
+        if crate::signal_v2_bridge::is_enabled() {
+            match crate::signal_v2_bridge::try_connect_controller(peer).await {
+                Ok(Some((conn, sig_addr, path_label, pk, kcp))) => {
+                    let is_direct = path_label != "Solunar-Relay-v2";
+                    return Ok((
+                        (conn, is_direct, pk, kcp, path_label),
+                        (0, sig_addr),
+                        false,
+                    ));
+                }
+                Ok(None) => {
+                    bail!("Remote desktop is offline");
+                }
+                Err(err) => {
+                    log::warn!("signal_v2: connect attempt failed ({err})");
+                    return Err(err);
+                }
+            }
         }
 
         let other_server = interface.get_lch().read().unwrap().other_server.clone();
@@ -1842,10 +1915,55 @@ impl Client {
             "p2p: after punch is_local={is_local} peer={peer} relay={relay_server} candidates={}",
             peer_targets.len()
         );
+        let mut peer = peer;
         let mut peer_targets = peer_targets;
         if is_local && peer.port() > 0 && !peer_targets.contains(&peer) {
             log::info!("p2p: trying LAN {peer} from the rendezvous local address");
             peer_targets.insert(0, peer);
+        }
+        let mut all_wan_egress_stalled = false;
+        if !is_local {
+            let peer_wan_stalled = !base::fs::is_lan_ip(peer.ip())
+                && is_stalled_direct_ip(peer_id, peer.ip());
+            let mut healthy_wan_targets: Vec<SocketAddr> = Vec::new();
+            let mut stalled_wan_count: usize = usize::from(peer_wan_stalled);
+            for &addr in &peer_targets {
+                if base::fs::is_lan_ip(addr.ip()) {
+                    continue;
+                }
+                if is_stalled_direct_ip(peer_id, addr.ip()) {
+                    stalled_wan_count += 1;
+                } else {
+                    healthy_wan_targets.push(addr);
+                }
+            }
+            if stalled_wan_count > 0 {
+                if !healthy_wan_targets.is_empty() {
+                    peer_targets.retain(|a| {
+                        base::fs::is_lan_ip(a.ip()) || !is_stalled_direct_ip(peer_id, a.ip())
+                    });
+                    if peer_wan_stalled {
+                        let promoted = healthy_wan_targets[0];
+                        log::info!(
+                            "p2p: demoting stalled egress {} in favor of healthy candidate {}",
+                            peer,
+                            promoted
+                        );
+                        peer = promoted;
+                    } else {
+                        log::info!(
+                            "p2p: filtered {} recently stalled WAN egress candidate(s)",
+                            stalled_wan_count
+                        );
+                    }
+                } else if peer_wan_stalled && allow_relay && !relay_server.is_empty() {
+                    all_wan_egress_stalled = true;
+                    log::info!(
+                        "p2p: all advertised WAN egress IP(s) for peer {} recently stalled; preferring relay",
+                        peer_id
+                    );
+                }
+            }
         }
         let start = std::time::Instant::now();
 
@@ -1919,7 +2037,7 @@ impl Client {
         // TUN proxies (e.g. Clash/Mihomo) that spoof `SYN-ACK` in ~2ms for dead ports cannot
         // hijack the P2P race and cancel UDP (`SLNP`) punch / real TCP punch / Relay.
         let verify_tcp_first_byte = !signed_id_pk.is_empty();
-        if allow_tcp_punch {
+        if allow_tcp_punch && !all_wan_egress_stalled {
             let tcp_label = if base::fs::is_lan_ip(peer.ip()) {
                 "LAN/TCP"
             } else if peer_upnp_port > 0 && peer.port() == peer_upnp_port {
@@ -1940,7 +2058,7 @@ impl Client {
                     .await?;
                     wait_if_udp_handshaking(&mut tcp_udp_rx).await;
                     log::info!("p2p: won {tcp_label} to {peer}");
-                    Ok((conn, None, tcp_label, true))
+                    Ok((conn, None, tcp_label, true, Some(peer.ip())))
                 }
                 .boxed(),
             );
@@ -1960,7 +2078,7 @@ impl Client {
                         .await?;
                         wait_if_udp_handshaking(&mut upnp_udp_rx).await;
                         log::info!("p2p: won UPnP TCP {upnp_addr}");
-                        Ok((conn, None, "UPnP", true))
+                        Ok((conn, None, "UPnP", true, Some(upnp_addr.ip())))
                     }
                     .boxed(),
                 );
@@ -1972,7 +2090,7 @@ impl Client {
                 peer_targets.len()
             );
         }
-        if let Some(udp_socket_nat) = udp_socket_nat {
+        if let Some(udp_socket_nat) = udp_socket_nat.filter(|_| !all_wan_egress_stalled) {
             // Plain hint: the controlled peer did not send its own allocation step.
             // Unknown sprays a short window past the observed port; a locally
             // symmetric NAT must not spray remote ports from a single socket, so
@@ -2030,12 +2148,12 @@ impl Client {
                     } else {
                         win.path
                     };
-                    Ok((conn, kcp, path_label, true))
+                    Ok((conn, kcp, path_label, true, Some(win.peer.ip())))
                 }
                 .boxed(),
             );
         }
-        if let Some(udp_socket_v6) = udp_socket_v6 {
+        if let Some(udp_socket_v6) = udp_socket_v6.filter(|_| !all_wan_egress_stalled) {
             let v6_peer = udp_socket_v6.peer_addr().ok();
             let v6_for_tcp = v6_peer;
             direct_futures.push(
@@ -2057,7 +2175,7 @@ impl Client {
                     } else {
                         typ
                     };
-                    Ok((conn, kcp, path_label, true))
+                    Ok((conn, kcp, path_label, true, v6_peer.map(|a| a.ip())))
                 }
                 .boxed(),
             );
@@ -2081,7 +2199,7 @@ impl Client {
                                 "IPv6"
                             };
                             log::info!("p2p: won {label} TCP {v6_peer}");
-                            Ok((conn, None, label, true))
+                            Ok((conn, None, label, true, Some(v6_peer.ip())))
                         }
                         .boxed(),
                     );
@@ -2106,7 +2224,7 @@ impl Client {
                     // Resolve the pair here: a TURN win is relayed, not direct, and must be held
                     // behind still-racing direct attempts rather than committed as P2P.
                     let relayed = raced.is_relayed().await.unwrap_or(true);
-                    Ok((Stream::WebRTC(raced), None, "WebRTC", !relayed))
+                    Ok((Stream::WebRTC(raced), None, "WebRTC", !relayed, None))
                 }
                 .boxed()
             });
@@ -2129,7 +2247,10 @@ impl Client {
                 (None, true) => Err(anyhow!("No direct transport available")),
             }
         };
-        let race_relay = allow_relay && !interface.is_force_relay() && !relay_server.is_empty();
+        let race_relay = allow_relay
+            && !interface.is_force_relay()
+            && !all_wan_egress_stalled
+            && !relay_server.is_empty();
         let direct_result = if race_relay {
             let switch_code = interface.get_switch_code();
             let secure = !signed_id_pk.is_empty();
@@ -2145,7 +2266,7 @@ impl Client {
                     &switch_code,
                 )
                 .await
-                .map(|conn| (conn, None, "Relay", false))
+                .map(|conn| (conn, None, "Relay", false, None))
             };
             Self::race_direct_with_delayed_relay(
                 direct_fut.boxed(),
@@ -2157,10 +2278,13 @@ impl Client {
         } else {
             direct_fut.await
         };
-        let (mut conn, kcp, mut typ, mut direct) = match direct_result {
-            Ok((conn, kcp, typ, direct)) => (Ok(conn), kcp, typ, direct),
-            Err(e) => (Err(e), None, "", false),
+        let (mut conn, kcp, mut typ, mut direct, direct_peer_ip) = match direct_result {
+            Ok((conn, kcp, typ, direct, peer_ip)) => (Ok(conn), kcp, typ, direct, peer_ip),
+            Err(e) => (Err(e), None, "", false, None),
         };
+        if direct {
+            interface.get_lch().write().unwrap().last_direct_peer_ip = direct_peer_ip;
+        }
         if let Some(stop) = webrtc_bridge_stop {
             let _ = stop.send(());
         }
@@ -3705,6 +3829,15 @@ pub struct LoginConfigHandler {
     // reconnect before the real reboot disconnect.
     restart_remote_device_at: Option<Instant>,
     pub force_relay: bool,
+    // In-memory session-only relay fallback armed after a direct link stalls
+    // (e.g. post-handshake data blackhole). Never persisted to PeerConfig.
+    pub session_relay_fallback: bool,
+    // True while waiting on human input/approval (password, 2FA, remote accept),
+    // pausing the post-handshake direct initial-data watchdog.
+    pub awaiting_user_auth: bool,
+    // Winning remote IP of the current direct transport attempt, used to demote
+    // a blackholed WAN egress IP if post-handshake data stalls.
+    pub last_direct_peer_ip: Option<std::net::IpAddr>,
     // force_relay minus the WebSocket transport. ws forces relay for classic punching but says
     // nothing about ICE, so every WebRTC decision keys off this: policy means Relay-only ICE,
     // transport may still go direct.
@@ -3835,6 +3968,9 @@ impl LoginConfigHandler {
                 || force_relay;
         self.policy_relay = self.peer_relay || Config::is_proxy();
         self.force_relay = self.policy_relay || use_ws();
+        self.session_relay_fallback = false;
+        self.awaiting_user_auth = false;
+        self.last_direct_peer_ip = None;
         if let Some((real_id, server, key)) = &self.other_server {
             let other_server_key = self.get_option("other-server-key");
             if !other_server_key.is_empty() && key.is_empty() {
@@ -5631,11 +5767,19 @@ pub fn handle_login_error(
     interface: &impl Interface,
 ) -> bool {
     if err == LOGIN_MSG_PASSWORD_EMPTY {
-        lc.write().unwrap().password = Default::default();
+        {
+            let mut lc = lc.write().unwrap();
+            lc.password = Default::default();
+            lc.awaiting_user_auth = true;
+        }
         interface.msgbox("input-password", "Password Required", "", "");
         true
     } else if err == LOGIN_MSG_PASSWORD_WRONG {
-        lc.write().unwrap().password = Default::default();
+        {
+            let mut lc = lc.write().unwrap();
+            lc.password = Default::default();
+            lc.awaiting_user_auth = true;
+        }
         interface.msgbox("re-input-password", err, "Do you want to enter again?", "");
         true
     } else if err == LOGIN_MSG_2FA_WRONG || err == REQUIRE_2FA {
@@ -5645,10 +5789,14 @@ pub fn handle_login_error(
                 .unwrap()
                 .set_option("trust-this-device".to_string(), "".to_string());
         }
+        lc.write().unwrap().awaiting_user_auth = true;
         interface.msgbox("input-2fa", err, "", "");
         true
     } else if LOGIN_ERROR_MAP.contains_key(err) {
         if let Some(msgbox_info) = LOGIN_ERROR_MAP.get(err) {
+            if err == LOGIN_MSG_NO_PASSWORD_ACCESS {
+                lc.write().unwrap().awaiting_user_auth = true;
+            }
             interface.msgbox(
                 msgbox_info.msgtype,
                 msgbox_info.title,
@@ -5863,6 +6011,7 @@ pub async fn handle_hash(
     let is_terminal_admin = lc.read().unwrap().is_terminal_admin;
     let is_terminal = lc.read().unwrap().conn_type.eq(&ConnType::TERMINAL);
     if is_terminal && is_terminal_admin {
+        lc.write().unwrap().awaiting_user_auth = true;
         if request_approval {
             interface.msgbox("terminal-admin-login-request-approval", "", "", "");
         } else if password.is_empty() {
@@ -5876,6 +6025,7 @@ pub async fn handle_hash(
 
     let password = if password.is_empty() {
         // login without password, the remote side can click accept
+        lc.write().unwrap().awaiting_user_auth = true;
         if !request_approval {
             interface.msgbox("input-password", "Password Required", "", "");
         }
@@ -5888,6 +6038,7 @@ pub async fn handle_hash(
     };
 
     if request_approval {
+        lc.write().unwrap().awaiting_user_auth = true;
         interface.msgbox(
             "wait-remote-accept-nook",
             "Prompt",
@@ -6000,7 +6151,11 @@ pub async fn handle_login_from_ui(
         lc.write().unwrap().remember = remember;
         res[..].into()
     };
-    lc.write().unwrap().password = hash_password.clone();
+    {
+        let mut lc = lc.write().unwrap();
+        lc.password = hash_password.clone();
+        lc.awaiting_user_auth = false;
+    }
     let mut hasher2 = Sha256::new();
     hasher2.update(&hash_password[..]);
     hasher2.update(&lc.read().unwrap().hash.challenge);
@@ -6074,7 +6229,9 @@ pub trait Interface: Send + Clone + 'static + Sized {
     }
 
     fn is_force_relay(&self) -> bool {
-        self.get_lch().read().unwrap().force_relay
+        let lch = self.get_lch();
+        let lc = lch.read().unwrap();
+        lc.force_relay || lc.session_relay_fallback
     }
 
     fn is_policy_relay(&self) -> bool {
@@ -6467,8 +6624,14 @@ pub mod peer_online {
             let offlines = onlines.drain((onlines.len() / 2)..).collect();
             f(onlines, offlines)
         } else {
-            let query_timeout = std::time::Duration::from_millis(3_000);
-            match query_online_states_(&ids, query_timeout).await {
+            let res = if crate::signal_v2_bridge::is_enabled() {
+                let v2_timeout = std::time::Duration::from_millis(8_000);
+                crate::signal_v2_bridge::query_online_states(&ids, v2_timeout).await
+            } else {
+                let query_timeout = std::time::Duration::from_millis(3_000);
+                query_online_states_(&ids, query_timeout).await
+            };
+            match res {
                 Ok((onlines, offlines)) => {
                     f(onlines, offlines);
                 }

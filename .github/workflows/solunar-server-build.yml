@@ -1,7 +1,7 @@
-name: Build Server (solunar-signal & solunar-relay)
+name: Build Server v2 (solunar-server)
 
-# Static musl solunar-signal + solunar-relay for any x86_64 Linux VPS.
-# Artifact only: no tags, no releases.
+# Static musl `solunar-server` (Signal v2 + BYOR Relay v2 + RFC 5389 STUN)
+# for x86_64 and arm64 Linux VPS. Pure Rust — zero OpenSSL/SQLite dependencies.
 
 on:
   workflow_dispatch:
@@ -11,91 +11,86 @@ permissions:
   actions: write
 
 concurrency:
-  group: solunar-server-${{ github.ref }}
+  group: solunar-server-v2-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
   build:
-    name: solunar-signal & solunar-relay (musl)
+    name: solunar-server (${{ matrix.arch }})
     runs-on: ubuntu-22.04
-    timeout-minutes: 90
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            target: x86_64-unknown-linux-musl
+            linker_pkg: musl-tools
+            linker_bin: musl-gcc
+          - arch: aarch64
+            target: aarch64-unknown-linux-musl
+            linker_pkg: gcc-aarch64-linux-gnu
+            linker_bin: aarch64-linux-gnu-gcc
+
     steps:
       - name: Checkout this repo
         uses: actions/checkout@v4
 
+      - name: Install musl/cross linker
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ${{ matrix.linker_pkg }}
+
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: x86_64-unknown-linux-musl
+          targets: ${{ matrix.target }}
 
       - name: Rust cache
         uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
         with:
-          workspaces: server/rustdesk-server
           cache-on-failure: true
 
-      - name: Install cross
-        run: |
-          set -euo pipefail
-          curl -fsSL -o /tmp/cross.tar.gz \
-            https://github.com/cross-rs/cross/releases/download/v0.2.5/cross-x86_64-unknown-linux-gnu.tar.gz
-          tar -xzf /tmp/cross.tar.gz -C /tmp
-          sudo install -m 755 /tmp/cross /usr/local/bin/cross
-          sudo install -m 755 /tmp/cross-util /usr/local/bin/cross-util
-          cross --version
-          docker version
-
-      # The musl cross image has no libssl or libsqlite. These crates are already
-      # in Cargo.lock; selecting vendored/bundled makes the link fully static.
-      - name: Select static OpenSSL and SQLite
-        working-directory: server/rustdesk-server
-        run: |
-          set -euo pipefail
-          cargo add 'openssl@=0.10.68' --features vendored
-          cargo add 'libsqlite3-sys@=0.24.2' --features bundled
-          cargo add --build 'openssl@=0.10.68' --features vendored
-
-      - name: Build solunar-signal & solunar-relay
-        working-directory: server/rustdesk-server
+      - name: Build solunar-server (static musl)
         env:
-          CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUSTFLAGS: -C target-feature=+crt-static
-        run: cross build --locked --release --target x86_64-unknown-linux-musl --bin solunar-signal --bin solunar-relay
-
-      - name: Smoke test and checksums
-        working-directory: server/rustdesk-server
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER: musl-gcc
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: aarch64-linux-gnu-gcc
+          RUSTFLAGS: -C target-feature=+crt-static
         run: |
           set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/solunar-server"
-          for name in solunar-signal solunar-relay; do
-            bin="target/x86_64-unknown-linux-musl/release/$name"
-            test -x "$bin"
-            info="$(file "$bin")"
-            echo "$info"
-            echo "$info" | grep -Eq 'statically linked|static-pie linked'
-            ldd_out="$(ldd "$bin" 2>&1 || true)"
-            echo "$ldd_out"
-            echo "$ldd_out" | grep -Eq 'not a dynamic executable|statically linked'
-            if echo "$ldd_out" | grep -Eq '=>'; then
-              echo "$name links shared libraries"
-              exit 1
-            fi
-            "$bin" --help > "/tmp/${name}-help.txt"
-            cp "$bin" "$RUNNER_TEMP/solunar-server/$name"
-          done
-          cp ../../deploy/install-solunar-server.sh "$RUNNER_TEMP/solunar-server/install-solunar-server.sh"
-          chmod +x "$RUNNER_TEMP/solunar-server/install-solunar-server.sh"
+          cargo build --release --target ${{ matrix.target }} -p solunar-server --bin solunar-server
+
+      - name: Smoke test and package
+        run: |
+          set -euo pipefail
+          out_dir="$RUNNER_TEMP/solunar-server-v2-${{ matrix.arch }}"
+          mkdir -p "$out_dir"
+          bin="target/${{ matrix.target }}/release/solunar-server"
+          test -x "$bin"
+          info="$(file "$bin")"
+          echo "$info"
+          echo "$info" | grep -Eq 'statically linked|static-pie linked'
+          if [ "${{ matrix.arch }}" = "x86_64" ]; then
+            "$bin" --help
+            "$bin" --version
+          fi
+          cp "$bin" "$out_dir/solunar-server"
+          cp deploy/install-solunar-server.sh "$out_dir/install-solunar-server.sh"
+          cp deploy/README.md "$out_dir/README.md"
+          chmod +x "$out_dir/solunar-server" "$out_dir/install-solunar-server.sh"
           (
-            cd "$RUNNER_TEMP/solunar-server"
-            sha256sum solunar-signal solunar-relay | tee solunar-server.sha256.txt
+            cd "$out_dir"
+            sha256sum solunar-server install-solunar-server.sh | tee solunar-server.sha256.txt
           )
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: solunar-server-linux-x86_64-musl
+          name: solunar-server-v2-linux-${{ matrix.arch }}-musl
           if-no-files-found: error
           path: |
-            ${{ runner.temp }}/solunar-server/solunar-signal
-            ${{ runner.temp }}/solunar-server/solunar-relay
-            ${{ runner.temp }}/solunar-server/install-solunar-server.sh
-            ${{ runner.temp }}/solunar-server/solunar-server.sha256.txt
+            ${{ runner.temp }}/solunar-server-v2-${{ matrix.arch }}/solunar-server
+            ${{ runner.temp }}/solunar-server-v2-${{ matrix.arch }}/install-solunar-server.sh
+            ${{ runner.temp }}/solunar-server-v2-${{ matrix.arch }}/README.md
+            ${{ runner.temp }}/solunar-server-v2-${{ matrix.arch }}/solunar-server.sha256.txt

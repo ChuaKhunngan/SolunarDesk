@@ -18,6 +18,7 @@ pub const TRANSPORT_PROTOCOL_VERSION: u32 = 1;
 pub const NET_PLUGIN_ABI_VERSION: u32 = 4;
 
 pub mod plugin_abi;
+pub mod signal_v2;
 
 /// Protobuf unknown field numbers carried inside rendezvous/punch messages.
 /// Client, host, and `hbbs` must agree on these exact field numbers.

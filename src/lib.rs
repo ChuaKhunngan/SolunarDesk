@@ -77,3 +77,4 @@ mod kcp_input_lane;
 mod direct_p2p;
 mod rendezvous_ports;
 pub mod net_kernel;
+pub mod signal_v2_bridge;

@@ -1,0 +1,3268 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2026 SolunarDesk Contributors (ChuaKhunngan/SolunarDesk)
+
+//! Opt-in desktop bridge for `Solunar Signal v2` + standalone `Solunar Relay v2`
+//! + Make-Before-Break direct UDP probing (`PathManager` + `PKT_PATH_CHALLENGE`)
+//! + public RFC 5389 STUN reflexive candidate discovery.
+//!
+//! Configuration (environment variables; zero hardcoded relay servers/secrets):
+//! - `SOLUNAR_SIGNAL_V2_ADDR`: e.g. `wss://solunardesk.chuakhunngan.uk` or `127.0.0.1:21126`
+//! - `SOLUNAR_SIGNAL_V2`: set to `1`/`Y`/`true` to activate the compiled-in default
+//!   `DEFAULT_SIGNAL_V2_URL` (`wss://solunardesk.chuakhunngan.uk`) when `SOLUNAR_SIGNAL_V2_ADDR`
+//!   is unset.
+//! - `SOLUNAR_RELAY_V2_ADDR`: optional private `Solunar Relay v2` endpoint (empty by default)
+//! - `SOLUNAR_RELAY_V2_KEY`: optional 32-byte Ed25519 **public key** of the relay (hex or base64)
+//! - `SOLUNAR_RELAY_V2_SECRET`: optional legacy shared secret for local dev/tests
+//!
+//! Transport:
+//! - `wss://` / `ws://` URLs use `hbb_common::websocket::WsFramedStream` (port 443 WSS),
+//!   directly compatible with Cloudflare Workers + Durable Objects and VPS reverse proxies.
+//! - Bare `host:port` or `tcp://host:port` uses raw length-prefixed TCP for local/LAN testing.
+
+use std::collections::VecDeque;
+use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use base::message_proto::{message, Message, PublicKey};
+use hbb_common::anyhow::{anyhow, bail, Context};
+use hbb_common::base64::{engine::general_purpose::STANDARD as BASE64_STD, Engine as _};
+use hbb_common::bytes::{Bytes, BytesMut};
+use hbb_common::config::Config;
+use hbb_common::protobuf::Message as _;
+use hbb_common::sodiumoxide::crypto::{box_, sign};
+use hbb_common::sodiumoxide::randombytes;
+use hbb_common::tcp::{kx_version_for, KxTranscript};
+use hbb_common::tokio::io::{AsyncReadExt, AsyncWriteExt};
+use hbb_common::tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
+use hbb_common::tokio::net::{TcpListener, TcpStream, UdpSocket};
+use hbb_common::tokio::sync::{mpsc, oneshot};
+use hbb_common::tokio::{self, time::timeout};
+use hbb_common::websocket::{
+    is_ws_endpoint, WsFramedReadHalf, WsFramedStream, WsFramedWriteHalf,
+};
+use hbb_common::{log, ResultType, Stream};
+use sha2::{Digest, Sha256};
+use solunar_protocol::signal_v2::{RelayTicket, SigAlg, SignalEnvelope, SuiteId, MAX_ENVELOPE_BYTES};
+use solunar_pulse::crypto::{
+    Direction, PqcClientHandshake, PqcServerHandshake, PQC_SERVER_HELLO_MLKEM768_LEN,
+};
+use solunar_pulse::protocol::{
+    PathChallenge, SlnpHeader, LANE_PRIMARY, PATH_PROBE_MTU_PAYLOAD, PKT_PATH_CHALLENGE,
+    PKT_PATH_RESPONSE,
+};
+use solunar_transport::direct_p2p::{
+    bind_udp_to_physical_nic, bind_udp_to_physical_nic_for, is_fake_tun_ip, is_lan_ip,
+    outbound_lan_ip,
+};
+use solunar_transport::punch_packet::{punch_packet, punch_tid, PUNCH_ACK, PUNCH_PROBE};
+use solunar_transport::path_manager::{
+    select_connect_route, ConnectRoute, PathDecision, PathManager, RouteContext,
+};
+use solunar_transport::stun::{
+    decode_binding_response, encode_binding_request, DEFAULT_PUBLIC_STUN_SERVERS,
+};
+
+use crate::common::{create_symmetric_key_msg, decode_id_pk_dtls};
+use crate::kcp_stream::KcpStream;
+use crate::net_kernel::{current_profile, NetProfile};
+use crate::server::{ConnectionMeta, ServerPtr};
+
+/// Default reserved `Solunar Signal v2` WSS (443) endpoint compiled into the kernel.
+/// Activated by setting `SOLUNAR_SIGNAL_V2=1` (or overridden via `SOLUNAR_SIGNAL_V2_ADDR`).
+pub const DEFAULT_SIGNAL_V2_URL: &str = "wss://solunardesk.chuakhunngan.uk";
+
+pub const FRAME_REGISTER: u8 = 0x01;
+pub const FRAME_ENVELOPE: u8 = 0x02;
+pub const FRAME_OFFLINE: u8 = 0x03;
+pub const FRAME_PING: u8 = 0x04;
+pub const FRAME_PONG: u8 = 0x05;
+pub const FRAME_QUERY_ONLINE: u8 = 0x06;
+pub const FRAME_ONLINE_RESULT: u8 = 0x07;
+const MAX_QUERY_ONLINE_IDS: usize = 64;
+
+pub const RELAY_HOST_REGISTER: u8 = 0x10;
+pub const RELAY_CLIENT_PAIR: u8 = 0x11;
+pub const RELAY_HOST_REGISTER_PK: u8 = 0x12;
+pub const RELAY_OK: u8 = 0x00;
+
+const SIGNAL_CONNECT_TIMEOUT: Duration = Duration::from_secs(12);
+const SIGNAL_PERSISTENT_REPLY_TIMEOUT: Duration = Duration::from_secs(8);
+const SIGNAL_REPLY_TIMEOUT: Duration = Duration::from_secs(10);
+const STUN_PROBE_TIMEOUT: Duration = Duration::from_millis(1200);
+const RELAY_TOKEN_TTL_MS: u64 = 60_000;
+
+const SIGNAL_KEEPALIVE_INTERVAL: Duration = Duration::from_secs(25);
+const SIGNAL_KEEPALIVE_TIMEOUT: Duration = Duration::from_secs(30);
+const RECONNECT_GRACE_WINDOW: Duration = Duration::from_secs(10);
+const ONLINE_QUERY_CACHE_TTL: Duration = Duration::from_secs(20);
+const ONLINE_QUERY_OFFLINE_CACHE_TTL: Duration = Duration::from_secs(5);
+const DIRECT_TCP_HEADSTART_DELAY: Duration = Duration::from_millis(250);
+const DIRECT_TCP_CONNECT_TIMEOUT: Duration = Duration::from_millis(2000);
+const DIRECT_UDP_PUNCH_TIMEOUT: Duration = Duration::from_millis(3500);
+const DIRECT_KCP_HANDSHAKE_TIMEOUT: Duration = Duration::from_millis(3500);
+const DIRECT_ACCEPT_TTL: Duration = Duration::from_secs(10);
+const DIRECT_PROBE_PATH_ID: u32 = 2;
+const DIRECT_PROBE_TIMEOUT: Duration = Duration::from_secs(2);
+const DIRECT_RESPONDER_TTL: Duration = Duration::from_secs(30);
+const DIRECT_RESPONDER_MAX_PROBES: usize = 8;
+
+const REPLY_SIG_DOMAIN: &[u8] = b"SOLUNAR_SIG_V2_REPLY:";
+const REPLY_SIG_DOMAIN_AGILE: &[u8] = b"SOLUNAR_SIG_V2_REPLY_AGILE:";
+const RELAY_PK_TICKET_DOMAIN: &[u8] = b"SOLUNAR_RELAY_V2_PK:";
+const REPLY_KEM_MAGIC: [u8; 4] = *b"SRPY";
+const REPLY_KEM_BLOB_LEN: usize = box_::PUBLICKEYBYTES + sign::PUBLICKEYBYTES + sign::SIGNATUREBYTES;
+const V2_REPLY_PLAIN_MAGIC: [u8; 4] = *b"SVR2";
+
+/// Default signaling KEM suite: Hybrid X25519 + ML-KEM-768 (NIST FIPS 203).
+/// Reserved upgrade slots (`SuiteId::X25519HqcReserved`, `SuiteId::MlKem768HqcReserved`)
+/// are wired into the same crypto-agile dispatcher for planned NIST FIPS 207 (HQC-KEM).
+const DEFAULT_SIGNAL_SUITE: SuiteId = SuiteId::X25519MlKem768;
+
+/// Distinguish a host reply envelope from an incoming controller request across all
+/// KEM suites (classical X25519, FIPS 203 ML-KEM-768, and future FIPS 207 HQC-KEM).
+/// Note: ML-KEM-768 client hello is 1217 bytes and `server_hello(1121) + pk(32) + sig(64)`
+/// is also 1217 bytes, so agile replies carry the explicit `SRPY` 4-byte prefix.
+fn is_reply_envelope(env: &SignalEnvelope) -> bool {
+    env.kem_blob.starts_with(&REPLY_KEM_MAGIC)
+        || (env.suite_id == SuiteId::X25519 && env.kem_blob.len() == REPLY_KEM_BLOB_LEN)
+}
+
+#[derive(Clone, Debug)]
+pub struct SignalV2Config {
+    pub signal_addr: String,
+    pub relay_addr: String,
+    pub relay_public_key: Option<sign::PublicKey>,
+    pub relay_secret: Vec<u8>,
+}
+
+fn parse_ed25519_public_key(raw: &str) -> Option<sign::PublicKey> {
+    let s = raw.trim();
+    if s.is_empty() {
+        return None;
+    }
+    if let Ok(bytes) = BASE64_STD.decode(s) {
+        if let Some(pk) = sign::PublicKey::from_slice(&bytes) {
+            return Some(pk);
+        }
+    }
+    if s.len() == sign::PUBLICKEYBYTES * 2 && s.is_ascii() {
+        let mut out = [0u8; sign::PUBLICKEYBYTES];
+        for i in 0..sign::PUBLICKEYBYTES {
+            out[i] = u8::from_str_radix(&s[i * 2..i * 2 + 2], 16).ok()?;
+        }
+        return sign::PublicKey::from_slice(&out);
+    }
+    None
+}
+
+static SIGNAL_V2_CONNECTED: AtomicBool = AtomicBool::new(false);
+
+struct OnlineQueryReq {
+    ids: Vec<String>,
+    reply: oneshot::Sender<ResultType<Vec<String>>>,
+}
+
+struct SessionSignalReq {
+    peer_id: String,
+    env: SignalEnvelope,
+    reply: oneshot::Sender<ResultType<Option<SignalEnvelope>>>,
+}
+
+struct OnlineQueryCache {
+    ids: Vec<String>,
+    onlines: Vec<String>,
+    offlines: Vec<String>,
+    fetched_at: Instant,
+}
+
+static ONLINE_QUERY_TX: OnceLock<Mutex<Option<mpsc::Sender<OnlineQueryReq>>>> = OnceLock::new();
+static SESSION_SIGNAL_TX: OnceLock<Mutex<Option<mpsc::Sender<SessionSignalReq>>>> = OnceLock::new();
+static ONLINE_QUERY_CACHE: OnceLock<Mutex<Option<OnlineQueryCache>>> = OnceLock::new();
+static LAST_CONNECTED_AT: OnceLock<Mutex<Option<Instant>>> = OnceLock::new();
+
+fn online_query_slot() -> &'static Mutex<Option<mpsc::Sender<OnlineQueryReq>>> {
+    ONLINE_QUERY_TX.get_or_init(|| Mutex::new(None))
+}
+
+fn session_signal_slot() -> &'static Mutex<Option<mpsc::Sender<SessionSignalReq>>> {
+    SESSION_SIGNAL_TX.get_or_init(|| Mutex::new(None))
+}
+
+fn online_query_cache() -> &'static Mutex<Option<OnlineQueryCache>> {
+    ONLINE_QUERY_CACHE.get_or_init(|| Mutex::new(None))
+}
+
+fn last_connected_at() -> &'static Mutex<Option<Instant>> {
+    LAST_CONNECTED_AT.get_or_init(|| Mutex::new(None))
+}
+
+struct ConnectedGuard;
+
+impl Drop for ConnectedGuard {
+    fn drop(&mut self) {
+        SIGNAL_V2_CONNECTED.store(false, Ordering::Relaxed);
+        *last_connected_at().lock().unwrap() = Some(Instant::now());
+        *online_query_slot().lock().unwrap() = None;
+        *session_signal_slot().lock().unwrap() = None;
+        *online_query_cache().lock().unwrap() = None;
+    }
+}
+
+fn is_socket_live() -> bool {
+    SIGNAL_V2_CONNECTED.load(Ordering::Relaxed)
+}
+
+pub fn is_connected() -> bool {
+    if SIGNAL_V2_CONNECTED.load(Ordering::Relaxed) {
+        return true;
+    }
+    if !is_enabled() {
+        return false;
+    }
+    last_connected_at()
+        .lock()
+        .unwrap()
+        .is_some_and(|t| t.elapsed() < RECONNECT_GRACE_WINDOW)
+}
+
+fn is_falsy_val(val: &str) -> bool {
+    matches!(
+        val.trim(),
+        "0" | "N" | "n" | "false" | "FALSE" | "no" | "NO"
+    )
+}
+
+fn resolve_signal_addr(
+    env_flag: Option<&str>,
+    opt_flag: &str,
+    env_addr: Option<&str>,
+    opt_addr: Option<&str>,
+) -> Option<String> {
+    if env_flag.is_some_and(is_falsy_val) || is_falsy_val(opt_flag) {
+        return None;
+    }
+    env_addr
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| opt_addr.map(str::trim).filter(|s| !s.is_empty()))
+        .map(str::to_owned)
+        .or_else(|| Some(DEFAULT_SIGNAL_V2_URL.to_owned()))
+}
+
+fn normalize_v2_endpoint(raw: &str, default_port: u16) -> String {
+    let s = raw.trim();
+    if s.is_empty() || s.starts_with("wss://") || s.starts_with("ws://") {
+        return s.to_owned();
+    }
+    let body = s.strip_prefix("tcp://").unwrap_or(s);
+    if body.contains(':') {
+        s.to_owned()
+    } else {
+        format!("{s}:{default_port}")
+    }
+}
+
+impl SignalV2Config {
+    pub fn from_env() -> Option<Self> {
+        if current_profile() == NetProfile::RustDeskNative {
+            return None;
+        }
+        let opt = |k: &str| {
+            let v = Config::get_option(k);
+            let t = v.trim();
+            if t.is_empty() { None } else { Some(t.to_owned()) }
+        };
+        let env_flag = std::env::var("SOLUNAR_SIGNAL_V2").ok();
+        let opt_flag = Config::get_option("solunar-signal-v2");
+        let env_addr = std::env::var("SOLUNAR_SIGNAL_V2_ADDR").ok();
+        let opt_addr = opt("solunar-signal-v2-addr").or_else(|| opt("custom-rendezvous-server"));
+        let signal_addr = normalize_v2_endpoint(
+            &resolve_signal_addr(
+                env_flag.as_deref(),
+                &opt_flag,
+                env_addr.as_deref(),
+                opt_addr.as_deref(),
+            )?,
+            21126,
+        );
+        let relay_addr = std::env::var("SOLUNAR_RELAY_V2_ADDR")
+            .ok()
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty())
+            .or_else(|| opt("solunar-relay-v2-addr"))
+            .or_else(|| opt("relay-server"))
+            .map(|s| normalize_v2_endpoint(&s, 21127))
+            .unwrap_or_default();
+        let relay_public_key = std::env::var("SOLUNAR_RELAY_V2_PUBKEY")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .and_then(|s| parse_ed25519_public_key(&s));
+        let relay_secret = std::env::var("SOLUNAR_RELAY_V2_SECRET")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| {
+                std::env::var("SOLUNAR_RELAY_V2_KEY")
+                    .ok()
+                    .filter(|s| !s.trim().is_empty())
+            })
+            .or_else(|| opt("solunar-relay-v2-key"))
+            .or_else(|| opt("relay-key"))
+            .or_else(|| opt("key"))
+            .map(|s| s.into_bytes())
+            .unwrap_or_default();
+        Some(Self {
+            signal_addr,
+            relay_addr,
+            relay_public_key,
+            relay_secret,
+        })
+    }
+
+    pub fn has_relay_auth(&self) -> bool {
+        !self.relay_addr.is_empty()
+            && (self.relay_public_key.is_some() || !self.relay_secret.is_empty())
+    }
+}
+
+pub fn is_enabled() -> bool {
+    SignalV2Config::from_env().is_some()
+}
+
+fn encode_query_online_frame(ids: &[String]) -> Vec<u8> {
+    let capped: Vec<&str> = ids
+        .iter()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty() && s.len() <= 64)
+        .take(MAX_QUERY_ONLINE_IDS)
+        .collect();
+    let mut out = Vec::with_capacity(3 + capped.len() * 16);
+    out.push(FRAME_QUERY_ONLINE);
+    out.extend_from_slice(&(capped.len() as u16).to_be_bytes());
+    for id in capped {
+        out.extend_from_slice(&(id.len() as u16).to_be_bytes());
+        out.extend_from_slice(id.as_bytes());
+    }
+    out
+}
+
+fn decode_online_result_frame(data: &[u8]) -> ResultType<Vec<String>> {
+    if data.len() < 3 || data[0] != FRAME_ONLINE_RESULT {
+        bail!("signal_v2 invalid online result frame");
+    }
+    let count = u16::from_be_bytes([data[1], data[2]]) as usize;
+    if count > MAX_QUERY_ONLINE_IDS {
+        bail!("signal_v2 invalid online result count: {count}");
+    }
+    let mut out = Vec::with_capacity(count);
+    let mut off = 3;
+    for _ in 0..count {
+        if off + 2 > data.len() {
+            bail!("signal_v2 truncated online id length");
+        }
+        let len = u16::from_be_bytes([data[off], data[off + 1]]) as usize;
+        off += 2;
+        if len == 0 || len > 64 || off + len > data.len() {
+            bail!("signal_v2 invalid online id in result frame");
+        }
+        let id = std::str::from_utf8(&data[off..off + len])?.to_owned();
+        off += len;
+        out.push(id);
+    }
+    Ok(out)
+}
+
+/// Query real-time peer online status strictly over this process's local
+/// persistent `Solunar Signal v2` WSS connection (used directly in portable/single-process
+/// mode and by the `--server` IPC handler in split-process installed mode).
+pub(crate) async fn query_online_states_local(
+    ids: &[String],
+    query_timeout: Duration,
+) -> ResultType<(Vec<String>, Vec<String>)> {
+    if !is_enabled() {
+        bail!("signal_v2 disabled");
+    }
+    let unique: Vec<String> = ids
+        .iter()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty() && s.len() <= 64)
+        .take(MAX_QUERY_ONLINE_IDS)
+        .collect();
+    if unique.is_empty() {
+        return Ok((Vec::new(), Vec::new()));
+    }
+    // Avoid waking the Cloudflare Durable Object on rapid UI poll ticks when the
+    // persistent WSS is healthy and we already queried the exact same ID set recently.
+    // Use a shorter TTL when any peer was offline so reconnected peers recover quickly.
+    if is_socket_live() {
+        let guard = online_query_cache().lock().unwrap();
+        if let Some(c) = guard.as_ref() {
+            let ttl = if c.offlines.is_empty() {
+                ONLINE_QUERY_CACHE_TTL
+            } else {
+                ONLINE_QUERY_OFFLINE_CACHE_TTL
+            };
+            if c.ids == unique && c.fetched_at.elapsed() < ttl {
+                return Ok((c.onlines.clone(), c.offlines.clone()));
+            }
+        }
+    }
+    let tx = online_query_slot()
+        .lock()
+        .unwrap()
+        .clone()
+        .ok_or_else(|| anyhow!("signal_v2 host not connected"))?;
+    let (reply_tx, reply_rx) = oneshot::channel();
+    tx.send(OnlineQueryReq {
+        ids: unique.clone(),
+        reply: reply_tx,
+    })
+    .await
+    .map_err(|_| anyhow!("signal_v2 online query channel closed"))?;
+    let onlines = timeout(query_timeout, reply_rx)
+        .await
+        .context("signal_v2 query online timeout")?
+        .map_err(|_| anyhow!("signal_v2 online query dropped"))??;
+    let offlines: Vec<String> = unique
+        .iter()
+        .filter(|id| !onlines.contains(id))
+        .cloned()
+        .collect();
+    *online_query_cache().lock().unwrap() = Some(OnlineQueryCache {
+        ids: unique,
+        onlines: onlines.clone(),
+        offlines: offlines.clone(),
+        fetched_at: Instant::now(),
+    });
+    Ok((onlines, offlines))
+}
+
+async fn query_online_states_oneshot(
+    signal_addr: &str,
+    ids: &[String],
+    query_timeout: Duration,
+) -> ResultType<(Vec<String>, Vec<String>)> {
+    let mut sig = timeout(query_timeout, SignalConn::connect(signal_addr))
+        .await
+        .context("signal_v2 oneshot query connect timeout")??;
+    sig.write_query_online(ids).await?;
+    let onlines = timeout(query_timeout, sig.read_online_result())
+        .await
+        .context("signal_v2 oneshot query read timeout")??;
+    let offlines: Vec<String> = ids
+        .iter()
+        .filter(|id| !onlines.contains(id))
+        .cloned()
+        .collect();
+    Ok((onlines, offlines))
+}
+
+/// Query real-time peer online status over `Solunar Signal v2`.
+/// - Single-process / portable / `--server`: uses the local persistent WSS.
+/// - Split-process installed GUI (Windows/Linux): forwards to `--server` via IPC
+///   (zero extra TLS handshakes), with a one-shot WSS fallback if `--server` is restarting.
+pub async fn query_online_states(
+    ids: &[String],
+    query_timeout: Duration,
+) -> ResultType<(Vec<String>, Vec<String>)> {
+    let Some(cfg) = SignalV2Config::from_env() else {
+        bail!("signal_v2 disabled");
+    };
+    let unique: Vec<String> = ids
+        .iter()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty() && s.len() <= 64)
+        .take(MAX_QUERY_ONLINE_IDS)
+        .collect();
+    if unique.is_empty() {
+        return Ok((Vec::new(), Vec::new()));
+    }
+    if online_query_slot().lock().unwrap().is_some() {
+        return query_online_states_local(&unique, query_timeout).await;
+    }
+    // Split-process GUI cache to avoid redundant IPC/WSS bursts on rapid UI ticks.
+    {
+        let guard = online_query_cache().lock().unwrap();
+        if let Some(c) = guard.as_ref() {
+            let ttl = if c.offlines.is_empty() {
+                ONLINE_QUERY_CACHE_TTL
+            } else {
+                ONLINE_QUERY_OFFLINE_CACHE_TTL
+            };
+            if c.ids == unique && c.fetched_at.elapsed() < ttl {
+                return Ok((c.onlines.clone(), c.offlines.clone()));
+            }
+        }
+    }
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        let ipc_timeout_ms = query_timeout.as_millis().clamp(1_000, 5_000) as u64;
+        if let Ok((onlines, offlines)) = crate::ipc::query_signal_v2_online(unique.clone(), ipc_timeout_ms).await {
+            *online_query_cache().lock().unwrap() = Some(OnlineQueryCache {
+                ids: unique,
+                onlines: onlines.clone(),
+                offlines: offlines.clone(),
+                fetched_at: Instant::now(),
+            });
+            return Ok((onlines, offlines));
+        }
+    }
+    let (onlines, offlines) = query_online_states_oneshot(&cfg.signal_addr, &unique, query_timeout).await?;
+    *online_query_cache().lock().unwrap() = Some(OnlineQueryCache {
+        ids: unique,
+        onlines: onlines.clone(),
+        offlines: offlines.clone(),
+        fetched_at: Instant::now(),
+    });
+    Ok((onlines, offlines))
+}
+
+/// Compute the 32-byte keyed SHA-256 token matching `solunar-server::relay_server`.
+pub fn sign_relay_token(secret: &[u8], device_id: &str, expires_at_ms: u64) -> [u8; 32] {
+    let mut h = Sha256::new();
+    h.update(b"SOLUNAR_BYOR_V2:");
+    h.update((secret.len() as u32).to_le_bytes());
+    h.update(secret);
+    h.update((device_id.len() as u16).to_le_bytes());
+    h.update(device_id.as_bytes());
+    h.update(expires_at_ms.to_le_bytes());
+    h.finalize().into()
+}
+
+/// Verify an Ed25519 ticket signed by a self-hosted `Solunar Relay v2` holding the
+/// matching private key (`SOLUNAR_RELAY_V2_KEY` on the host side).
+pub fn verify_relay_pk_ticket(
+    relay_pk: &sign::PublicKey,
+    device_id: &str,
+    expires_at_ms: u64,
+    sig_bytes: &[u8],
+) -> bool {
+    let Ok(sig) = sign::Signature::from_bytes(sig_bytes) else {
+        return false;
+    };
+    let mut msg = Vec::with_capacity(RELAY_PK_TICKET_DOMAIN.len() + 2 + device_id.len() + 8);
+    msg.extend_from_slice(RELAY_PK_TICKET_DOMAIN);
+    msg.extend_from_slice(&(device_id.len() as u16).to_le_bytes());
+    msg.extend_from_slice(device_id.as_bytes());
+    msg.extend_from_slice(&expires_at_ms.to_le_bytes());
+    sign::verify_detached(&sig, &msg, relay_pk)
+}
+
+/// Unified transport for `Solunar Signal v2`:
+/// - `Ws`: standard `wss://` / `ws://` (443, Cloudflare Workers + DO & reverse proxy compatible)
+/// - `Tcp`: length-prefixed raw TCP (local dev / LAN tests)
+enum HostFrame {
+    Pong,
+    OnlineResult(Vec<String>),
+    Offline(String),
+    Envelope(SignalEnvelope),
+}
+
+fn decode_offline_id(data: &[u8]) -> String {
+    if data.len() >= 3 && data[0] == FRAME_OFFLINE {
+        let len = u16::from_be_bytes([data[1], data[2]]) as usize;
+        if 3 + len <= data.len() {
+            if let Ok(s) = std::str::from_utf8(&data[3..3 + len]) {
+                return s.to_owned();
+            }
+        }
+    }
+    String::new()
+}
+
+enum SignalConn {
+    Tcp(TcpStream),
+    Ws(WsFramedStream),
+}
+
+enum SignalReader {
+    Tcp(OwnedReadHalf),
+    Ws(WsFramedReadHalf),
+}
+
+enum SignalWriter {
+    Tcp(OwnedWriteHalf),
+    Ws(WsFramedWriteHalf),
+}
+
+enum OutFrame {
+    Register(String),
+    Ping,
+    QueryOnline(Vec<String>),
+    Envelope(SignalEnvelope),
+}
+
+enum PendingQuery {
+    Client(oneshot::Sender<ResultType<Vec<String>>>),
+    SelfCheck,
+}
+
+impl SignalWriter {
+    async fn write_register(&mut self, id: &str) -> ResultType<()> {
+        match self {
+            Self::Tcp(stream) => {
+                stream.write_u8(FRAME_REGISTER).await?;
+                stream.write_u16(id.len() as u16).await?;
+                stream.write_all(id.as_bytes()).await?;
+                Ok(())
+            }
+            Self::Ws(ws) => {
+                let mut frame = Vec::with_capacity(3 + id.len());
+                frame.push(FRAME_REGISTER);
+                frame.extend_from_slice(&(id.len() as u16).to_be_bytes());
+                frame.extend_from_slice(id.as_bytes());
+                ws.send_bytes(Bytes::from(frame)).await
+            }
+        }
+    }
+
+    async fn write_envelope(&mut self, env: &SignalEnvelope) -> ResultType<()> {
+        let raw = env.encode().map_err(|e| anyhow!("signal_v2 encode: {e:?}"))?;
+        match self {
+            Self::Tcp(stream) => {
+                stream.write_u8(FRAME_ENVELOPE).await?;
+                stream.write_u32(raw.len() as u32).await?;
+                stream.write_all(&raw).await?;
+                Ok(())
+            }
+            Self::Ws(ws) => {
+                let mut frame = Vec::with_capacity(5 + raw.len());
+                frame.push(FRAME_ENVELOPE);
+                frame.extend_from_slice(&(raw.len() as u32).to_be_bytes());
+                frame.extend_from_slice(&raw);
+                ws.send_bytes(Bytes::from(frame)).await
+            }
+        }
+    }
+
+    async fn write_ping(&mut self) -> ResultType<()> {
+        match self {
+            Self::Tcp(stream) => {
+                stream.write_u8(FRAME_PING).await?;
+                Ok(())
+            }
+            // Send text "ping" on WSS so Cloudflare Durable Objects' WebSocket
+            // Hibernation auto-response ("ping" -> "pong") answers at the edge
+            // with zero DO wakeup and zero compute/request billing.
+            Self::Ws(ws) => ws.send_text("ping").await,
+        }
+    }
+
+    async fn write_query_online(&mut self, ids: &[String]) -> ResultType<()> {
+        let frame = encode_query_online_frame(ids);
+        match self {
+            Self::Tcp(stream) => {
+                stream.write_all(&frame).await?;
+                Ok(())
+            }
+            Self::Ws(ws) => ws.send_bytes(Bytes::from(frame)).await,
+        }
+    }
+}
+
+impl SignalReader {
+    async fn read_host_frame(&mut self) -> ResultType<HostFrame> {
+        loop {
+            match self {
+                Self::Tcp(stream) => {
+                    let tag = stream.read_u8().await?;
+                    match tag {
+                        FRAME_PONG => return Ok(HostFrame::Pong),
+                        FRAME_ENVELOPE => {
+                            let len = stream.read_u32().await? as usize;
+                            if len == 0 || len > MAX_ENVELOPE_BYTES {
+                                bail!("signal_v2 invalid envelope length: {len}");
+                            }
+                            let mut buf = vec![0u8; len];
+                            stream.read_exact(&mut buf).await?;
+                            let env = SignalEnvelope::decode(&buf)
+                                .map_err(|e| anyhow!("signal_v2 decode: {e:?}"))?;
+                            return Ok(HostFrame::Envelope(env));
+                        }
+                        FRAME_OFFLINE => {
+                            let len = stream.read_u16().await? as usize;
+                            let mut buf = vec![0u8; len];
+                            stream.read_exact(&mut buf).await?;
+                            let id = String::from_utf8(buf).unwrap_or_default();
+                            return Ok(HostFrame::Offline(id));
+                        }
+                        FRAME_ONLINE_RESULT => {
+                            let count = stream.read_u16().await? as usize;
+                            if count > MAX_QUERY_ONLINE_IDS {
+                                bail!("signal_v2 invalid online result count: {count}");
+                            }
+                            let mut out = Vec::with_capacity(count);
+                            for _ in 0..count {
+                                let len = stream.read_u16().await? as usize;
+                                if len == 0 || len > 64 {
+                                    bail!("signal_v2 invalid online id length: {len}");
+                                }
+                                let mut buf = vec![0u8; len];
+                                stream.read_exact(&mut buf).await?;
+                                out.push(String::from_utf8(buf)?);
+                            }
+                            return Ok(HostFrame::OnlineResult(out));
+                        }
+                        other => bail!("signal_v2 unexpected host frame tag: {other:#x}"),
+                    }
+                }
+                Self::Ws(ws) => {
+                    let data = ws
+                        .next()
+                        .await
+                        .ok_or_else(|| anyhow!("signal_v2 WSS closed"))??;
+                    if data.is_empty() {
+                        continue;
+                    }
+                    if data.as_ref() == b"pong" {
+                        return Ok(HostFrame::Pong);
+                    }
+                    match data[0] {
+                        FRAME_PONG => return Ok(HostFrame::Pong),
+                        FRAME_OFFLINE => return Ok(HostFrame::Offline(decode_offline_id(&data))),
+                        FRAME_ENVELOPE => {
+                            if data.len() < 5 {
+                                bail!("signal_v2 WSS truncated envelope header");
+                            }
+                            let len =
+                                u32::from_be_bytes([data[1], data[2], data[3], data[4]]) as usize;
+                            if len == 0 || len > MAX_ENVELOPE_BYTES || 5 + len != data.len() {
+                                bail!("signal_v2 WSS invalid envelope length: {len}");
+                            }
+                            let env = SignalEnvelope::decode(&data[5..])
+                                .map_err(|e| anyhow!("signal_v2 decode: {e:?}"))?;
+                            return Ok(HostFrame::Envelope(env));
+                        }
+                        FRAME_ONLINE_RESULT => {
+                            return Ok(HostFrame::OnlineResult(decode_online_result_frame(&data)?));
+                        }
+                        other => bail!("signal_v2 WSS unexpected host frame tag: {other:#x}"),
+                    }
+                }
+            }
+        }
+    }
+}
+
+impl SignalConn {
+    async fn connect(addr: &str) -> ResultType<Self> {
+        if is_ws_endpoint(addr) {
+            let ws = WsFramedStream::new(addr, None, SIGNAL_CONNECT_TIMEOUT.as_millis() as u64)
+                .await
+                .map_err(|e| anyhow!("signal_v2 WSS connect failed ({addr}): {e:#}"))?;
+            Ok(Self::Ws(ws))
+        } else {
+            let target = addr.strip_prefix("tcp://").unwrap_or(addr);
+            let tcp = timeout(SIGNAL_CONNECT_TIMEOUT, TcpStream::connect(target))
+                .await
+                .context("signal_v2 connect timeout")?
+                .map_err(|e| anyhow!("signal_v2 connect failed ({target}): {e:#}"))?;
+            let _ = tcp.set_nodelay(true);
+            Ok(Self::Tcp(tcp))
+        }
+    }
+
+    fn into_split(self) -> (SignalReader, SignalWriter) {
+        match self {
+            Self::Tcp(stream) => {
+                let (rd, wr) = stream.into_split();
+                (SignalReader::Tcp(rd), SignalWriter::Tcp(wr))
+            }
+            Self::Ws(ws) => {
+                let (rd, wr) = ws.into_split();
+                (SignalReader::Ws(rd), SignalWriter::Ws(wr))
+            }
+        }
+    }
+
+    async fn write_register(&mut self, id: &str) -> ResultType<()> {
+        match self {
+            Self::Tcp(stream) => {
+                stream.write_u8(FRAME_REGISTER).await?;
+                stream.write_u16(id.len() as u16).await?;
+                stream.write_all(id.as_bytes()).await?;
+                Ok(())
+            }
+            Self::Ws(ws) => {
+                let mut frame = Vec::with_capacity(3 + id.len());
+                frame.push(FRAME_REGISTER);
+                frame.extend_from_slice(&(id.len() as u16).to_be_bytes());
+                frame.extend_from_slice(id.as_bytes());
+                ws.send_bytes(Bytes::from(frame)).await
+            }
+        }
+    }
+
+    async fn write_query_online(&mut self, ids: &[String]) -> ResultType<()> {
+        let frame = encode_query_online_frame(ids);
+        match self {
+            Self::Tcp(stream) => {
+                stream.write_all(&frame).await?;
+                Ok(())
+            }
+            Self::Ws(ws) => ws.send_bytes(Bytes::from(frame)).await,
+        }
+    }
+
+    async fn read_online_result(&mut self) -> ResultType<Vec<String>> {
+        loop {
+            match self {
+                Self::Tcp(stream) => {
+                    let tag = stream.read_u8().await?;
+                    match tag {
+                        FRAME_PONG => continue,
+                        FRAME_ONLINE_RESULT => {
+                            let count = stream.read_u16().await? as usize;
+                            if count > MAX_QUERY_ONLINE_IDS {
+                                bail!("signal_v2 invalid online result count: {count}");
+                            }
+                            let mut out = Vec::with_capacity(count);
+                            for _ in 0..count {
+                                let len = stream.read_u16().await? as usize;
+                                if len == 0 || len > 64 {
+                                    bail!("signal_v2 invalid online id length: {len}");
+                                }
+                                let mut buf = vec![0u8; len];
+                                stream.read_exact(&mut buf).await?;
+                                out.push(String::from_utf8(buf)?);
+                            }
+                            return Ok(out);
+                        }
+                        other => bail!("signal_v2 unexpected query response tag: {other:#x}"),
+                    }
+                }
+                Self::Ws(ws) => {
+                    let data = ws
+                        .next()
+                        .await
+                        .ok_or_else(|| anyhow!("signal_v2 WSS closed"))??;
+                    if data.is_empty() || data.as_ref() == b"pong" {
+                        continue;
+                    }
+                    match data[0] {
+                        FRAME_PONG => continue,
+                        FRAME_ONLINE_RESULT => return decode_online_result_frame(&data),
+                        other => bail!("signal_v2 WSS unexpected query response tag: {other:#x}"),
+                    }
+                }
+            }
+        }
+    }
+
+    async fn write_envelope(&mut self, env: &SignalEnvelope) -> ResultType<()> {
+        let raw = env.encode().map_err(|e| anyhow!("signal_v2 encode: {e:?}"))?;
+        match self {
+            Self::Tcp(stream) => {
+                stream.write_u8(FRAME_ENVELOPE).await?;
+                stream.write_u32(raw.len() as u32).await?;
+                stream.write_all(&raw).await?;
+                Ok(())
+            }
+            Self::Ws(ws) => {
+                let mut frame = Vec::with_capacity(5 + raw.len());
+                frame.push(FRAME_ENVELOPE);
+                frame.extend_from_slice(&(raw.len() as u32).to_be_bytes());
+                frame.extend_from_slice(&raw);
+                ws.send_bytes(Bytes::from(frame)).await
+            }
+        }
+    }
+
+    async fn read_envelope_or_offline(&mut self) -> ResultType<Option<SignalEnvelope>> {
+        loop {
+            match self {
+                Self::Tcp(stream) => {
+                    let tag = stream.read_u8().await?;
+                    match tag {
+                        FRAME_PONG => continue,
+                        FRAME_ONLINE_RESULT => {
+                            let count = stream.read_u16().await? as usize;
+                            if count > MAX_QUERY_ONLINE_IDS {
+                                bail!("signal_v2 invalid online result count: {count}");
+                            }
+                            for _ in 0..count {
+                                let len = stream.read_u16().await? as usize;
+                                if len == 0 || len > 64 {
+                                    bail!("signal_v2 invalid online id length: {len}");
+                                }
+                                let mut buf = vec![0u8; len];
+                                stream.read_exact(&mut buf).await?;
+                            }
+                            continue;
+                        }
+                        FRAME_ENVELOPE => {
+                            let len = stream.read_u32().await? as usize;
+                            if len == 0 || len > MAX_ENVELOPE_BYTES {
+                                bail!("signal_v2 invalid envelope length: {len}");
+                            }
+                            let mut buf = vec![0u8; len];
+                            stream.read_exact(&mut buf).await?;
+                            let env = SignalEnvelope::decode(&buf)
+                                .map_err(|e| anyhow!("signal_v2 decode: {e:?}"))?;
+                            return Ok(Some(env));
+                        }
+                        FRAME_OFFLINE => {
+                            let len = stream.read_u16().await? as usize;
+                            let mut buf = vec![0u8; len];
+                            stream.read_exact(&mut buf).await?;
+                            return Ok(None);
+                        }
+                        other => bail!("signal_v2 unexpected frame tag: {other:#x}"),
+                    }
+                }
+                Self::Ws(ws) => {
+                    let data = ws
+                        .next()
+                        .await
+                        .ok_or_else(|| anyhow!("signal_v2 WSS closed"))??;
+                    if data.is_empty() || data.as_ref() == b"pong" {
+                        continue;
+                    }
+                    match data[0] {
+                        FRAME_PONG | FRAME_ONLINE_RESULT => continue,
+                        FRAME_ENVELOPE => {
+                            if data.len() < 5 {
+                                bail!("signal_v2 WSS truncated envelope header");
+                            }
+                            let len =
+                                u32::from_be_bytes([data[1], data[2], data[3], data[4]]) as usize;
+                            if len == 0 || len > MAX_ENVELOPE_BYTES || 5 + len != data.len() {
+                                bail!("signal_v2 WSS invalid envelope length: {len}");
+                            }
+                            let env = SignalEnvelope::decode(&data[5..])
+                                .map_err(|e| anyhow!("signal_v2 decode: {e:?}"))?;
+                            return Ok(Some(env));
+                        }
+                        FRAME_OFFLINE => return Ok(None),
+                        other => bail!("signal_v2 WSS unexpected frame tag: {other:#x}"),
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Encoded plaintext inside the E2E-encrypted `Solunar Signal v2` reply envelope.
+///
+/// `direct_endpoints` are encoded as comma-separated entries inside the `SVR2`
+/// direct-candidate slot so it stays compact and backward-compatible.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct V2ReplyPayload {
+    ticket: Option<RelayTicket>,
+    direct_endpoints: Vec<String>,
+}
+
+impl V2ReplyPayload {
+    fn encode(&self) -> ResultType<Vec<u8>> {
+        let ticket_bytes = match &self.ticket {
+            Some(t) => t
+                .encode()
+                .map_err(|e| anyhow!("RelayTicket encode: {e:?}"))?,
+            None => Vec::new(),
+        };
+        let joined = self.direct_endpoints.join(",");
+        let direct_bytes = joined.as_bytes();
+        let mut out = Vec::with_capacity(4 + 2 + ticket_bytes.len() + 2 + direct_bytes.len());
+        out.extend_from_slice(&V2_REPLY_PLAIN_MAGIC);
+        out.extend_from_slice(&(ticket_bytes.len() as u16).to_le_bytes());
+        out.extend_from_slice(&ticket_bytes);
+        out.extend_from_slice(&(direct_bytes.len() as u16).to_le_bytes());
+        out.extend_from_slice(direct_bytes);
+        Ok(out)
+    }
+
+    fn decode(raw: &[u8]) -> ResultType<Self> {
+        if raw.len() >= 6 && raw[0..4] == V2_REPLY_PLAIN_MAGIC {
+            let mut cur = 4;
+            let t_len = u16::from_le_bytes([raw[cur], raw[cur + 1]]) as usize;
+            cur += 2;
+            if cur + t_len + 2 > raw.len() {
+                bail!("signal_v2: truncated V2ReplyPayload ticket");
+            }
+            let ticket = if t_len == 0 {
+                None
+            } else {
+                Some(
+                    RelayTicket::decode(&raw[cur..cur + t_len])
+                        .map_err(|e| anyhow!("signal_v2 invalid RelayTicket: {e:?}"))?,
+                )
+            };
+            cur += t_len;
+            let d_len = u16::from_le_bytes([raw[cur], raw[cur + 1]]) as usize;
+            cur += 2;
+            if cur + d_len != raw.len() {
+                bail!("signal_v2: invalid V2ReplyPayload direct_endpoints length");
+            }
+            let direct_endpoints = if d_len == 0 {
+                Vec::new()
+            } else {
+                std::str::from_utf8(&raw[cur..cur + d_len])
+                    .map_err(|_| anyhow!("signal_v2: direct_endpoints is not utf-8"))?
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToOwned::to_owned)
+                    .collect()
+            };
+            return Ok(Self {
+                ticket,
+                direct_endpoints,
+            });
+        }
+        // Backward compatibility with plain RelayTicket payloads.
+        let ticket =
+            RelayTicket::decode(raw).map_err(|e| anyhow!("signal_v2 invalid RelayTicket: {e:?}"))?;
+        Ok(Self {
+            ticket: Some(ticket),
+            direct_endpoints: Vec::new(),
+        })
+    }
+}
+
+/// Extract `host:port` from a `ws://`, `wss://`, `tcp://`, or raw `host:port` string.
+fn extract_host_port(addr: &str) -> String {
+    let stripped = addr
+        .strip_prefix("wss://")
+        .or_else(|| addr.strip_prefix("ws://"))
+        .or_else(|| addr.strip_prefix("tcp://"))
+        .unwrap_or(addr);
+    let host_port = stripped.split('/').next().unwrap_or(stripped);
+    if host_port.contains(':') {
+        host_port.to_owned()
+    } else if addr.starts_with("wss://") {
+        format!("{host_port}:443")
+    } else if addr.starts_with("ws://") {
+        format!("{host_port}:80")
+    } else {
+        host_port.to_owned()
+    }
+}
+
+/// Discover the local interface IP used to reach `remote_addr` via the OS routing table.
+/// Skips unspecified and Clash/Mihomo/Surge Fake-IP addresses (`198.18.0.0/15`).
+fn discover_local_ip_for(remote_addr: &str) -> Option<IpAddr> {
+    if !is_local_signal_addr(remote_addr) {
+        if let Some(ip) = outbound_lan_ip() {
+            return Some(ip);
+        }
+    }
+    let target = extract_host_port(remote_addr);
+    if let Ok(sock) = std::net::UdpSocket::bind("0.0.0.0:0") {
+        if sock.connect(&target).is_ok() {
+            if let Ok(addr) = sock.local_addr() {
+                let ip = addr.ip();
+                if !ip.is_unspecified() && !is_fake_tun_ip(ip) {
+                    return Some(ip);
+                }
+            }
+        }
+    }
+    outbound_lan_ip()
+}
+
+/// Probe public RFC 5389 STUN from the host's UDP probe socket to obtain a reflexive
+/// `IP:port` candidate for cross-NAT direct hole-punching.
+fn is_stun_packet(data: &[u8]) -> bool {
+    // RFC 5389: top two bits of byte 0 are 00 and bytes 4..8 are magic cookie 0x2112A442.
+    data.len() >= 20
+        && (data[0] & 0xC0) == 0
+        && data[4..8] == [0x21, 0x12, 0xA4, 0x42]
+}
+
+async fn discover_stun_reflexive_candidate(sock: &UdpSocket) -> Option<SocketAddr> {
+    let mut tx_id = [0u8; 12];
+    randombytes::randombytes_into(&mut tx_id);
+    let req = encode_binding_request(tx_id);
+    let mut sent = 0usize;
+    for server_str in DEFAULT_PUBLIC_STUN_SERVERS {
+        if let Ok(mut addrs) = server_str.to_socket_addrs() {
+            if let Some(server) = addrs.find(|a| a.is_ipv4()) {
+                if !is_fake_tun_ip(server.ip()) && sock.send_to(&req, server).await.is_ok() {
+                    sent += 1;
+                }
+            }
+        }
+    }
+    if sent == 0 {
+        return None;
+    }
+    let deadline = Instant::now() + STUN_PROBE_TIMEOUT;
+    let mut buf = [0u8; 512];
+    while let Some(rem) = deadline.checked_duration_since(Instant::now()) {
+        let Ok(Ok((n, _src))) = timeout(rem, sock.recv_from(&mut buf)).await else {
+            break;
+        };
+        if let Some(mapped) = decode_binding_response(&buf[..n], &tx_id) {
+            if !mapped.ip().is_unspecified() && !is_fake_tun_ip(mapped.ip()) {
+                return Some(mapped);
+            }
+        }
+    }
+    None
+}
+
+fn encode_path_challenge_packet(path_id: u32, nonce: [u8; 16], ts_us: u32, target_len: usize) -> Vec<u8> {
+    let hdr = SlnpHeader {
+        pkt_type: PKT_PATH_CHALLENGE,
+        lane_id: LANE_PRIMARY,
+        flags: 0,
+        seq: 0,
+        msg_id: 0,
+        frag_idx: 0,
+        frag_cnt: 0,
+        ts_us,
+    };
+    let payload = PathChallenge { path_id, nonce }.encode(target_len);
+    hdr.encode_with_payload(&payload)
+}
+
+fn encode_path_response_packet(path_id: u32, nonce: [u8; 16], ts_us: u32) -> Vec<u8> {
+    let hdr = SlnpHeader {
+        pkt_type: PKT_PATH_RESPONSE,
+        lane_id: LANE_PRIMARY,
+        flags: 0,
+        seq: 0,
+        msg_id: 0,
+        frag_idx: 0,
+        frag_cnt: 0,
+        ts_us,
+    };
+    let payload = PathChallenge { path_id, nonce }.encode(20);
+    hdr.encode_with_payload(&payload)
+}
+
+fn spawn_host_direct_probe_responder(sock: UdpSocket, peer_id: String) {
+    tokio::spawn(async move {
+        let mut buf = [0u8; 1500];
+        let deadline = Instant::now() + DIRECT_RESPONDER_TTL;
+        let mut answered = 0usize;
+        while answered < DIRECT_RESPONDER_MAX_PROBES {
+            let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+                break;
+            };
+            let Ok(Ok((n, src))) = timeout(remaining, sock.recv_from(&mut buf)).await else {
+                break;
+            };
+            let Some((hdr, payload)) = SlnpHeader::decode(&buf[..n]) else {
+                continue;
+            };
+            if hdr.pkt_type != PKT_PATH_CHALLENGE {
+                continue;
+            }
+            let Some(ch) = PathChallenge::decode(payload) else {
+                continue;
+            };
+            let resp = encode_path_response_packet(ch.path_id, ch.nonce, hdr.ts_us);
+            if sock.send_to(&resp, src).await.is_ok() {
+                answered += 1;
+                log::info!(
+                    "signal_v2: mbb answered {}B PKT_PATH_CHALLENGE #{} from {} (peer={})",
+                    payload.len(),
+                    answered,
+                    src,
+                    peer_id
+                );
+            }
+        }
+    });
+}
+
+fn spawn_controller_mbb_probe(
+    peer_id: String,
+    direct_endpoints: Vec<String>,
+    relay_rtt_ms: Option<u32>,
+) {
+    tokio::spawn(async move {
+        for direct_endpoint in direct_endpoints {
+            let Ok(target): Result<SocketAddr, _> = direct_endpoint.parse() else {
+                log::warn!("signal_v2: mbb invalid direct candidate '{direct_endpoint}'");
+                continue;
+            };
+            let Ok(sock) = UdpSocket::bind("0.0.0.0:0").await else {
+                log::warn!("signal_v2: mbb failed to bind UDP probe socket");
+                return;
+            };
+            if let Some(nic) = bind_udp_to_physical_nic_for(&sock, target) {
+                log::info!("signal_v2: mbb bound controller probe UDP to physical NIC {nic}");
+            }
+            let mut nonce = [0u8; 16];
+            randombytes::randombytes_into(&mut nonce);
+
+            let mut pm = PathManager::new_with_relay(1, relay_rtt_ms);
+            pm.start_direct_probe(DIRECT_PROBE_PATH_ID, target.ip(), nonce);
+
+            let mut buf = [0u8; 1500];
+            let mut promoted = false;
+            for attempt in 1..=PathManager::DEFAULT_REQUIRED_ACKS {
+                let sent_at = Instant::now();
+                let ts_us = sent_at.elapsed().as_micros() as u32;
+                let pkt = encode_path_challenge_packet(
+                    DIRECT_PROBE_PATH_ID,
+                    nonce,
+                    ts_us,
+                    PATH_PROBE_MTU_PAYLOAD,
+                );
+                if let Err(err) = sock.send_to(&pkt, target).await {
+                    log::warn!("signal_v2: mbb probe #{attempt} send failed to {target}: {err}");
+                    break;
+                }
+                match timeout(DIRECT_PROBE_TIMEOUT, sock.recv_from(&mut buf)).await {
+                    Ok(Ok((n, _from))) => {
+                        let rtt_ms = sent_at.elapsed().as_millis().max(1) as u32;
+                        let Some((hdr, payload)) = SlnpHeader::decode(&buf[..n]) else {
+                            log::warn!("signal_v2: mbb probe #{attempt} invalid SLNP response");
+                            break;
+                        };
+                        if hdr.pkt_type != PKT_PATH_RESPONSE {
+                            continue;
+                        }
+                        let Some(ch) = PathChallenge::decode(payload) else {
+                            continue;
+                        };
+                        let dec = pm.on_path_response(ch.path_id, ch.nonce, rtt_ms);
+                        log::info!(
+                            "signal_v2: mbb {}B UDP probe #{attempt} ok peer={} target={} rtt={}ms decision={:?}",
+                            PATH_PROBE_MTU_PAYLOAD,
+                            peer_id,
+                            target,
+                            rtt_ms,
+                            dec
+                        );
+                        if let PathDecision::PromoteToDirect {
+                            path_id,
+                            peer_ip,
+                            rtt_ms,
+                        } = dec
+                        {
+                            log::info!(
+                                "signal_v2: mbb PathManager promoted path={} direct={}:{} rtt={}ms (make-before-break ready)",
+                                path_id,
+                                peer_ip,
+                                target.port(),
+                                rtt_ms
+                            );
+                            promoted = true;
+                        }
+                    }
+                    Ok(Err(err)) => {
+                        log::warn!("signal_v2: mbb probe #{attempt} recv error from {target}: {err}");
+                        break;
+                    }
+                    Err(_) => {
+                        log::info!(
+                            "signal_v2: mbb probe #{attempt} timed out for {} (trying next candidate / staying on Solunar Relay v2)",
+                            target
+                        );
+                        break;
+                    }
+                }
+            }
+            if promoted {
+                return;
+            }
+        }
+    });
+}
+
+fn build_reply_signature_payload(
+    from_id: &str,
+    host_id: &str,
+    msg_id: u64,
+    ctrl_ephem_pk: &[u8],
+    host_ephem_pk: &[u8],
+    ciphertext: &[u8],
+) -> Vec<u8> {
+    let mut out = Vec::with_capacity(
+        REPLY_SIG_DOMAIN.len()
+            + 2 + from_id.len()
+            + 2 + host_id.len()
+            + 8
+            + ctrl_ephem_pk.len()
+            + host_ephem_pk.len()
+            + 4 + ciphertext.len(),
+    );
+    out.extend_from_slice(REPLY_SIG_DOMAIN);
+    out.extend_from_slice(&(from_id.len() as u16).to_le_bytes());
+    out.extend_from_slice(from_id.as_bytes());
+    out.extend_from_slice(&(host_id.len() as u16).to_le_bytes());
+    out.extend_from_slice(host_id.as_bytes());
+    out.extend_from_slice(&msg_id.to_le_bytes());
+    out.extend_from_slice(ctrl_ephem_pk);
+    out.extend_from_slice(host_ephem_pk);
+    out.extend_from_slice(&(ciphertext.len() as u32).to_le_bytes());
+    out.extend_from_slice(ciphertext);
+    out
+}
+
+/// Crypto-agile controller ephemeral KEM state for `Solunar Signal v2`.
+///
+/// Defaults to `SuiteId::X25519MlKem768` (NIST FIPS 203 hybrid PQ) and leaves explicit
+/// dispatch slots for planned NIST FIPS 207 (`HQC-KEM`) without changing wire framing
+/// or server/Worker code.
+enum ControllerSignalKem {
+    /// Hybrid X25519 + ML-KEM-768 (NIST FIPS 203).
+    X25519MlKem768(PqcClientHandshake),
+    /// Classical X25519 compatibility mode.
+    X25519 {
+        pk: box_::PublicKey,
+        sk: box_::SecretKey,
+    },
+}
+
+impl ControllerSignalKem {
+    fn new_default() -> ResultType<Self> {
+        match DEFAULT_SIGNAL_SUITE {
+            SuiteId::X25519MlKem768 => {
+                let hs = PqcClientHandshake::new()
+                    .map_err(|_| anyhow!("signal_v2: FIPS 203 ML-KEM-768 keygen failed"))?;
+                Ok(Self::X25519MlKem768(hs))
+            }
+            SuiteId::X25519 => Ok(Self::new_classical()),
+            other => bail!("signal_v2: default suite {:?} is not yet active", other),
+        }
+    }
+
+    fn new_classical() -> Self {
+        let (pk, sk) = box_::gen_keypair();
+        Self::X25519 { pk, sk }
+    }
+
+    fn suite_id(&self) -> SuiteId {
+        match self {
+            Self::X25519MlKem768(_) => SuiteId::X25519MlKem768,
+            Self::X25519 { .. } => SuiteId::X25519,
+        }
+    }
+
+    fn request_kem_blob(&self) -> Vec<u8> {
+        match self {
+            Self::X25519MlKem768(hs) => hs.client_hello().to_vec(),
+            Self::X25519 { pk, .. } => pk.0.to_vec(),
+        }
+    }
+}
+
+/// Domain-separated transcript signed by the host for crypto-agile suites
+/// (FIPS 203 `X25519MlKem768` today; planned FIPS 207 `HQC-KEM` tomorrow).
+/// Binds `suite_id`, peer IDs, `msg_id`, both KEM blobs, and ciphertext to prevent
+/// suite downgrade or relay-ticket tampering.
+fn build_agile_reply_signature_payload(
+    suite_id: SuiteId,
+    from_id: &str,
+    host_id: &str,
+    msg_id: u64,
+    req_kem_blob: &[u8],
+    resp_kem_blob: &[u8],
+    ciphertext: &[u8],
+) -> Vec<u8> {
+    let mut out = Vec::with_capacity(
+        REPLY_SIG_DOMAIN_AGILE.len()
+            + 1
+            + 2 + from_id.len()
+            + 2 + host_id.len()
+            + 8
+            + 4 + req_kem_blob.len()
+            + 4 + resp_kem_blob.len()
+            + 4 + ciphertext.len(),
+    );
+    out.extend_from_slice(REPLY_SIG_DOMAIN_AGILE);
+    out.push(suite_id as u8);
+    out.extend_from_slice(&(from_id.len() as u16).to_le_bytes());
+    out.extend_from_slice(from_id.as_bytes());
+    out.extend_from_slice(&(host_id.len() as u16).to_le_bytes());
+    out.extend_from_slice(host_id.as_bytes());
+    out.extend_from_slice(&msg_id.to_le_bytes());
+    out.extend_from_slice(&(req_kem_blob.len() as u32).to_le_bytes());
+    out.extend_from_slice(req_kem_blob);
+    out.extend_from_slice(&(resp_kem_blob.len() as u32).to_le_bytes());
+    out.extend_from_slice(resp_kem_blob);
+    out.extend_from_slice(&(ciphertext.len() as u32).to_le_bytes());
+    out.extend_from_slice(ciphertext);
+    out
+}
+
+/// Crypto-agile host reply sealer supporting FIPS 203 (`X25519 + ML-KEM-768` + AES-256-GCM),
+/// classical `X25519` fallback, and reserved FIPS 207 (`HQC-KEM`) slots.
+fn seal_host_reply_for_suite(
+    suite_id: SuiteId,
+    req_from_id: &str,
+    host_id: &str,
+    req_msg_id: u64,
+    req_kem_blob: &[u8],
+    host_sk: &sign::SecretKey,
+    host_pk: &sign::PublicKey,
+    reply_payload: &V2ReplyPayload,
+) -> ResultType<(Vec<u8>, Vec<u8>)> {
+    match suite_id {
+        SuiteId::X25519MlKem768 => {
+            let (server_hello, km) = PqcServerHandshake::respond(req_kem_blob).map_err(|_| {
+                anyhow!(
+                    "signal_v2: invalid FIPS 203 X25519+ML-KEM-768 client hello (len={})",
+                    req_kem_blob.len()
+                )
+            })?;
+            let plain_bytes = reply_payload.encode()?;
+            let cipher = km.cipher_for(Direction::ServerToClient);
+            let ciphertext = cipher
+                .seal(0, req_msg_id, suite_id as u8, &plain_bytes)
+                .map_err(|_| anyhow!("signal_v2: FIPS 203 AES-256-GCM seal failed"))?;
+
+            let transcript = build_agile_reply_signature_payload(
+                suite_id,
+                req_from_id,
+                host_id,
+                req_msg_id,
+                req_kem_blob,
+                &server_hello,
+                &ciphertext,
+            );
+            let sig = sign::sign_detached(&transcript, host_sk);
+
+            let mut kem_blob = Vec::with_capacity(
+                REPLY_KEM_MAGIC.len() + server_hello.len() + sign::PUBLICKEYBYTES + sign::SIGNATUREBYTES,
+            );
+            kem_blob.extend_from_slice(&REPLY_KEM_MAGIC);
+            kem_blob.extend_from_slice(&server_hello);
+            kem_blob.extend_from_slice(&host_pk.0);
+            kem_blob.extend_from_slice(&sig.to_bytes());
+            Ok((kem_blob, ciphertext))
+        }
+        SuiteId::X25519 => seal_host_reply(
+            req_from_id,
+            host_id,
+            req_msg_id,
+            req_kem_blob,
+            host_sk,
+            host_pk,
+            reply_payload,
+        ),
+        SuiteId::X25519HqcReserved | SuiteId::MlKem768HqcReserved => {
+            bail!(
+                "signal_v2: suite {:?} (NIST FIPS 207 HQC-KEM) is reserved for future activation",
+                suite_id
+            )
+        }
+    }
+}
+
+/// Crypto-agile controller reply opener matching `seal_host_reply_for_suite`.
+fn open_host_reply_for_suite(
+    req_from_id: &str,
+    expected_host_id: &str,
+    req_msg_id: u64,
+    ctrl_kem: &ControllerSignalKem,
+    reply: &SignalEnvelope,
+) -> ResultType<(V2ReplyPayload, sign::PublicKey)> {
+    if reply.from_id != expected_host_id || reply.to_id != req_from_id {
+        bail!(
+            "signal_v2: reply routing mismatch (from={}, to={})",
+            reply.from_id,
+            reply.to_id
+        );
+    }
+    if reply.suite_id != ctrl_kem.suite_id() {
+        bail!(
+            "signal_v2: reply suite mismatch (requested {:?}, got {:?})",
+            ctrl_kem.suite_id(),
+            reply.suite_id
+        );
+    }
+    match (ctrl_kem, reply.suite_id) {
+        (ControllerSignalKem::X25519MlKem768(cli), SuiteId::X25519MlKem768) => {
+            let expected_len = REPLY_KEM_MAGIC.len()
+                + PQC_SERVER_HELLO_MLKEM768_LEN
+                + sign::PUBLICKEYBYTES
+                + sign::SIGNATUREBYTES;
+            if !reply.kem_blob.starts_with(&REPLY_KEM_MAGIC) || reply.kem_blob.len() != expected_len {
+                bail!(
+                    "signal_v2: invalid FIPS 203 reply kem_blob (len={}, expected {})",
+                    reply.kem_blob.len(),
+                    expected_len
+                );
+            }
+            let sh_start = REPLY_KEM_MAGIC.len();
+            let sh_end = sh_start + PQC_SERVER_HELLO_MLKEM768_LEN;
+            let pk_end = sh_end + sign::PUBLICKEYBYTES;
+            let server_hello = &reply.kem_blob[sh_start..sh_end];
+            let host_sign_pk = sign::PublicKey::from_slice(&reply.kem_blob[sh_end..pk_end])
+                .ok_or_else(|| anyhow!("signal_v2: invalid host signing key"))?;
+            let sig = sign::Signature::from_bytes(&reply.kem_blob[pk_end..])
+                .map_err(|_| anyhow!("signal_v2: invalid host signature"))?;
+
+            let transcript = build_agile_reply_signature_payload(
+                SuiteId::X25519MlKem768,
+                req_from_id,
+                expected_host_id,
+                req_msg_id,
+                cli.client_hello(),
+                server_hello,
+                &reply.ciphertext,
+            );
+            if !sign::verify_detached(&sig, &transcript, &host_sign_pk) {
+                bail!("signal_v2: host reply signature verification failed");
+            }
+            let km = cli
+                .finish(server_hello)
+                .map_err(|_| anyhow!("signal_v2: FIPS 203 ML-KEM-768 decapsulation failed"))?;
+            let cipher = km.cipher_for(Direction::ServerToClient);
+            let plain = cipher
+                .open(0, req_msg_id, reply.suite_id as u8, &reply.ciphertext)
+                .map_err(|_| anyhow!("signal_v2: FIPS 203 AES-256-GCM decrypt failed"))?;
+            let decoded = V2ReplyPayload::decode(&plain)?;
+            Ok((decoded, host_sign_pk))
+        }
+        (ControllerSignalKem::X25519 { pk, sk }, SuiteId::X25519) => {
+            open_host_reply(req_from_id, expected_host_id, req_msg_id, pk, sk, reply)
+        }
+        (_, SuiteId::X25519HqcReserved | SuiteId::MlKem768HqcReserved) => {
+            bail!(
+                "signal_v2: suite {:?} (NIST FIPS 207 HQC-KEM) is reserved for future activation",
+                reply.suite_id
+            )
+        }
+        _ => bail!(
+            "signal_v2: reply suite mismatch (requested {:?}, got {:?})",
+            ctrl_kem.suite_id(),
+            reply.suite_id
+        ),
+    }
+}
+
+/// Encrypt a `V2ReplyPayload` (`RelayTicket` + direct UDP candidates) to the
+/// controller's ephemeral Curve25519 key and sign the transcript with Ed25519.
+fn seal_host_reply(
+    req_from_id: &str,
+    host_id: &str,
+    req_msg_id: u64,
+    req_kem_blob: &[u8],
+    host_sk: &sign::SecretKey,
+    host_pk: &sign::PublicKey,
+    reply_payload: &V2ReplyPayload,
+) -> ResultType<(Vec<u8>, Vec<u8>)> {
+    let ctrl_ephem_pk = box_::PublicKey::from_slice(req_kem_blob).ok_or_else(|| {
+        anyhow!(
+            "signal_v2: invalid controller ephemeral key length ({})",
+            req_kem_blob.len()
+        )
+    })?;
+    let (host_ephem_pk, host_ephem_sk) = box_::gen_keypair();
+    let nonce = box_::gen_nonce();
+    let plain_bytes = reply_payload.encode()?;
+    let sealed = box_::seal(&plain_bytes, &nonce, &ctrl_ephem_pk, &host_ephem_sk);
+
+    let mut ciphertext = Vec::with_capacity(box_::NONCEBYTES + sealed.len());
+    ciphertext.extend_from_slice(&nonce.0);
+    ciphertext.extend_from_slice(&sealed);
+
+    let payload = build_reply_signature_payload(
+        req_from_id,
+        host_id,
+        req_msg_id,
+        &ctrl_ephem_pk.0,
+        &host_ephem_pk.0,
+        &ciphertext,
+    );
+    let sig = sign::sign_detached(&payload, host_sk);
+
+    let mut kem_blob = Vec::with_capacity(REPLY_KEM_BLOB_LEN);
+    kem_blob.extend_from_slice(&host_ephem_pk.0);
+    kem_blob.extend_from_slice(&host_pk.0);
+    kem_blob.extend_from_slice(&sig.to_bytes());
+    Ok((kem_blob, ciphertext))
+}
+
+/// Verify the host's Ed25519 signature over the `Solunar Signal v2` reply transcript
+/// and decrypt the `V2ReplyPayload` with the controller's ephemeral secret key.
+fn open_host_reply(
+    req_from_id: &str,
+    expected_host_id: &str,
+    req_msg_id: u64,
+    ctrl_ephem_pk: &box_::PublicKey,
+    ctrl_ephem_sk: &box_::SecretKey,
+    reply: &SignalEnvelope,
+) -> ResultType<(V2ReplyPayload, sign::PublicKey)> {
+    if reply.from_id != expected_host_id || reply.to_id != req_from_id {
+        bail!(
+            "signal_v2: reply routing mismatch (from={}, to={})",
+            reply.from_id,
+            reply.to_id
+        );
+    }
+    if reply.kem_blob.len() != REPLY_KEM_BLOB_LEN {
+        bail!(
+            "signal_v2: invalid reply kem_blob length ({}, expected {})",
+            reply.kem_blob.len(),
+            REPLY_KEM_BLOB_LEN
+        );
+    }
+    let pk_end = box_::PUBLICKEYBYTES;
+    let sign_end = pk_end + sign::PUBLICKEYBYTES;
+    let host_ephem_pk = box_::PublicKey::from_slice(&reply.kem_blob[..pk_end])
+        .ok_or_else(|| anyhow!("signal_v2: invalid host ephemeral key"))?;
+    let host_sign_pk = sign::PublicKey::from_slice(&reply.kem_blob[pk_end..sign_end])
+        .ok_or_else(|| anyhow!("signal_v2: invalid host signing key"))?;
+    let sig = sign::Signature::from_bytes(&reply.kem_blob[sign_end..])
+        .map_err(|_| anyhow!("signal_v2: invalid host signature"))?;
+
+    let payload = build_reply_signature_payload(
+        req_from_id,
+        expected_host_id,
+        req_msg_id,
+        &ctrl_ephem_pk.0,
+        &host_ephem_pk.0,
+        &reply.ciphertext,
+    );
+    if !sign::verify_detached(&sig, &payload, &host_sign_pk) {
+        bail!("signal_v2: host reply signature verification failed");
+    }
+    if reply.ciphertext.len() <= box_::NONCEBYTES {
+        bail!("signal_v2: reply ciphertext too short");
+    }
+    let nonce = box_::Nonce::from_slice(&reply.ciphertext[..box_::NONCEBYTES])
+        .ok_or_else(|| anyhow!("signal_v2: invalid nonce"))?;
+    let plain = box_::open(
+        &reply.ciphertext[box_::NONCEBYTES..],
+        &nonce,
+        &host_ephem_pk,
+        ctrl_ephem_sk,
+    )
+    .map_err(|_| anyhow!("signal_v2: failed to decrypt RelayTicket"))?;
+    let decoded = V2ReplyPayload::decode(&plain)?;
+    Ok((decoded, host_sign_pk))
+}
+
+/// Complete the standard `SignedId` -> `PublicKey` stream-key handshake on the
+/// `Solunar Relay v2` stream so both endpoints run encrypted and `conn.is_secured()` is true.
+async fn complete_secure_handshake(
+    peer_id: &str,
+    host_sign_pk: &sign::PublicKey,
+    conn: &mut Stream,
+) -> ResultType<()> {
+    let bytes = timeout(SIGNAL_REPLY_TIMEOUT, conn.next())
+        .await
+        .context("signal_v2: SignedId read timeout")?
+        .ok_or_else(|| anyhow!("signal_v2: stream closed before SignedId"))??;
+    let msg_in = Message::parse_from_bytes(&bytes)
+        .context("signal_v2: invalid SignedId protobuf frame")?;
+    let Some(message::Union::SignedId(si)) = msg_in.union else {
+        bail!("signal_v2: expected SignedId from host");
+    };
+    let (id, their_pk_b, _signed_fp, kx_version) = decode_id_pk_dtls(&si.id, host_sign_pk)
+        .map_err(|_| anyhow!("signal_v2: SignedId verification failed"))?;
+    if id != peer_id {
+        bail!("signal_v2: SignedId peer mismatch (got {id}, expected {peer_id})");
+    }
+    let (asymmetric_value, symmetric_value, key) = create_symmetric_key_msg(their_pk_b);
+    let picked = kx_version_for(kx_version);
+    let mut msg_out = Message::new();
+    msg_out.set_public_key(PublicKey {
+        asymmetric_value: asymmetric_value.clone(),
+        symmetric_value,
+        kx_version: picked,
+        ..Default::default()
+    });
+    timeout(SIGNAL_CONNECT_TIMEOUT, conn.send(&msg_out))
+        .await
+        .context("signal_v2: PublicKey send timeout")??;
+    conn.set_negotiated_key(
+        key,
+        true,
+        &KxTranscript {
+            initiator_pk: &asymmetric_value,
+            responder_pk: &their_pk_b,
+            advertised: kx_version,
+            picked,
+        },
+    )?;
+    Ok(())
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+fn split_direct_candidates(endpoints: &[String]) -> (Vec<String>, Vec<SocketAddr>, Vec<String>) {
+    let mut tcp = Vec::new();
+    let mut udp_kcp = Vec::new();
+    let mut mbb = Vec::new();
+    for ep in endpoints {
+        if let Some(addr) = ep.strip_prefix("tcp://") {
+            if !addr.is_empty() {
+                tcp.push(addr.to_owned());
+            }
+        } else if let Some(addr) = ep.strip_prefix("udp://") {
+            if let Ok(sa) = addr.parse::<SocketAddr>() {
+                if !udp_kcp.contains(&sa) {
+                    udp_kcp.push(sa);
+                }
+            }
+        } else if !ep.is_empty() {
+            mbb.push(ep.to_owned());
+        }
+    }
+    (tcp, udp_kcp, mbb)
+}
+
+fn parse_csv_socket_addrs(raw: &[u8]) -> Vec<SocketAddr> {
+    let Ok(s) = std::str::from_utf8(raw) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for part in s.split(',') {
+        let t = part.trim().strip_prefix("udp://").unwrap_or(part.trim());
+        if let Ok(sa) = t.parse::<SocketAddr>() {
+            if !out.contains(&sa) {
+                out.push(sa);
+            }
+        }
+    }
+    out
+}
+
+fn is_local_signal_addr(addr: &str) -> bool {
+    let host_port = extract_host_port(addr);
+    host_port.starts_with("127.")
+        || host_port.starts_with("192.168.")
+        || host_port.starts_with("10.")
+        || host_port.starts_with("localhost:")
+}
+
+/// Simultaneous multi-candidate UDP hole-punch using `solunar_transport::punch_packet`.
+/// Works across both LAN and cross-NAT broadband (Cone/Restricted-Cone) without any Relay.
+async fn punch_udp_multi(
+    socket: Arc<UdpSocket>,
+    initial_targets: Vec<SocketAddr>,
+    listen: bool,
+) -> ResultType<(SocketAddr, Option<BytesMut>)> {
+    let mut targets = initial_targets;
+    let mut tid_bytes = [0u8; 8];
+    randombytes::randombytes_into(&mut tid_bytes);
+    let tid = u64::from_le_bytes(tid_bytes);
+    let probe = punch_packet(&PUNCH_PROBE, tid);
+    let mut data = [0u8; 1500];
+    while socket.try_recv_from(&mut data).is_ok() {}
+
+    let mut retry_interval = Duration::from_millis(25);
+    const MAX_INTERVAL: Duration = Duration::from_millis(200);
+    let tm = Instant::now();
+    let deadline = tm + DIRECT_UDP_PUNCH_TIMEOUT;
+
+    for &t in &targets {
+        let _ = socket.send_to(&probe, t).await;
+    }
+    let mut next_probe = tm + retry_interval;
+
+    loop {
+        tokio::select! {
+            _ = tokio::time::sleep_until(deadline.into()) => {
+                bail!("signal_v2: UDP hole-punch timed out (targets={:?})", targets);
+            }
+            _ = tokio::time::sleep_until(next_probe.into()) => {
+                for &t in &targets {
+                    let _ = socket.send_to(&probe, t).await;
+                }
+                retry_interval = std::cmp::min(retry_interval.mul_f64(1.5), MAX_INTERVAL);
+                next_probe = Instant::now() + retry_interval;
+            }
+            res = socket.recv_from(&mut data) => match res {
+                Err(_) => {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                Ok((n, src)) => {
+                    // Ignore stray RFC 5389 STUN responses arriving late on the shared UDP socket.
+                    if is_stun_packet(&data[..n]) {
+                        continue;
+                    }
+                    let ack = punch_tid(&data[..n], &PUNCH_ACK);
+                    if ack == Some(tid) {
+                        if !targets.contains(&src) && targets.len() < 8 {
+                            targets.push(src);
+                        }
+                        if !listen {
+                            return Ok((src, None));
+                        }
+                    } else if let Some(peer_tid) = punch_tid(&data[..n], &PUNCH_PROBE) {
+                        if !targets.contains(&src) && targets.len() < 8 {
+                            targets.push(src);
+                        }
+                        let _ = socket.send_to(&punch_packet(&PUNCH_ACK, peer_tid), src).await;
+                        let _ = socket.send_to(&probe, src).await;
+                    } else if ack.is_none() && n > 0 && listen {
+                        return Ok((src, Some(BytesMut::from(&data[..n]))));
+                    }
+                }
+            }
+        }
+    }
+}
+
+async fn try_connect_direct_udp(
+    peer: &str,
+    sock: Arc<UdpSocket>,
+    udp_candidates: Vec<SocketAddr>,
+    host_sign_pk: &sign::PublicKey,
+) -> Option<(Stream, KcpStream, SocketAddr)> {
+    if udp_candidates.is_empty() {
+        return None;
+    }
+    let (peer_addr, _) = match punch_udp_multi(sock.clone(), udp_candidates, false).await {
+        Ok(v) => v,
+        Err(err) => {
+            log::info!("signal_v2: direct UDP punch failed for {peer}: {err}");
+            return None;
+        }
+    };
+    if let Err(err) = sock.connect(peer_addr).await {
+        log::warn!("signal_v2: direct UDP connect({peer_addr}) failed: {err}");
+        return None;
+    }
+    let (kcp, mut conn) = match KcpStream::connect(sock, DIRECT_KCP_HANDSHAKE_TIMEOUT).await {
+        Ok(v) => v,
+        Err(err) => {
+            log::warn!("signal_v2: direct KCP connect({peer_addr}) failed: {err}");
+            return None;
+        }
+    };
+    match complete_secure_handshake(peer, host_sign_pk, &mut conn).await {
+        Ok(()) => Some((conn, kcp, peer_addr)),
+        Err(err) => {
+            log::warn!("signal_v2: direct UDP/KCP handshake failed on {peer_addr}: {err}");
+            None
+        }
+    }
+}
+
+async fn try_connect_direct_tcp(
+    peer: &str,
+    tcp_candidates: &[String],
+    host_sign_pk: &sign::PublicKey,
+) -> Option<(Stream, String)> {
+    for target in tcp_candidates {
+        let Ok(Ok(stream)) = timeout(DIRECT_TCP_CONNECT_TIMEOUT, TcpStream::connect(target)).await
+        else {
+            log::info!("signal_v2: direct TCP candidate {target} unreachable for {peer}");
+            continue;
+        };
+        let _ = stream.set_nodelay(true);
+        let local_addr = stream
+            .local_addr()
+            .unwrap_or_else(|_| "0.0.0.0:0".parse().unwrap());
+        let mut conn = Stream::from(stream, local_addr);
+        match complete_secure_handshake(peer, host_sign_pk, &mut conn).await {
+            Ok(()) => return Some((conn, target.clone())),
+            Err(err) => {
+                log::warn!("signal_v2: direct TCP handshake failed on {target}: {err}");
+            }
+        }
+    }
+    None
+}
+
+fn parse_relay_endpoint(endpoint: &str) -> String {
+    endpoint
+        .strip_prefix("tcp://")
+        .unwrap_or(endpoint)
+        .to_owned()
+}
+
+/// Controller-side opt-in connect path (direct UDP/KCP + direct TCP first; optional Relay fallback).
+pub async fn try_connect_controller(
+    peer: &str,
+) -> ResultType<Option<(Stream, String, &'static str, Option<Vec<u8>>, Option<KcpStream>)>> {
+    let Some(cfg) = SignalV2Config::from_env() else {
+        return Ok(None);
+    };
+    let route = select_connect_route(RouteContext {
+        is_rustdesk_native_profile: current_profile() == NetProfile::RustDeskNative,
+        has_signal_v2_endpoint: true,
+        signal_v2_peer_offline: false,
+        has_legacy_hbbs_endpoint: true,
+    });
+    if route != Some(ConnectRoute::SolunarSignalV2) {
+        return Ok(None);
+    }
+
+    let t_start = Instant::now();
+    let my_id = Config::get_id();
+    let msg_id = now_ms();
+    // Use a distinct controller registration ID so opening a session (including
+    // same-machine loopback or multi-tab control) never evicts our host listener.
+    let client_id = format!("{my_id}:c:{:x}", msg_id & 0xFFFF_FFFF);
+
+    // Pre-bind controller UDP socket for simultaneous cross-NAT hole-punching + KCP-over-UDP.
+    let mut ctrl_udp_candidates = Vec::new();
+    let ctrl_udp: Option<Arc<UdpSocket>> = match UdpSocket::bind("0.0.0.0:0").await {
+        Ok(sock) => {
+            if let Some(nic) = bind_udp_to_physical_nic(&sock) {
+                log::info!("signal_v2: bound controller direct UDP to physical NIC {nic}");
+            }
+            if let (Some(ip), Ok(addr)) = (discover_local_ip_for(&cfg.signal_addr), sock.local_addr())
+            {
+                ctrl_udp_candidates.push(SocketAddr::new(ip, addr.port()).to_string());
+            }
+            if !is_local_signal_addr(&cfg.signal_addr) {
+                if let Some(mapped) = discover_stun_reflexive_candidate(&sock).await {
+                    let s = mapped.to_string();
+                    if !ctrl_udp_candidates.contains(&s) {
+                        log::info!("signal_v2: controller stun reflexive candidate={s}");
+                        ctrl_udp_candidates.push(s);
+                    }
+                }
+            }
+            Some(Arc::new(sock))
+        }
+        Err(err) => {
+            log::warn!("signal_v2: failed to bind controller UDP socket: {err}");
+            None
+        }
+    };
+
+    // Reuse the existing persistent host WSS connection whenever possible (peer != my_id)
+    // to avoid opening a fresh TLS+WebSocket handshake and extra Worker fetch on every click.
+    // If the persistent WSS times out, drops, or sees a transient offline (e.g. peer
+    // reconnecting across Cloudflare Anycast jitter), fall back once to a fresh WSS.
+    let ctrl_kem = ControllerSignalKem::new_default()?;
+    let req_suite_id = ctrl_kem.suite_id();
+    let req_kem_blob = ctrl_kem.request_kem_blob();
+    let shared_tx = if peer != my_id {
+        session_signal_slot().lock().unwrap().clone()
+    } else {
+        None
+    };
+    let mut used_client_id = client_id.clone();
+    let mut reply_opt: Option<SignalEnvelope> = None;
+    let mut need_fresh_retry = true;
+
+    if let Some(tx) = shared_tx {
+        let req = SignalEnvelope {
+            to_id: peer.to_owned(),
+            from_id: my_id.clone(),
+            msg_id,
+            ts_ms: msg_id,
+            ttl_ms: 5_000,
+            suite_id: req_suite_id,
+            sig_alg: SigAlg::Ed25519,
+            kem_blob: req_kem_blob.clone(),
+            ciphertext: ctrl_udp_candidates.join(",").into_bytes(),
+        };
+        let (reply_tx, reply_rx) = oneshot::channel();
+        if tx
+            .send(SessionSignalReq {
+                peer_id: peer.to_owned(),
+                env: req,
+                reply: reply_tx,
+            })
+            .await
+            .is_ok()
+        {
+            log::info!(
+                "signal_v2: sent session request to {} via persistent {} (suite={:?}, ctrl_udp_candidates={:?})",
+                peer,
+                cfg.signal_addr,
+                req_suite_id,
+                ctrl_udp_candidates
+            );
+            match timeout(SIGNAL_PERSISTENT_REPLY_TIMEOUT, reply_rx).await {
+                Ok(Ok(Ok(Some(env)))) => {
+                    used_client_id = my_id.clone();
+                    reply_opt = Some(env);
+                    need_fresh_retry = false;
+                }
+                Ok(Ok(Ok(None))) => {
+                    log::info!(
+                        "signal_v2: peer {} reported offline via persistent WSS; retrying once on fresh WSS after 600ms",
+                        peer
+                    );
+                    tokio::time::sleep(Duration::from_millis(600)).await;
+                }
+                Ok(Ok(Err(err))) => {
+                    log::warn!(
+                        "signal_v2: persistent WSS session request error for {} ({err}); retrying on fresh WSS",
+                        peer
+                    );
+                }
+                Ok(Err(_)) => {
+                    log::warn!(
+                        "signal_v2: persistent WSS channel dropped for {}; retrying on fresh WSS",
+                        peer
+                    );
+                }
+                Err(_) => {
+                    log::warn!(
+                        "signal_v2: persistent WSS reply timeout ({}s) for {}; retrying on fresh WSS",
+                        SIGNAL_PERSISTENT_REPLY_TIMEOUT.as_secs(),
+                        peer
+                    );
+                }
+            }
+        }
+    }
+
+    if need_fresh_retry {
+        let mut sig = match SignalConn::connect(&cfg.signal_addr).await {
+            Ok(s) => s,
+            Err(first_err) => {
+                log::warn!(
+                    "signal_v2: fresh WSS connect failed ({first_err}); retrying once after 300ms"
+                );
+                tokio::time::sleep(Duration::from_millis(300)).await;
+                SignalConn::connect(&cfg.signal_addr).await?
+            }
+        };
+        sig.write_register(&client_id).await?;
+        let req = SignalEnvelope {
+            to_id: peer.to_owned(),
+            from_id: client_id.clone(),
+            msg_id,
+            ts_ms: msg_id,
+            ttl_ms: 5_000,
+            suite_id: req_suite_id,
+            sig_alg: SigAlg::Ed25519,
+            kem_blob: req_kem_blob,
+            ciphertext: ctrl_udp_candidates.join(",").into_bytes(),
+        };
+        sig.write_envelope(&req).await?;
+        used_client_id = client_id.clone();
+        log::info!(
+            "signal_v2: sent session request to {} via fresh {} (suite={:?}, ctrl_udp_candidates={:?})",
+            peer,
+            cfg.signal_addr,
+            req_suite_id,
+            ctrl_udp_candidates
+        );
+        reply_opt = match timeout(SIGNAL_REPLY_TIMEOUT, sig.read_envelope_or_offline()).await {
+            Ok(Ok(v)) => v,
+            Ok(Err(err)) => return Err(err),
+            Err(_) => bail!("signal_v2 reply timeout from peer {peer}"),
+        };
+    }
+    let Some(reply) = reply_opt else {
+        log::info!(
+            "signal_v2: peer {} offline on v2; falling back to legacy route",
+            peer
+        );
+        return Ok(None);
+    };
+    let client_id = used_client_id;
+
+    let (reply_payload, host_sign_pk) =
+        open_host_reply_for_suite(&client_id, peer, msg_id, &ctrl_kem, &reply)?;
+    let (tcp_candidates, udp_kcp_candidates, mbb_candidates) =
+        split_direct_candidates(&reply_payload.direct_endpoints);
+
+    // 1) Direct-first race: simultaneous cross-NAT UDP/KCP hole-punch vs LAN/public direct TCP.
+    let has_udp_race = ctrl_udp.is_some() && !udp_kcp_candidates.is_empty();
+    let udp_fut = async {
+        match ctrl_udp {
+            Some(sock) if !udp_kcp_candidates.is_empty() => {
+                try_connect_direct_udp(peer, sock, udp_kcp_candidates, &host_sign_pk).await
+            }
+            _ => None,
+        }
+    };
+    let tcp_fut = async {
+        if tcp_candidates.is_empty() {
+            None
+        } else {
+            // Give direct UDP/KCP (SLNP) a short head-start so it wins on LAN
+            // while keeping fast TCP fallback if UDP is blocked.
+            if has_udp_race {
+                tokio::time::sleep(DIRECT_TCP_HEADSTART_DELAY).await;
+            }
+            try_connect_direct_tcp(peer, &tcp_candidates, &host_sign_pk).await
+        }
+    };
+    tokio::pin!(udp_fut);
+    tokio::pin!(tcp_fut);
+
+    let mut udp_done = false;
+    let mut tcp_done = false;
+    while !udp_done || !tcp_done {
+        tokio::select! {
+            res = &mut udp_fut, if !udp_done => {
+                udp_done = true;
+                if let Some((conn, kcp, peer_addr)) = res {
+                    let setup_ms = t_start.elapsed().as_millis().max(1) as u32;
+                    log::info!(
+                        "signal_v2: connected directly (E2E secured, zero-relay) to {} via udp://{} (setup={}ms)",
+                        peer,
+                        peer_addr,
+                        setup_ms
+                    );
+                    let path_label = if is_lan_ip(peer_addr.ip()) {
+                        "Solunar-Direct-UDP-LAN"
+                    } else {
+                        "Solunar-Direct-UDP"
+                    };
+                    return Ok(Some((
+                        conn,
+                        cfg.signal_addr,
+                        path_label,
+                        Some(host_sign_pk.0.to_vec()),
+                        Some(kcp),
+                    )));
+                }
+            }
+            res = &mut tcp_fut, if !tcp_done => {
+                tcp_done = true;
+                if let Some((conn, target)) = res {
+                    let setup_ms = t_start.elapsed().as_millis().max(1) as u32;
+                    log::info!(
+                        "signal_v2: connected directly (E2E secured, zero-relay) to {} via tcp://{} (setup={}ms)",
+                        peer,
+                        target,
+                        setup_ms
+                    );
+                    if !mbb_candidates.is_empty() {
+                        spawn_controller_mbb_probe(peer.to_owned(), mbb_candidates, Some(setup_ms));
+                    }
+                    let path_label = if target
+                        .parse::<SocketAddr>()
+                        .map(|a| is_lan_ip(a.ip()))
+                        .unwrap_or(false)
+                    {
+                        "Solunar-Direct-TCP-LAN"
+                    } else {
+                        "Solunar-Direct-TCP"
+                    };
+                    return Ok(Some((
+                        conn,
+                        cfg.signal_addr,
+                        path_label,
+                        Some(host_sign_pk.0.to_vec()),
+                        None,
+                    )));
+                }
+            }
+        }
+    }
+
+    // 2) Optional Solunar Relay v2 fallback (only when the host configured a private Relay).
+    let Some(ticket) = reply_payload.ticket.filter(|t| !t.endpoint.trim().is_empty()) else {
+        bail!("signal_v2: direct connection failed for {peer} and no Solunar Relay v2 is configured");
+    };
+    let relay_target = parse_relay_endpoint(&ticket.endpoint);
+
+    let mut rel = timeout(SIGNAL_CONNECT_TIMEOUT, TcpStream::connect(&relay_target))
+        .await
+        .context("solunar relay v2 connect timeout")?
+        .context("solunar relay v2 connect failed")?;
+    let _ = rel.set_nodelay(true);
+    rel.write_u8(RELAY_CLIENT_PAIR).await?;
+    rel.write_u16(peer.len() as u16).await?;
+    rel.write_all(peer.as_bytes()).await?;
+    rel.write_u64(ticket.expires_at_ms).await?;
+    rel.write_all(&ticket.token).await?;
+
+    let status = timeout(SIGNAL_REPLY_TIMEOUT, rel.read_u8())
+        .await
+        .context("solunar relay v2 pair timeout")??;
+    if status != RELAY_OK {
+        bail!("solunar relay v2 rejected pair request (status={status})");
+    }
+
+    let local_addr = rel
+        .local_addr()
+        .unwrap_or_else(|_| "0.0.0.0:0".parse().unwrap());
+    let mut conn = Stream::from(rel, local_addr);
+    complete_secure_handshake(peer, &host_sign_pk, &mut conn).await?;
+    let relay_rtt_ms = t_start.elapsed().as_millis().max(1) as u32;
+    log::info!(
+        "signal_v2: paired (E2E secured) with {} over Solunar Relay v2 ({}, setup={}ms)",
+        peer,
+        ticket.endpoint,
+        relay_rtt_ms
+    );
+
+    if !mbb_candidates.is_empty() {
+        spawn_controller_mbb_probe(peer.to_owned(), mbb_candidates, Some(relay_rtt_ms));
+    }
+
+    Ok(Some((
+        conn,
+        cfg.signal_addr,
+        "Solunar-Relay-v2",
+        Some(host_sign_pk.0.to_vec()),
+        None,
+    )))
+}
+
+struct TaskAbortGuard(tokio::task::JoinHandle<()>);
+
+impl Drop for TaskAbortGuard {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+/// Host-side listener spawned alongside `RendezvousMediator`.
+/// Re-reads `SignalV2Config::from_env()` on every iteration so live Settings edits
+/// (switching Signal server, adding BYOR Relay, or toggling `rustdesk-native`) take
+/// effect automatically without restarting the app.
+pub fn spawn_host_listener(server: ServerPtr) {
+    tokio::spawn(async move {
+        let mut backoff = Duration::from_millis(500);
+        loop {
+            let Some(cfg) = SignalV2Config::from_env() else {
+                tokio::time::sleep(Duration::from_secs(2)).await;
+                backoff = Duration::from_millis(500);
+                continue;
+            };
+            let started_at = Instant::now();
+            if let Err(err) = run_host_once(&server, &cfg).await {
+                if started_at.elapsed() >= Duration::from_secs(10) {
+                    backoff = Duration::from_millis(500);
+                }
+                log::warn!(
+                    "signal_v2 host listener error: {err}; reconnecting in {}ms",
+                    backoff.as_millis()
+                );
+            } else {
+                backoff = Duration::from_millis(500);
+                continue;
+            }
+            tokio::time::sleep(backoff).await;
+            backoff = (backoff * 2).min(Duration::from_secs(2));
+        }
+    });
+}
+
+async fn run_host_once(server: &ServerPtr, cfg: &SignalV2Config) -> ResultType<()> {
+    let my_id = Config::get_id();
+    let mut sig = SignalConn::connect(&cfg.signal_addr).await?;
+    sig.write_register(&my_id).await?;
+    let (mut reader, mut writer) = sig.into_split();
+
+    let (frame_tx, mut frame_rx) = mpsc::channel::<ResultType<HostFrame>>(32);
+    let (out_tx, mut out_rx) = mpsc::channel::<OutFrame>(32);
+
+    // Dedicated reader task so `ws.next()` is NEVER cancelled by `tokio::select!`.
+    let _reader_guard = TaskAbortGuard(tokio::spawn(async move {
+        loop {
+            let res = reader.read_host_frame().await;
+            let is_err = res.is_err();
+            if frame_tx.send(res).await.is_err() || is_err {
+                break;
+            }
+        }
+    }));
+
+    // Dedicated writer task so outbound frames serialize cleanly without racing reads.
+    let _writer_guard = TaskAbortGuard(tokio::spawn(async move {
+        while let Some(frame) = out_rx.recv().await {
+            let res = match frame {
+                OutFrame::Register(id) => writer.write_register(&id).await,
+                OutFrame::Ping => writer.write_ping().await,
+                OutFrame::QueryOnline(ids) => writer.write_query_online(&ids).await,
+                OutFrame::Envelope(env) => writer.write_envelope(&env).await,
+            };
+            if let Err(err) = res {
+                log::warn!("signal_v2: WSS writer error: {err}");
+                break;
+            }
+        }
+    }));
+
+    let (query_tx, mut query_rx) = mpsc::channel::<OnlineQueryReq>(8);
+    let (session_tx, mut session_rx) = mpsc::channel::<SessionSignalReq>(8);
+    *online_query_slot().lock().unwrap() = Some(query_tx);
+    *session_signal_slot().lock().unwrap() = Some(session_tx);
+    SIGNAL_V2_CONNECTED.store(true, Ordering::Relaxed);
+    let _connected_guard = ConnectedGuard;
+    let relay_mode = if !cfg.has_relay_auth() {
+        "none (direct-only)"
+    } else if cfg.relay_public_key.is_some() {
+        "pubkey"
+    } else {
+        "secret"
+    };
+    log::info!(
+        "signal_v2: host {} registered on {} (Solunar Relay v2={}, auth={})",
+        my_id,
+        cfg.signal_addr,
+        if cfg.relay_addr.is_empty() { "<empty>" } else { cfg.relay_addr.as_str() },
+        relay_mode
+    );
+
+    let mut keepalive = tokio::time::interval(SIGNAL_KEEPALIVE_INTERVAL);
+    keepalive.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    keepalive.tick().await;
+    let mut pending_queries: VecDeque<PendingQuery> = VecDeque::new();
+    let mut pending_sessions: VecDeque<(String, oneshot::Sender<ResultType<Option<SignalEnvelope>>>)> =
+        VecDeque::new();
+    let mut awaiting_reply_since: Option<Instant> = None;
+    // Post-register self-checks at +3s and +9s detect & heal silent registry evictions
+    // (e.g. during Windows portable -> installed service handoff when the old portable
+    // process closes its WSS shortly after `--server` registers the same device ID).
+    let now = Instant::now();
+    let mut self_check_deadlines: VecDeque<Instant> = VecDeque::from([
+        now + Duration::from_secs(3),
+        now + Duration::from_secs(9),
+    ]);
+
+    loop {
+        let watchdog_deadline = awaiting_reply_since
+            .map(|t| t + SIGNAL_KEEPALIVE_TIMEOUT)
+            .unwrap_or_else(|| Instant::now() + Duration::from_secs(3600));
+        let next_self_check = self_check_deadlines
+            .front()
+            .copied()
+            .unwrap_or_else(|| Instant::now() + Duration::from_secs(3600));
+        tokio::select! {
+            _ = tokio::time::sleep_until(watchdog_deadline.into()), if awaiting_reply_since.is_some() => {
+                bail!(
+                    "signal_v2 WSS keepalive/response timeout after {}s",
+                    SIGNAL_KEEPALIVE_TIMEOUT.as_secs()
+                );
+            }
+            _ = tokio::time::sleep_until(next_self_check.into()), if !self_check_deadlines.is_empty() => {
+                self_check_deadlines.pop_front();
+                out_tx
+                    .send(OutFrame::QueryOnline(vec![my_id.clone()]))
+                    .await
+                    .map_err(|_| anyhow!("signal_v2 WSS writer closed"))?;
+                pending_queries.push_back(PendingQuery::SelfCheck);
+                if pending_queries.len() > 8 {
+                    pending_queries.pop_front();
+                }
+            }
+            _ = keepalive.tick() => {
+                match SignalV2Config::from_env() {
+                    None => {
+                        log::info!("signal_v2: disabled or switched to rustdesk-native; closing host listener");
+                        return Ok(());
+                    }
+                    Some(latest) if latest.signal_addr != cfg.signal_addr => {
+                        log::info!(
+                            "signal_v2: signal_addr changed ({} -> {}); reconnecting immediately",
+                            cfg.signal_addr,
+                            latest.signal_addr
+                        );
+                        return Ok(());
+                    }
+                    _ => {}
+                }
+                out_tx
+                    .send(OutFrame::Ping)
+                    .await
+                    .map_err(|_| anyhow!("signal_v2 WSS writer closed"))?;
+                if awaiting_reply_since.is_none() {
+                    awaiting_reply_since = Some(Instant::now());
+                }
+            }
+            Some(q) = query_rx.recv() => {
+                if q.reply.is_closed() {
+                    continue;
+                }
+                // Do NOT arm `awaiting_reply_since` on online queries: a slow DO wakeup
+                // or brief cross-border jitter must not tear down a recoverable host WSS.
+                out_tx
+                    .send(OutFrame::QueryOnline(q.ids))
+                    .await
+                    .map_err(|_| anyhow!("signal_v2 WSS writer closed"))?;
+                pending_queries.push_back(PendingQuery::Client(q.reply));
+                if pending_queries.len() > 8 {
+                    pending_queries.pop_front();
+                }
+            }
+            Some(s) = session_rx.recv() => {
+                if s.reply.is_closed() {
+                    continue;
+                }
+                // Do NOT arm `awaiting_reply_since` on peer session envelopes: an unresponsive
+                // remote peer must never tear down our healthy host WSS.
+                out_tx
+                    .send(OutFrame::Envelope(s.env))
+                    .await
+                    .map_err(|_| anyhow!("signal_v2 WSS writer closed"))?;
+                pending_sessions.push_back((s.peer_id, s.reply));
+                if pending_sessions.len() > 8 {
+                    pending_sessions.pop_front();
+                }
+            }
+            frame_opt = frame_rx.recv() => {
+                let res = frame_opt.ok_or_else(|| anyhow!("signal_v2 WSS reader closed"))?;
+                awaiting_reply_since = None;
+                match res? {
+                    HostFrame::Pong => {}
+                    HostFrame::OnlineResult(onlines) => {
+                        while let Some(pending) = pending_queries.pop_front() {
+                            match pending {
+                                PendingQuery::SelfCheck => {
+                                    if onlines.iter().any(|id| id == &my_id) {
+                                        log::info!(
+                                            "signal_v2: self-check verified host {} is online on {}",
+                                            my_id,
+                                            cfg.signal_addr
+                                        );
+                                    } else {
+                                        log::warn!(
+                                            "signal_v2: self-check detected host {} missing from {} registry; re-registering",
+                                            my_id,
+                                            cfg.signal_addr
+                                        );
+                                        out_tx
+                                            .send(OutFrame::Register(my_id.clone()))
+                                            .await
+                                            .map_err(|_| anyhow!("signal_v2 WSS writer closed"))?;
+                                    }
+                                    break;
+                                }
+                                PendingQuery::Client(tx) => {
+                                    if !tx.is_closed() {
+                                        let _ = tx.send(Ok(onlines));
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    HostFrame::Offline(offline_id) => {
+                        let idx = if !offline_id.is_empty() {
+                            pending_sessions
+                                .iter()
+                                .position(|(id, tx)| id == &offline_id && !tx.is_closed())
+                        } else {
+                            None
+                        };
+                        if let Some(i) = idx {
+                            if let Some((_, tx)) = pending_sessions.remove(i) {
+                                let _ = tx.send(Ok(None));
+                            }
+                        } else {
+                            while let Some((_, tx)) = pending_sessions.pop_front() {
+                                if !tx.is_closed() {
+                                    let _ = tx.send(Ok(None));
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    HostFrame::Envelope(env) => {
+                        // Agile PQC replies carry the `SRPY` prefix; classical X25519 replies
+                        // have `REPLY_KEM_BLOB_LEN`. Never let a late/timed-out reply fall
+                        // through to the incoming host handler.
+                        if is_reply_envelope(&env) {
+                            let idx = pending_sessions
+                                .iter()
+                                .position(|(id, tx)| id == &env.from_id && !tx.is_closed());
+                            if let Some(i) = idx {
+                                if let Some((_, tx)) = pending_sessions.remove(i) {
+                                    let _ = tx.send(Ok(Some(env)));
+                                }
+                            } else {
+                                log::debug!(
+                                    "signal_v2: discarding late reply from {} (msg_id={})",
+                                    env.from_id,
+                                    env.msg_id
+                                );
+                            }
+                            continue;
+                        }
+                        // Spawn incoming host request handling with the latest live config so
+                        // newly saved BYOR Relay server/key settings take effect immediately.
+                        let server_req = server.clone();
+                        let cfg_req = SignalV2Config::from_env().unwrap_or_else(|| cfg.clone());
+                        let my_id_req = my_id.clone();
+                        let out_tx_req = out_tx.clone();
+                        tokio::spawn(async move {
+                            handle_incoming_host_request(server_req, cfg_req, my_id_req, out_tx_req, env).await;
+                        });
+                    }
+                }
+            }
+        }
+    }
+}
+
+async fn handle_incoming_host_request(
+    server: ServerPtr,
+    cfg: SignalV2Config,
+    my_id: String,
+    out_tx: mpsc::Sender<OutFrame>,
+    req: SignalEnvelope,
+) {
+        log::info!(
+            "signal_v2: host received request from {} (msg_id={}, suite={:?})",
+            req.from_id,
+            req.msg_id,
+            req.suite_id
+        );
+        if Config::get_option("solunar-allow-control") == "N" {
+            log::info!("signal_v2: ignored incoming request (solunar-allow-control=N)");
+            return;
+        }
+        let (sk_bytes, pk_bytes) = Config::get_key_pair();
+        let (Some(host_sk), Some(host_pk)) = (
+            sign::SecretKey::from_slice(&sk_bytes),
+            sign::PublicKey::from_slice(&pk_bytes),
+        ) else {
+            log::warn!("signal_v2: host Ed25519 key pair missing/invalid; cannot accept v2 request");
+            return;
+        };
+
+        let local_ip = discover_local_ip_for(&cfg.signal_addr);
+        let mut direct_endpoints = Vec::new();
+
+        // 1) Ephemeral direct TCP listener for zero-Relay direct sessions.
+        let direct_tcp_listener = match TcpListener::bind("0.0.0.0:0").await {
+            Ok(listener) => {
+                if let (Some(ip), Ok(addr)) = (local_ip, listener.local_addr()) {
+                    direct_endpoints.push(format!("tcp://{ip}:{}", addr.port()));
+                }
+                Some(listener)
+            }
+            Err(err) => {
+                log::warn!("signal_v2: failed to bind direct TCP listener: {err}");
+                None
+            }
+        };
+
+        let ctrl_udp_candidates = parse_csv_socket_addrs(&req.ciphertext);
+
+        // 2a) Ephemeral UDP socket for direct cross-NAT KCP-over-UDP hole-punching.
+        let direct_kcp_udp: Option<Arc<UdpSocket>> = match UdpSocket::bind("0.0.0.0:0").await {
+            Ok(sock) => {
+                if let Some(nic) = bind_udp_to_physical_nic(&sock) {
+                    log::info!("signal_v2: bound host direct UDP/KCP to physical NIC {nic}");
+                }
+                if let (Some(ip), Ok(addr)) = (local_ip, sock.local_addr()) {
+                    direct_endpoints.push(format!("udp://{ip}:{}", addr.port()));
+                }
+                if !is_local_signal_addr(&cfg.signal_addr) {
+                    if let Some(mapped) = discover_stun_reflexive_candidate(&sock).await {
+                        let s = format!("udp://{mapped}");
+                        if !direct_endpoints.contains(&s) {
+                            log::info!("signal_v2: host stun reflexive candidate={mapped}");
+                            direct_endpoints.push(s);
+                        }
+                    }
+                }
+                Some(Arc::new(sock))
+            }
+            Err(err) => {
+                log::warn!("signal_v2: failed to bind host direct UDP/KCP socket: {err}");
+                None
+            }
+        };
+
+        // 2b) Optional MBB probe responder socket (only needed when Relay fallback is configured).
+        let direct_udp = if cfg.has_relay_auth() {
+            match UdpSocket::bind("0.0.0.0:0").await {
+                Ok(sock) => {
+                    if let Some(nic) = bind_udp_to_physical_nic(&sock) {
+                        log::info!("signal_v2: mbb bound host probe UDP to physical NIC {nic}");
+                    }
+                    if let (Some(ip), Ok(addr)) = (local_ip, sock.local_addr()) {
+                        direct_endpoints.push(SocketAddr::new(ip, addr.port()).to_string());
+                    }
+                    Some(sock)
+                }
+                Err(_) => None,
+            }
+        } else {
+            None
+        };
+
+        // 3) Optional Solunar Relay v2 parking (skipped completely when Relay is empty).
+        let exp_ms = now_ms() + RELAY_TOKEN_TTL_MS;
+        let mut parked_relay: Option<TcpStream> = None;
+        let ticket: Option<RelayTicket> = if cfg.has_relay_auth() {
+            let relay_target = parse_relay_endpoint(&cfg.relay_addr);
+            match timeout(SIGNAL_CONNECT_TIMEOUT, TcpStream::connect(&relay_target)).await {
+                Ok(Ok(mut host_rel)) => {
+                    let _ = host_rel.set_nodelay(true);
+                    let token_res: ResultType<Vec<u8>> = async {
+                        if let Some(relay_pk) = cfg.relay_public_key {
+                            host_rel.write_u8(RELAY_HOST_REGISTER_PK).await?;
+                            host_rel.write_u16(my_id.len() as u16).await?;
+                            host_rel.write_all(my_id.as_bytes()).await?;
+                            host_rel.write_u64(exp_ms).await?;
+                            let mut sig_buf = [0u8; sign::SIGNATUREBYTES];
+                            timeout(SIGNAL_REPLY_TIMEOUT, host_rel.read_exact(&mut sig_buf))
+                                .await
+                                .context("solunar relay v2 pubkey ticket timeout")??;
+                            if !verify_relay_pk_ticket(&relay_pk, &my_id, exp_ms, &sig_buf) {
+                                bail!("relay ticket signature verification failed against SOLUNAR_RELAY_V2_KEY");
+                            }
+                            Ok(sig_buf.to_vec())
+                        } else {
+                            let tok = sign_relay_token(&cfg.relay_secret, &my_id, exp_ms);
+                            host_rel.write_u8(RELAY_HOST_REGISTER).await?;
+                            host_rel.write_u16(my_id.len() as u16).await?;
+                            host_rel.write_all(my_id.as_bytes()).await?;
+                            host_rel.write_u64(exp_ms).await?;
+                            host_rel.write_all(&tok).await?;
+                            Ok(tok.to_vec())
+                        }
+                    }
+                    .await;
+                    match token_res {
+                        Ok(token) => {
+                            parked_relay = Some(host_rel);
+                            Some(RelayTicket {
+                                endpoint: if cfg.relay_addr.contains("://") {
+                                    cfg.relay_addr.clone()
+                                } else {
+                                    format!("tcp://{}", cfg.relay_addr)
+                                },
+                                expires_at_ms: exp_ms,
+                                token,
+                            })
+                        }
+                        Err(err) => {
+                            log::warn!("signal_v2: Solunar Relay v2 registration failed ({err}); continuing direct-only");
+                            None
+                        }
+                    }
+                }
+                _ => {
+                    log::warn!("signal_v2: Solunar Relay v2 unreachable ({relay_target}); continuing direct-only");
+                    None
+                }
+            }
+        } else {
+            None
+        };
+
+        let reply_payload = V2ReplyPayload {
+            ticket,
+            direct_endpoints: direct_endpoints.clone(),
+        };
+        let (kem_blob, ciphertext) = match seal_host_reply_for_suite(
+            req.suite_id,
+            &req.from_id,
+            &my_id,
+            req.msg_id,
+            &req.kem_blob,
+            &host_sk,
+            &host_pk,
+            &reply_payload,
+        ) {
+            Ok(v) => v,
+            Err(err) => {
+                log::warn!("signal_v2: rejected incoming request from {}: {err}", req.from_id);
+                return;
+            }
+        };
+
+        if let Some(sock) = direct_udp {
+            log::info!(
+                "signal_v2: mbb listening for direct UDP probe candidates={:?} (peer={})",
+                direct_endpoints,
+                req.from_id
+            );
+            spawn_host_direct_probe_responder(sock, req.from_id.clone());
+        }
+
+        let reply = SignalEnvelope {
+            to_id: req.from_id.clone(),
+            from_id: my_id.clone(),
+            msg_id: now_ms(),
+            ts_ms: now_ms(),
+            ttl_ms: 5_000,
+            suite_id: req.suite_id,
+            sig_alg: SigAlg::Ed25519,
+            kem_blob,
+            ciphertext,
+        };
+        if out_tx.send(OutFrame::Envelope(reply)).await.is_err() {
+            log::warn!(
+                "signal_v2: failed to queue host reply to {} (WSS writer closed)",
+                req.from_id
+            );
+            return;
+        }
+
+        let accepted = Arc::new(AtomicBool::new(false));
+        if let Some(kcp_udp) = direct_kcp_udp {
+            let server_udp = server.clone();
+            let peer_id_udp = req.from_id.clone();
+            let accepted_udp = accepted.clone();
+            tokio::spawn(async move {
+                let (peer_addr, init_packet) =
+                    match punch_udp_multi(kcp_udp.clone(), ctrl_udp_candidates, true).await {
+                        Ok(v) => v,
+                        Err(err) => {
+                            if !accepted_udp.load(Ordering::SeqCst) {
+                                log::info!("signal_v2: host direct UDP punch ended for {peer_id_udp}: {err}");
+                            }
+                            return;
+                        }
+                    };
+                if accepted_udp.load(Ordering::SeqCst) {
+                    return;
+                }
+                if let Err(err) = kcp_udp.connect(peer_addr).await {
+                    log::warn!("signal_v2: host UDP connect({peer_addr}) failed: {err}");
+                    return;
+                }
+                let stream = match KcpStream::accept(
+                    kcp_udp,
+                    DIRECT_KCP_HANDSHAKE_TIMEOUT,
+                    init_packet,
+                )
+                .await
+                {
+                    Ok(v) => v,
+                    Err(err) => {
+                        log::warn!("signal_v2: host KCP accept({peer_addr}) failed: {err}");
+                        return;
+                    }
+                };
+                if accepted_udp.swap(true, Ordering::SeqCst) {
+                    return;
+                }
+                let mut meta = ConnectionMeta {
+                    is_relay: false,
+                    is_kcp: true,
+                    is_lan: is_lan_ip(peer_addr.ip()),
+                    ..Default::default()
+                };
+                if cfg!(feature = "direct-input-lane") {
+                    meta.kcp_input = Some(stream.0.sibling());
+                }
+                log::info!(
+                    "signal_v2: accepting direct UDP/KCP (E2E secured, zero-relay) session from {peer_id_udp} ({peer_addr})"
+                );
+                if let Err(err) = crate::server::create_tcp_connection(
+                    server_udp,
+                    stream.1,
+                    peer_addr,
+                    true,
+                    meta,
+                )
+                .await
+                {
+                    log::warn!("signal_v2: direct UDP/KCP create_tcp_connection failed: {err}");
+                }
+            });
+        }
+        if let Some(listener) = direct_tcp_listener {
+            let server_direct = server.clone();
+            let peer_id_direct = req.from_id.clone();
+            let accepted_direct = accepted.clone();
+            tokio::spawn(async move {
+                let Ok(Ok((stream, peer_addr))) = timeout(DIRECT_ACCEPT_TTL, listener.accept()).await
+                else {
+                    return;
+                };
+                if accepted_direct.swap(true, Ordering::SeqCst) {
+                    return;
+                }
+                let _ = stream.set_nodelay(true);
+                let local_addr: SocketAddr = stream
+                    .local_addr()
+                    .unwrap_or_else(|_| "0.0.0.0:0".parse().unwrap());
+                let meta = ConnectionMeta {
+                    is_relay: false,
+                    ..Default::default()
+                };
+                log::info!(
+                    "signal_v2: accepting direct (E2E secured, zero-relay) desktop session from {peer_id_direct} ({peer_addr})"
+                );
+                if let Err(err) = crate::server::create_tcp_connection(
+                    server_direct,
+                    Stream::from(stream, local_addr),
+                    peer_addr,
+                    true,
+                    meta,
+                )
+                .await
+                {
+                    log::warn!("signal_v2: direct create_tcp_connection failed: {err}");
+                }
+            });
+        }
+
+        if let Some(mut host_rel) = parked_relay {
+            let server_cloned = server.clone();
+            let peer_id = req.from_id;
+            let accepted_relay = accepted;
+            tokio::spawn(async move {
+                let status = match timeout(DIRECT_ACCEPT_TTL, host_rel.read_u8()).await {
+                    Ok(Ok(s)) => s,
+                    _ => {
+                        if !accepted_relay.load(Ordering::SeqCst) {
+                            log::warn!("signal_v2: host relay wait timed out for {peer_id}");
+                        }
+                        return;
+                    }
+                };
+                if status != RELAY_OK {
+                    log::warn!("signal_v2: host relay rejected for {peer_id} (status={status})");
+                    return;
+                }
+                if accepted_relay.swap(true, Ordering::SeqCst) {
+                    return;
+                }
+                let local_addr: SocketAddr = host_rel
+                    .local_addr()
+                    .unwrap_or_else(|_| "0.0.0.0:0".parse().unwrap());
+                let peer_addr: SocketAddr = host_rel
+                    .peer_addr()
+                    .unwrap_or_else(|_| "127.0.0.1:0".parse().unwrap());
+                let meta = ConnectionMeta {
+                    is_relay: true,
+                    ..Default::default()
+                };
+                log::info!(
+                    "signal_v2: accepting E2E-secured desktop session from {peer_id} via Solunar Relay v2"
+                );
+                if let Err(err) = crate::server::create_tcp_connection(
+                    server_cloned,
+                    Stream::from(host_rel, local_addr),
+                    peer_addr,
+                    true,
+                    meta,
+                )
+                .await
+                {
+                    log::warn!("signal_v2: create_tcp_connection failed: {err}");
+                }
+            });
+        }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_payload(direct_endpoints: &[&str]) -> V2ReplyPayload {
+        V2ReplyPayload {
+            ticket: Some(RelayTicket {
+                endpoint: "tcp://127.0.0.1:21127".to_owned(),
+                expires_at_ms: 1_800_000_000_000,
+                token: vec![0x42; 32],
+            }),
+            direct_endpoints: direct_endpoints.iter().map(|s| (*s).to_owned()).collect(),
+        }
+    }
+
+    fn make_reply(
+        from_id: &str,
+        host_id: &str,
+        msg_id: u64,
+        ctrl_pk: &box_::PublicKey,
+        host_sk: &sign::SecretKey,
+        host_pk: &sign::PublicKey,
+        payload: &V2ReplyPayload,
+    ) -> SignalEnvelope {
+        let (kem_blob, ciphertext) =
+            seal_host_reply(from_id, host_id, msg_id, &ctrl_pk.0, host_sk, host_pk, payload)
+                .unwrap();
+        SignalEnvelope {
+            to_id: from_id.to_owned(),
+            from_id: host_id.to_owned(),
+            msg_id: msg_id + 1,
+            ts_ms: msg_id + 1,
+            ttl_ms: 5_000,
+            suite_id: SuiteId::X25519,
+            sig_alg: SigAlg::Ed25519,
+            kem_blob,
+            ciphertext,
+        }
+    }
+
+    #[test]
+    fn query_online_and_result_frames_roundtrip() {
+        let ids = vec!["196496137".to_owned(), "173551113".to_owned()];
+        let q = encode_query_online_frame(&ids);
+        assert_eq!(q[0], FRAME_QUERY_ONLINE);
+        assert_eq!(u16::from_be_bytes([q[1], q[2]]), 2);
+        let mut r = q.clone();
+        r[0] = FRAME_ONLINE_RESULT;
+        assert_eq!(decode_online_result_frame(&r).unwrap(), ids);
+    }
+
+    #[test]
+    fn signal_v2_defaults_on_and_respects_opt_out() {
+        assert_eq!(
+            resolve_signal_addr(None, "", None, None).as_deref(),
+            Some(DEFAULT_SIGNAL_V2_URL),
+        );
+        assert_eq!(resolve_signal_addr(Some("0"), "", None, None), None);
+        assert_eq!(resolve_signal_addr(Some("false"), "", None, None), None);
+        assert_eq!(resolve_signal_addr(None, "N", None, None), None);
+        assert_eq!(
+            resolve_signal_addr(None, "", Some("127.0.0.1:21126"), None).as_deref(),
+            Some("127.0.0.1:21126"),
+        );
+    }
+
+    #[test]
+    fn relay_token_is_deterministic_and_sensitive_to_inputs() {
+        let secret = b"test-secret";
+        let t1 = sign_relay_token(secret, "peer-a", 12345);
+        let t2 = sign_relay_token(secret, "peer-a", 12345);
+        let t3 = sign_relay_token(secret, "peer-b", 12345);
+        let t4 = sign_relay_token(secret, "peer-a", 12346);
+        assert_eq!(t1, t2);
+        assert_ne!(t1, t3);
+        assert_ne!(t1, t4);
+    }
+
+    #[test]
+    fn relay_pk_ticket_verifies_and_rejects_wrong_key() {
+        let (pk, sk) = sign::gen_keypair();
+        let (wrong_pk, _) = sign::gen_keypair();
+        let device_id = "host-123";
+        let exp = 1_800_000_000_000u64;
+        let mut msg = Vec::new();
+        msg.extend_from_slice(RELAY_PK_TICKET_DOMAIN);
+        msg.extend_from_slice(&(device_id.len() as u16).to_le_bytes());
+        msg.extend_from_slice(device_id.as_bytes());
+        msg.extend_from_slice(&exp.to_le_bytes());
+        let sig = sign::sign_detached(&msg, &sk);
+        assert!(verify_relay_pk_ticket(&pk, device_id, exp, &sig.to_bytes()));
+        assert!(!verify_relay_pk_ticket(&wrong_pk, device_id, exp, &sig.to_bytes()));
+        assert!(!verify_relay_pk_ticket(&pk, "host-999", exp, &sig.to_bytes()));
+    }
+
+    #[test]
+    fn parse_pubkey_supports_base64_and_hex() {
+        let (pk, _) = sign::gen_keypair();
+        let b64 = BASE64_STD.encode(pk.0);
+        assert_eq!(parse_ed25519_public_key(&b64), Some(pk));
+        let hex: String = pk.0.iter().map(|b| format!("{b:02x}")).collect();
+        assert_eq!(parse_ed25519_public_key(&hex), Some(pk));
+        assert_eq!(parse_ed25519_public_key("not-a-key"), None);
+    }
+
+    #[test]
+    fn extract_host_port_handles_wss_ws_tcp_and_bare() {
+        assert_eq!(
+            extract_host_port("wss://solunardesk.chuakhunngan.uk"),
+            "solunardesk.chuakhunngan.uk:443"
+        );
+        assert_eq!(
+            extract_host_port("wss://solunardesk.chuakhunngan.uk/signal"),
+            "solunardesk.chuakhunngan.uk:443"
+        );
+        assert_eq!(extract_host_port("tcp://127.0.0.1:21126"), "127.0.0.1:21126");
+        assert_eq!(extract_host_port("192.168.0.148:21126"), "192.168.0.148:21126");
+    }
+
+    #[test]
+    fn v2_reply_payload_roundtrip_multiple_candidates_and_legacy_decode() {
+        let multi = sample_payload(&["192.168.0.195:50000", "203.0.113.10:54321"]);
+        let enc = multi.encode().unwrap();
+        assert_eq!(V2ReplyPayload::decode(&enc).unwrap(), multi);
+
+        let none = sample_payload(&[]);
+        assert_eq!(V2ReplyPayload::decode(&none.encode().unwrap()).unwrap(), none);
+
+        let legacy_raw = multi.ticket.as_ref().unwrap().encode().unwrap();
+        assert_eq!(
+            V2ReplyPayload::decode(&legacy_raw).unwrap(),
+            V2ReplyPayload {
+                ticket: multi.ticket,
+                direct_endpoints: Vec::new()
+            }
+        );
+    }
+
+    #[test]
+    fn e2e_reply_seal_open_roundtrip() {
+        let (ctrl_pk, ctrl_sk) = box_::gen_keypair();
+        let (host_pk, host_sk) = sign::gen_keypair();
+        let payload = sample_payload(&["127.0.0.1:45678"]);
+        let reply = make_reply("ctrl-1:c:1", "host-1", 1001, &ctrl_pk, &host_sk, &host_pk, &payload);
+        let (opened, verified_pk) =
+            open_host_reply("ctrl-1:c:1", "host-1", 1001, &ctrl_pk, &ctrl_sk, &reply).unwrap();
+        assert_eq!(opened, payload);
+        assert_eq!(verified_pk, host_pk);
+    }
+
+    #[test]
+    fn e2e_reply_rejects_tampered_signature_ciphertext_key_and_binding() {
+        let (ctrl_pk, ctrl_sk) = box_::gen_keypair();
+        let (_other_pk, other_sk) = box_::gen_keypair();
+        let (host_pk, host_sk) = sign::gen_keypair();
+        let reply = make_reply(
+            "ctrl-1:c:1",
+            "host-1",
+            1001,
+            &ctrl_pk,
+            &host_sk,
+            &host_pk,
+            &sample_payload(&[]),
+        );
+
+        let mut bad_sig = reply.clone();
+        let last = bad_sig.kem_blob.len() - 1;
+        bad_sig.kem_blob[last] ^= 0xFF;
+        assert!(open_host_reply("ctrl-1:c:1", "host-1", 1001, &ctrl_pk, &ctrl_sk, &bad_sig).is_err());
+
+        let mut bad_ct = reply.clone();
+        let last_ct = bad_ct.ciphertext.len() - 1;
+        bad_ct.ciphertext[last_ct] ^= 0x01;
+        assert!(open_host_reply("ctrl-1:c:1", "host-1", 1001, &ctrl_pk, &ctrl_sk, &bad_ct).is_err());
+
+        assert!(open_host_reply("ctrl-1:c:1", "host-1", 1001, &ctrl_pk, &other_sk, &reply).is_err());
+        assert!(open_host_reply("ctrl-1:c:1", "host-2", 1001, &ctrl_pk, &ctrl_sk, &reply).is_err());
+        assert!(open_host_reply("ctrl-2:c:1", "host-1", 1001, &ctrl_pk, &ctrl_sk, &reply).is_err());
+        assert!(open_host_reply("ctrl-1:c:1", "host-1", 9999, &ctrl_pk, &ctrl_sk, &reply).is_err());
+    }
+
+    #[test]
+    fn split_direct_candidates_separates_tcp_udp_and_mbb() {
+        let input = vec![
+            "tcp://192.168.0.195:51234".to_owned(),
+            "udp://192.168.0.195:51235".to_owned(),
+            "udp://203.0.113.10:54321".to_owned(),
+            "192.168.0.195:51236".to_owned(),
+        ];
+        let (tcp, udp_kcp, mbb) = split_direct_candidates(&input);
+        assert_eq!(tcp, vec!["192.168.0.195:51234"]);
+        assert_eq!(
+            udp_kcp,
+            vec![
+                "192.168.0.195:51235".parse::<SocketAddr>().unwrap(),
+                "203.0.113.10:54321".parse::<SocketAddr>().unwrap(),
+            ]
+        );
+        assert_eq!(mbb, vec!["192.168.0.195:51236"]);
+    }
+
+    #[test]
+    fn udp_kcp_direct_punch_and_stream_roundtrip_over_loopback() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            let host_sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+            let ctrl_sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+            let host_addr = host_sock.local_addr().unwrap();
+            let ctrl_addr = ctrl_sock.local_addr().unwrap();
+
+            let host_task = tokio::spawn(async move {
+                let (peer, init) =
+                    punch_udp_multi(host_sock.clone(), vec![ctrl_addr], true)
+                        .await
+                        .unwrap();
+                host_sock.connect(peer).await.unwrap();
+                let (_kcp, _stream) = KcpStream::accept(host_sock, Duration::from_secs(3), init)
+                    .await
+                    .unwrap();
+                peer
+            });
+
+            let (peer, _) = punch_udp_multi(ctrl_sock.clone(), vec![host_addr], false)
+                .await
+                .unwrap();
+            assert_eq!(peer, host_addr);
+            ctrl_sock.connect(peer).await.unwrap();
+            let (_kcp, _stream) = KcpStream::connect(ctrl_sock, Duration::from_secs(3))
+                .await
+                .unwrap();
+            let seen_ctrl = host_task.await.unwrap();
+            assert_eq!(seen_ctrl, ctrl_addr);
+        });
+    }
+
+    #[test]
+    fn zero_relay_reply_payload_roundtrip() {
+        let payload = V2ReplyPayload {
+            ticket: None,
+            direct_endpoints: vec!["tcp://192.168.0.195:51234".to_owned()],
+        };
+        let encoded = payload.encode().unwrap();
+        assert_eq!(V2ReplyPayload::decode(&encoded).unwrap(), payload);
+    }
+
+    #[test]
+    fn pqc_fips203_reply_seal_open_roundtrip_and_reply_detection() {
+        let ctrl_kem = ControllerSignalKem::new_default().unwrap();
+        assert_eq!(ctrl_kem.suite_id(), SuiteId::X25519MlKem768);
+        let req_env = SignalEnvelope {
+            to_id: "host-pqc".to_owned(),
+            from_id: "ctrl-pqc".to_owned(),
+            msg_id: 2026,
+            ts_ms: 2026,
+            ttl_ms: 5_000,
+            suite_id: ctrl_kem.suite_id(),
+            sig_alg: SigAlg::Ed25519,
+            kem_blob: ctrl_kem.request_kem_blob(),
+            ciphertext: b"192.168.1.10:50000".to_vec(),
+        };
+        assert!(!is_reply_envelope(&req_env));
+
+        let (host_pk, host_sk) = sign::gen_keypair();
+        let payload = sample_payload(&["udp://192.168.1.20:51000", "tcp://192.168.1.20:51001"]);
+        let (kem_blob, ciphertext) = seal_host_reply_for_suite(
+            req_env.suite_id,
+            &req_env.from_id,
+            &req_env.to_id,
+            req_env.msg_id,
+            &req_env.kem_blob,
+            &host_sk,
+            &host_pk,
+            &payload,
+        )
+        .unwrap();
+        let reply_env = SignalEnvelope {
+            to_id: req_env.from_id.clone(),
+            from_id: req_env.to_id.clone(),
+            msg_id: 2027,
+            ts_ms: 2027,
+            ttl_ms: 5_000,
+            suite_id: req_env.suite_id,
+            sig_alg: SigAlg::Ed25519,
+            kem_blob,
+            ciphertext,
+        };
+        assert!(is_reply_envelope(&reply_env));
+        let wire = reply_env.encode().unwrap();
+        let decoded_env = SignalEnvelope::decode(&wire).unwrap();
+        assert!(is_reply_envelope(&decoded_env));
+
+        let (opened, verified_pk) = open_host_reply_for_suite(
+            &req_env.from_id,
+            &req_env.to_id,
+            req_env.msg_id,
+            &ctrl_kem,
+            &decoded_env,
+        )
+        .unwrap();
+        assert_eq!(opened, payload);
+        assert_eq!(verified_pk, host_pk);
+    }
+
+    #[test]
+    fn pqc_fips203_reply_rejects_tamper_downgrade_and_wrong_key() {
+        let ctrl_kem = ControllerSignalKem::new_default().unwrap();
+        let other_ctrl_kem = ControllerSignalKem::new_default().unwrap();
+        let (host_pk, host_sk) = sign::gen_keypair();
+        let payload = sample_payload(&["udp://10.0.0.5:40000"]);
+        let (kem_blob, ciphertext) = seal_host_reply_for_suite(
+            SuiteId::X25519MlKem768,
+            "ctrl-1",
+            "host-1",
+            777,
+            &ctrl_kem.request_kem_blob(),
+            &host_sk,
+            &host_pk,
+            &payload,
+        )
+        .unwrap();
+        let reply = SignalEnvelope {
+            to_id: "ctrl-1".to_owned(),
+            from_id: "host-1".to_owned(),
+            msg_id: 778,
+            ts_ms: 778,
+            ttl_ms: 5_000,
+            suite_id: SuiteId::X25519MlKem768,
+            sig_alg: SigAlg::Ed25519,
+            kem_blob,
+            ciphertext,
+        };
+
+        // Tampered Ed25519 signature
+        let mut bad_sig = reply.clone();
+        let last = bad_sig.kem_blob.len() - 1;
+        bad_sig.kem_blob[last] ^= 0xAA;
+        assert!(open_host_reply_for_suite("ctrl-1", "host-1", 777, &ctrl_kem, &bad_sig).is_err());
+
+        // Tampered ML-KEM-768 ciphertext inside server_hello
+        let mut bad_kem = reply.clone();
+        bad_kem.kem_blob[40] ^= 0x55;
+        assert!(open_host_reply_for_suite("ctrl-1", "host-1", 777, &ctrl_kem, &bad_kem).is_err());
+
+        // Tampered AES-256-GCM ciphertext
+        let mut bad_ct = reply.clone();
+        let last_ct = bad_ct.ciphertext.len() - 1;
+        bad_ct.ciphertext[last_ct] ^= 0x01;
+        assert!(open_host_reply_for_suite("ctrl-1", "host-1", 777, &ctrl_kem, &bad_ct).is_err());
+
+        // Suite downgrade attempt
+        let mut downgrade = reply.clone();
+        downgrade.suite_id = SuiteId::X25519;
+        assert!(open_host_reply_for_suite("ctrl-1", "host-1", 777, &ctrl_kem, &downgrade).is_err());
+
+        // Wrong controller key / wrong msg_id / wrong host_id
+        assert!(open_host_reply_for_suite("ctrl-1", "host-1", 777, &other_ctrl_kem, &reply).is_err());
+        assert!(open_host_reply_for_suite("ctrl-1", "host-1", 999, &ctrl_kem, &reply).is_err());
+        assert!(open_host_reply_for_suite("ctrl-1", "host-2", 777, &ctrl_kem, &reply).is_err());
+    }
+
+    #[test]
+    fn fips207_reserved_suites_dispatch_cleanly() {
+        let (host_pk, host_sk) = sign::gen_keypair();
+        let payload = sample_payload(&[]);
+        for suite in [SuiteId::X25519HqcReserved, SuiteId::MlKem768HqcReserved] {
+            let err = seal_host_reply_for_suite(
+                suite,
+                "ctrl-207",
+                "host-207",
+                1,
+                &[0u8; 64],
+                &host_sk,
+                &host_pk,
+                &payload,
+            )
+            .unwrap_err();
+            assert!(err.to_string().contains("FIPS 207"));
+
+            let mut hqc_reply_blob = REPLY_KEM_MAGIC.to_vec();
+            hqc_reply_blob.extend_from_slice(&[0xCD; 8192]);
+            let hqc_reply = SignalEnvelope {
+                to_id: "ctrl-207".to_owned(),
+                from_id: "host-207".to_owned(),
+                msg_id: 2,
+                ts_ms: 2,
+                ttl_ms: 5_000,
+                suite_id: suite,
+                sig_alg: SigAlg::Ed25519,
+                kem_blob: hqc_reply_blob,
+                ciphertext: vec![0xEF; 64],
+            };
+            assert!(is_reply_envelope(&hqc_reply));
+            let wire = hqc_reply.encode().unwrap();
+            assert_eq!(SignalEnvelope::decode(&wire).unwrap(), hqc_reply);
+        }
+    }
+
+    #[test]
+    fn mbb_path_challenge_response_promotes_over_loopback_udp() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            let host_sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+            let target = host_sock.local_addr().unwrap();
+            spawn_host_direct_probe_responder(host_sock, "ctrl-loop".to_owned());
+
+            let ctrl_sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+            let nonce = [0x33u8; 16];
+            let mut pm = PathManager::new_with_relay(1, Some(30));
+            pm.start_direct_probe(DIRECT_PROBE_PATH_ID, target.ip(), nonce);
+
+            let mut buf = [0u8; 1500];
+            let mut promoted = false;
+            for _ in 0..PathManager::DEFAULT_REQUIRED_ACKS {
+                let pkt = encode_path_challenge_packet(
+                    DIRECT_PROBE_PATH_ID,
+                    nonce,
+                    123,
+                    PATH_PROBE_MTU_PAYLOAD,
+                );
+                ctrl_sock.send_to(&pkt, target).await.unwrap();
+                let (n, _) = timeout(Duration::from_secs(2), ctrl_sock.recv_from(&mut buf))
+                    .await
+                    .unwrap()
+                    .unwrap();
+                let (hdr, payload) = SlnpHeader::decode(&buf[..n]).unwrap();
+                assert_eq!(hdr.pkt_type, PKT_PATH_RESPONSE);
+                let ch = PathChallenge::decode(payload).unwrap();
+                if matches!(
+                    pm.on_path_response(ch.path_id, ch.nonce, 1),
+                    PathDecision::PromoteToDirect { .. }
+                ) {
+                    promoted = true;
+                }
+            }
+            assert!(promoted);
+        });
+    }
+}

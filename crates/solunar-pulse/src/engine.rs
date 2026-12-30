@@ -35,7 +35,8 @@ use crate::protocol::{
     HELLO_FLAGS_V20, HELLO_FLAG_AUDIO_LANE, HELLO_FLAG_EXT_SACK, HELLO_FLAG_PHASE_FEEDBACK,
     HELLO_FLAG_PQC_HYBRID, HELLO_FLAG_VIDEO_LANE, LANE_AUDIO, LANE_INPUT, LANE_PRIMARY,
     LANE_VIDEO, PKT_ACK, PKT_DATA, PKT_FEC, PKT_HELLO, PKT_HELLO_ACK, PKT_LANE_OPEN,
-    PKT_LANE_OPEN_ACK, PKT_NACK, PKT_PING, PKT_PONG, SLNP_MAX_PAYLOAD,
+    PathChallenge, PKT_LANE_OPEN_ACK, PKT_NACK, PKT_PATH_CHALLENGE, PKT_PATH_RESPONSE,
+    PKT_PING, PKT_PONG, PATH_CHALLENGE_MIN_LEN, SLNP_MAX_PAYLOAD,
 };
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -558,6 +559,74 @@ impl PulseLaneHandle {
     }
 }
 
+/// Decoded `PKT_PATH_RESPONSE` observed on a `PulseSession`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PathResponseEvent {
+    pub path_id: u32,
+    pub nonce: [u8; 16],
+    pub rtt_us: u32,
+}
+
+type OutboundSenderFn = Arc<dyn Fn(&[u8]) -> bool + Send + Sync + 'static>;
+
+/// Thread-safe, hot-swappable outbound transport handle for Make-Before-Break
+/// path migration (e.g. BYOR Relay <-> verified Direct UDP) without tearing
+/// down PQC keys, BBR state, FEC, or active lanes.
+#[derive(Clone)]
+pub struct PathSwitchSender {
+    active_path_id: Arc<std::sync::atomic::AtomicU32>,
+    sender: Arc<StdMutex<OutboundSenderFn>>,
+    path_resp_tx: mpsc::UnboundedSender<PathResponseEvent>,
+}
+
+impl PathSwitchSender {
+    pub fn new<F>(
+        initial_path_id: u32,
+        initial_sender: F,
+    ) -> (Self, mpsc::UnboundedReceiver<PathResponseEvent>)
+    where
+        F: Fn(&[u8]) -> bool + Send + Sync + 'static,
+    {
+        let (path_resp_tx, path_resp_rx) = mpsc::unbounded_channel();
+        (
+            Self {
+                active_path_id: Arc::new(std::sync::atomic::AtomicU32::new(initial_path_id)),
+                sender: Arc::new(StdMutex::new(Arc::new(initial_sender))),
+                path_resp_tx,
+            },
+            path_resp_rx,
+        )
+    }
+
+    pub fn active_path_id(&self) -> u32 {
+        self.active_path_id.load(Ordering::Acquire)
+    }
+
+    /// Atomically switch outbound packets to a new verified transport path.
+    pub fn switch_to<F>(&self, path_id: u32, new_sender: F)
+    where
+        F: Fn(&[u8]) -> bool + Send + Sync + 'static,
+    {
+        if let Ok(mut guard) = self.sender.lock() {
+            *guard = Arc::new(new_sender);
+        }
+        self.active_path_id.store(path_id, Ordering::Release);
+    }
+
+    #[inline]
+    pub fn send(&self, pkt: &[u8]) -> bool {
+        let sender = match self.sender.lock() {
+            Ok(guard) => guard.clone(),
+            Err(_) => return false,
+        };
+        sender(pkt)
+    }
+
+    pub(crate) fn notify_path_response(&self, ev: PathResponseEvent) {
+        let _ = self.path_resp_tx.send(ev);
+    }
+}
+
 /// Handle to a running `PulseEngine` session.
 pub struct PulseSession {
     pub datagram_in: mpsc::UnboundedSender<Bytes>,
@@ -582,11 +651,76 @@ impl PulseSession {
         (now - last).max(0)
     }
 
+    /// Spawn a `PulseSession` wired to a hot-swappable `PathSwitchSender`,
+    /// returning the session handle, the switch handle, and a receiver for
+    /// incoming `PKT_PATH_RESPONSE` events.
+    pub fn spawn_switchable<F>(
+        runtime: &Runtime,
+        init_pkt: Option<Bytes>,
+        bbr_shared: Arc<StdMutex<PulseBbrState>>,
+        initial_path_id: u32,
+        initial_sender: F,
+    ) -> (Self, PathSwitchSender, mpsc::UnboundedReceiver<PathResponseEvent>)
+    where
+        F: Fn(&[u8]) -> bool + Send + Sync + 'static,
+    {
+        let (switch, resp_rx) = PathSwitchSender::new(initial_path_id, initial_sender);
+        let switch_for_tx = switch.clone();
+        let switch_for_rx = switch.clone();
+        let session = Self::spawn_inner(
+            runtime,
+            init_pkt,
+            bbr_shared,
+            move |pkt: &[u8]| switch_for_tx.send(pkt),
+            Some(switch_for_rx),
+        );
+        (session, switch, resp_rx)
+    }
+
+    /// Encode and send a `PKT_PATH_CHALLENGE` (optionally padded to `target_len`,
+    /// e.g. 1200B for full-MTU validation) via the given sender callback.
+    pub fn send_path_challenge<F>(
+        &self,
+        path_id: u32,
+        nonce: [u8; 16],
+        target_len: usize,
+        send_fn: F,
+    ) -> bool
+    where
+        F: Fn(&[u8]) -> bool,
+    {
+        let hdr = SlnpHeader {
+            pkt_type: PKT_PATH_CHALLENGE,
+            lane_id: LANE_PRIMARY,
+            flags: 0,
+            seq: 0,
+            msg_id: 0,
+            frag_idx: 0,
+            frag_cnt: 0,
+            ts_us: self.epoch.elapsed().as_micros() as u32,
+        };
+        let payload = PathChallenge { path_id, nonce }.encode(target_len);
+        send_fn(&hdr.encode_with_payload(&payload))
+    }
+
     pub fn spawn<F>(
         runtime: &Runtime,
         init_pkt: Option<Bytes>,
         bbr_shared: Arc<StdMutex<PulseBbrState>>,
         send_datagram: F,
+    ) -> Self
+    where
+        F: Fn(&[u8]) -> bool + Send + Sync + 'static,
+    {
+        Self::spawn_inner(runtime, init_pkt, bbr_shared, send_datagram, None)
+    }
+
+    fn spawn_inner<F>(
+        runtime: &Runtime,
+        init_pkt: Option<Bytes>,
+        bbr_shared: Arc<StdMutex<PulseBbrState>>,
+        send_datagram: F,
+        path_switch: Option<PathSwitchSender>,
     ) -> Self
     where
         F: Fn(&[u8]) -> bool + Send + Sync + 'static,
@@ -1180,6 +1314,34 @@ impl PulseSession {
                                         bbr.latest_client_phase_feedback = Some(fb22);
                                     }
                                     stats_c.rtprop_us.store(bbr.rtprop_us, Ordering::Relaxed);
+                                }
+                            }
+                            PKT_PATH_CHALLENGE => {
+                                if let Some(ch) = PathChallenge::decode(payload) {
+                                    let resp_hdr = SlnpHeader {
+                                        pkt_type: PKT_PATH_RESPONSE,
+                                        lane_id: LANE_PRIMARY,
+                                        flags: 0,
+                                        seq: 0,
+                                        msg_id: 0,
+                                        frag_idx: 0,
+                                        frag_cnt: 0,
+                                        ts_us: hdr.ts_us,
+                                    };
+                                    let resp_payload = ch.encode(PATH_CHALLENGE_MIN_LEN);
+                                    let _ = send_datagram(&resp_hdr.encode_with_payload(&resp_payload));
+                                }
+                            }
+                            PKT_PATH_RESPONSE => {
+                                if let Some(ch) = PathChallenge::decode(payload) {
+                                    let rtt_us = now_us(epoch).wrapping_sub(hdr.ts_us);
+                                    if let Some(ref ps) = path_switch {
+                                        ps.notify_path_response(PathResponseEvent {
+                                            path_id: ch.path_id,
+                                            nonce: ch.nonce,
+                                            rtt_us,
+                                        });
+                                    }
                                 }
                             }
                             PKT_NACK => {
@@ -2233,5 +2395,101 @@ mod tests {
             .unwrap();
         assert_eq!(&got[..], b"legacy-client-msg");
         let _ = srv_sess.cmd_tx.send(EngineCmd::Shutdown);
+    }
+
+    #[test]
+    fn path_challenge_echo_and_hot_switch_sender() {
+        let rt = Runtime::new().unwrap();
+        let path_a_pkts: Arc<StdMutex<Vec<Vec<u8>>>> = Arc::new(StdMutex::new(Vec::new()));
+        let path_b_pkts: Arc<StdMutex<Vec<Vec<u8>>>> = Arc::new(StdMutex::new(Vec::new()));
+        let a_tx = path_a_pkts.clone();
+        let b_tx = path_b_pkts.clone();
+
+        let (sess, switch, mut resp_rx) = PulseSession::spawn_switchable(
+            &rt,
+            None,
+            Arc::new(StdMutex::new(PulseBbrState::new(20_000))),
+            1,
+            move |pkt: &[u8]| {
+                a_tx.lock().unwrap().push(pkt.to_vec());
+                true
+            },
+        );
+        assert_eq!(switch.active_path_id(), 1);
+
+        // Send a 1200B padded PKT_PATH_CHALLENGE into the session and verify it
+        // echoes a compact PKT_PATH_RESPONSE on Path 1 (Relay).
+        let nonce = [0x42u8; 16];
+        let challenge_hdr = SlnpHeader {
+            pkt_type: PKT_PATH_CHALLENGE,
+            lane_id: LANE_PRIMARY,
+            flags: 0,
+            seq: 0,
+            msg_id: 0,
+            frag_idx: 0,
+            frag_cnt: 0,
+            ts_us: 123_456,
+        };
+        let challenge_raw = challenge_hdr.encode_with_payload(
+            &PathChallenge { path_id: 2, nonce }.encode(crate::protocol::PATH_PROBE_MTU_PAYLOAD),
+        );
+        let _ = sess.datagram_in.send(Bytes::from(challenge_raw));
+
+        // Wait briefly for the engine loop to emit the echo on Path 1.
+        let mut echoed = None;
+        for _ in 0..40 {
+            if let Some(pkt) = path_a_pkts.lock().unwrap().iter().find(|raw| {
+                SlnpHeader::decode(raw)
+                    .map(|(h, _)| h.pkt_type == PKT_PATH_RESPONSE)
+                    .unwrap_or(false)
+            }) {
+                echoed = Some(pkt.clone());
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let echoed = echoed.expect("expected PKT_PATH_RESPONSE echo on path 1");
+        let (eh, ep) = SlnpHeader::decode(&echoed).unwrap();
+        assert_eq!(eh.pkt_type, PKT_PATH_RESPONSE);
+        assert_eq!(eh.ts_us, 123_456);
+        assert_eq!(
+            PathChallenge::decode(ep),
+            Some(PathChallenge { path_id: 2, nonce })
+        );
+
+        // Hot-switch outbound path to Path 2 (Direct) without tearing down session.
+        switch.switch_to(2, move |pkt: &[u8]| {
+            b_tx.lock().unwrap().push(pkt.to_vec());
+            true
+        });
+        assert_eq!(switch.active_path_id(), 2);
+
+        // Feed the echoed PKT_PATH_RESPONSE back in and verify event delivery.
+        let _ = sess.datagram_in.send(Bytes::from(echoed));
+        let ev = rt
+            .block_on(async { tokio::time::timeout(Duration::from_secs(2), resp_rx.recv()).await })
+            .unwrap()
+            .unwrap();
+        assert_eq!(ev.path_id, 2);
+        assert_eq!(ev.nonce, nonce);
+
+        // Trigger another challenge echo — it must now leave on Path 2, not Path 1.
+        let a_before = path_a_pkts.lock().unwrap().len();
+        let challenge_raw_2 = challenge_hdr.encode_with_payload(
+            &PathChallenge { path_id: 2, nonce: [0x99u8; 16] }.encode(PATH_CHALLENGE_MIN_LEN),
+        );
+        let _ = sess.datagram_in.send(Bytes::from(challenge_raw_2));
+        let mut on_b = false;
+        for _ in 0..40 {
+            if !path_b_pkts.lock().unwrap().is_empty() {
+                on_b = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(on_b, "expected echoed packet on switched path 2");
+        assert_eq!(path_a_pkts.lock().unwrap().len(), a_before);
+
+        let _ = sess.cmd_tx.send(EngineCmd::Shutdown);
     }
 }

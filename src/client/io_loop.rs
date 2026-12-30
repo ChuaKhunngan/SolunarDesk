@@ -25,6 +25,11 @@ const WEBRTC_SUSPECT_GRACE: Duration = Duration::from_secs(3);
 // KCP gets no such hint, only how long since a packet arrived; its endpoint pings an idle peer
 // about every 2s, so this is several missed pings, and matches the 8s WebRTC arrives at.
 const KCP_PEER_SILENCE_LIMIT: Duration = Duration::from_secs(8);
+// If a direct WAN link finishes the crypto handshake (`session ready`) but receives
+// no `PeerInfo` within this window while not waiting on human auth/approval, treat
+// it as a post-handshake data-plane blackhole (e.g. multi-egress NAT/firewall
+// dropping larger UDP/KCP packets while small keepalives still pass) and fail over.
+const DIRECT_INITIAL_DATA_TIMEOUT: Duration = Duration::from_secs(7);
 
 fn is_mouse_move(data: &Data) -> bool {
     let Data::Message(msg) = data else {
@@ -267,7 +272,7 @@ impl<T: InvokeUiSession> Remote<T> {
                     }
                 }
                 let raw_path = stream_type;
-                let is_lan = direct && raw_path.starts_with("LAN");
+                let is_lan = direct && (raw_path.starts_with("LAN") || raw_path.ends_with("-LAN"));
                 let transfer_profile = if !direct {
                     fs::TransferNetworkProfile::Relay
                 } else if is_lan {
@@ -672,8 +677,16 @@ impl<T: InvokeUiSession> Remote<T> {
                             // this loop, so one in progress delays this tick - bounded on WebRTC
                             // by the timeout the stream was built with, not bounded at all on
                             // KCP. The 30s watchdog above shares the loop and the same delay.
-                            peer_gone = webrtc_suspect_since
-                                .map_or(false, |since| since.elapsed() >= WEBRTC_SUSPECT_GRACE)
+                            let awaiting_user_auth =
+                                self.handler.lc.read().unwrap().awaiting_user_auth;
+                            let direct_initial_stalled = direct
+                                && !is_lan
+                                && !self.is_connected
+                                && !awaiting_user_auth
+                                && session_started_at.elapsed() >= DIRECT_INITIAL_DATA_TIMEOUT;
+                            peer_gone = direct_initial_stalled
+                                || webrtc_suspect_since
+                                    .map_or(false, |since| since.elapsed() >= WEBRTC_SUSPECT_GRACE)
                                 || kcp
                                     .as_ref()
                                     .and_then(|k| k.peer_silent_for())
@@ -686,12 +699,25 @@ impl<T: InvokeUiSession> Remote<T> {
                                         .load(Ordering::Acquire);
                                     let short_lived =
                                         session_started_at.elapsed() < Duration::from_secs(60);
-                                    if upgraded || short_lived {
+                                    if direct_initial_stalled || upgraded || short_lived {
+                                        let stalled_ip = {
+                                            let mut lc = self.handler.lc.write().unwrap();
+                                            lc.set_direct_failure(1);
+                                            lc.session_relay_fallback = true;
+                                            lc.last_direct_peer_ip
+                                        };
+                                        if !is_lan {
+                                            if let Some(ip) = stalled_ip {
+                                                client::record_stalled_direct_ip(
+                                                    &self.handler.get_id(),
+                                                    ip,
+                                                );
+                                            }
+                                        }
                                         log::info!(
-                                            "p2p: direct link stalled after {}s (upgraded={upgraded}); marking direct failure and locking session against flapping",
+                                            "p2p: direct link stalled after {}s (initial_blackhole={direct_initial_stalled}, upgraded={upgraded}, peer_ip={stalled_ip:?}); falling back to relay for this session",
                                             session_started_at.elapsed().as_secs()
                                         );
-                                        self.handler.lc.write().unwrap().set_direct_failure(1);
                                         self.handler
                                             .relay_upgrade_done
                                             .store(true, Ordering::Release);
@@ -2195,6 +2221,22 @@ impl<T: InvokeUiSession> Remote<T> {
                         }
 
                         self.is_connected = true;
+                        {
+                            let (is_direct_session, prev_failures, peer_ip) = {
+                                let mut lc = self.handler.lc.write().unwrap();
+                                lc.awaiting_user_auth = false;
+                                (lc.direct == Some(true), lc.direct_failures, lc.last_direct_peer_ip)
+                            };
+                            if is_direct_session && !self.handler.is_force_relay() {
+                                if prev_failures != 0 {
+                                    log::info!("direct_failures updated to 0 (peer_info received)");
+                                    self.handler.lc.write().unwrap().set_direct_failure(0);
+                                }
+                                if let Some(ip) = peer_ip {
+                                    client::clear_stalled_direct_ip(&self.handler.get_id(), ip);
+                                }
+                            }
+                        }
                     }
                     _ => {}
                 },

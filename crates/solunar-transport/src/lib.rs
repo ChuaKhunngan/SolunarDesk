@@ -15,9 +15,11 @@ pub mod congestion;
 pub mod direct_p2p;
 pub mod input_lane;
 pub mod kcp_stream;
+pub mod path_manager;
 pub mod plugin_loader;
 pub mod punch_packet;
 pub mod rendezvous_ports;
+pub mod stun;
 
 pub use congestion::{SolunarCongestionController, TokenBucketPacer};
 pub use kcp_stream::{KcpOptions, KcpProfile, KcpSibling, KcpStream};

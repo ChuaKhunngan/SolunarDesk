@@ -333,6 +333,7 @@ impl RendezvousMediator {
         tokio::spawn(async move {
             direct_server(server_cloned).await;
         });
+        crate::signal_v2_bridge::spawn_host_listener(server.clone());
         #[cfg(target_os = "android")]
         let start_lan_listening = true;
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -348,6 +349,12 @@ impl RendezvousMediator {
             let timeout = Arc::new(RwLock::new(CONNECT_TIMEOUT));
             let conn_start_time = Instant::now();
             *SOLVING_PK_MISMATCH.lock().await = "".to_owned();
+            if crate::signal_v2_bridge::is_enabled() {
+                // Signal v2 mode owns signaling and direct probing; suppress legacy
+                // hbbs/hbbr background polling so it does not compete or chatter.
+                tokio::time::sleep(Duration::from_secs(2)).await;
+                continue;
+            }
             if !config::option2bool("stop-service", &Config::get_option("stop-service"))
                 && !crate::platform::installing_service()
             {

@@ -1,0 +1,16 @@
+[package]
+name = "solunar-server"
+version = "2.0.0"
+edition = "2021"
+description = "Open-source self-hostable Solunar Signal v2, independent BYOR Relay v2, and optional RFC 5389 STUN"
+license = "AGPL-3.0-only"
+
+[dependencies]
+solunar-protocol = { path = "../solunar-protocol" }
+sha2 = "0.10"
+tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "sync", "time", "macros", "signal"] }
+
+[dev-dependencies]
+bytes = "1"
+solunar-pulse = { path = "../solunar-pulse" }
+solunar-transport = { path = "../solunar-transport" }

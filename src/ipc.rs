@@ -384,6 +384,7 @@ pub enum Data {
     SAS,
     UserSid(Option<u32>),
     OnlineStatus(Option<(i64, bool)>),
+    SignalV2QueryOnline(Vec<String>, Option<(Vec<String>, Vec<String>)>),
     Config((String, Option<String>)),
     Options(Option<HashMap<String, String>>),
     NatType(Option<i32>),
@@ -961,9 +962,33 @@ async fn handle(data: Data, stream: &mut Connection) {
             }
         }
         Data::OnlineStatus(_) => {
-            let x = config::get_online_state();
-            let confirmed = Config::get_key_confirmed();
+            let mut x = config::get_online_state();
+            let mut confirmed = Config::get_key_confirmed();
+            if crate::signal_v2_bridge::is_enabled() {
+                if crate::signal_v2_bridge::is_connected() {
+                    if x <= 0 {
+                        x = 1;
+                    }
+                    confirmed = true;
+                } else {
+                    x = 0;
+                    confirmed = false;
+                }
+            }
             allow_err!(stream.send(&Data::OnlineStatus(Some((x, confirmed)))).await);
+        }
+        Data::SignalV2QueryOnline(ids, None) => {
+            let res = crate::signal_v2_bridge::query_online_states_local(
+                &ids,
+                std::time::Duration::from_secs(4),
+            )
+            .await
+            .ok();
+            allow_err!(
+                stream
+                    .send(&Data::SignalV2QueryOnline(Vec::new(), res))
+                    .await
+            );
         }
         Data::ConfirmedKey(None) => {
             let out = if Config::get_key_confirmed() {
@@ -1888,6 +1913,18 @@ async fn get_config_async(name: &str, ms_timeout: u64) -> ResultType<Option<Stri
         }
     }
     return Ok(None);
+}
+
+pub async fn query_signal_v2_online(
+    ids: Vec<String>,
+    ms_timeout: u64,
+) -> ResultType<(Vec<String>, Vec<String>)> {
+    let mut c = connect(ms_timeout, "").await?;
+    c.send(&Data::SignalV2QueryOnline(ids, None)).await?;
+    if let Some(Data::SignalV2QueryOnline(_, Some(res))) = c.next_timeout(ms_timeout).await? {
+        return Ok(res);
+    }
+    bail!("signal_v2 IPC online query returned no result");
 }
 
 pub async fn set_config_async(name: &str, value: String) -> ResultType<()> {

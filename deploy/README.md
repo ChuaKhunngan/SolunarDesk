@@ -1,133 +1,70 @@
-# Self-Hosting SolunarDesk Server (Linux)
+# Self-Hosting SolunarDesk v2 Server (Linux VPS)
 
-SolunarDesk ships with a built-in default signaling server so you can start immediately, or you can self-host your own decoupled **`solunar-signal`** (P2P signaling & NAT traversal) and **`solunar-relay`** (dedicated relay forwarding) nodes on any 64-bit Linux server using the interactive one-click installer [`install-solunar-server.sh`](./install-solunar-server.sh).
+SolunarDesk 1.0+ ships with a built-in default signaling service so you can start immediately, or you can self-host your own **`solunar-server`** (Signal v2 + optional BYOR Relay v2 + optional RFC 5389 STUN) on any Linux VPS (`x86_64` or `arm64`) using the interactive installer [`install-solunar-server.sh`](./install-solunar-server.sh).
+
+> **Version note**: This guide is for **SolunarDesk 1.0+ (Protocol v2)**. If you are running legacy **SolunarDesk 0.7.0**, use the v0.7.0 release server package (`solunar-signal` / `solunar-relay`) instead.
 
 ## Highlights
 
-- **POSIX `sh` compatible** — works out of the box on Debian, Ubuntu, CentOS/RHEL (`systemd`), and Alpine Linux (`OpenRC`) without requiring `bash`.
-- **Flexible topologies** — deploy **Signal only**, **Relay only**, or **Signal + Relay (All-in-One)** on a single host.
-- **Ed25519 key wizard** — automatically detects existing keypairs (including migrations from `rustdesk-server`) so you can reuse keys, generate a fresh pair, or paste custom keys.
-- **Smart port allocation** — defaults to an anti-firewall **443-first** profile and automatically skips occupied host ports (`ss` / `netstat`).
-- **One-click client import** — prints a ready-to-paste JSON snippet for **SolunarDesk → Settings → Network → Import**.
-
----
+- **Single static pure-Rust binary** — zero OpenSSL, SQLite, or runtime dependencies; runs on any Linux distro (`x86_64` and `aarch64` / ARM64).
+- **Decoupled topologies** — run **Signal v2 only**, **Relay v2 only**, or **Signal + Relay + STUN (All-in-One)** on one VPS.
+- **Zero-knowledge signaling** — `solunar-server` blind-forwards E2E-encrypted `SSV2` envelopes and never decrypts session keys or payloads.
+- **Direct-first, zero-relay by default** — you can deploy Signal v2 alone for pure P2P hole-punching, and add a private BYOR Relay v2 only if you need fallback behind strict symmetric NATs.
+- **POSIX `sh` installer** — works out of the box on Debian, Ubuntu, CentOS/RHEL (`systemd`), and Alpine Linux (`OpenRC`).
 
 ## Prerequisites
 
-- A 64-bit Linux server (`x86_64`) with `root` / `sudo` access and a public IP address or domain name.
-- The `solunar-server-linux-x86_64-musl` package from [**GitHub Releases**](https://github.com/ChuaKhunngan/SolunarDesk/releases), which contains the static `solunar-signal` and `solunar-relay` binaries.
-
----
+- A 64-bit Linux VPS (`x86_64` or `aarch64`) with `root` / `sudo` access and a public IP or domain.
+- The `solunar-server-v2-linux-<arch>-musl` package from [**GitHub Releases**](https://github.com/ChuaKhunngan/SolunarDesk/releases) (or GitHub Actions workflow `Build Server v2 (solunar-server)`), containing `solunar-server` and `install-solunar-server.sh`.
 
 ## Step-by-Step Deployment
 
-### 1. Prepare the Binaries and Script
-
-Download and extract `solunar-server-linux-x86_64-musl` onto your Linux server, and place `install-solunar-server.sh` in the same directory as `solunar-signal` and `solunar-relay`:
+### 1. Prepare the Binary and Script
 
 ```sh
 mkdir -p ~/solunar-deploy && cd ~/solunar-deploy
-# Place solunar-signal, solunar-relay, and install-solunar-server.sh in this directory
-chmod +x install-solunar-server.sh
+# Place solunar-server and install-solunar-server.sh in this directory
+chmod +x solunar-server install-solunar-server.sh
 ```
 
 ### 2. Run the Interactive Installer
-
-Run the script as `root`:
 
 ```sh
 sudo sh ./install-solunar-server.sh
 ```
 
-> **Optional environment overrides**: By default, keys and working files are stored in `/opt/solunar` and binaries are installed to `/usr/local/bin`. You can override either before running:
-> ```sh
-> sudo SOLUNAR_INSTALL_DIR=/opt/solunar SOLUNAR_BIN_DIR=/usr/local/bin sh ./install-solunar-server.sh
-> ```
+The wizard walks you through:
 
-### 3. Follow the Interactive Wizard
+1. **Language**: `1) English` (default) or `2) 简体中文`.
+2. **Deployment Role**:
+   - `1) Signal v2 only` — runs `solunar-server --mode signal` (pure P2P signaling & online status).
+   - `2) Relay v2 only` — runs `solunar-server --mode relay` (dedicated private relay node with HMAC authentication).
+   - `3) Signal + Relay + STUN` *(default)* — runs `solunar-server --mode all` on a single host.
+3. **Ports**: auto-detects free ports (defaults: Signal `21126/TCP`, Relay `21127/TCP`, STUN `3478/UDP`) or lets you pick custom ports.
+4. **Relay Secret** *(when Relay is enabled)*: auto-generates a 64-char random `SOLUNAR_RELAY_SECRET`, reuses an existing one in `/opt/solunar/solunar-server.env`, or accepts a custom secret.
+5. **Public Host**: auto-detects your VPS IPv4 address or accepts a custom domain.
 
-The script walks you through five quick prompts:
+### 3. Open Firewall & Cloud Security Group Ports
 
-1. **Language**
-   - Choose `1) English` (default) or `2) 简体中文`.
-2. **Deployment Role**
-   - `1) Signal only` — installs `solunar-signal` (P2P signaling & NAT punch coordination).
-   - `2) Relay only` — installs `solunar-relay` (dedicated traffic relay node).
-   - `3) Signal + Relay` *(default)* — installs both on the same machine and wires `solunar-signal` to advertise this host's relay automatically.
-3. **Ed25519 Key Management**
-   - The script scans `/opt/solunar`, `/var/lib/solunar-signal`, `/var/lib/rustdesk-server`, `/opt/rustdesk`, and `/root` for an existing `id_ed25519` / `id_ed25519.pub` pair.
-   - Choose to **reuse** the detected keypair (recommended for upgrades/migrations so existing clients keep working), **generate** a brand-new keypair on first start, or **paste/import** a custom base64 keypair.
-4. **Port Configuration**
-   - `1) Anti-firewall 443-first` *(default)* — picks `443` for Signal and `8443` for Relay, automatically skipping any port already bound on the host.
-   - `2) Standard + Smart Free Ports` — selects free ports from `21116 / 31116 / 3478 / 8443` (Signal) and `21117 / 31117 / 3479 / 8444` (Relay).
-   - `3) Custom ports` — specify exact Signal and Relay ports manually.
-5. **Public Domain or IP**
-   - Automatically detects your server's public IPv4 address; press **Enter** to accept it or type your domain name / IP.
+| Component | Default Port | Protocol | Purpose |
+| :--- | :---: | :---: | :--- |
+| **Signal v2** | `21126` | **TCP** | Device registration, online queries & E2E envelope forwarding |
+| **Relay v2** *(optional)* | `21127` | **TCP** | Private authenticated fallback relay (BYOR) |
+| **STUN** *(optional)* | `3478` | **UDP** | RFC 5389 NAT reflexive address discovery |
 
-The installer then registers, enables, and starts the services under `systemd` (or `OpenRC` on Alpine).
+### 4. Configure SolunarDesk Clients
 
-### 4. Open Firewall & Cloud Security Group Ports
+Enter the printed values into **SolunarDesk → Settings → Network** (or via environment variables):
 
-Make sure your host firewall (`ufw` / `firewalld` / `iptables`) and cloud provider security group allow the ports printed at the end of the installation:
+- **Solunar Signal v2**: `<your-vps-ip-or-domain>:21126` (`SOLUNAR_SIGNAL_V2_ADDR`)
+- **Solunar Relay v2** *(optional)*: `<your-vps-ip-or-domain>:21127` (`SOLUNAR_RELAY_V2_ADDR`)
+- **Relay Secret** *(if using Relay)*: `SOLUNAR_RELAY_V2_SECRET`
 
-| Component | Default Port (443-first) | Standard Profile | Protocol | Purpose |
-| :--- | :---: | :---: | :---: | :--- |
-| **Signal** | `443` | `21116` | **TCP & UDP** | P2P signaling, registration & UDP NAT hole punching |
-| **Signal Online / NAT Test** | `442` *(Signal − 1)* | `21115` *(Signal − 1)* | **TCP** | Device online status & NAT type probe |
-| **Relay** | `8443` | `21117` | **TCP** | Fallback encrypted traffic relay |
+## Building from Source (Optional)
 
-> Note: `solunar-signal` always uses `SIGNAL_PORT - 1` (TCP) alongside `SIGNAL_PORT` (TCP & UDP). If you chose a custom Signal port `P`, open both `P` (TCP + UDP) and `P - 1` (TCP).
-
-### 5. Import Configuration into SolunarDesk
-
-When deployment completes, the script prints a single-line JSON string, for example:
-
-```json
-{"signal_server":"your.domain.or.ip","signal_key":"<PUBLIC_KEY>","relay_server":"your.domain.or.ip:8443","relay_key":""}
-```
-
-On each SolunarDesk desktop client (Windows / macOS):
-1. Open **Settings → Network**.
-2. Click **Import**.
-3. Paste the JSON string and confirm.
-
----
-
-## Service Management & Logs
-
-### systemd (Debian / Ubuntu / CentOS / RHEL)
+If you prefer to compile `solunar-server` yourself on Linux:
 
 ```sh
-# Check status
-systemctl status solunar-signal solunar-relay
-
-# Follow live logs
-journalctl -u solunar-signal -f
-journalctl -u solunar-relay -f
-
-# Restart services
-sudo systemctl restart solunar-signal solunar-relay
+cargo build --release -p solunar-server --bin solunar-server
+# Output: target/release/solunar-server
 ```
-
-### OpenRC (Alpine Linux)
-
-```sh
-# Check status
-rc-service solunar-signal status
-rc-service solunar-relay status
-
-# Follow live logs
-tail -f /var/log/solunar-signal.log
-tail -f /var/log/solunar-relay.log
-
-# Restart services
-sudo rc-service solunar-signal restart
-sudo rc-service solunar-relay restart
-```
-
----
-
-## Upgrading & Backing Up Keys
-
-- **Key location**: `/opt/solunar/id_ed25519` (private key, `chmod 600`) and `/opt/solunar/id_ed25519.pub` (public key). Back up both files before migrating servers.
-- **In-place upgrade**: Place the new `solunar-signal` and `solunar-relay` binaries next to `install-solunar-server.sh`, re-run `sudo sh ./install-solunar-server.sh`, and select **Reuse existing keypair** when prompted. Existing clients will reconnect without changing their configured key.

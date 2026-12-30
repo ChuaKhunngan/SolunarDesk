@@ -48,6 +48,15 @@ pub const PKT_PING: u8 = 0x30;
 pub const PKT_PONG: u8 = 0x31;
 pub const PKT_LANE_OPEN: u8 = 0x40;
 pub const PKT_LANE_OPEN_ACK: u8 = 0x41;
+pub const PKT_PATH_CHALLENGE: u8 = 0x50;
+pub const PKT_PATH_RESPONSE: u8 = 0x51;
+
+/// Minimum payload size for `PKT_PATH_CHALLENGE` / `PKT_PATH_RESPONSE`:
+/// `path_id (u32 LE)` + `nonce ([u8; 16])`.
+pub const PATH_CHALLENGE_MIN_LEN: usize = 20;
+/// Default padded payload size (~1200B) used to detect real-MTU blackholes
+/// before migrating an active SLNP session onto a candidate direct path.
+pub const PATH_PROBE_MTU_PAYLOAD: usize = 1200;
 
 /// Encodes optional 22-byte `ClientPhaseFeedback` into a `PKT_PONG` header flag + payload.
 /// Legacy peers that do not negotiate `HELLO_FLAG_PHASE_FEEDBACK` receive `(0, Vec::new())`.
@@ -204,6 +213,38 @@ impl SackPayload {
     }
 }
 
+/// Payload for `PKT_PATH_CHALLENGE` / `PKT_PATH_RESPONSE`.
+///
+/// Carries a caller-assigned `path_id` and 128-bit `nonce`, optionally padded
+/// up to `SLNP_MAX_PAYLOAD` (typically `PATH_PROBE_MTU_PAYLOAD` = 1200B) so a
+/// candidate direct path is validated for full-MTU bidirectional delivery
+/// before migrating an active session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PathChallenge {
+    pub path_id: u32,
+    pub nonce: [u8; 16],
+}
+
+impl PathChallenge {
+    pub fn encode(&self, target_len: usize) -> Vec<u8> {
+        let len = target_len.clamp(PATH_CHALLENGE_MIN_LEN, SLNP_MAX_PAYLOAD);
+        let mut out = vec![0u8; len];
+        out[0..4].copy_from_slice(&self.path_id.to_le_bytes());
+        out[4..20].copy_from_slice(&self.nonce);
+        out
+    }
+
+    pub fn decode(raw: &[u8]) -> Option<Self> {
+        if raw.len() < PATH_CHALLENGE_MIN_LEN {
+            return None;
+        }
+        let path_id = u32::from_le_bytes([raw[0], raw[1], raw[2], raw[3]]);
+        let mut nonce = [0u8; 16];
+        nonce.copy_from_slice(&raw[4..20]);
+        Some(Self { path_id, nonce })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -232,6 +273,22 @@ mod tests {
         assert_eq!(dec_leg.sack_mask[0], mask[0]);
         assert_eq!(dec_leg.sack_mask[15], 0);
         assert_eq!(dec_leg.rx_kbps, 495_000);
+    }
+
+    #[test]
+    fn path_challenge_roundtrip_and_mtu_padding() {
+        let challenge = PathChallenge {
+            path_id: 7,
+            nonce: [0xA5; 16],
+        };
+        let compact = challenge.encode(0);
+        assert_eq!(compact.len(), PATH_CHALLENGE_MIN_LEN);
+        assert_eq!(PathChallenge::decode(&compact), Some(challenge));
+
+        let padded = challenge.encode(PATH_PROBE_MTU_PAYLOAD);
+        assert_eq!(padded.len(), PATH_PROBE_MTU_PAYLOAD);
+        assert_eq!(PathChallenge::decode(&padded), Some(challenge));
+        assert_eq!(PathChallenge::decode(&[0u8; 10]), None);
     }
 
     #[test]
