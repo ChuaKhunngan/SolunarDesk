@@ -56,7 +56,7 @@ jobs:
         env:
           CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER: musl-gcc
           CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: aarch64-linux-gnu-gcc
-          RUSTFLAGS: -C target-feature=+crt-static
+          RUSTFLAGS: -C target-feature=+crt-static -C relocation-model=static -C link-arg=-static
         run: |
           set -euo pipefail
           cargo build --release --target ${{ matrix.target }} -p solunar-server --bin solunar-server
