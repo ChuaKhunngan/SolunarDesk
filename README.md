@@ -51,7 +51,6 @@
 
 > [!CAUTION]
 > # ⚠️ v1.0.0 IS NOT COMPATIBLE WITH v0.7.0 AND EARLIER VERSIONS
-> # ⚠️ v1.0.0 与 v0.7.0 及更早版本完全不兼容
 >
 > **SolunarDesk `v1.0.0`** introduces **Protocol v2** (zero-knowledge PQC Signal v2, decoupled BYOR Relay v2, and RFC 5389 STUN) and removes legacy `rustdesk-server` (`hbbs`/`hbbr`). **All clients and any self-hosted servers must upgrade to `v1.0.0` / `solunar-server v2` together** — `v1.0.0` cannot connect to `v0.7.0` or older peers.
 
@@ -152,7 +151,7 @@ Every major subsystem in SolunarDesk is engineered as an independent, parameteri
 ### Beyond the Core Streaming Pipeline
 - **Audio Isolation &amp; Surround**: Lock-free SPSC playback (`ringbuf 0.3`), Windows Process Loopback &amp; macOS 14.2+ CoreAudio Process Tap speaker-mute isolation (with persistent session-scoped host mute), **5.1 / 7.1 Opus Multistream** surround, and **5 ms Gaming Opus**.
 - **Gaming Peripherals &amp; Privacy**: Direct-to-Rust fullscreen raw mouse (`NSEvent` / `WM_INPUT`), **125 Hz XInput / DualSense gamepad passthrough** with **haptic rumble &amp; macOS gyro**, unattended local mic redirection, and **zero-exposure Privacy Screen** with virtual display coexistence &amp; custom wallpaper.
-- **Unified Desktop Workspace**: Single-window top-tab workspace (Desktop, 3-tier full-speed File Transfer, Multi-Shell Terminal, Camera), edge-docked Host Security Drawer (`--cm`) with proximity Sunrise Aura, automatic **Win ↔ macOS `Ctrl ↔ Command` + reverse scroll** linkage, **in-place auto-updater**, and **6 languages** (`EN / 简体中文 / 繁體中文 / 日本語 / 한국어 / ES`).
+- **Unified Desktop Workspace**: Single-window top-tab workspace (Desktop, 3-tier full-speed File Transfer, Multi-Shell Terminal, Native SSH / SFTP, Camera), edge-docked Host Security Drawer (`--cm`) with proximity Sunrise Aura, automatic **Win ↔ macOS `Ctrl ↔ Command` + reverse scroll** linkage, **in-place auto-updater**, and **6 languages** (`EN / 简体中文 / 繁體中文 / 日本語 / 한국어 / ES`).
 
 <details>
 <summary><strong>Complete Crate &amp; Module Directory (13 Modules)</strong></summary>
@@ -171,7 +170,7 @@ Every major subsystem in SolunarDesk is engineered as an independent, parameteri
 | **hbb_common** | `libs/hbb_common` | `0.1.2` | — | Shared configuration store, protobuf schema, logging, and runtime utilities |
 | **solunar-net-plugin** | `crates/solunar-net-plugin` | `0.6.1` | `ABI v4` | Optional hot-swappable Hybrid KCP + dual-lane adaptive plugin |
 | **solunar-net-rustdesk** | `crates/solunar-net-rustdesk` | `0.5.1` | `ABI v4` | Optional hot-swappable upstream RustDesk-compatible KCP plugin |
-| **solunar-signal / solunar-relay** | [`deploy/README.md`](deploy/README.md) | `2.0.0` *(base `1.1.17`)* | `Proto v1` | Standalone decoupled Linux P2P Signal &amp; Relay servers + one-click installer |
+| **solunar-server** | [`crates/solunar-server`](crates/solunar-server) · [`deploy/README.md`](deploy/README.md) | `2.0.0` | `Signal v2 / Relay v2` | Standalone static Linux server (Signal v2, Relay v2, STUN) + interactive POSIX installer |
 
 </details>
 
@@ -226,7 +225,7 @@ Every major subsystem in SolunarDesk is engineered as an independent, parameteri
 
 - **Copyright**: Copyright © 2026 SolunarDesk (`ChuaKhunngan/SolunarDesk`) Contributors.
 - **License**: Distributed under the **GNU Affero General Public License v3.0 (`AGPL-3.0-only`)**. See [`LICENSE`](LICENSE) and [`PRIVACY.md`](PRIVACY.md).
-- **Upstream Attribution**: Huge thanks to the **RustDesk** team and open-source community — SolunarDesk was forked from **RustDesk 1.5.4** and `rustdesk-server`, and `SolunarVDD` was forked from **SudoVDA**.
+- **Upstream Attribution**: Huge thanks to the **RustDesk** team and open-source community — SolunarDesk was forked from **RustDesk 1.5.4**, and `SolunarVDD` was forked from **SudoVDA**.
 
 <div align="center">
   <sub>🌙 Built from RustDesk 1.5.4 — engineered for modern desktops.</sub>

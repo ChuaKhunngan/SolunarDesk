@@ -4,7 +4,6 @@ SolunarDesk 1.0+ ships with a built-in default signaling service so you can star
 
 > [!CAUTION]
 > # ⚠️ BREAKING CHANGE: SolunarDesk 1.0.0 / Server v2 IS NOT COMPATIBLE WITH v0.7.0 AND EARLIER
-> # ⚠️ 重大不兼容提示：SolunarDesk 1.0.0 与 v0.7.0 及更早版本完全不兼容
 >
 > `solunar-server v2` serves **SolunarDesk 1.0.0+ (Protocol v2)** only. Clients on `v0.7.0` or earlier **cannot** connect to `solunar-server v2`, and `v1.0.0` clients **cannot** connect to legacy `rustdesk-server` (`hbbs`/`hbbr`) or `v0.7.0` servers. Upgrade both server and all clients together.
 
@@ -39,7 +38,7 @@ sudo sh ./install-solunar-server.sh
 
 The wizard walks you through:
 
-1. **Language**: `1) English` (default) or `2) 简体中文`.
+1. **Language**: `1) English` (default) or `2) Simplified Chinese`.
 2. **Deployment Role**:
    - `1) Signal v2 only` — runs `solunar-server --mode signal` (pure P2P signaling & online status).
    - `2) Relay v2 only` — runs `solunar-server --mode relay` (dedicated private relay node with HMAC authentication).
@@ -73,7 +72,7 @@ Non-interactive flags are also supported: `--install`, `--status`, `--restart`, 
 
 ### 5. Configure SolunarDesk Clients
 
-Enter the printed values into **SolunarDesk → Settings → Network** (or via environment variables):
+Import the one-click client JSON printed by the installer into **SolunarDesk → Settings → Network**, or enter the values manually (also configurable via environment variables):
 
 - **Solunar Signal v2**: `<your-vps-ip-or-domain>:21126` (`SOLUNAR_SIGNAL_V2_ADDR`)
 - **Solunar Relay v2** *(optional)*: `<your-vps-ip-or-domain>:21127` (`SOLUNAR_RELAY_V2_ADDR`)
