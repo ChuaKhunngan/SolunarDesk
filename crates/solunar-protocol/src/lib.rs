@@ -4,7 +4,7 @@
 //! Zero-dependency paired wire protocol shared by:
 //! - `solunar-transport` (client & host transport core)
 //! - `solunar-net-plugin` (hot-swappable `cdylib` transport plugin)
-//! - `server/rustdesk-server` (`hbbs` rendezvous signaling server)
+//! - `solunar-server` (Signal v2 / BYOR Relay v2 / STUN server)
 
 /// Compile-time module version embedded inside `solunar-protocol`.
 pub const MODULE_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -459,33 +459,6 @@ mod tests {
         let pkt = punch_packet(&PUNCH_PROBE, tid);
         assert_eq!(punch_tid(&pkt, &PUNCH_PROBE), Some(tid));
         assert_eq!(punch_tid(&pkt, &PUNCH_ACK), None);
-    }
-
-    /// Guard against client/server protocol drift: verify that the vendored
-    /// `hbbs` server declares the exact same protobuf extension field numbers
-    /// as `solunar-protocol`.
-    #[test]
-    fn hbbs_extension_fields_match_protocol() {
-        let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-        let hbbs_src = manifest_dir.join("../../server/rustdesk-server/src/rendezvous_server.rs");
-        let content = std::fs::read_to_string(&hbbs_src)
-            .expect("vendored hbbs rendezvous_server.rs should exist");
-
-        let expected = [
-            ("DIRECT_FIELD", super::fields::DIRECT_FIELD),
-            ("EGRESS_FIELD", super::fields::EGRESS_FIELD),
-            ("IPS_FIELD", super::fields::IPS_FIELD),
-            ("REACH_FIELD", super::fields::REACH_FIELD),
-            ("SENDER_FIELD", super::fields::SENDER_FIELD),
-        ];
-        for (name, num) in expected {
-            let needle = format!("const {name}: u32 = {num};");
-            assert!(
-                content.contains(&needle),
-                "hbbs server field mismatch: expected `{needle}` in {}",
-                hbbs_src.display()
-            );
-        }
     }
 
     #[test]
