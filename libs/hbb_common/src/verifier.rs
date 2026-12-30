@@ -200,6 +200,13 @@ fn webpki_server_verifier(
     Ok(verifier)
 }
 
+/// Ensure a process-wide default rustls `CryptoProvider` is installed so crates
+/// calling `ClientConfig::builder()` never panic when both `ring` and `aws-lc-rs`
+/// features are enabled.
+pub fn ensure_default_crypto_provider() {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+}
+
 pub fn client_config(danger_accept_invalid_cert: bool) -> ResultType<ClientConfig> {
     if danger_accept_invalid_cert {
         client_config_danger()
@@ -209,13 +216,11 @@ pub fn client_config(danger_accept_invalid_cert: bool) -> ResultType<ClientConfi
 }
 
 pub fn client_config_safe() -> ResultType<ClientConfig> {
-    // Use the default builder which uses the default protocol versions and crypto provider.
-    // The with_protocol_versions API has been removed in rustls master branch:
-    // https://github.com/rustls/rustls/pull/2599
-    // This approach is consistent with tokio-tungstenite's usage:
-    // https://github.com/snapview/tokio-tungstenite/blob/35d110c24c9d030d1608ec964d70c789dfb27452/src/tls.rs#L126
-    let config_builder = rustls::ClientConfig::builder();
-    let provider = config_builder.crypto_provider().clone();
+    ensure_default_crypto_provider();
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let config_builder = rustls::ClientConfig::builder_with_provider(provider.clone())
+        .with_safe_default_protocol_versions()
+        .map_err(|e| anyhow::anyhow!(e))?;
     let webpki_verifier = webpki_server_verifier(provider.clone())?;
     #[cfg(any(target_os = "android", target_os = "ios"))]
     {
@@ -249,9 +254,67 @@ pub fn client_config_safe() -> ResultType<ClientConfig> {
 }
 
 pub fn client_config_danger() -> ResultType<ClientConfig> {
-    let config = ClientConfig::builder()
+    ensure_default_crypto_provider();
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let config = ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .map_err(|e| anyhow::anyhow!(e))?
         .dangerous()
         .with_custom_certificate_verifier(Arc::new(NoVerifier))
         .with_no_client_auth();
     Ok(config)
+}
+
+/// Build a TLS 1.3 `ClientConfig` with Encrypted Client Hello (ECH) enabled via
+/// `aws-lc-rs` HPKE suites, encrypting the inner SNI against enterprise SNI filters.
+pub fn client_config_with_ech(
+    ech_config_list: &[u8],
+    danger_accept_invalid_cert: bool,
+) -> ResultType<ClientConfig> {
+    use rustls::client::{EchConfig, EchMode};
+    use rustls_pki_types::EchConfigListBytes;
+
+    ensure_default_crypto_provider();
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let ech_config = EchConfig::new(
+        EchConfigListBytes::from(ech_config_list.to_vec()),
+        rustls::crypto::aws_lc_rs::hpke::ALL_SUPPORTED_SUITES,
+    )
+    .map_err(|e| anyhow::anyhow!("invalid ECH config list: {e}"))?;
+
+    let config_builder = ClientConfig::builder_with_provider(provider.clone())
+        .with_ech(EchMode::Enable(ech_config))
+        .map_err(|e| anyhow::anyhow!("failed to enable TLS ECH: {e}"))?;
+
+    if danger_accept_invalid_cert {
+        return Ok(config_builder
+            .dangerous()
+            .with_custom_certificate_verifier(Arc::new(NoVerifier))
+            .with_no_client_auth());
+    }
+    let webpki_verifier = webpki_server_verifier(provider.clone())?;
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        match FallbackPlatformVerifier::with_platform_fallback(webpki_verifier.clone(), provider) {
+            Ok(fallback_verifier) => Ok(config_builder
+                .dangerous()
+                .with_custom_certificate_verifier(Arc::new(fallback_verifier))
+                .with_no_client_auth()),
+            Err(e) => {
+                log::error!(
+                    "Failed to create fallback verifier for ECH: {:?}, use webpki verifier instead",
+                    e
+                );
+                Ok(config_builder
+                    .with_webpki_verifier(webpki_verifier)
+                    .with_no_client_auth())
+            }
+        }
+    }
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        Ok(config_builder
+            .with_webpki_verifier(webpki_verifier)
+            .with_no_client_auth())
+    }
 }

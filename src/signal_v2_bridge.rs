@@ -19,8 +19,8 @@
 //!   directly compatible with Cloudflare Workers + Durable Objects and VPS reverse proxies.
 //! - Bare `host:port` or `tcp://host:port` uses raw length-prefixed TCP for local/LAN testing.
 
-use std::collections::VecDeque;
-use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
+use std::collections::{HashSet, VecDeque};
+use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -28,8 +28,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use base::message_proto::{message, Message, PublicKey};
 use hbb_common::anyhow::{anyhow, bail, Context};
 use hbb_common::base64::{engine::general_purpose::STANDARD as BASE64_STD, Engine as _};
-use hbb_common::bytes::{Bytes, BytesMut};
+use hbb_common::bytes::Bytes;
 use hbb_common::config::Config;
+use hbb_common::futures::future::join_all;
 use hbb_common::protobuf::Message as _;
 use hbb_common::sodiumoxide::crypto::{box_, sign};
 use hbb_common::sodiumoxide::randombytes;
@@ -53,15 +54,18 @@ use solunar_pulse::protocol::{
     PKT_PATH_RESPONSE,
 };
 use solunar_transport::direct_p2p::{
-    bind_udp_to_physical_nic, bind_udp_to_physical_nic_for, is_fake_tun_ip, is_lan_ip,
-    outbound_lan_ip,
+    advertise_udp, bind_udp_to_physical_nic, bind_udp_to_physical_nic_for,
+    connect_tcp_to_physical_nic, egress_varies, is_fake_tun_ip, is_lan_ip,
+    local_global_ipv6_addrs, normalize_socket_addr, note_egress, our_direct_info,
+    outbound_lan_ip, punch_candidates, spawn_birthday_sockets, warm_gateway, PortHint, PunchPlan,
 };
-use solunar_transport::punch_packet::{punch_packet, punch_tid, PUNCH_ACK, PUNCH_PROBE};
 use solunar_transport::path_manager::{
     select_connect_route, ConnectRoute, PathDecision, PathManager, RouteContext,
 };
 use solunar_transport::stun::{
-    decode_binding_response, encode_binding_request, DEFAULT_PUBLIC_STUN_SERVERS,
+    probe_socket_reflexive_addrs, resolve_host_ech_bypass_fake_ip,
+    resolve_host_v4_bypass_fake_ip, resolve_stun_servers_bypass_fake_ip,
+    DEFAULT_PUBLIC_STUN_SERVERS,
 };
 
 use crate::common::{create_symmetric_key_msg, decode_id_pk_dtls};
@@ -88,6 +92,9 @@ pub const RELAY_HOST_REGISTER_PK: u8 = 0x12;
 pub const RELAY_OK: u8 = 0x00;
 
 const SIGNAL_CONNECT_TIMEOUT: Duration = Duration::from_secs(12);
+const SIGNAL_DIRECT_DNS_TIMEOUT: Duration = Duration::from_millis(1200);
+const SIGNAL_DIRECT_TCP_TIMEOUT: Duration = Duration::from_millis(2500);
+const SIGNAL_DIRECT_WS_TIMEOUT: Duration = Duration::from_millis(3000);
 const SIGNAL_PERSISTENT_REPLY_TIMEOUT: Duration = Duration::from_secs(8);
 const SIGNAL_REPLY_TIMEOUT: Duration = Duration::from_secs(10);
 const STUN_PROBE_TIMEOUT: Duration = Duration::from_millis(1200);
@@ -95,13 +102,16 @@ const RELAY_TOKEN_TTL_MS: u64 = 60_000;
 
 const SIGNAL_KEEPALIVE_INTERVAL: Duration = Duration::from_secs(25);
 const SIGNAL_KEEPALIVE_TIMEOUT: Duration = Duration::from_secs(30);
+const SIGNAL_SELF_CHECK_INTERVAL: Duration = Duration::from_secs(300);
+const EGRESS_WARM_SOCKETS: usize = 4;
 const RECONNECT_GRACE_WINDOW: Duration = Duration::from_secs(10);
 const ONLINE_QUERY_CACHE_TTL: Duration = Duration::from_secs(20);
 const ONLINE_QUERY_OFFLINE_CACHE_TTL: Duration = Duration::from_secs(5);
 const DIRECT_TCP_HEADSTART_DELAY: Duration = Duration::from_millis(250);
 const DIRECT_TCP_CONNECT_TIMEOUT: Duration = Duration::from_millis(2000);
-const DIRECT_UDP_PUNCH_TIMEOUT: Duration = Duration::from_millis(3500);
 const DIRECT_KCP_HANDSHAKE_TIMEOUT: Duration = Duration::from_millis(3500);
+const STUN_SAMPLE_EXTRA_SOCKETS: usize = 7;
+const HARD_NAT_EXTRA_BIRTHDAY_SOCKETS: usize = 24;
 const DIRECT_ACCEPT_TTL: Duration = Duration::from_secs(10);
 const DIRECT_PROBE_PATH_ID: u32 = 2;
 const DIRECT_PROBE_TIMEOUT: Duration = Duration::from_secs(2);
@@ -179,6 +189,7 @@ struct OnlineQueryCache {
 
 static ONLINE_QUERY_TX: OnceLock<Mutex<Option<mpsc::Sender<OnlineQueryReq>>>> = OnceLock::new();
 static SESSION_SIGNAL_TX: OnceLock<Mutex<Option<mpsc::Sender<SessionSignalReq>>>> = OnceLock::new();
+static FORCE_SELF_CHECK_TX: OnceLock<Mutex<Option<mpsc::Sender<()>>>> = OnceLock::new();
 static ONLINE_QUERY_CACHE: OnceLock<Mutex<Option<OnlineQueryCache>>> = OnceLock::new();
 static LAST_CONNECTED_AT: OnceLock<Mutex<Option<Instant>>> = OnceLock::new();
 
@@ -188,6 +199,16 @@ fn online_query_slot() -> &'static Mutex<Option<mpsc::Sender<OnlineQueryReq>>> {
 
 fn session_signal_slot() -> &'static Mutex<Option<mpsc::Sender<SessionSignalReq>>> {
     SESSION_SIGNAL_TX.get_or_init(|| Mutex::new(None))
+}
+
+fn force_self_check_slot() -> &'static Mutex<Option<mpsc::Sender<()>>> {
+    FORCE_SELF_CHECK_TX.get_or_init(|| Mutex::new(None))
+}
+
+fn trigger_host_self_check() {
+    if let Some(tx) = force_self_check_slot().lock().unwrap().as_ref() {
+        let _ = tx.try_send(());
+    }
 }
 
 fn online_query_cache() -> &'static Mutex<Option<OnlineQueryCache>> {
@@ -206,6 +227,7 @@ impl Drop for ConnectedGuard {
         *last_connected_at().lock().unwrap() = Some(Instant::now());
         *online_query_slot().lock().unwrap() = None;
         *session_signal_slot().lock().unwrap() = None;
+        *force_self_check_slot().lock().unwrap() = None;
         *online_query_cache().lock().unwrap() = None;
     }
 }
@@ -745,9 +767,154 @@ impl SignalReader {
     }
 }
 
+fn parse_ws_host_port(url: &str) -> Option<(String, u16)> {
+    let (rest, default_port) = if let Some(r) = url.strip_prefix("wss://") {
+        (r, 443u16)
+    } else if let Some(r) = url.strip_prefix("ws://") {
+        (r, 80u16)
+    } else {
+        return None;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("").trim();
+    if authority.is_empty() {
+        return None;
+    }
+    if let Some(after_bracket) = authority.strip_prefix('[') {
+        let (host, tail) = after_bracket.split_once(']')?;
+        if host.is_empty() {
+            return None;
+        }
+        if tail.is_empty() {
+            return Some((host.to_owned(), default_port));
+        }
+        let port = tail.strip_prefix(':')?.parse::<u16>().ok()?;
+        return Some((host.to_owned(), port));
+    }
+    if let Some((host, port_str)) = authority.rsplit_once(':') {
+        if !host.is_empty() {
+            if let Ok(port) = port_str.parse::<u16>() {
+                return Some((host.to_owned(), port));
+            }
+        }
+    }
+    Some((authority.to_owned(), default_port))
+}
+
+fn should_try_direct_bypass_tun_wss(addr: &str) -> bool {
+    if Config::get_socks().is_some()
+        || Config::get_option("solunar-bypass-tun").eq_ignore_ascii_case("N")
+    {
+        return false;
+    }
+    !is_local_signal_addr(addr)
+}
+
+/// Connect Signal v2 WSS directly over the host's physical NIC (bypassing proxy TUN
+/// and Fake-IP DNS). Callers fall back to the OS/TUN route if the corporate firewall
+/// resets TLS SNI or blocks direct egress.
+async fn connect_ws_bypass_tun(addr: &str) -> ResultType<WsFramedStream> {
+    let (host, port) = parse_ws_host_port(addr)
+        .ok_or_else(|| anyhow!("invalid WSS URL for bypass-TUN: {addr}"))?;
+    let is_wss = addr.starts_with("wss://");
+    let (targets, ech_config): (Vec<SocketAddr>, Option<Vec<u8>>) = if let Ok(ip) = host.parse::<IpAddr>() {
+        (vec![SocketAddr::new(ip, port)], None)
+    } else if is_wss {
+        let (ips, ech) = tokio::join!(
+            resolve_host_v4_bypass_fake_ip(&host, SIGNAL_DIRECT_DNS_TIMEOUT),
+            resolve_host_ech_bypass_fake_ip(&host, SIGNAL_DIRECT_DNS_TIMEOUT),
+        );
+        if ips.is_empty() {
+            bail!("bypass-TUN DNS returned no IPv4 for {host}");
+        }
+        (
+            ips.into_iter()
+                .take(3)
+                .map(|ip| SocketAddr::new(IpAddr::V4(ip), port))
+                .collect(),
+            ech,
+        )
+    } else {
+        let ips = resolve_host_v4_bypass_fake_ip(&host, SIGNAL_DIRECT_DNS_TIMEOUT).await;
+        if ips.is_empty() {
+            bail!("bypass-TUN DNS returned no IPv4 for {host}");
+        }
+        (
+            ips.into_iter()
+                .take(3)
+                .map(|ip| SocketAddr::new(IpAddr::V4(ip), port))
+                .collect(),
+            None,
+        )
+    };
+    let ws_timeout_ms = SIGNAL_DIRECT_WS_TIMEOUT.as_millis() as u64;
+    let mut last_err = anyhow!("no physical-NIC target for {addr}");
+    for target in targets {
+        // 1) Try TLS 1.3 ECH first when DNS HTTPS RR published an ECHConfigList
+        //    so enterprise SNI filters never see the real signaling domain.
+        if let Some(ref ech) = ech_config {
+            match connect_tcp_to_physical_nic(target, SIGNAL_DIRECT_TCP_TIMEOUT).await {
+                Ok((tcp, nic)) => {
+                    match WsFramedStream::new_with_tcp_ech(addr, tcp, Some(ech), ws_timeout_ms).await {
+                        Ok(ws) => {
+                            log::info!(
+                                "signal_v2: WSS connected directly via physical NIC {nic} -> {target} (bypassing TUN, TLS ECH enabled)"
+                            );
+                            return Ok(ws);
+                        }
+                        Err(err) => {
+                            log::info!(
+                                "signal_v2: physical-NIC ECH WSS failed via {nic} -> {target}: {err:#}; trying standard TLS"
+                            );
+                            last_err = anyhow!(
+                                "physical-NIC ECH WSS failed via {nic} -> {target}: {err:#}"
+                            );
+                        }
+                    }
+                }
+                Err(err) => {
+                    last_err = err;
+                    continue;
+                }
+            }
+        }
+        // 2) Standard TLS over physical NIC (handles networks without ECH or ECH-stripping firewalls).
+        match connect_tcp_to_physical_nic(target, SIGNAL_DIRECT_TCP_TIMEOUT).await {
+            Ok((tcp, nic)) => {
+                match WsFramedStream::new_with_tcp(addr, tcp, ws_timeout_ms).await {
+                    Ok(ws) => {
+                        log::info!(
+                            "signal_v2: WSS connected directly via physical NIC {nic} -> {target} (bypassing TUN)"
+                        );
+                        return Ok(ws);
+                    }
+                    Err(err) => {
+                        last_err = anyhow!(
+                            "physical-NIC WSS/TLS handshake failed via {nic} -> {target}: {err:#}"
+                        );
+                    }
+                }
+            }
+            Err(err) => {
+                last_err = err;
+            }
+        }
+    }
+    Err(last_err)
+}
+
 impl SignalConn {
     async fn connect(addr: &str) -> ResultType<Self> {
         if is_ws_endpoint(addr) {
+            if should_try_direct_bypass_tun_wss(addr) {
+                match connect_ws_bypass_tun(addr).await {
+                    Ok(ws) => return Ok(Self::Ws(ws)),
+                    Err(err) => {
+                        log::info!(
+                            "signal_v2: physical-NIC direct WSS failed ({addr}): {err:#}; falling back to OS/TUN route"
+                        );
+                    }
+                }
+            }
             let ws = WsFramedStream::new(addr, None, SIGNAL_CONNECT_TIMEOUT.as_millis() as u64)
                 .await
                 .map_err(|e| anyhow!("signal_v2 WSS connect failed ({addr}): {e:#}"))?;
@@ -1061,45 +1228,306 @@ fn discover_local_ip_for(remote_addr: &str) -> Option<IpAddr> {
     outbound_lan_ip()
 }
 
-/// Probe public RFC 5389 STUN from the host's UDP probe socket to obtain a reflexive
-/// `IP:port` candidate for cross-NAT direct hole-punching.
-fn is_stun_packet(data: &[u8]) -> bool {
-    // RFC 5389: top two bits of byte 0 are 00 and bytes 4..8 are magic cookie 0x2112A442.
-    data.len() >= 20
-        && (data[0] & 0xC0) == 0
-        && data[4..8] == [0x21, 0x12, 0xA4, 0x42]
+struct PreparedUdpPunch {
+    primary: Arc<UdpSocket>,
+    extras: Vec<Arc<UdpSocket>>,
+    candidates: Vec<SocketAddr>,
+    primary_v6: Option<Arc<UdpSocket>>,
+    candidates_v6: Vec<SocketAddr>,
+    port_symmetric: bool,
 }
 
-async fn discover_stun_reflexive_candidate(sock: &UdpSocket) -> Option<SocketAddr> {
-    let mut tx_id = [0u8; 12];
-    randombytes::randombytes_into(&mut tx_id);
-    let req = encode_binding_request(tx_id);
-    let mut sent = 0usize;
-    for server_str in DEFAULT_PUBLIC_STUN_SERVERS {
-        if let Ok(mut addrs) = server_str.to_socket_addrs() {
-            if let Some(server) = addrs.find(|a| a.is_ipv4()) {
-                if !is_fake_tun_ip(server.ip()) && sock.send_to(&req, server).await.is_ok() {
-                    sent += 1;
+impl PreparedUdpPunch {
+    fn all_candidates(&self) -> Vec<SocketAddr> {
+        let mut out = Vec::with_capacity(self.candidates.len() + self.candidates_v6.len());
+        for &addr in &self.candidates {
+            push_unique_candidate(&mut out, addr);
+        }
+        for &addr in &self.candidates_v6 {
+            push_unique_candidate(&mut out, addr);
+        }
+        out
+    }
+}
+
+fn push_unique_candidate(out: &mut Vec<SocketAddr>, addr: SocketAddr) {
+    let addr = normalize_socket_addr(addr);
+    if addr.port() == 0 || addr.ip().is_unspecified() || is_fake_tun_ip(addr.ip()) {
+        return;
+    }
+    if !out.contains(&addr) {
+        out.push(addr);
+    }
+}
+
+fn split_udp_v4_v6(addrs: &[SocketAddr]) -> (Vec<SocketAddr>, Vec<SocketAddr>) {
+    let mut v4 = Vec::new();
+    let mut v6 = Vec::new();
+    for &raw_addr in addrs {
+        let addr = normalize_socket_addr(raw_addr);
+        if addr.port() == 0 || addr.ip().is_unspecified() || is_fake_tun_ip(addr.ip()) {
+            continue;
+        }
+        if addr.is_ipv4() {
+            if !v4.contains(&addr) {
+                v4.push(addr);
+            }
+        } else if !v6.contains(&addr) {
+            v6.push(addr);
+        }
+    }
+    (v4, v6)
+}
+
+/// Lightweight background multi-egress STUN pre-warming for passive hosts.
+/// Keeps `direct_p2p::note_egress` warm (10-min TTL, auto-invalidated on gateway/LAN
+/// change) so multi-IP corporate/ISP NATs avoid cold-start probe blackholes.
+async fn warm_egress_pool(signal_addr: String) {
+    if is_local_signal_addr(&signal_addr) {
+        return;
+    }
+    warm_gateway();
+    let sockets = spawn_birthday_sockets(EGRESS_WARM_SOCKETS).await;
+    if sockets.is_empty() {
+        return;
+    }
+    let stun_servers = resolve_stun_servers_bypass_fake_ip(DEFAULT_PUBLIC_STUN_SERVERS).await;
+    if stun_servers.is_empty() {
+        return;
+    }
+    let probe_results = join_all(sockets.iter().map(|sock| {
+        let servers = &stun_servers;
+        async move { probe_socket_reflexive_addrs(sock, servers, STUN_PROBE_TIMEOUT).await }
+    }))
+    .await;
+    let mut public_ips = Vec::new();
+    for addrs in probe_results {
+        for addr in addrs {
+            note_egress(addr.ip(), addr.port());
+            if !is_lan_ip(addr.ip()) && !public_ips.contains(&addr.ip()) {
+                public_ips.push(addr.ip());
+            }
+        }
+    }
+    if !public_ips.is_empty() {
+        log::info!(
+            "signal_v2: background multi-egress STUN warm discovered {} public IP(s): {:?} (egress_varies={})",
+            public_ips.len(),
+            public_ips,
+            egress_varies()
+        );
+    }
+}
+
+/// Bind primary IPv4 (+ optional global IPv6) UDP sockets and multi-egress sample
+/// sockets, run Fake-IP-proof multi-server STUN + UPnP/NAT-PMP/PCP advertisement,
+/// and return all deduplicated LAN + public reflexive/pool + IPv6 candidates.
+async fn prepare_direct_udp_punch(
+    signal_addr: &str,
+    local_ip: Option<IpAddr>,
+    role: &'static str,
+) -> Option<PreparedUdpPunch> {
+    let primary = match UdpSocket::bind("0.0.0.0:0").await {
+        Ok(sock) => {
+            if let Some(nic) = bind_udp_to_physical_nic(&sock) {
+                log::info!("signal_v2: bound {role} direct UDP/KCP to physical NIC {nic}");
+            }
+            Arc::new(sock)
+        }
+        Err(err) => {
+            log::warn!("signal_v2: failed to bind {role} direct UDP/KCP socket: {err}");
+            return None;
+        }
+    };
+    let local_port = primary.local_addr().ok()?.port();
+    let mut candidates = Vec::new();
+    if let Some(ip) = local_ip {
+        if ip.is_ipv4() {
+            push_unique_candidate(&mut candidates, SocketAddr::new(ip, local_port));
+        }
+    }
+    for lan in our_direct_info(local_port).lan {
+        push_unique_candidate(&mut candidates, lan);
+    }
+
+    let mut primary_v6 = None;
+    let mut candidates_v6 = Vec::new();
+    let mut extras = Vec::new();
+    let mut port_symmetric = false;
+    if !is_local_signal_addr(signal_addr) {
+        let global_v6 = local_global_ipv6_addrs();
+        if !global_v6.is_empty() {
+            match UdpSocket::bind("[::]:0").await {
+                Ok(sock_v6) => {
+                    if let Some(nic) = bind_udp_to_physical_nic(&sock_v6) {
+                        log::info!("signal_v2: bound {role} direct IPv6 UDP/KCP to physical NIC {nic}");
+                    }
+                    if let Ok(v6_local) = sock_v6.local_addr() {
+                        let v6_port = v6_local.port();
+                        for ip in global_v6 {
+                            push_unique_candidate(
+                                &mut candidates_v6,
+                                SocketAddr::new(IpAddr::V6(ip), v6_port),
+                            );
+                        }
+                        if !candidates_v6.is_empty() {
+                            primary_v6 = Some(Arc::new(sock_v6));
+                        }
+                    }
+                }
+                Err(err) => {
+                    log::debug!("signal_v2: failed to bind {role} direct IPv6 UDP socket: {err}");
                 }
             }
         }
-    }
-    if sent == 0 {
-        return None;
-    }
-    let deadline = Instant::now() + STUN_PROBE_TIMEOUT;
-    let mut buf = [0u8; 512];
-    while let Some(rem) = deadline.checked_duration_since(Instant::now()) {
-        let Ok(Ok((n, _src))) = timeout(rem, sock.recv_from(&mut buf)).await else {
-            break;
-        };
-        if let Some(mapped) = decode_binding_response(&buf[..n], &tx_id) {
-            if !mapped.ip().is_unspecified() && !is_fake_tun_ip(mapped.ip()) {
-                return Some(mapped);
+
+        extras = spawn_birthday_sockets(STUN_SAMPLE_EXTRA_SOCKETS).await;
+        let stun_servers = resolve_stun_servers_bypass_fake_ip(DEFAULT_PUBLIC_STUN_SERVERS).await;
+        let all_sockets: Vec<Arc<UdpSocket>> = std::iter::once(primary.clone())
+            .chain(extras.iter().cloned())
+            .collect();
+        let probe_results = join_all(all_sockets.iter().map(|sock| {
+            let servers = &stun_servers;
+            async move { probe_socket_reflexive_addrs(sock, servers, STUN_PROBE_TIMEOUT).await }
+        }))
+        .await;
+
+        let mut primary_ports = HashSet::new();
+        let mut public_ips = Vec::new();
+        let mut primary_mapped_port = 0u16;
+        for (idx, addrs) in probe_results.into_iter().enumerate() {
+            for addr in addrs {
+                note_egress(addr.ip(), addr.port());
+                if !is_lan_ip(addr.ip()) && !public_ips.contains(&addr.ip()) {
+                    public_ips.push(addr.ip());
+                }
+                if idx == 0 {
+                    if primary_mapped_port == 0 {
+                        primary_mapped_port = addr.port();
+                    }
+                    primary_ports.insert(addr.port());
+                    push_unique_candidate(&mut candidates, addr);
+                }
             }
         }
+        port_symmetric = primary_ports.len() > 1;
+
+        let adv = advertise_udp(&primary, primary_mapped_port, Duration::from_millis(350)).await;
+        if adv.local_symmetric {
+            port_symmetric = true;
+        }
+        if adv.upnp_port > 0 {
+            let upnp_port = adv.upnp_port as u16;
+            for &ip in &public_ips {
+                push_unique_candidate(&mut candidates, SocketAddr::new(ip, upnp_port));
+            }
+        }
+
+        let preserved_port = if primary_mapped_port > 0 {
+            primary_mapped_port
+        } else {
+            local_port
+        };
+        for egress in our_direct_info(preserved_port).egress {
+            push_unique_candidate(&mut candidates, egress);
+        }
+
+        if port_symmetric || egress_varies() {
+            let more = spawn_birthday_sockets(HARD_NAT_EXTRA_BIRTHDAY_SOCKETS).await;
+            extras.extend(more);
+        }
+
+        log::info!(
+            "signal_v2: {role} direct UDP candidates v4={candidates:?} v6={candidates_v6:?} (egress_varies={}, port_symmetric={port_symmetric}, sockets={})",
+            egress_varies(),
+            1 + extras.len() + usize::from(primary_v6.is_some())
+        );
     }
-    None
+
+    Some(PreparedUdpPunch {
+        primary,
+        extras,
+        candidates,
+        primary_v6,
+        candidates_v6,
+        port_symmetric,
+    })
+}
+
+/// Build an IPv4 `PunchPlan` from peer UDP candidates, wiring LAN head-start,
+/// multi-egress exact targets, extra birthday sockets, and bounded birthday spray.
+fn build_signal_v2_punch_plan(
+    peer_candidates: &[SocketAddr],
+    port_symmetric: bool,
+    extras: Vec<Arc<UdpSocket>>,
+) -> Option<PunchPlan> {
+    let v4_candidates: Vec<SocketAddr> = peer_candidates
+        .iter()
+        .copied()
+        .filter(|a| a.is_ipv4())
+        .collect();
+    if v4_candidates.is_empty() {
+        return None;
+    }
+    let primary_peer = v4_candidates
+        .iter()
+        .copied()
+        .find(|a| !is_lan_ip(a.ip()) && !a.ip().is_loopback())
+        .unwrap_or(v4_candidates[0]);
+    let mut plan = PunchPlan::v4(
+        primary_peer,
+        0,
+        PortHint::plain(primary_peer.port()),
+        !port_symmetric,
+    )
+    .with_peer_targets(v4_candidates.clone())
+    .with_extras(extras);
+
+    let public_ip_count = v4_candidates
+        .iter()
+        .map(|a| a.ip())
+        .filter(|ip| !is_lan_ip(*ip) && !ip.is_loopback())
+        .collect::<HashSet<_>>()
+        .len();
+    if !port_symmetric && public_ip_count > 1 {
+        plan = plan.with_birthday_spray(16);
+    }
+    Some(plan)
+}
+
+/// Build an IPv6 `PunchPlan` from peer global/loopback IPv6 UDP candidates.
+/// Global IPv6 has no NAT port remapping, so exact target punching is sufficient.
+fn build_signal_v2_punch_plan_v6(peer_candidates: &[SocketAddr]) -> Option<PunchPlan> {
+    let mut exact = Vec::new();
+    let mut lan = Vec::new();
+    for &addr in peer_candidates {
+        if !addr.is_ipv6() || addr.port() == 0 {
+            continue;
+        }
+        if is_lan_ip(addr.ip()) || addr.ip().is_loopback() {
+            if !lan.contains(&addr) {
+                lan.push(addr);
+            }
+        } else if !exact.contains(&addr) {
+            exact.push(addr);
+        }
+    }
+    if exact.is_empty() && lan.is_empty() {
+        return None;
+    }
+    let advertised_port = exact
+        .first()
+        .or_else(|| lan.first())
+        .map(|a| a.port())
+        .unwrap_or(0);
+    Some(PunchPlan {
+        exact,
+        predicted: Vec::new(),
+        lan,
+        advertised_port,
+        upnp_port: 0,
+        extras: Vec::new(),
+    })
 }
 
 fn encode_path_challenge_packet(path_id: u32, nonce: [u8; 16], ts_us: u32, target_len: usize) -> Vec<u8> {
@@ -1696,6 +2124,7 @@ fn split_direct_candidates(endpoints: &[String]) -> (Vec<String>, Vec<SocketAddr
             }
         } else if let Some(addr) = ep.strip_prefix("udp://") {
             if let Ok(sa) = addr.parse::<SocketAddr>() {
+                let sa = normalize_socket_addr(sa);
                 if !udp_kcp.contains(&sa) {
                     udp_kcp.push(sa);
                 }
@@ -1715,6 +2144,7 @@ fn parse_csv_socket_addrs(raw: &[u8]) -> Vec<SocketAddr> {
     for part in s.split(',') {
         let t = part.trim().strip_prefix("udp://").unwrap_or(part.trim());
         if let Ok(sa) = t.parse::<SocketAddr>() {
+            let sa = normalize_socket_addr(sa);
             if !out.contains(&sa) {
                 out.push(sa);
             }
@@ -1731,106 +2161,142 @@ fn is_local_signal_addr(addr: &str) -> bool {
         || host_port.starts_with("localhost:")
 }
 
-/// Simultaneous multi-candidate UDP hole-punch using `solunar_transport::punch_packet`.
-/// Works across both LAN and cross-NAT broadband (Cone/Restricted-Cone) without any Relay.
-async fn punch_udp_multi(
-    socket: Arc<UdpSocket>,
-    initial_targets: Vec<SocketAddr>,
-    listen: bool,
-) -> ResultType<(SocketAddr, Option<BytesMut>)> {
-    let mut targets = initial_targets;
-    let mut tid_bytes = [0u8; 8];
-    randombytes::randombytes_into(&mut tid_bytes);
-    let tid = u64::from_le_bytes(tid_bytes);
-    let probe = punch_packet(&PUNCH_PROBE, tid);
-    let mut data = [0u8; 1500];
-    while socket.try_recv_from(&mut data).is_ok() {}
-
-    let mut retry_interval = Duration::from_millis(25);
-    const MAX_INTERVAL: Duration = Duration::from_millis(200);
-    let tm = Instant::now();
-    let deadline = tm + DIRECT_UDP_PUNCH_TIMEOUT;
-
-    for &t in &targets {
-        let _ = socket.send_to(&probe, t).await;
-    }
-    let mut next_probe = tm + retry_interval;
-
-    loop {
-        tokio::select! {
-            _ = tokio::time::sleep_until(deadline.into()) => {
-                bail!("signal_v2: UDP hole-punch timed out (targets={:?})", targets);
-            }
-            _ = tokio::time::sleep_until(next_probe.into()) => {
-                for &t in &targets {
-                    let _ = socket.send_to(&probe, t).await;
-                }
-                retry_interval = std::cmp::min(retry_interval.mul_f64(1.5), MAX_INTERVAL);
-                next_probe = Instant::now() + retry_interval;
-            }
-            res = socket.recv_from(&mut data) => match res {
-                Err(_) => {
-                    tokio::time::sleep(Duration::from_millis(10)).await;
-                }
-                Ok((n, src)) => {
-                    // Ignore stray RFC 5389 STUN responses arriving late on the shared UDP socket.
-                    if is_stun_packet(&data[..n]) {
-                        continue;
-                    }
-                    let ack = punch_tid(&data[..n], &PUNCH_ACK);
-                    if ack == Some(tid) {
-                        if !targets.contains(&src) && targets.len() < 8 {
-                            targets.push(src);
-                        }
-                        if !listen {
-                            return Ok((src, None));
-                        }
-                    } else if let Some(peer_tid) = punch_tid(&data[..n], &PUNCH_PROBE) {
-                        if !targets.contains(&src) && targets.len() < 8 {
-                            targets.push(src);
-                        }
-                        let _ = socket.send_to(&punch_packet(&PUNCH_ACK, peer_tid), src).await;
-                        let _ = socket.send_to(&probe, src).await;
-                    } else if ack.is_none() && n > 0 && listen {
-                        return Ok((src, Some(BytesMut::from(&data[..n]))));
-                    }
-                }
-            }
-        }
-    }
-}
-
-async fn try_connect_direct_udp(
+async fn finish_controller_udp_punch(
     peer: &str,
     sock: Arc<UdpSocket>,
-    udp_candidates: Vec<SocketAddr>,
+    plan: PunchPlan,
+    family: &'static str,
     host_sign_pk: &sign::PublicKey,
 ) -> Option<(Stream, KcpStream, SocketAddr)> {
-    if udp_candidates.is_empty() {
-        return None;
-    }
-    let (peer_addr, _) = match punch_udp_multi(sock.clone(), udp_candidates, false).await {
+    let win = match punch_candidates(sock, &plan, false).await {
         Ok(v) => v,
         Err(err) => {
-            log::info!("signal_v2: direct UDP punch failed for {peer}: {err}");
+            log::info!("signal_v2: direct {family} UDP punch failed for {peer}: {err}");
             return None;
         }
     };
+    let peer_addr = win.peer;
+    let sock = win.socket;
+    log::info!(
+        "signal_v2: controller {family} UDP punch won {peer_addr} (path={}, probes={})",
+        win.path,
+        win.probes_sent
+    );
     if let Err(err) = sock.connect(peer_addr).await {
-        log::warn!("signal_v2: direct UDP connect({peer_addr}) failed: {err}");
+        log::warn!("signal_v2: direct {family} UDP connect({peer_addr}) failed: {err}");
         return None;
     }
     let (kcp, mut conn) = match KcpStream::connect(sock, DIRECT_KCP_HANDSHAKE_TIMEOUT).await {
         Ok(v) => v,
         Err(err) => {
-            log::warn!("signal_v2: direct KCP connect({peer_addr}) failed: {err}");
+            log::warn!("signal_v2: direct {family} KCP connect({peer_addr}) failed: {err}");
             return None;
         }
     };
     match complete_secure_handshake(peer, host_sign_pk, &mut conn).await {
         Ok(()) => Some((conn, kcp, peer_addr)),
         Err(err) => {
-            log::warn!("signal_v2: direct UDP/KCP handshake failed on {peer_addr}: {err}");
+            log::warn!("signal_v2: direct {family} UDP/KCP handshake failed on {peer_addr}: {err}");
+            None
+        }
+    }
+}
+
+async fn try_connect_direct_udp(
+    peer: &str,
+    prepared: PreparedUdpPunch,
+    udp_candidates: Vec<SocketAddr>,
+    host_sign_pk: &sign::PublicKey,
+) -> Option<(Stream, KcpStream, SocketAddr)> {
+    let (v4_targets, v6_targets) = split_udp_v4_v6(&udp_candidates);
+    let plan_v4 = build_signal_v2_punch_plan(&v4_targets, prepared.port_symmetric, prepared.extras);
+    let plan_v6 = prepared
+        .primary_v6
+        .as_ref()
+        .and_then(|_| build_signal_v2_punch_plan_v6(&v6_targets));
+
+    match (plan_v4, prepared.primary_v6, plan_v6) {
+        (Some(p4), Some(sock_v6), Some(p6)) => {
+            let v4_fut = finish_controller_udp_punch(peer, prepared.primary, p4, "IPv4", host_sign_pk);
+            let v6_fut = finish_controller_udp_punch(peer, sock_v6, p6, "IPv6", host_sign_pk);
+            tokio::pin!(v4_fut);
+            tokio::pin!(v6_fut);
+            let mut v4_done = false;
+            let mut v6_done = false;
+            while !v4_done || !v6_done {
+                tokio::select! {
+                    res = &mut v4_fut, if !v4_done => {
+                        v4_done = true;
+                        if let Some(ok) = res {
+                            return Some(ok);
+                        }
+                    }
+                    res = &mut v6_fut, if !v6_done => {
+                        v6_done = true;
+                        if let Some(ok) = res {
+                            return Some(ok);
+                        }
+                    }
+                }
+            }
+            None
+        }
+        (Some(p4), _, _) => {
+            finish_controller_udp_punch(peer, prepared.primary, p4, "IPv4", host_sign_pk).await
+        }
+        (None, Some(sock_v6), Some(p6)) => {
+            finish_controller_udp_punch(peer, sock_v6, p6, "IPv6", host_sign_pk).await
+        }
+        _ => None,
+    }
+}
+
+async fn connect_one_direct_tcp(
+    peer: &str,
+    target: String,
+    host_sign_pk: &sign::PublicKey,
+) -> Option<(Stream, String)> {
+    let stream = if let Ok(sa) = target.parse::<SocketAddr>() {
+        if !sa.ip().is_loopback() {
+            match connect_tcp_to_physical_nic(sa, DIRECT_TCP_CONNECT_TIMEOUT).await {
+                Ok((s, _nic)) => s,
+                Err(_) => {
+                    match timeout(DIRECT_TCP_CONNECT_TIMEOUT, TcpStream::connect(sa)).await {
+                        Ok(Ok(s)) => s,
+                        _ => {
+                            log::info!("signal_v2: direct TCP candidate {target} unreachable for {peer}");
+                            return None;
+                        }
+                    }
+                }
+            }
+        } else {
+            match timeout(DIRECT_TCP_CONNECT_TIMEOUT, TcpStream::connect(sa)).await {
+                Ok(Ok(s)) => s,
+                _ => {
+                    log::info!("signal_v2: direct TCP candidate {target} unreachable for {peer}");
+                    return None;
+                }
+            }
+        }
+    } else {
+        match timeout(DIRECT_TCP_CONNECT_TIMEOUT, TcpStream::connect(&target)).await {
+            Ok(Ok(s)) => s,
+            _ => {
+                log::info!("signal_v2: direct TCP candidate {target} unreachable for {peer}");
+                return None;
+            }
+        }
+    };
+    let _ = stream.set_nodelay(true);
+    let local_addr = stream
+        .local_addr()
+        .unwrap_or_else(|_| "0.0.0.0:0".parse().unwrap());
+    let mut conn = Stream::from(stream, local_addr);
+    match complete_secure_handshake(peer, host_sign_pk, &mut conn).await {
+        Ok(()) => Some((conn, target)),
+        Err(err) => {
+            log::warn!("signal_v2: direct TCP handshake failed on {target}: {err}");
             None
         }
     }
@@ -1841,22 +2307,18 @@ async fn try_connect_direct_tcp(
     tcp_candidates: &[String],
     host_sign_pk: &sign::PublicKey,
 ) -> Option<(Stream, String)> {
+    use hbb_common::futures::stream::{FuturesUnordered, StreamExt};
+    if tcp_candidates.is_empty() {
+        return None;
+    }
+    let mut pending = FuturesUnordered::new();
     for target in tcp_candidates {
-        let Ok(Ok(stream)) = timeout(DIRECT_TCP_CONNECT_TIMEOUT, TcpStream::connect(target)).await
-        else {
-            log::info!("signal_v2: direct TCP candidate {target} unreachable for {peer}");
-            continue;
-        };
-        let _ = stream.set_nodelay(true);
-        let local_addr = stream
-            .local_addr()
-            .unwrap_or_else(|_| "0.0.0.0:0".parse().unwrap());
-        let mut conn = Stream::from(stream, local_addr);
-        match complete_secure_handshake(peer, host_sign_pk, &mut conn).await {
-            Ok(()) => return Some((conn, target.clone())),
-            Err(err) => {
-                log::warn!("signal_v2: direct TCP handshake failed on {target}: {err}");
-            }
+        let t = target.clone();
+        pending.push(connect_one_direct_tcp(peer, t, host_sign_pk));
+    }
+    while let Some(res) = pending.next().await {
+        if let Some(ok) = res {
+            return Some(ok);
         }
     }
     None
@@ -1893,33 +2355,17 @@ pub async fn try_connect_controller(
     // same-machine loopback or multi-tab control) never evicts our host listener.
     let client_id = format!("{my_id}:c:{:x}", msg_id & 0xFFFF_FFFF);
 
-    // Pre-bind controller UDP socket for simultaneous cross-NAT hole-punching + KCP-over-UDP.
-    let mut ctrl_udp_candidates = Vec::new();
-    let ctrl_udp: Option<Arc<UdpSocket>> = match UdpSocket::bind("0.0.0.0:0").await {
-        Ok(sock) => {
-            if let Some(nic) = bind_udp_to_physical_nic(&sock) {
-                log::info!("signal_v2: bound controller direct UDP to physical NIC {nic}");
-            }
-            if let (Some(ip), Ok(addr)) = (discover_local_ip_for(&cfg.signal_addr), sock.local_addr())
-            {
-                ctrl_udp_candidates.push(SocketAddr::new(ip, addr.port()).to_string());
-            }
-            if !is_local_signal_addr(&cfg.signal_addr) {
-                if let Some(mapped) = discover_stun_reflexive_candidate(&sock).await {
-                    let s = mapped.to_string();
-                    if !ctrl_udp_candidates.contains(&s) {
-                        log::info!("signal_v2: controller stun reflexive candidate={s}");
-                        ctrl_udp_candidates.push(s);
-                    }
-                }
-            }
-            Some(Arc::new(sock))
-        }
-        Err(err) => {
-            log::warn!("signal_v2: failed to bind controller UDP socket: {err}");
-            None
-        }
-    };
+    // Pre-bind controller UDP sockets + Fake-IP-proof multi-egress STUN + UPnP for zero-relay P2P.
+    let ctrl_udp = prepare_direct_udp_punch(
+        &cfg.signal_addr,
+        discover_local_ip_for(&cfg.signal_addr),
+        "controller",
+    )
+    .await;
+    let ctrl_udp_candidates: Vec<String> = ctrl_udp
+        .as_ref()
+        .map(|p| p.all_candidates().iter().map(ToString::to_string).collect())
+        .unwrap_or_default();
 
     // Reuse the existing persistent host WSS connection whenever possible (peer != my_id)
     // to avoid opening a fresh TLS+WebSocket handshake and extra Worker fetch on every click.
@@ -1993,10 +2439,11 @@ pub async fn try_connect_controller(
                 }
                 Err(_) => {
                     log::warn!(
-                        "signal_v2: persistent WSS reply timeout ({}s) for {}; retrying on fresh WSS",
+                        "signal_v2: persistent WSS reply timeout ({}s) for {}; triggering host self-check & retrying on fresh WSS",
                         SIGNAL_PERSISTENT_REPLY_TIMEOUT.as_secs(),
                         peer
                     );
+                    trigger_host_self_check();
                 }
             }
         }
@@ -2053,13 +2500,23 @@ pub async fn try_connect_controller(
         open_host_reply_for_suite(&client_id, peer, msg_id, &ctrl_kem, &reply)?;
     let (tcp_candidates, udp_kcp_candidates, mbb_candidates) =
         split_direct_candidates(&reply_payload.direct_endpoints);
+    log::info!(
+        "signal_v2: peer {} advertised direct candidates udp={:?} tcp={:?} has_relay={}",
+        peer,
+        udp_kcp_candidates,
+        tcp_candidates,
+        reply_payload
+            .ticket
+            .as_ref()
+            .is_some_and(|t| !t.endpoint.trim().is_empty())
+    );
 
     // 1) Direct-first race: simultaneous cross-NAT UDP/KCP hole-punch vs LAN/public direct TCP.
     let has_udp_race = ctrl_udp.is_some() && !udp_kcp_candidates.is_empty();
     let udp_fut = async {
         match ctrl_udp {
-            Some(sock) if !udp_kcp_candidates.is_empty() => {
-                try_connect_direct_udp(peer, sock, udp_kcp_candidates, &host_sign_pk).await
+            Some(prepared) if !udp_kcp_candidates.is_empty() => {
+                try_connect_direct_udp(peer, prepared, udp_kcp_candidates, &host_sign_pk).await
             }
             _ => None,
         }
@@ -2095,6 +2552,8 @@ pub async fn try_connect_controller(
                     );
                     let path_label = if is_lan_ip(peer_addr.ip()) {
                         "Solunar-Direct-UDP-LAN"
+                    } else if peer_addr.is_ipv6() {
+                        "Solunar-Direct-UDP-IPv6"
                     } else {
                         "Solunar-Direct-UDP"
                     };
@@ -2120,12 +2579,14 @@ pub async fn try_connect_controller(
                     if !mbb_candidates.is_empty() {
                         spawn_controller_mbb_probe(peer.to_owned(), mbb_candidates, Some(setup_ms));
                     }
-                    let path_label = if target
-                        .parse::<SocketAddr>()
+                    let parsed_target = target.parse::<SocketAddr>().ok();
+                    let path_label = if parsed_target
                         .map(|a| is_lan_ip(a.ip()))
                         .unwrap_or(false)
                     {
                         "Solunar-Direct-TCP-LAN"
+                    } else if parsed_target.map(|a| a.is_ipv6()).unwrap_or(false) {
+                        "Solunar-Direct-TCP-IPv6"
                     } else {
                         "Solunar-Direct-TCP"
                     };
@@ -2204,6 +2665,7 @@ impl Drop for TaskAbortGuard {
 /// (switching Signal server, adding BYOR Relay, or toggling `rustdesk-native`) take
 /// effect automatically without restarting the app.
 pub fn spawn_host_listener(server: ServerPtr) {
+    warm_gateway();
     tokio::spawn(async move {
         let mut backoff = Duration::from_millis(500);
         loop {
@@ -2269,8 +2731,10 @@ async fn run_host_once(server: &ServerPtr, cfg: &SignalV2Config) -> ResultType<(
 
     let (query_tx, mut query_rx) = mpsc::channel::<OnlineQueryReq>(8);
     let (session_tx, mut session_rx) = mpsc::channel::<SessionSignalReq>(8);
+    let (self_check_tx, mut self_check_rx) = mpsc::channel::<()>(4);
     *online_query_slot().lock().unwrap() = Some(query_tx);
     *session_signal_slot().lock().unwrap() = Some(session_tx);
+    *force_self_check_slot().lock().unwrap() = Some(self_check_tx);
     SIGNAL_V2_CONNECTED.store(true, Ordering::Relaxed);
     let _connected_guard = ConnectedGuard;
     let relay_mode = if !cfg.has_relay_auth() {
@@ -2288,9 +2752,18 @@ async fn run_host_once(server: &ServerPtr, cfg: &SignalV2Config) -> ResultType<(
         relay_mode
     );
 
+    // Background multi-egress STUN pre-warming keeps the passive host's NAT egress
+    // pool warm so multi-IP corporate/ISP networks avoid cold-start probe blackholes.
+    tokio::spawn(warm_egress_pool(cfg.signal_addr.clone()));
+
     let mut keepalive = tokio::time::interval(SIGNAL_KEEPALIVE_INTERVAL);
     keepalive.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     keepalive.tick().await;
+    // Periodic low-frequency self-check wakes the DO once every 5 minutes to heal
+    // ghost-online states where edge "ping"->"pong" succeeds even after DO state eviction.
+    let mut periodic_self_check = tokio::time::interval(SIGNAL_SELF_CHECK_INTERVAL);
+    periodic_self_check.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    periodic_self_check.tick().await;
     let mut pending_queries: VecDeque<PendingQuery> = VecDeque::new();
     let mut pending_sessions: VecDeque<(String, oneshot::Sender<ResultType<Option<SignalEnvelope>>>)> =
         VecDeque::new();
@@ -2321,6 +2794,28 @@ async fn run_host_once(server: &ServerPtr, cfg: &SignalV2Config) -> ResultType<(
             }
             _ = tokio::time::sleep_until(next_self_check.into()), if !self_check_deadlines.is_empty() => {
                 self_check_deadlines.pop_front();
+                out_tx
+                    .send(OutFrame::QueryOnline(vec![my_id.clone()]))
+                    .await
+                    .map_err(|_| anyhow!("signal_v2 WSS writer closed"))?;
+                pending_queries.push_back(PendingQuery::SelfCheck);
+                if pending_queries.len() > 8 {
+                    pending_queries.pop_front();
+                }
+            }
+            _ = periodic_self_check.tick() => {
+                tokio::spawn(warm_egress_pool(cfg.signal_addr.clone()));
+                out_tx
+                    .send(OutFrame::QueryOnline(vec![my_id.clone()]))
+                    .await
+                    .map_err(|_| anyhow!("signal_v2 WSS writer closed"))?;
+                pending_queries.push_back(PendingQuery::SelfCheck);
+                if pending_queries.len() > 8 {
+                    pending_queries.pop_front();
+                }
+            }
+            Some(()) = self_check_rx.recv() => {
+                log::info!("signal_v2: running immediate self-check for host {}", my_id);
                 out_tx
                     .send(OutFrame::QueryOnline(vec![my_id.clone()]))
                     .await
@@ -2508,11 +3003,13 @@ async fn handle_incoming_host_request(
         let local_ip = discover_local_ip_for(&cfg.signal_addr);
         let mut direct_endpoints = Vec::new();
 
-        // 1) Ephemeral direct TCP listener for zero-Relay direct sessions.
+        // 1) Ephemeral direct TCP listeners (IPv4 + optional global IPv6) for zero-Relay direct sessions.
         let direct_tcp_listener = match TcpListener::bind("0.0.0.0:0").await {
             Ok(listener) => {
                 if let (Some(ip), Ok(addr)) = (local_ip, listener.local_addr()) {
-                    direct_endpoints.push(format!("tcp://{ip}:{}", addr.port()));
+                    if ip.is_ipv4() {
+                        direct_endpoints.push(format!("tcp://{ip}:{}", addr.port()));
+                    }
                 }
                 Some(listener)
             }
@@ -2521,34 +3018,45 @@ async fn handle_incoming_host_request(
                 None
             }
         };
+        let direct_tcp_listener_v6 = if !is_local_signal_addr(&cfg.signal_addr) {
+            let global_v6 = local_global_ipv6_addrs();
+            if !global_v6.is_empty() {
+                match TcpListener::bind("[::]:0").await {
+                    Ok(listener) => {
+                        if let Ok(addr) = listener.local_addr() {
+                            for ip in global_v6 {
+                                let ep = format!("tcp://[{ip}]:{}", addr.port());
+                                if !direct_endpoints.contains(&ep) {
+                                    direct_endpoints.push(ep);
+                                }
+                            }
+                        }
+                        Some(listener)
+                    }
+                    Err(err) => {
+                        log::debug!("signal_v2: failed to bind direct IPv6 TCP listener: {err}");
+                        None
+                    }
+                }
+            } else {
+                None
+            }
+        } else {
+            None
+        };
 
         let ctrl_udp_candidates = parse_csv_socket_addrs(&req.ciphertext);
 
-        // 2a) Ephemeral UDP socket for direct cross-NAT KCP-over-UDP hole-punching.
-        let direct_kcp_udp: Option<Arc<UdpSocket>> = match UdpSocket::bind("0.0.0.0:0").await {
-            Ok(sock) => {
-                if let Some(nic) = bind_udp_to_physical_nic(&sock) {
-                    log::info!("signal_v2: bound host direct UDP/KCP to physical NIC {nic}");
+        // 2a) Ephemeral UDP sockets (IPv4 + global IPv6) + Fake-IP-proof multi-egress STUN + UPnP.
+        let direct_kcp_udp = prepare_direct_udp_punch(&cfg.signal_addr, local_ip, "host").await;
+        if let Some(prepared) = direct_kcp_udp.as_ref() {
+            for addr in prepared.all_candidates() {
+                let s = format!("udp://{addr}");
+                if !direct_endpoints.contains(&s) {
+                    direct_endpoints.push(s);
                 }
-                if let (Some(ip), Ok(addr)) = (local_ip, sock.local_addr()) {
-                    direct_endpoints.push(format!("udp://{ip}:{}", addr.port()));
-                }
-                if !is_local_signal_addr(&cfg.signal_addr) {
-                    if let Some(mapped) = discover_stun_reflexive_candidate(&sock).await {
-                        let s = format!("udp://{mapped}");
-                        if !direct_endpoints.contains(&s) {
-                            log::info!("signal_v2: host stun reflexive candidate={mapped}");
-                            direct_endpoints.push(s);
-                        }
-                    }
-                }
-                Some(Arc::new(sock))
             }
-            Err(err) => {
-                log::warn!("signal_v2: failed to bind host direct UDP/KCP socket: {err}");
-                None
-            }
-        };
+        }
 
         // 2b) Optional MBB probe responder socket (only needed when Relay fallback is configured).
         let direct_udp = if cfg.has_relay_auth() {
@@ -2679,70 +3187,155 @@ async fn handle_incoming_host_request(
         }
 
         let accepted = Arc::new(AtomicBool::new(false));
-        if let Some(kcp_udp) = direct_kcp_udp {
-            let server_udp = server.clone();
-            let peer_id_udp = req.from_id.clone();
-            let accepted_udp = accepted.clone();
-            tokio::spawn(async move {
-                let (peer_addr, init_packet) =
-                    match punch_udp_multi(kcp_udp.clone(), ctrl_udp_candidates, true).await {
+        let (ctrl_v4_candidates, ctrl_v6_candidates) = split_udp_v4_v6(&ctrl_udp_candidates);
+        if let Some(prepared) = direct_kcp_udp {
+            let PreparedUdpPunch {
+                primary,
+                extras,
+                primary_v6,
+                port_symmetric,
+                ..
+            } = prepared;
+            if let Some(plan_v4) = build_signal_v2_punch_plan(&ctrl_v4_candidates, port_symmetric, extras) {
+                let server_udp = server.clone();
+                let peer_id_udp = req.from_id.clone();
+                let accepted_udp = accepted.clone();
+                tokio::spawn(async move {
+                    let win = match punch_candidates(primary, &plan_v4, true).await {
                         Ok(v) => v,
                         Err(err) => {
                             if !accepted_udp.load(Ordering::SeqCst) {
-                                log::info!("signal_v2: host direct UDP punch ended for {peer_id_udp}: {err}");
+                                log::info!("signal_v2: host direct IPv4 UDP punch ended for {peer_id_udp}: {err}");
                             }
                             return;
                         }
                     };
-                if accepted_udp.load(Ordering::SeqCst) {
-                    return;
-                }
-                if let Err(err) = kcp_udp.connect(peer_addr).await {
-                    log::warn!("signal_v2: host UDP connect({peer_addr}) failed: {err}");
-                    return;
-                }
-                let stream = match KcpStream::accept(
-                    kcp_udp,
-                    DIRECT_KCP_HANDSHAKE_TIMEOUT,
-                    init_packet,
-                )
-                .await
-                {
-                    Ok(v) => v,
-                    Err(err) => {
-                        log::warn!("signal_v2: host KCP accept({peer_addr}) failed: {err}");
+                    if accepted_udp.load(Ordering::SeqCst) {
                         return;
                     }
-                };
-                if accepted_udp.swap(true, Ordering::SeqCst) {
-                    return;
-                }
-                let mut meta = ConnectionMeta {
-                    is_relay: false,
-                    is_kcp: true,
-                    is_lan: is_lan_ip(peer_addr.ip()),
-                    ..Default::default()
-                };
-                if cfg!(feature = "direct-input-lane") {
-                    meta.kcp_input = Some(stream.0.sibling());
-                }
-                log::info!(
-                    "signal_v2: accepting direct UDP/KCP (E2E secured, zero-relay) session from {peer_id_udp} ({peer_addr})"
-                );
-                if let Err(err) = crate::server::create_tcp_connection(
-                    server_udp,
-                    stream.1,
-                    peer_addr,
-                    true,
-                    meta,
-                )
-                .await
-                {
-                    log::warn!("signal_v2: direct UDP/KCP create_tcp_connection failed: {err}");
-                }
-            });
+                    let peer_addr = win.peer;
+                    let kcp_udp = win.socket;
+                    log::info!(
+                        "signal_v2: host IPv4 UDP punch won {peer_addr} (path={}, probes={})",
+                        win.path,
+                        win.probes_sent
+                    );
+                    if let Err(err) = kcp_udp.connect(peer_addr).await {
+                        log::warn!("signal_v2: host IPv4 UDP connect({peer_addr}) failed: {err}");
+                        return;
+                    }
+                    let stream = match KcpStream::accept(
+                        kcp_udp,
+                        DIRECT_KCP_HANDSHAKE_TIMEOUT,
+                        win.init,
+                    )
+                    .await
+                    {
+                        Ok(v) => v,
+                        Err(err) => {
+                            log::warn!("signal_v2: host IPv4 KCP accept({peer_addr}) failed: {err}");
+                            return;
+                        }
+                    };
+                    if accepted_udp.swap(true, Ordering::SeqCst) {
+                        return;
+                    }
+                    let mut meta = ConnectionMeta {
+                        is_relay: false,
+                        is_kcp: true,
+                        is_lan: is_lan_ip(peer_addr.ip()),
+                        ..Default::default()
+                    };
+                    if cfg!(feature = "direct-input-lane") {
+                        meta.kcp_input = Some(stream.0.sibling());
+                    }
+                    log::info!(
+                        "signal_v2: accepting direct IPv4 UDP/KCP (E2E secured, zero-relay) session from {peer_id_udp} ({peer_addr})"
+                    );
+                    if let Err(err) = crate::server::create_tcp_connection(
+                        server_udp,
+                        stream.1,
+                        peer_addr,
+                        true,
+                        meta,
+                    )
+                    .await
+                    {
+                        log::warn!("signal_v2: direct IPv4 UDP/KCP create_tcp_connection failed: {err}");
+                    }
+                });
+            }
+            if let (Some(sock_v6), Some(plan_v6)) = (primary_v6, build_signal_v2_punch_plan_v6(&ctrl_v6_candidates)) {
+                let server_udp = server.clone();
+                let peer_id_udp = req.from_id.clone();
+                let accepted_udp = accepted.clone();
+                tokio::spawn(async move {
+                    let win = match punch_candidates(sock_v6, &plan_v6, true).await {
+                        Ok(v) => v,
+                        Err(err) => {
+                            if !accepted_udp.load(Ordering::SeqCst) {
+                                log::info!("signal_v2: host direct IPv6 UDP punch ended for {peer_id_udp}: {err}");
+                            }
+                            return;
+                        }
+                    };
+                    if accepted_udp.load(Ordering::SeqCst) {
+                        return;
+                    }
+                    let peer_addr = win.peer;
+                    let kcp_udp = win.socket;
+                    log::info!(
+                        "signal_v2: host IPv6 UDP punch won {peer_addr} (path={}, probes={})",
+                        win.path,
+                        win.probes_sent
+                    );
+                    if let Err(err) = kcp_udp.connect(peer_addr).await {
+                        log::warn!("signal_v2: host IPv6 UDP connect({peer_addr}) failed: {err}");
+                        return;
+                    }
+                    let stream = match KcpStream::accept(
+                        kcp_udp,
+                        DIRECT_KCP_HANDSHAKE_TIMEOUT,
+                        win.init,
+                    )
+                    .await
+                    {
+                        Ok(v) => v,
+                        Err(err) => {
+                            log::warn!("signal_v2: host IPv6 KCP accept({peer_addr}) failed: {err}");
+                            return;
+                        }
+                    };
+                    if accepted_udp.swap(true, Ordering::SeqCst) {
+                        return;
+                    }
+                    let mut meta = ConnectionMeta {
+                        is_relay: false,
+                        is_kcp: true,
+                        is_lan: is_lan_ip(peer_addr.ip()),
+                        ..Default::default()
+                    };
+                    if cfg!(feature = "direct-input-lane") {
+                        meta.kcp_input = Some(stream.0.sibling());
+                    }
+                    log::info!(
+                        "signal_v2: accepting direct IPv6 UDP/KCP (E2E secured, zero-relay) session from {peer_id_udp} ({peer_addr})"
+                    );
+                    if let Err(err) = crate::server::create_tcp_connection(
+                        server_udp,
+                        stream.1,
+                        peer_addr,
+                        true,
+                        meta,
+                    )
+                    .await
+                    {
+                        log::warn!("signal_v2: direct IPv6 UDP/KCP create_tcp_connection failed: {err}");
+                    }
+                });
+            }
         }
-        if let Some(listener) = direct_tcp_listener {
+        for listener in [direct_tcp_listener, direct_tcp_listener_v6].into_iter().flatten() {
             let server_direct = server.clone();
             let peer_id_direct = req.from_id.clone();
             let accepted_direct = accepted.clone();
@@ -3039,28 +3632,45 @@ mod tests {
             let ctrl_addr = ctrl_sock.local_addr().unwrap();
 
             let host_task = tokio::spawn(async move {
-                let (peer, init) =
-                    punch_udp_multi(host_sock.clone(), vec![ctrl_addr], true)
-                        .await
-                        .unwrap();
-                host_sock.connect(peer).await.unwrap();
-                let (_kcp, _stream) = KcpStream::accept(host_sock, Duration::from_secs(3), init)
+                let plan = build_signal_v2_punch_plan(&[ctrl_addr], false, Vec::new()).unwrap();
+                let win = punch_candidates(host_sock, &plan, true).await.unwrap();
+                let sock = win.socket;
+                sock.connect(win.peer).await.unwrap();
+                let (_kcp, _stream) = KcpStream::accept(sock, Duration::from_secs(3), win.init)
                     .await
                     .unwrap();
-                peer
+                win.peer
             });
 
-            let (peer, _) = punch_udp_multi(ctrl_sock.clone(), vec![host_addr], false)
-                .await
-                .unwrap();
-            assert_eq!(peer, host_addr);
-            ctrl_sock.connect(peer).await.unwrap();
-            let (_kcp, _stream) = KcpStream::connect(ctrl_sock, Duration::from_secs(3))
+            let plan = build_signal_v2_punch_plan(&[host_addr], false, Vec::new()).unwrap();
+            let win = punch_candidates(ctrl_sock, &plan, false).await.unwrap();
+            assert_eq!(win.peer, host_addr);
+            let sock = win.socket;
+            sock.connect(win.peer).await.unwrap();
+            let (_kcp, _stream) = KcpStream::connect(sock, Duration::from_secs(3))
                 .await
                 .unwrap();
             let seen_ctrl = host_task.await.unwrap();
             assert_eq!(seen_ctrl, ctrl_addr);
         });
+    }
+
+    #[test]
+    fn multi_egress_punch_plan_includes_lan_pool_ips_and_birthday_spray() {
+        let lan: SocketAddr = "192.168.0.195:50000".parse().unwrap();
+        let pub1: SocketAddr = "198.51.100.10:50953".parse().unwrap();
+        let pub2: SocketAddr = "203.0.113.20:50953".parse().unwrap();
+        let plan = build_signal_v2_punch_plan(&[lan, pub1, pub2], false, Vec::new()).unwrap();
+        assert_eq!(plan.lan, vec![lan]);
+        assert!(plan.exact.contains(&pub1));
+        assert!(plan.exact.contains(&pub2));
+        assert!(plan.predicted.len() >= 16);
+
+        // Port-symmetric local NAT must suppress port spray on peer destinations.
+        let sym_plan = build_signal_v2_punch_plan(&[lan, pub1, pub2], true, Vec::new()).unwrap();
+        assert!(sym_plan.predicted.is_empty());
+        assert!(sym_plan.exact.contains(&pub1));
+        assert!(sym_plan.exact.contains(&pub2));
     }
 
     #[test]
@@ -3263,6 +3873,132 @@ mod tests {
                 }
             }
             assert!(promoted);
+        });
+    }
+
+    #[test]
+    fn parse_ws_host_port_handles_wss_ws_and_custom_ports() {
+        assert_eq!(
+            parse_ws_host_port(DEFAULT_SIGNAL_V2_URL),
+            Some(("solunardesk.chuakhunngan.uk".to_owned(), 443))
+        );
+        let custom = format!("{}:8443/v2?token=1", DEFAULT_SIGNAL_V2_URL);
+        assert_eq!(
+            parse_ws_host_port(&custom),
+            Some(("solunardesk.chuakhunngan.uk".to_owned(), 8443))
+        );
+        let ws_plain = format!("{}://{}:{}/ws", "ws", "127.0.0.1", 21126);
+        assert_eq!(
+            parse_ws_host_port(&ws_plain),
+            Some(("127.0.0.1".to_owned(), 21126))
+        );
+        let v6_custom = format!("{}://[2001:db8::1]:9443/ws", "wss");
+        assert_eq!(
+            parse_ws_host_port(&v6_custom),
+            Some(("2001:db8::1".to_owned(), 9443))
+        );
+        let v6_default = format!("{}://[2001:db8::1]/ws", "wss");
+        assert_eq!(
+            parse_ws_host_port(&v6_default),
+            Some(("2001:db8::1".to_owned(), 443))
+        );
+        let tcp_url = format!("{}://127.0.0.1:21126", "tcp");
+        assert_eq!(parse_ws_host_port(&tcp_url), None);
+    }
+
+    #[test]
+    fn split_direct_candidates_and_v4_v6_separation_handles_ipv6() {
+        let input = vec![
+            format!("{}://192.168.0.195:51234", "tcp"),
+            format!("{}://[240e:1234::1]:51235", "tcp"),
+            format!("{}://203.0.113.10:54321", "udp"),
+            format!("{}://[240e:1234::1]:54322", "udp"),
+            format!("{}://198.18.0.9:54323", "udp"),
+        ];
+        let (tcp, udp, _) = split_direct_candidates(&input);
+        assert_eq!(tcp, vec!["192.168.0.195:51234", "[240e:1234::1]:51235"]);
+        let (v4, v6) = split_udp_v4_v6(&udp);
+        assert_eq!(v4, vec!["203.0.113.10:54321".parse::<SocketAddr>().unwrap()]);
+        assert_eq!(v6, vec!["[240e:1234::1]:54322".parse::<SocketAddr>().unwrap()]);
+        let plan_v6 = build_signal_v2_punch_plan_v6(&v6).unwrap();
+        assert_eq!(plan_v6.exact, v6);
+        assert!(plan_v6.lan.is_empty());
+    }
+
+    #[test]
+    fn ipv6_udp_kcp_direct_punch_roundtrip_over_loopback() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            let Ok(host_sock) = UdpSocket::bind("[::1]:0").await else {
+                return;
+            };
+            let Ok(ctrl_sock) = UdpSocket::bind("[::1]:0").await else {
+                return;
+            };
+            let host_sock = Arc::new(host_sock);
+            let ctrl_sock = Arc::new(ctrl_sock);
+            let host_addr = host_sock.local_addr().unwrap();
+            let ctrl_addr = ctrl_sock.local_addr().unwrap();
+
+            let host_plan = build_signal_v2_punch_plan_v6(&[ctrl_addr]).unwrap();
+            let ctrl_plan = build_signal_v2_punch_plan_v6(&[host_addr]).unwrap();
+
+            let host_task = tokio::spawn(async move {
+                let win = punch_candidates(host_sock, &host_plan, true).await.unwrap();
+                assert_eq!(win.peer, ctrl_addr);
+                win.socket.connect(win.peer).await.unwrap();
+                let (_kcp, mut stream) = KcpStream::accept(win.socket, Duration::from_secs(3), win.init)
+                    .await
+                    .unwrap();
+                let msg = stream.next().await.unwrap().unwrap();
+                assert_eq!(&msg[..], b"hello-v6-kcp");
+            });
+
+            let ctrl_win = punch_candidates(ctrl_sock, &ctrl_plan, false).await.unwrap();
+            assert_eq!(ctrl_win.peer, host_addr);
+            ctrl_win.socket.connect(ctrl_win.peer).await.unwrap();
+            let (_kcp, mut stream) = KcpStream::connect(ctrl_win.socket, Duration::from_secs(3))
+                .await
+                .unwrap();
+            stream.send_raw(b"hello-v6-kcp".to_vec()).await.unwrap();
+            host_task.await.unwrap();
+        });
+    }
+
+    #[test]
+    #[ignore = "live network check against Cloudflare Signal v2 over physical NIC with TLS ECH"]
+    fn live_bypass_tun_ech_connects_to_default_signal_v2() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            let t0 = Instant::now();
+            let (host, port) = parse_ws_host_port(DEFAULT_SIGNAL_V2_URL).unwrap();
+            let (ips, ech) = tokio::join!(
+                resolve_host_v4_bypass_fake_ip(&host, Duration::from_secs(3)),
+                resolve_host_ech_bypass_fake_ip(&host, Duration::from_secs(3)),
+            );
+            assert!(!ips.is_empty(), "bypass-TUN DNS returned no IPv4");
+            let ech = ech.expect("bypass-TUN DNS HTTPS(65) returned no ECH config");
+            let target = SocketAddr::new(IpAddr::V4(ips[0]), port);
+            let (tcp, nic) = connect_tcp_to_physical_nic(target, Duration::from_secs(3))
+                .await
+                .expect("physical-NIC TCP connect failed");
+            let ws = WsFramedStream::new_with_tcp_ech(
+                DEFAULT_SIGNAL_V2_URL,
+                tcp,
+                Some(&ech),
+                4000,
+            )
+            .await
+            .expect("physical-NIC TLS ECH WSS handshake failed");
+            let mut conn = SignalConn::Ws(ws);
+            conn.write_register("ech-live-smoke-test")
+                .await
+                .expect("Signal v2 register frame failed over ECH WSS");
+            eprintln!(
+                "LIVE ECH SUCCESS: physical NIC {nic} -> {target} (ech={} bytes) ready in {}ms",
+                ech.len(),
+                t0.elapsed().as_millis()
+            );
         });
     }
 }

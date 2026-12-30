@@ -386,6 +386,62 @@ impl WsFramedStream {
         Ok(ws)
     }
 
+    /// Establish a WebSocket (`ws://` or `wss://`) session over a caller-provided
+    /// pre-connected `TcpStream` (e.g. bound to a physical NIC to bypass proxy TUN)
+    /// while preserving full TLS SNI validation from `url`.
+    pub async fn new_with_tcp<T: AsRef<str>>(
+        url: T,
+        tcp: TcpStream,
+        ms_timeout: u64,
+    ) -> ResultType<Self> {
+        Self::new_with_tcp_ech(url, tcp, None, ms_timeout).await
+    }
+
+    /// Establish a WebSocket (`ws://` or `wss://`) session over a pre-connected
+    /// `TcpStream`, optionally enabling TLS 1.3 Encrypted Client Hello (ECH) when
+    /// `ech_config_list` is provided for a `wss://` endpoint.
+    pub async fn new_with_tcp_ech<T: AsRef<str>>(
+        url: T,
+        tcp: TcpStream,
+        ech_config_list: Option<&[u8]>,
+        ms_timeout: u64,
+    ) -> ResultType<Self> {
+        let url_str = url.as_ref();
+        let _ = tcp.set_nodelay(true);
+        let addr = tcp.local_addr()?;
+        let request = url_str
+            .into_client_request()
+            .map_err(|e| Error::new(ErrorKind::Other, e))?;
+        let danger_accept_invalid_cert =
+            get_cached_tls_accept_invalid_cert(url_str).unwrap_or(false);
+        let (tls_type, connector) = if url_str.starts_with("wss://") {
+            if let Some(ech) = ech_config_list.filter(|b| !b.is_empty()) {
+                let cfg = crate::verifier::client_config_with_ech(ech, danger_accept_invalid_cert)?;
+                (TlsType::Rustls, Some(Connector::Rustls(Arc::new(cfg))))
+            } else {
+                let tls_type = get_cached_tls_type(url_str).unwrap_or(TlsType::Rustls);
+                let connector = Self::get_connector(&tls_type, danger_accept_invalid_cert)?;
+                (tls_type, connector)
+            }
+        } else {
+            (TlsType::Plain, Some(Connector::Plain))
+        };
+        let (stream, _) = timeout(
+            Duration::from_millis(ms_timeout),
+            client_async_tls_with_config(request, tcp, None, connector),
+        )
+        .await??;
+        if url_str.starts_with("wss://") {
+            upsert_tls_cache(url_str, tls_type, danger_accept_invalid_cert);
+        }
+        Ok(Self {
+            stream: Either::Left(stream),
+            addr,
+            encrypt: None,
+            send_timeout: ms_timeout,
+        })
+    }
+
     /// Split an unencrypted WebSocket stream into independent read/write halves
     /// so full-duplex tasks never cancel `next()` during `send()`.
     pub fn into_split(self) -> (WsFramedReadHalf, WsFramedWriteHalf) {
@@ -996,5 +1052,26 @@ mod tests {
             ),
             Err(_) => panic!("next() hung on a fragmented message over the cap"),
         }
+    }
+
+    #[tokio::test]
+    async fn new_with_tcp_completes_ws_handshake_over_loopback() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (tcp, _) = listener.accept().await.unwrap();
+            let mut ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
+            if let Some(Ok(WsMessage::Text(txt))) = ws.next().await {
+                assert_eq!(txt.as_str(), "ping");
+                ws.send(WsMessage::Text("pong".into())).await.unwrap();
+            }
+        });
+        let tcp = TcpStream::connect(addr).await.unwrap();
+        let url = format!("ws://{addr}/signal");
+        let mut client = WsFramedStream::new_with_tcp(&url, tcp, 3000).await.unwrap();
+        client.send_text("ping").await.unwrap();
+        let reply = client.next().await.unwrap().unwrap();
+        assert_eq!(reply.as_ref(), b"pong");
+        server.await.unwrap();
     }
 }

@@ -32,7 +32,7 @@ pub const MAX_SPRAY_PORTS: usize = 16;
 /// NAT moves by 1–3 per allocation; 12 covers that plus a few unrelated flows.
 const UNKNOWN_SPRAY_SPAN: u16 = 12;
 const MAP_LEASE_SECS: u32 = 7200;
-const MAP_DESC: &str = "RustDesk";
+const MAP_DESC: &str = "SolunarDesk";
 /// LAN probes go out alone before the public punch, so a same-office path can win
 /// without waiting on a NAT mapping that belongs to a different egress flow.
 pub const LAN_HEAD_START: Duration = Duration::from_millis(400);
@@ -98,13 +98,26 @@ fn win_path(plan: &PunchPlan, from: SocketAddr) -> &'static str {
     }
 }
 
+/// Unwrap IPv4-mapped IPv6 addresses (`::ffff:a.b.c.d`) into canonical `IpAddr::V4`.
+pub fn normalize_ip(ip: IpAddr) -> IpAddr {
+    match ip {
+        IpAddr::V6(v6) => v6.to_ipv4_mapped().map(IpAddr::V4).unwrap_or(ip),
+        IpAddr::V4(_) => ip,
+    }
+}
+
+/// Unwrap IPv4-mapped IPv6 socket addresses into canonical `SocketAddr::V4`.
+pub fn normalize_socket_addr(addr: SocketAddr) -> SocketAddr {
+    SocketAddr::new(normalize_ip(addr.ip()), addr.port())
+}
+
 fn accepts_from(plan: &PunchPlan, from: SocketAddr) -> bool {
-    let ip = from.ip();
+    let ip = normalize_ip(from.ip());
     plan.lan
         .iter()
         .chain(plan.exact.iter())
         .chain(plan.predicted.iter())
-        .any(|addr| addr.ip() == ip)
+        .any(|addr| normalize_ip(addr.ip()) == ip)
 }
 
 pub fn is_lan_ip(ip: IpAddr) -> bool {
@@ -119,6 +132,63 @@ pub fn is_lan_ip(ip: IpAddr) -> bool {
         // Unique-local (fc00::/7). Link-local needs a zone id and is not dialable from here.
         IpAddr::V6(ip) => (ip.segments()[0] & 0xfe00) == 0xfc00,
     }
+}
+
+/// Returns true when `ip` is a public, globally routable IPv6 unicast address
+/// (`2000::/3`, excluding documentation `2001:db8::/32`, Teredo `2001::/32`, and 6to4 `2002::/16`).
+pub fn is_global_unicast_ipv6(ip: std::net::Ipv6Addr) -> bool {
+    let segs = ip.segments();
+    if ip.is_unspecified()
+        || ip.is_loopback()
+        || ip.is_multicast()
+        || ip.to_ipv4_mapped().is_some()
+    {
+        return false;
+    }
+    if (segs[0] & 0xffc0) == 0xfe80 || (segs[0] & 0xfe00) == 0xfc00 {
+        return false;
+    }
+    if (segs[0] & 0xe000) != 0x2000 {
+        return false;
+    }
+    if segs[0] == 0x2001 && (segs[1] == 0x0db8 || segs[1] == 0x0000) {
+        return false;
+    }
+    if segs[0] == 0x2002 {
+        return false;
+    }
+    true
+}
+
+/// Enumerate globally routable IPv6 unicast addresses on active physical NICs
+/// (skipping TUN/virtual adapters), wired Ethernet first.
+pub fn local_global_ipv6_addrs() -> Vec<std::net::Ipv6Addr> {
+    let mut wired = Vec::new();
+    let mut wireless = Vec::new();
+    #[cfg(not(target_os = "ios"))]
+    for interface in cached_interfaces() {
+        if is_iface_tun_or_virtual(&interface) {
+            continue;
+        }
+        let bucket = if is_wired_ethernet_iface(&interface) {
+            &mut wired
+        } else {
+            &mut wireless
+        };
+        for ipv6 in &interface.ipv6 {
+            if is_global_unicast_ipv6(ipv6.addr) && !bucket.contains(&ipv6.addr) {
+                bucket.push(ipv6.addr);
+            }
+        }
+    }
+    let mut out = wired;
+    for ip in wireless {
+        if !out.contains(&ip) {
+            out.push(ip);
+        }
+    }
+    out.truncate(4);
+    out
 }
 
 pub fn path_name(peer_port: u16, advertised: u16, upnp: u16) -> &'static str {
@@ -327,9 +397,10 @@ pub fn egress_targets(ips: &str, port: u16) -> Vec<SocketAddr> {
     }
     let mut out = Vec::new();
     for item in ips.split([',', ' ']) {
-        let Ok(ip) = item.trim().parse::<IpAddr>() else {
+        let Ok(raw_ip) = item.trim().parse::<IpAddr>() else {
             continue;
         };
+        let ip = normalize_ip(raw_ip);
         if ip.is_unspecified() || ip.is_loopback() || is_lan_ip(ip) {
             continue;
         }
@@ -519,6 +590,7 @@ pub fn invalidate_egress() {
 }
 
 pub fn note_egress(ip: IpAddr, port: u16) {
+    let ip = normalize_ip(ip);
     if port == 0 || ip.is_unspecified() || ip.is_loopback() || is_lan_ip(ip) {
         return;
     }
@@ -942,6 +1014,130 @@ pub fn bind_udp_to_physical_nic(socket: &UdpSocket) -> Option<String> {
     {
         let _ = socket;
         None
+    }
+}
+
+/// Connect a TCP stream directly over the detected physical NIC (bypassing active
+/// proxy TUN interfaces such as Clash/FlClash/Mihomo/Surge/Sing-box).
+/// Returns `(TcpStream, nic_name)` on success.
+pub async fn connect_tcp_to_physical_nic(
+    target: SocketAddr,
+    wait: Duration,
+) -> ResultType<(hbb_common::tokio::net::TcpStream, String)> {
+    if hbb_common::config::Config::get_socks().is_some()
+        || hbb_common::config::Config::get_option("solunar-bypass-tun").eq_ignore_ascii_case("N")
+    {
+        bail!("p2p: physical NIC TCP bypass disabled by proxy/config");
+    }
+    if is_fake_tun_ip(target.ip()) {
+        bail!("p2p: refusing to bind Fake-IP TCP target {target} to physical NIC");
+    }
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::unix::io::AsRawFd;
+        let Some((tun_name, if_index, nic_name)) = detect_tun_and_physical_nic() else {
+            bail!("p2p: no active TUN + physical NIC pair detected");
+        };
+        let sock = if target.is_ipv6() {
+            hbb_common::tokio::net::TcpSocket::new_v6()?
+        } else {
+            hbb_common::tokio::net::TcpSocket::new_v4()?
+        };
+        let fd = sock.as_raw_fd();
+        const IP_BOUND_IF: hbb_common::libc::c_int = 25;
+        const IPV6_BOUND_IF: hbb_common::libc::c_int = 125;
+        let idx = if_index as u32;
+        let rc = unsafe {
+            if target.is_ipv6() {
+                hbb_common::libc::setsockopt(
+                    fd,
+                    hbb_common::libc::IPPROTO_IPV6,
+                    IPV6_BOUND_IF,
+                    (&idx as *const u32) as *const hbb_common::libc::c_void,
+                    std::mem::size_of::<u32>() as hbb_common::libc::socklen_t,
+                )
+            } else {
+                hbb_common::libc::setsockopt(
+                    fd,
+                    hbb_common::libc::IPPROTO_IP,
+                    IP_BOUND_IF,
+                    (&idx as *const u32) as *const hbb_common::libc::c_void,
+                    std::mem::size_of::<u32>() as hbb_common::libc::socklen_t,
+                )
+            }
+        };
+        if rc != 0 {
+            bail!("p2p: setsockopt(IP_BOUND_IF={if_index}) failed for TCP {target}");
+        }
+        let stream = timeout(wait, sock.connect(target))
+            .await
+            .map_err(|_| hbb_common::anyhow::anyhow!("physical NIC TCP connect timeout ({target})"))??;
+        let _ = stream.set_nodelay(true);
+        log::debug!(
+            "p2p: TUN ({tun_name}) active -> connected TCP {target} via physical NIC {nic_name} (if_index={if_index})"
+        );
+        Ok((stream, nic_name))
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawSocket;
+        #[link(name = "ws2_32")]
+        extern "system" {
+            fn setsockopt(s: usize, level: i32, optname: i32, optval: *const u8, optlen: i32)
+                -> i32;
+            fn WSAGetLastError() -> i32;
+        }
+        let Some((tun_name, if_index, nic_name)) = detect_tun_and_physical_nic() else {
+            bail!("p2p: no active TUN + physical NIC pair detected");
+        };
+        let sock = if target.is_ipv6() {
+            hbb_common::tokio::net::TcpSocket::new_v6()?
+        } else {
+            hbb_common::tokio::net::TcpSocket::new_v4()?
+        };
+        let raw = sock.as_raw_socket() as usize;
+        const IPPROTO_IP: i32 = 0;
+        const IPPROTO_IPV6: i32 = 41;
+        const IP_UNICAST_IF: i32 = 31;
+        const IPV6_UNICAST_IF: i32 = 31;
+        let rc = unsafe {
+            if target.is_ipv6() {
+                let idx_host = if_index;
+                setsockopt(
+                    raw,
+                    IPPROTO_IPV6,
+                    IPV6_UNICAST_IF,
+                    (&idx_host as *const u32) as *const u8,
+                    std::mem::size_of::<u32>() as i32,
+                )
+            } else {
+                let idx_be = if_index.to_be();
+                setsockopt(
+                    raw,
+                    IPPROTO_IP,
+                    IP_UNICAST_IF,
+                    (&idx_be as *const u32) as *const u8,
+                    std::mem::size_of::<u32>() as i32,
+                )
+            }
+        };
+        if rc != 0 {
+            let err = unsafe { WSAGetLastError() };
+            bail!("p2p: setsockopt(IP_UNICAST_IF={if_index}) failed for TCP {target} (wsa_err={err})");
+        }
+        let stream = timeout(wait, sock.connect(target))
+            .await
+            .map_err(|_| hbb_common::anyhow::anyhow!("physical NIC TCP connect timeout ({target})"))??;
+        let _ = stream.set_nodelay(true);
+        log::debug!(
+            "p2p: TUN ({tun_name}) active -> connected TCP {target} via physical NIC {nic_name} (if_index={if_index})"
+        );
+        Ok((stream, nic_name))
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
+    {
+        let _ = (target, wait);
+        bail!("p2p: physical NIC TCP bypass not supported on this platform")
     }
 }
 
@@ -1635,6 +1831,9 @@ pub async fn punch_candidates(
     let mut probes_sent = 0u32;
     let mut probes_seen = 0u32;
     let mut acked = false;
+    // Track peers observed via valid PUNCH_PROBE / matching PUNCH_ACK even when their
+    // source IP comes from an unsampled corporate multi-egress NAT pool address.
+    let mut seen_peers: Vec<SocketAddr> = Vec::new();
 
     loop {
         let now = Instant::now();
@@ -1659,13 +1858,18 @@ pub async fn punch_candidates(
                 let elapsed = started.elapsed();
                 let public_ok = elapsed >= head;
                 let spray = elapsed >= head + phase1;
-                let dests: Vec<SocketAddr> = plan
+                let mut dests: Vec<SocketAddr> = plan
                     .lan
                     .iter()
                     .chain(plan.exact.iter().filter(|_| public_ok))
                     .chain(plan.predicted.iter().filter(|_| spray))
                     .copied()
                     .collect();
+                for &peer in &seen_peers {
+                    if !dests.contains(&peer) {
+                        dests.push(peer);
+                    }
+                }
                 for sock in &sockets {
                     for dest in &dests {
                         if sock.send_to(&probe, *dest).await.is_ok() {
@@ -1681,13 +1885,14 @@ pub async fn punch_candidates(
                     log::trace!("p2p: punch recv error (treated as loss): {e}");
                     hbb_common::sleep(0.01).await;
                 }
-                Ok((bytes, from)) => {
-                    if !accepts_from(&plan, from) {
-                        continue;
-                    }
+                Ok((bytes, raw_from)) => {
+                    let from = normalize_socket_addr(raw_from);
                     let n = bytes.len();
                     let ack = punch_tid(&bytes, &PUNCH_ACK);
                     if ack == Some(tid) {
+                        if !seen_peers.contains(&from) && seen_peers.len() < 8 {
+                            seen_peers.push(from);
+                        }
                         log::info!("p2p: punch candidate won {from}");
                         if !listen {
                             return Ok(PunchWin {
@@ -1700,13 +1905,23 @@ pub async fn punch_candidates(
                         }
                         acked = true;
                     } else if let Some(peer_tid) = punch_tid(&bytes, &PUNCH_PROBE) {
+                        // Accept valid PUNCH_PROBE even from an unsampled multi-egress NAT IP:
+                        // reply with PUNCH_ACK + our probe, and record `from` so KCP init is accepted
+                        // (session identity is still strictly authenticated by Ed25519 SignedId).
                         probes_seen += 1;
+                        if !seen_peers.contains(&from) && seen_peers.len() < 8 {
+                            seen_peers.push(from);
+                        }
                         if let Some(sock) = sockets.get(idx) {
                             sock.send_to(&punch_packet(&PUNCH_ACK, peer_tid), from)
                                 .await
                                 .ok();
+                            sock.send_to(&probe, from).await.ok();
                         }
                     } else if ack.is_none() && n > 0 && n != PUNCH_PACKET_LEN {
+                        if !accepts_from(&plan, from) && !seen_peers.contains(&from) {
+                            continue;
+                        }
                         if rendezvous_message_is_nat_test(&bytes) {
                             continue;
                         }
@@ -2246,17 +2461,17 @@ mod tests {
     #[test]
     fn egress_targets_use_the_preserved_port() {
         let targets = egress_targets(
-            "202.86.180.130, 182.93.37.138, 10.0.0.4, not-an-ip",
+            "198.51.100.10, 203.0.113.20, 10.0.0.4, not-an-ip",
             59419,
         );
         assert_eq!(
             targets,
             vec![
-                "202.86.180.130:59419".parse().unwrap(),
-                "182.93.37.138:59419".parse().unwrap(),
+                "198.51.100.10:59419".parse().unwrap(),
+                "203.0.113.20:59419".parse().unwrap(),
             ]
         );
-        assert!(egress_targets("202.86.180.130", 0).is_empty());
+        assert!(egress_targets("198.51.100.10", 0).is_empty());
     }
 
     fn pack_roundtrip_and_low_16_is_the_port() {
@@ -2390,5 +2605,62 @@ mod tests {
         assert!(is_tun_local_ip(IpAddr::V4(Ipv4Addr::new(172, 18, 0, 1))));
         assert!(is_tun_local_ip(IpAddr::V4(Ipv4Addr::new(172, 19, 0, 1))));
         assert!(!is_tun_local_ip(IpAddr::V4(Ipv4Addr::new(192, 168, 0, 195))));
+    }
+
+    #[test]
+    fn global_unicast_ipv6_classification() {
+        use std::net::Ipv6Addr;
+        assert!(is_global_unicast_ipv6("240e:3b4:1234::1".parse::<Ipv6Addr>().unwrap()));
+        assert!(is_global_unicast_ipv6("2606:4700:4700::1111".parse::<Ipv6Addr>().unwrap()));
+        assert!(!is_global_unicast_ipv6(Ipv6Addr::UNSPECIFIED));
+        assert!(!is_global_unicast_ipv6(Ipv6Addr::LOCALHOST));
+        assert!(!is_global_unicast_ipv6("fe80::1".parse::<Ipv6Addr>().unwrap()));
+        assert!(!is_global_unicast_ipv6("fd12:3456::1".parse::<Ipv6Addr>().unwrap()));
+        assert!(!is_global_unicast_ipv6("fc00::1".parse::<Ipv6Addr>().unwrap()));
+        assert!(!is_global_unicast_ipv6("ff02::1".parse::<Ipv6Addr>().unwrap()));
+        assert!(!is_global_unicast_ipv6("2001:db8::1".parse::<Ipv6Addr>().unwrap()));
+        assert!(!is_global_unicast_ipv6("2001:0::1".parse::<Ipv6Addr>().unwrap()));
+        assert!(!is_global_unicast_ipv6("2002:cb00:7101::1".parse::<Ipv6Addr>().unwrap()));
+        assert!(!is_global_unicast_ipv6("::ffff:192.168.1.1".parse::<Ipv6Addr>().unwrap()));
+    }
+
+    #[test]
+    fn normalize_unwraps_ipv4_mapped_ipv6_and_punch_accepts_unsampled_egress() {
+        let mapped: SocketAddr = "[::ffff:203.0.113.42]:51913".parse().unwrap();
+        assert_eq!(
+            normalize_socket_addr(mapped),
+            "203.0.113.42:51913".parse::<SocketAddr>().unwrap()
+        );
+        assert_eq!(
+            egress_targets("::ffff:203.0.113.42, 203.0.113.42", 51913),
+            vec!["203.0.113.42:51913".parse::<SocketAddr>().unwrap()]
+        );
+
+        // Simulate a host whose PunchPlan only listed an unsampled/different IP (198.51.100.99),
+        // while the connector's actual probe arrives from 127.0.0.1 (different egress IP).
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            let host_sock = std::sync::Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+            let ctrl_sock = std::sync::Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+            let host_addr = host_sock.local_addr().unwrap();
+            let ctrl_addr = ctrl_sock.local_addr().unwrap();
+
+            let stale_egress: SocketAddr = "198.51.100.99:51913".parse().unwrap();
+            let host_plan = PunchPlan::v4(stale_egress, 0, PortHint::plain(51913), false);
+            let ctrl_plan = PunchPlan::v4(host_addr, 0, PortHint::plain(host_addr.port()), false);
+
+            let host_task = tokio::spawn(async move {
+                punch_candidates(host_sock, &host_plan, true).await.unwrap()
+            });
+            let ctrl_win = punch_candidates(ctrl_sock.clone(), &ctrl_plan, false)
+                .await
+                .unwrap();
+            assert_eq!(ctrl_win.peer, host_addr);
+            // Connector sends first KCP-like payload after receiving PUNCH_ACK.
+            ctrl_sock.send_to(b"kcp-init-frame-0123456789", host_addr).await.unwrap();
+            let host_win = host_task.await.unwrap();
+            assert_eq!(host_win.peer, ctrl_addr);
+            assert_eq!(host_win.init.as_deref(), Some(&b"kcp-init-frame-0123456789"[..]));
+        });
     }
 }
