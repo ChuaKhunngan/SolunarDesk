@@ -95,6 +95,7 @@ const SIGNAL_CONNECT_TIMEOUT: Duration = Duration::from_secs(12);
 const SIGNAL_DIRECT_DNS_TIMEOUT: Duration = Duration::from_millis(1200);
 const SIGNAL_DIRECT_TCP_TIMEOUT: Duration = Duration::from_millis(2500);
 const SIGNAL_DIRECT_WS_TIMEOUT: Duration = Duration::from_millis(3000);
+const RELAY_DIRECT_TCP_TIMEOUT: Duration = Duration::from_secs(3);
 const SIGNAL_PERSISTENT_REPLY_TIMEOUT: Duration = Duration::from_secs(8);
 const SIGNAL_REPLY_TIMEOUT: Duration = Duration::from_secs(10);
 const STUN_PROBE_TIMEOUT: Duration = Duration::from_millis(1200);
@@ -927,6 +928,88 @@ async fn connect_ws_bypass_tun(addr: &str) -> ResultType<WsFramedStream> {
     Err(last_err)
 }
 
+fn parse_tcp_host_port(target: &str) -> Option<(String, u16)> {
+    let s = target.trim();
+    if s.is_empty() {
+        return None;
+    }
+    if let Some(after_bracket) = s.strip_prefix('[') {
+        let (host, tail) = after_bracket.split_once(']')?;
+        if host.is_empty() {
+            return None;
+        }
+        let port = tail.strip_prefix(':')?.parse::<u16>().ok()?;
+        return Some((host.to_owned(), port));
+    }
+    let (host, port_str) = s.rsplit_once(':')?;
+    if host.is_empty() || host.contains(':') {
+        return None;
+    }
+    let port = port_str.parse::<u16>().ok()?;
+    Some((host.to_owned(), port))
+}
+
+/// Connect a raw TCP endpoint (Solunar Relay v2 or raw-TCP Signal v2):
+/// - When a proxy TUN is active and `solunar-bypass-tun` is enabled (default), resolve
+///   the real IP bypassing Fake-IP DNS and dial over the physical NIC first.
+/// - If physical-NIC bypass fails (e.g. relay only reachable via proxy), or when
+///   bypass is disabled / manual SOCKS proxy is set / target is LAN, fall back to the
+///   OS/TUN route.
+async fn connect_tcp_bypass_tun_with_fallback(target: &str, label: &str) -> ResultType<TcpStream> {
+    if is_tun_active()
+        && Config::get_socks().is_none()
+        && !Config::get_option("solunar-bypass-tun").eq_ignore_ascii_case("N")
+        && !is_local_signal_addr(target)
+    {
+        if let Some((host, port)) = parse_tcp_host_port(target) {
+            let targets: Vec<SocketAddr> = if let Ok(ip) = host.parse::<IpAddr>() {
+                if ip.is_loopback() || is_lan_ip(ip) || is_fake_tun_ip(ip) {
+                    Vec::new()
+                } else {
+                    vec![SocketAddr::new(ip, port)]
+                }
+            } else {
+                resolve_host_v4_bypass_fake_ip(&host, SIGNAL_DIRECT_DNS_TIMEOUT)
+                    .await
+                    .into_iter()
+                    .take(3)
+                    .map(|ip| SocketAddr::new(IpAddr::V4(ip), port))
+                    .collect()
+            };
+            if !targets.is_empty() {
+                let mut last_err = anyhow!("no physical-NIC target for {target}");
+                for sa in targets {
+                    match connect_tcp_to_physical_nic(sa, RELAY_DIRECT_TCP_TIMEOUT).await {
+                        Ok((tcp, nic)) => {
+                            let _ = tcp.set_nodelay(true);
+                            log::info!(
+                                "signal_v2: {label} connected via physical NIC {nic} -> {sa} (bypassing TUN)"
+                            );
+                            return Ok(tcp);
+                        }
+                        Err(err) => {
+                            last_err = err;
+                        }
+                    }
+                }
+                log::info!(
+                    "signal_v2: {label} physical-NIC bypass failed ({target}): {last_err:#}; falling back to OS/TUN route"
+                );
+            } else if host.parse::<IpAddr>().is_err() {
+                log::info!(
+                    "signal_v2: {label} direct DNS returned no IPv4 for {host}; falling back to OS/TUN route"
+                );
+            }
+        }
+    }
+    let tcp = timeout(SIGNAL_CONNECT_TIMEOUT, TcpStream::connect(target))
+        .await
+        .with_context(|| format!("{label} connect timeout"))?
+        .with_context(|| format!("{label} connect failed ({target})"))?;
+    let _ = tcp.set_nodelay(true);
+    Ok(tcp)
+}
+
 impl SignalConn {
     async fn connect(addr: &str) -> ResultType<Self> {
         if is_ws_endpoint(addr) {
@@ -946,11 +1029,7 @@ impl SignalConn {
             Ok(Self::Ws(ws))
         } else {
             let target = addr.strip_prefix("tcp://").unwrap_or(addr);
-            let tcp = timeout(SIGNAL_CONNECT_TIMEOUT, TcpStream::connect(target))
-                .await
-                .context("signal_v2 connect timeout")?
-                .map_err(|e| anyhow!("signal_v2 connect failed ({target}): {e:#}"))?;
-            let _ = tcp.set_nodelay(true);
+            let tcp = connect_tcp_bypass_tun_with_fallback(target, "signal_v2 tcp").await?;
             Ok(Self::Tcp(tcp))
         }
     }
@@ -2633,11 +2712,7 @@ pub async fn try_connect_controller(
     };
     let relay_target = parse_relay_endpoint(&ticket.endpoint);
 
-    let mut rel = timeout(SIGNAL_CONNECT_TIMEOUT, TcpStream::connect(&relay_target))
-        .await
-        .context("solunar relay v2 connect timeout")?
-        .context("solunar relay v2 connect failed")?;
-    let _ = rel.set_nodelay(true);
+    let mut rel = connect_tcp_bypass_tun_with_fallback(&relay_target, "Solunar Relay v2 (controller)").await?;
     rel.write_u8(RELAY_CLIENT_PAIR).await?;
     rel.write_u16(peer.len() as u16).await?;
     rel.write_all(peer.as_bytes()).await?;
@@ -3106,9 +3181,8 @@ async fn handle_incoming_host_request(
         let mut parked_relay: Option<TcpStream> = None;
         let ticket: Option<RelayTicket> = if cfg.has_relay_auth() {
             let relay_target = parse_relay_endpoint(&cfg.relay_addr);
-            match timeout(SIGNAL_CONNECT_TIMEOUT, TcpStream::connect(&relay_target)).await {
-                Ok(Ok(mut host_rel)) => {
-                    let _ = host_rel.set_nodelay(true);
+            match connect_tcp_bypass_tun_with_fallback(&relay_target, "Solunar Relay v2 (host)").await {
+                Ok(mut host_rel) => {
                     let token_res: ResultType<Vec<u8>> = async {
                         if let Some(relay_pk) = cfg.relay_public_key {
                             host_rel.write_u8(RELAY_HOST_REGISTER_PK).await?;
@@ -4025,5 +4099,24 @@ mod tests {
                 t0.elapsed().as_millis()
             );
         });
+    }
+
+    #[test]
+    fn parse_tcp_host_port_handles_domain_v4_v6_and_invalid() {
+        assert_eq!(
+            parse_tcp_host_port("solunar-relay-hk.chuakhunngan.uk:443"),
+            Some(("solunar-relay-hk.chuakhunngan.uk".to_owned(), 443))
+        );
+        assert_eq!(
+            parse_tcp_host_port("47.243.17.108:21127"),
+            Some(("47.243.17.108".to_owned(), 21127))
+        );
+        assert_eq!(
+            parse_tcp_host_port("[2001:db8::1]:443"),
+            Some(("2001:db8::1".to_owned(), 443))
+        );
+        assert_eq!(parse_tcp_host_port("47.243.17.108"), None);
+        assert_eq!(parse_tcp_host_port("2001:db8::1:443"), None);
+        assert_eq!(parse_tcp_host_port(""), None);
     }
 }
