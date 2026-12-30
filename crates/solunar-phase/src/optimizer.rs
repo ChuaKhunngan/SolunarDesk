@@ -568,8 +568,8 @@ impl SolunarPhaseController {
         };
         let max_frame_bytes = (nominal_frame_bytes * burst_mul).round().max(4_096.0) as u32;
 
-        // QP bounds:
-        let min_qp = if w.w_color > 4.0 || self.constraints.max_bitrate_kbps >= 200_000 {
+        // QP bounds (keep min_qp invariant to per-frame HVS masking to avoid encoder chatter):
+        let min_qp = if self.constraints.is_10bit || self.constraints.max_bitrate_kbps >= 200_000 {
             15
         } else {
             18

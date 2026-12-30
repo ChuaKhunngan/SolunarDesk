@@ -923,19 +923,29 @@ extern "C" int solunar_vt_zc_set_rate_control(void *handle, int avg_kbs,
     emitted = enc->has_emitted_frame;
   }
 
-  // Recreate VTCompressionSession when the scene QP floor changes (immediately
-  // before Frame 0, or with a 1.5s cooldown mid-stream) or when fps_bucket
-  // switches between low-latency and pipelined modes.
+  // Recreate VTCompressionSession when the scene QP floor changes:
+  // - Immediately before Frame 0 of the initial session (never recreated yet),
+  //   so the stream starts with the active scene's MinAllowedFrameQP.
+  // - Mid-stream: only on major scene-level changes (|delta| >= 4 or
+  //   enable/disable toggle) with a strict >= 5s cooldown that cannot be
+  //   bypassed by !emitted after RecreateSessionLocked resets has_emitted_frame.
+  // - Or immediately when fps_bucket switches between low-latency and pipelined.
+  const bool never_recreated =
+      (enc->last_recreate_time == std::chrono::steady_clock::time_point{});
+  const bool initial_qp_setup = (!emitted && never_recreated);
+  const bool significant_qp_change =
+      (next_min_qp < 0) != (enc->applied_min_qp < 0) ||
+      std::abs(next_min_qp - enc->applied_min_qp) >= 4;
   bool need_qp_recreate =
-      (enc->min_qp_supported && next_min_qp != enc->applied_min_qp);
+      enc->min_qp_supported && next_min_qp != enc->applied_min_qp &&
+      (initial_qp_setup || significant_qp_change);
   if (need_qp_recreate || need_ll_recreate) {
     auto now = std::chrono::steady_clock::now();
     bool cooldown_ok =
-        need_ll_recreate || !emitted ||
-        enc->last_recreate_time == std::chrono::steady_clock::time_point{} ||
+        need_ll_recreate || never_recreated ||
         std::chrono::duration_cast<std::chrono::milliseconds>(
             now - enc->last_recreate_time)
-                .count() >= 1500;
+                .count() >= 5000;
     if (cooldown_ok) {
       int target_qp = enc->min_qp_supported ? next_min_qp : enc->applied_min_qp;
       if (RecreateSessionLocked(enc, target_qp, target_low_latency)) {

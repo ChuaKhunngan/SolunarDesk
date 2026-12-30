@@ -1081,9 +1081,12 @@ impl HostPhaseController {
                 let max_q = (base_max_qp + 7.0 * hvs_mask).round().clamp(26.0, 44.0) as u8;
                 (13u8, max_q)
             }
-            // Gaming:
+            // Gaming: keep min_qp invariant to per-frame HVS masking so encoders
+            // (especially macOS VideoToolbox) never chatter/recreate sessions on motion.
             ScenePolicy::Gaming => {
-                let min_q = if w.w_color > 4.0 || self.constraints.max_bitrate_kbps >= 200_000 {
+                let min_q = if self.constraints.is_10bit
+                    || self.constraints.max_bitrate_kbps >= 200_000
+                {
                     15u8
                 } else {
                     18u8
