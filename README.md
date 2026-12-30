@@ -13,7 +13,7 @@
     <img src="https://img.shields.io/badge/release-v1.0.0-6B7CFF?style=flat-square" alt="Release v1.0.0" />
   </a>&nbsp;
   <a href="crates/solunar-pulse/README.md">
-    <img src="https://img.shields.io/badge/transport-Solunar%20Pulse%20v1.8.0%20(SLNP)-10B981?style=flat-square" alt="Solunar Pulse v1.8.0 SLNP" />
+    <img src="https://img.shields.io/badge/transport-Solunar%20Pulse%20v2.0.0%20(SLNP)-10B981?style=flat-square" alt="Solunar Pulse v2.0.0 SLNP" />
   </a>&nbsp;
   <img src="https://img.shields.io/badge/base-RustDesk%201.5.4-4B5563?style=flat-square" alt="Based on RustDesk 1.5.4" />&nbsp;
   <img src="https://img.shields.io/badge/UI-Flutter%203.44.9-02569B?style=flat-square" alt="Flutter 3.44.9" />&nbsp;
@@ -49,20 +49,26 @@
 
 <h2 id="installation">📦 Installation &amp; Quick Start</h2>
 
+> [!CAUTION]
+> # ⚠️ v1.0.0 IS NOT COMPATIBLE WITH v0.7.0 AND EARLIER VERSIONS
+> # ⚠️ v1.0.0 与 v0.7.0 及更早版本完全不兼容
+>
+> **SolunarDesk `v1.0.0`** introduces **Protocol v2** (zero-knowledge PQC Signal v2, decoupled BYOR Relay v2, and RFC 5389 STUN) and removes legacy `rustdesk-server` (`hbbs`/`hbbr`). **All clients and any self-hosted servers must upgrade to `v1.0.0` / `solunar-server v2` together** — `v1.0.0` cannot connect to `v0.7.0` or older peers.
+
 - **Windows (10 / 11, x64)**: Download the **One-Click Installer (`*-install.exe`, Recommended)** or **Portable (`.zip`)** from [**GitHub Releases**](https://github.com/ChuaKhunngan/SolunarDesk/releases) *(includes background service &amp; full HDR10 `SolunarVDD`)*, or install from the [**Microsoft Store**](https://apps.microsoft.com/detail/9pd71brt505f?ocid=webpdpshare) *(automatic updates &amp; Smart App Control; standard SDR virtual display)*.
 - **macOS (Apple Silicon)**: Download the notarized `.dmg` from [**GitHub Releases**](https://github.com/ChuaKhunngan/SolunarDesk/releases), drag **`SolunarDesk.app`** into `/Applications`, and grant **Screen Recording** and **Accessibility** permissions on first launch.
-- **Ready Out of the Box**: Built-in public server and **Smart Auto Mode** are enabled by default — just enter your partner's Device ID and password to connect.
+- **Ready Out of the Box**: Built-in **Signal v2** and **Smart Auto Mode** are enabled by default — just enter your partner's Device ID and password to connect.
 
 <details>
 <summary><strong>Advanced: Proxy TUN / VPN &amp; Self-Hosting (Optional)</strong></summary>
 
-- **Clash / Mihomo / Surge TUN vs. Tailscale / WireGuard**: Kernel-level **Proxy TUN Bypass** is enabled automatically to keep direct P2P fast. If you connect specifically over **Tailscale / WireGuard** virtual IPs, disable **Settings → Network → Bypass Proxy TUN for P2P**.
-- **Self-Hosting (Linux)**: Deploy your own decoupled `solunar-signal` and `solunar-relay` servers with the one-click script in [`deploy/README.md`](deploy/README.md).
+- **Clash / Mihomo / Surge TUN vs. Tailscale / WireGuard**: Full-stack **Proxy TUN Bypass** is enabled by default — Signal v2 (with native TLS 1.3 ECH), STUN, Direct P2P, and Solunar Relay v2 all bind directly to the physical NIC with automatic OS/TUN fallback (zero manual proxy rules required). If you want all traffic routed through **Tailscale / WireGuard** or your system proxy TUN, disable **Settings → Network → Bypass Proxy TUN**.
+- **Self-Hosting (Linux)**: Deploy your own static **`solunar-server v2`** (Signal v2, optional BYOR Relay v2, optional STUN) with the interactive POSIX `sh` installer in [`deploy/README.md`](deploy/README.md).
 
 </details>
 
 > [!NOTE]
-> Legacy 32-bit Windows and Intel x86 macOS are intentionally unsupported so the entire pipeline can target modern GPU zero-copy and high-refresh APIs. Modern Linux desktop &amp; headless SSH/SFTP support is planned for **v0.7.x**.
+> Legacy 32-bit Windows and Intel x86 macOS are intentionally unsupported so the entire pipeline can target modern GPU zero-copy and high-refresh APIs. Built-in **SSH / SFTP** for headless servers is included in **v1.0.0**; Linux desktop streaming (PipeWire / Wayland / DMA-BUF) is planned for **v1.x**.
 
 ---
 
@@ -84,12 +90,12 @@
   <sub>📐 Arrange physical and virtual remote displays in real millimeter space with cross-screen spanning, Z-order layering, 90° rotation, arbitrary custom refresh rates, and per-window native direct scanout — <a href="flutter/lib/solunar/canvas/README.md"><strong>SolunarCanvas Docs →</strong></a> · <a href="drivers/solunar_vdd/README.md"><strong>SolunarVDD Driver Docs →</strong></a></sub>
 </div>
 
-### ⚡ Solunar Pulse v1.8.0 (`SLNP v2.0`) — Flight-Control 4 Hz Engine &amp; Hybrid PQC
+### ⚡ Solunar Pulse v2.0.0 (`SLNP v2.0`) — Flight-Control 4 Hz Engine &amp; Hybrid PQC
 
 <div align="center">
-  <img src="docs/screenshots/08-pulse-engine.png" alt="Solunar Pulse v1.8.0 — Flight-Control-Inspired 4Hz Congestion Engine" width="100%" />
+  <img src="docs/screenshots/08-pulse-engine.png" alt="Solunar Pulse v2.0.0 — Flight-Control-Inspired 4Hz Congestion Engine" width="100%" />
   <br />
-  <sub>🚀 Pure-Rust 4-lane QoS transport with default <code>X25519 + ML-KEM-768</code> E2E encryption, 3-zone continuous pacing up to 1 Gbps, AWDL scan shielding, and GF(256) RLNC 0-RTT FEC — <a href="crates/solunar-pulse/README.md"><strong>Solunar Pulse Docs →</strong></a></sub>
+  <sub>🚀 Pure-Rust 4-lane QoS transport with default <code>X25519 + ML-KEM-768</code> E2E encryption, 3-zone continuous pacing up to 1 Gbps, AWDL scan shielding, MBB path probing, and GF(256) RLNC 0-RTT FEC — <a href="crates/solunar-pulse/README.md"><strong>Solunar Pulse Docs →</strong></a></sub>
 </div>
 
 ### ✨ Unified Workspace, Host Guard, Hot-Swap Kernels &amp; Peripherals
@@ -139,7 +145,7 @@ Every major subsystem in SolunarDesk is engineered as an independent, parameteri
 | :--- | :---: | :--- | :--- |
 | **GPU Zero-Copy Video Pipeline**<br/>`solunar-hwcodec` | `v1.1.0` | Native 3-vendor Windows D3D11 zero-copy (**NVENC 12.1 + CUVID**, **AMD AMF v1.5.3**, **Intel oneVPL v2.18.0**), CUDA `4:4:4`, HLSL `FP16 → P010` HDR10, macOS `ScreenCaptureKit` + async `VT_ZC`, live **`475.7 fps` / `2.13 GPix/s`** Dual-Wi-Fi capture log | [**`crates/solunar-hwcodec/README.md` →**](crates/solunar-hwcodec/README.md) |
 | **End-to-End Perceptual Control**<br/>`solunar-phase` | `v2.0.0` | Pure-Rust zero-dependency split convex optimizer (`ClientPhasePacer` + `HostPhaseController`), $\text{CVaR}_{95}$ tail jitter, continuous intent simplex + HVS masking, `SessionLinkLearner`, Smith-Predictor VSync PLL, **13-scenario `phase-sim` benchmarks** | [**`crates/solunar-phase/README.md` →**](crates/solunar-phase/README.md) |
-| **Pure-Rust PQC Transport Kernel**<br/>`solunar-pulse` | `v1.8.0`<br/>*(SLNP v2.0)* | Default **NIST FIPS 203 `X25519 + ML-KEM-768`** single-MTU handshake, stateless `AES-256-GCM`, 4-lane QoS (`PRIMARY`/`INPUT`/`AUDIO`/`VIDEO`), 4 Hz BBRv3 + `dQ/dt` 3-zone controller, `260 ms` AWDL guard, `GF(256)` RLNC FEC, C-ABI v4 plugin | [**`crates/solunar-pulse/README.md` →**](crates/solunar-pulse/README.md) |
+| **Pure-Rust PQC Transport Kernel**<br/>`solunar-pulse` | `v2.0.0`<br/>*(SLNP v2.0)* | Default **NIST FIPS 203 `X25519 + ML-KEM-768`** single-MTU handshake, stateless `AES-256-GCM`, 4-lane QoS (`PRIMARY`/`INPUT`/`AUDIO`/`VIDEO`), 4 Hz BBRv3 + `dQ/dt` 3-zone controller, MBB path probing, `260 ms` AWDL guard, `GF(256)` RLNC FEC, C-ABI v4 plugin | [**`crates/solunar-pulse/README.md` →**](crates/solunar-pulse/README.md) |
 | **Multi-Display Orchestration**<br/>`SolunarCanvas` | `v1.0.1` | Millimeter-scale physical stage, freeform spanning &amp; Z-order layering, per-window native direct scanout (`CAMetalLayer` + per-screen `CVDisplayLink` / multi-piece DirectComposition + `ID3D11Fence`), native macOS `CGVirtualDisplay` &amp; Windows VDD comparison | [**`flutter/lib/solunar/canvas/README.md` →**](flutter/lib/solunar/canvas/README.md) |
 | **Windows Virtual Display Driver**<br/>`SolunarVDD` | `v0.6.11.0` | Built-in `IddCx 1.10+` UMDF driver (forked from `SudoVDA`), **arbitrary custom refresh rates via IOCTL** (480 Hz verified), CTA-861 HDR10 static metadata EDID, hardware cursor separation, 90° rotation, &amp; WDK build guide | [**`drivers/solunar_vdd/README.md` →**](drivers/solunar_vdd/README.md) |
 
@@ -192,15 +198,16 @@ Every major subsystem in SolunarDesk is engineered as an independent, parameteri
 
 | Milestone | Highlights | Status |
 | :--- | :--- | :---: |
-| **v0.7.0** *(Current)* | • **Solunar-Phase 2.0 (`2.0.0`)**: End-to-end split convex frame-to-eye controller, online weak-Wi-Fi/AWDL learner, Smith-Predictor VSync PLL, 4 scene presets (`Office` / `Editing 4:4:4` / `Cinema` / `Gaming`), &amp; 10-bit SDR auto-mode parity<br/>• **Default Hybrid Post-Quantum E2E Encryption (NIST FIPS 203)**: `X25519 + ML-KEM-768` single-MTU handshake &amp; stateless `AES-256-GCM` in `Solunar Pulse v1.8.0` (`SLNP v2.0`)<br/>• **Lock-Free SPSC Audio &amp; Session-Scoped Host Mute**: `ringbuf 0.3` zero-contention playback, 1.0x WASAPI unity gain, persistent host speaker mute, &amp; Proxy TUN reconnect hardening | 🟢 Done |
-| **v0.7.x** *(Next)* | • **Dual-Engine Terminal &amp; File Transfer (Solunar + Native SSH / SFTP)**: TrueColor split-pane terminal, integrated SFTP drawer, `~/.ssh/config` import, port forwarding, and **free Jump Host (`ProxyJump`)** for zero-install headless servers<br/>• **Modern Linux Support**: Headless CLI management via native SSH/SFTP + PipeWire / Wayland / DMA-BUF desktop streaming<br/>• **Mac App Store &amp; `SolunarVDD` Attestation Signing**: Official Mac App Store release &amp; unified `SolunarVDD` on Microsoft Store (MSIX) | 🔵 Planned |
-| **v0.8+** | • Open network kernel plugin platform (C-ABI v4 SDK) &amp; public transport benchmark sandbox | ⚪ Future |
+| **v1.0.0** *(Pre-Release)* | • **Breaking Protocol v2 (Incompatible with ≤ v0.7.0)**: Zero-knowledge PQC **Signal v2**, decoupled HMAC **BYOR Relay v2**, RFC 5389 public STUN, and Make-Before-Break (`MBB`) path probing (`solunar-pulse 2.0.0`, `solunar-server 2.0.0`)<br/>• **Full-Stack Bypass-TUN + TLS 1.3 ECH &amp; IPv6 Direct P2P**: Physical-NIC bypass for Signal v2 (native TLS 1.3 ECH), STUN, Direct P2P, and Relay v2 with automatic OS/TUN fallback + multi-egress corporate NAT punching<br/>• **Native SSH / SFTP &amp; Proxy Support**: Built-in SSH terminal &amp; SFTP browser, SOCKS5/HTTP proxy mode, and `~/.ssh/config` `ProxyCommand` auto-import<br/>• **Static `solunar-server v2` &amp; POSIX Installer**: Single musl binary (`x86_64`/`aarch64`) + interactive `systemd`/`OpenRC` installer | 🟡 Pre-Release |
+| **v1.x** *(Next)* | • **Modern Linux Desktop Streaming**: PipeWire / Wayland / DMA-BUF hardware capture &amp; encode<br/>• **Mac App Store &amp; `SolunarVDD` Attestation Signing**: Official Mac App Store release &amp; unified `SolunarVDD` on Microsoft Store (MSIX) | 🔵 Planned |
+| **v2.0+** | • Open network kernel plugin platform (C-ABI v4 SDK) &amp; public transport benchmark sandbox | ⚪ Future |
 
 <details>
-<summary><strong>Completed Milestones History (v0.1 – v0.6.12)</strong></summary>
+<summary><strong>Completed Milestones History (v0.1 – v0.7.0)</strong></summary>
 
 | Milestone | Scope |
 | :--- | :--- |
+| **v0.7.0** | **Solunar-Phase 2.0 (`2.0.0`)** end-to-end split convex frame-to-eye optimizer, online weak-Wi-Fi/AWDL learner, Smith-Predictor VSync PLL, 4 scene presets; default **NIST FIPS 203 `X25519 + ML-KEM-768`** PQC E2E encryption in `Solunar Pulse v1.8.0`; lock-free SPSC audio (`ringbuf 0.3`) &amp; session-scoped host mute |
 | **v0.6.12** | Native 3-vendor Windows D3D11 zero-copy encode/decode (**NVENC 12.1 + CUVID**, **AMD AMF v1.5.3**, **Intel oneVPL v2.18.0**), `solunar-phase 1.0.0`, standalone 10-bit/8-bit SDR toggle, D3D12 UMA &amp; IDD proxy adapter filtering, live macOS Metal/VT probing |
 | **v0.6.11** | **SolunarCanvas 1.0.0** physical-space multi-display orchestration &amp; per-window native direct scanout, macOS async zero-copy `VT_ZC`, `SolunarVDD 0.6.11.0` 90° rotation, 5.1/7.1 Opus Multistream surround audio, fullscreen raw mouse, gamepad rumble/gyro |
 | **v0.6.10** | Windows True HDR10 DirectComposition / DXGI Flip Model bypass, built-in `SolunarVDD` + bidirectional `Win ↔ Mac` 10-bit PQ HDR10, automatic 10-bit SDR (`P010`), AFP ↔ macOS `ScreenCaptureKit` `queueDepth` linkage |

@@ -2,7 +2,11 @@
 
 SolunarDesk 1.0+ ships with a built-in default signaling service so you can start immediately, or you can self-host your own **`solunar-server`** (Signal v2 + optional BYOR Relay v2 + optional RFC 5389 STUN) on any Linux VPS (`x86_64` or `arm64`) using the interactive installer [`install-solunar-server.sh`](./install-solunar-server.sh).
 
-> **Version note**: This guide is for **SolunarDesk 1.0+ (Protocol v2)**. If you are running legacy **SolunarDesk 0.7.0**, use the v0.7.0 release server package (`solunar-signal` / `solunar-relay`) instead.
+> [!CAUTION]
+> # ⚠️ BREAKING CHANGE: SolunarDesk 1.0.0 / Server v2 IS NOT COMPATIBLE WITH v0.7.0 AND EARLIER
+> # ⚠️ 重大不兼容提示：SolunarDesk 1.0.0 与 v0.7.0 及更早版本完全不兼容
+>
+> `solunar-server v2` serves **SolunarDesk 1.0.0+ (Protocol v2)** only. Clients on `v0.7.0` or earlier **cannot** connect to `solunar-server v2`, and `v1.0.0` clients **cannot** connect to legacy `rustdesk-server` (`hbbs`/`hbbr`) or `v0.7.0` servers. Upgrade both server and all clients together.
 
 ## Highlights
 
