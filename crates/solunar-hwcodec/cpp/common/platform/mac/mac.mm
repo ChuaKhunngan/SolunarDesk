@@ -193,6 +193,153 @@ typedef struct MacHardwareProfileFFI {
     int32_t dec_i444_10bit;
 } MacHardwareProfileFFI;
 
+struct MiniProbeEncOut {
+    CMFormatDescriptionRef fmt = NULL;
+};
+
+static void miniProbeEncCallback(void *refCon, void *, OSStatus status,
+                                 VTEncodeInfoFlags, CMSampleBufferRef sbuf) {
+    MiniProbeEncOut *out = (MiniProbeEncOut *)refCon;
+    if (!out || out->fmt || status != noErr || !sbuf) return;
+    CMFormatDescriptionRef f = CMSampleBufferGetFormatDescription(sbuf);
+    if (f) {
+        out->fmt = (CMFormatDescriptionRef)CFRetain(f);
+    }
+}
+
+static bool verifyHvcc444(CMFormatDescriptionRef fmt, int expectedBitDepthMinus8) {
+    if (!fmt) return false;
+    CFDictionaryRef atoms = (CFDictionaryRef)CMFormatDescriptionGetExtension(
+        fmt, kCMFormatDescriptionExtension_SampleDescriptionExtensionAtoms);
+    if (!atoms) return false;
+    CFDataRef hvcc = (CFDataRef)CFDictionaryGetValue(atoms, CFSTR("hvcC"));
+    if (!hvcc || CFDataGetLength(hvcc) < 23) return false;
+    const uint8_t *bytes = CFDataGetBytePtr(hvcc);
+    if (!bytes) return false;
+    // ISO/IEC 14496-15 §8.3.3.1.2 HEVCDecoderConfigurationRecord:
+    // byte 16 bits [1:0] = chromaFormat (1=4:2:0, 2=4:2:2, 3=4:4:4)
+    // byte 17 bits [2:0] = bitDepthLumaMinus8 (0=8-bit, 2=10-bit)
+    int chromaFormat = bytes[16] & 0x03;
+    int bitDepthLumaMinus8 = bytes[17] & 0x07;
+    return (chromaFormat == 3) && (bitDepthLumaMinus8 >= expectedBitDepthMinus8);
+}
+
+static bool probeMiniHevc444Encode(CFStringRef profileLevel, OSType pixFmt,
+                                   bool requireHW, int expectedBitDepthMinus8,
+                                   CMFormatDescriptionRef *outFmt) {
+    if (outFmt) *outFmt = NULL;
+    if (!profileLevel) return false;
+
+    CFMutableDictionaryRef spec = CFDictionaryCreateMutable(
+        kCFAllocatorDefault, 0, &kCFTypeDictionaryKeyCallBacks,
+        &kCFTypeDictionaryValueCallBacks);
+    if (requireHW) {
+        CFDictionarySetValue(spec, kVTVideoEncoderSpecification_EnableHardwareAcceleratedVideoEncoder, kCFBooleanTrue);
+        CFDictionarySetValue(spec, kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder, kCFBooleanTrue);
+    }
+
+    MiniProbeEncOut encOut;
+    VTCompressionSessionRef session = NULL;
+    OSStatus st = VTCompressionSessionCreate(
+        kCFAllocatorDefault, 64, 64, kCMVideoCodecType_HEVC, spec, NULL, NULL,
+        miniProbeEncCallback, &encOut, &session);
+    if (spec) CFRelease(spec);
+    if (st != noErr || !session) return false;
+
+    VTSessionSetProperty(session, kVTCompressionPropertyKey_RealTime, kCFBooleanTrue);
+    st = VTSessionSetProperty(session, kVTCompressionPropertyKey_ProfileLevel, profileLevel);
+    if (st != noErr) {
+        VTCompressionSessionInvalidate(session);
+        CFRelease(session);
+        return false;
+    }
+
+    bool ok = false;
+    if (VTCompressionSessionPrepareToEncodeFrames(session) == noErr) {
+        bool hwOk = true;
+        if (requireHW) {
+            CFBooleanRef usingHW = NULL;
+            OSStatus pst = VTSessionCopyProperty(
+                session, kVTCompressionPropertyKey_UsingHardwareAcceleratedVideoEncoder,
+                kCFAllocatorDefault, (void **)&usingHW);
+            hwOk = (pst == noErr && usingHW && CFBooleanGetValue(usingHW));
+            if (usingHW) CFRelease(usingHW);
+        }
+        if (hwOk) {
+            CVPixelBufferRef pb = NULL;
+            if (CVPixelBufferCreate(kCFAllocatorDefault, 64, 64, pixFmt, NULL, &pb) == kCVReturnSuccess && pb) {
+                VTCompressionSessionEncodeFrame(session, pb, CMTimeMake(0, 60),
+                                                kCMTimeInvalid, NULL, NULL, NULL);
+                VTCompressionSessionCompleteFrames(session, kCMTimeInvalid);
+                CVPixelBufferRelease(pb);
+            }
+            if (encOut.fmt && verifyHvcc444(encOut.fmt, expectedBitDepthMinus8)) {
+                ok = true;
+                if (outFmt) {
+                    *outFmt = encOut.fmt;
+                    encOut.fmt = NULL;
+                }
+            }
+        }
+    }
+
+    if (encOut.fmt) CFRelease(encOut.fmt);
+    VTCompressionSessionInvalidate(session);
+    CFRelease(session);
+    return ok;
+}
+
+static void miniProbeDecCallback(void *, void *, OSStatus, VTDecodeInfoFlags,
+                                 CVImageBufferRef, CMTime, CMTime) {}
+
+static bool probeMiniHevc444Decode(CMFormatDescriptionRef fmt) {
+    if (!fmt) return false;
+    CFMutableDictionaryRef decSpec = CFDictionaryCreateMutable(
+        kCFAllocatorDefault, 0, &kCFTypeDictionaryKeyCallBacks,
+        &kCFTypeDictionaryValueCallBacks);
+    CFDictionarySetValue(decSpec, kVTVideoDecoderSpecification_EnableHardwareAcceleratedVideoDecoder, kCFBooleanTrue);
+    CFDictionarySetValue(decSpec, kVTVideoDecoderSpecification_RequireHardwareAcceleratedVideoDecoder, kCFBooleanTrue);
+
+    VTDecompressionSessionRef dec = NULL;
+    VTDecompressionOutputCallbackRecord cbRec = { miniProbeDecCallback, NULL };
+    OSStatus st = VTDecompressionSessionCreate(
+        kCFAllocatorDefault, fmt, decSpec, NULL, &cbRec, &dec);
+    if (decSpec) CFRelease(decSpec);
+    if (st != noErr || !dec) return false;
+
+    CFBooleanRef usingHW = NULL;
+    OSStatus pst = VTSessionCopyProperty(
+        dec, kVTDecompressionPropertyKey_UsingHardwareAcceleratedVideoDecoder,
+        kCFAllocatorDefault, (void **)&usingHW);
+    bool isHW = (pst == noErr && usingHW && CFBooleanGetValue(usingHW));
+    if (usingHW) CFRelease(usingHW);
+
+    VTDecompressionSessionInvalidate(dec);
+    CFRelease(dec);
+    return isHW;
+}
+
+static void probeHardwareHevc444Profile(CFStringRef profileLevel, OSType pixFmt,
+                                        int expectedBitDepthMinus8,
+                                        int32_t *outEncHw, int32_t *outDecHw) {
+    *outEncHw = 0;
+    *outDecHw = 0;
+    CMFormatDescriptionRef fmt = NULL;
+    if (probeMiniHevc444Encode(profileLevel, pixFmt, true, expectedBitDepthMinus8, &fmt)) {
+        *outEncHw = 1;
+    } else {
+        // Hardware 4:4:4 encode unavailable; synthesize a 64x64 4:4:4 CMFormatDescription
+        // so we still probe hardware 4:4:4 decode independently without hardcoding chips.
+        probeMiniHevc444Encode(profileLevel, pixFmt, false, expectedBitDepthMinus8, &fmt);
+    }
+    if (fmt) {
+        if (probeMiniHevc444Decode(fmt)) {
+            *outDecHw = 1;
+        }
+        CFRelease(fmt);
+    }
+}
+
 extern "C" void hwcodec_macos_query_hardware_profile(MacHardwareProfileFFI *out) {
     if (!out) return;
     memset(out, 0, sizeof(MacHardwareProfileFFI));
@@ -226,9 +373,6 @@ extern "C" void hwcodec_macos_query_hardware_profile(MacHardwareProfileFFI *out)
     out->enc_av1 = hasHardwareEncoderForCodec(kSolunarCodecAV1);
     out->enc_sdr10 = (out->enc_h265 && hasHardwareEncoderProfile(kCMVideoCodecType_HEVC, kVTProfileLevel_HEVC_Main10_AutoLevel)) ? 1 : 0;
     out->enc_hdr10 = out->enc_sdr10;
-    out->enc_i444_8bit = (out->enc_h265 && hasHardwareEncoderProfile(kCMVideoCodecType_HEVC, CFSTR("HEVC_Main444_AutoLevel"))) ? 1 : 0;
-    out->enc_i444_10bit = (out->enc_h265 && hasHardwareEncoderProfile(kCMVideoCodecType_HEVC, CFSTR("HEVC_Main44410_AutoLevel"))) ? 1 : 0;
-    out->enc_i444 = (out->enc_i444_8bit || out->enc_i444_10bit) ? 1 : 0;
 
     out->dec_h264 = VTIsHardwareDecodeSupported(kCMVideoCodecType_H264) ? 1 : 0;
     out->dec_h265 = VTIsHardwareDecodeSupported(kCMVideoCodecType_HEVC) ? 1 : 0;
@@ -236,8 +380,18 @@ extern "C" void hwcodec_macos_query_hardware_profile(MacHardwareProfileFFI *out)
     // VideoToolbox HEVC Main10 and AV1 hardware decoders natively output 10-bit P010.
     out->dec_sdr10 = (out->dec_h265 || out->dec_av1) ? 1 : 0;
     out->dec_hdr10 = out->dec_sdr10;
-    out->dec_i444_8bit = out->enc_i444_8bit;
-    out->dec_i444_10bit = out->enc_i444_10bit;
+
+    // Mini-session round-trip probe for HEVC 4:4:4 (8-bit and 10-bit) hardware encode & decode:
+    // verifies actual hvcC chroma_format_idc==3 + bit depth and RequireHardwareAcceleratedVideoDecoder.
+    if (out->enc_h265 || out->dec_h265) {
+        probeHardwareHevc444Profile(CFSTR("HEVC_Main444_AutoLevel"),
+                                     kCVPixelFormatType_32BGRA, 0,
+                                     &out->enc_i444_8bit, &out->dec_i444_8bit);
+        probeHardwareHevc444Profile(CFSTR("HEVC_Main44410_AutoLevel"),
+                                     kCVPixelFormatType_ARGB2101010LEPacked, 2,
+                                     &out->enc_i444_10bit, &out->dec_i444_10bit);
+    }
+    out->enc_i444 = (out->enc_i444_8bit || out->enc_i444_10bit) ? 1 : 0;
     out->dec_i444 = (out->dec_i444_8bit || out->dec_i444_10bit) ? 1 : 0;
 }
 

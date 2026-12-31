@@ -134,6 +134,13 @@ impl EncoderApi for VRamEncoder {
                 // H.265/AV1, automatically prefer 10-bit SDR (P010 BT.709) with seamless
                 // fallback to 8-bit NV12 if the GPU/driver does not support 10-bit encode.
                 #[cfg(windows)]
+                let can_hw_10bit_444 = i444
+                    && config.feature.data_format == DataFormat::H265
+                    && crate::codec::Encoder::can_hw_10bit_444();
+                #[cfg(not(windows))]
+                let can_hw_10bit_444 = false;
+
+                #[cfg(windows)]
                 let want_hdr10 = config.hdr10
                     && matches!(
                         config.feature.data_format,
@@ -146,7 +153,7 @@ impl EncoderApi for VRamEncoder {
 
                 #[cfg(windows)]
                 let want_sdr10 = !want_hdr10
-                    && !i444
+                    && (!i444 || can_hw_10bit_444)
                     && matches!(
                         config.feature.data_format,
                         DataFormat::H265 | DataFormat::AV1
@@ -161,11 +168,11 @@ impl EncoderApi for VRamEncoder {
                     match crate::hwcodec::open_with_bitrate_stepdown(&ceiling_key, bitrate, |kbps| {
                         let mut attempt = ctx.clone();
                         attempt.d.kbitrate = kbps as _;
-                        Encoder::new_with_mode(attempt, false, true, false)
+                        Encoder::new_with_mode(attempt, can_hw_10bit_444, true, false)
                     }) {
                         Ok(res) => (Ok(res), true, false),
                         Err(_) => {
-                            log::warn!("VRAM 10-bit HDR10 P010 encoder unavailable; falling back to 8-bit");
+                            log::warn!("VRAM 10-bit HDR10 encoder unavailable; falling back to 8-bit");
                             #[cfg(windows)]
                             crate::dxgi::hdr::HDR10_ENCODE_UNSUPPORTED
                                 .store(true, std::sync::atomic::Ordering::Relaxed);
@@ -185,11 +192,11 @@ impl EncoderApi for VRamEncoder {
                     match crate::hwcodec::open_with_bitrate_stepdown(&ceiling_key, bitrate, |kbps| {
                         let mut attempt = ctx.clone();
                         attempt.d.kbitrate = kbps as _;
-                        Encoder::new_with_mode(attempt, false, false, true)
+                        Encoder::new_with_mode(attempt, can_hw_10bit_444, false, true)
                     }) {
                         Ok(res) => (Ok(res), false, true),
                         Err(_) => {
-                            log::warn!("VRAM 10-bit SDR P010 encoder unavailable; latching unsupported and falling back to 8-bit NV12");
+                            log::warn!("VRAM 10-bit SDR encoder unavailable; latching unsupported and falling back to 8-bit");
                             #[cfg(windows)]
                             crate::dxgi::hdr::SDR10_ENCODE_UNSUPPORTED
                                 .store(true, std::sync::atomic::Ordering::Relaxed);
@@ -198,7 +205,7 @@ impl EncoderApi for VRamEncoder {
                                 crate::hwcodec::open_with_bitrate_stepdown(&ceiling_key, fb_bitrate, |kbps| {
                                     let mut attempt = ctx.clone();
                                     attempt.d.kbitrate = kbps as _;
-                                    Encoder::new_with_mode(attempt, false, false, false)
+                                    Encoder::new_with_mode(attempt, i444, false, false)
                                 }),
                                 false,
                                 false,
@@ -217,7 +224,11 @@ impl EncoderApi for VRamEncoder {
                     )
                 };
 
-                let effective_i444 = if active_hdr10 || active_sdr10 { false } else { i444 };
+                let effective_i444 = if active_hdr10 || active_sdr10 {
+                    can_hw_10bit_444
+                } else {
+                    i444
+                };
                 match encoder_res {
                     Ok((encoder, actual_bitrate)) => {
                         ctx.d.kbitrate = actual_bitrate as _;

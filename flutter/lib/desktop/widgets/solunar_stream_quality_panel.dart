@@ -192,6 +192,13 @@ class _SolunarStreamQualityPanelState extends State<SolunarStreamQualityPanel> {
             canCoexistHdr10I444 = hm['can_coexist_hdr10_i444'] == true;
             hwH265 = hm['hw_h265'] == true;
             hwAv1 = hm['hw_av1'] == true;
+            final hwH264 = hm['hw_h264'] == true;
+            // Gate codec buttons strictly on probed hardware intersection so
+            // unsupported codecs (e.g. AV1 on M1/M2) are grayed out instead of
+            // falling back to CPU software decoders (dav1d).
+            support['av1'] = hwAv1;
+            support['h265'] = hwH265;
+            support['h264'] = hwH264;
             final reasons = hm['reasons'];
             if (reasons is Map) {
               hdr10Reason = (reasons['hdr10'] ?? '').toString();
@@ -203,11 +210,13 @@ class _SolunarStreamQualityPanelState extends State<SolunarStreamQualityPanel> {
       } catch (_) {}
 
       if (!mounted) return;
+      final loadedCodec =
+          (codecRaw == null || codecRaw.isEmpty) ? 'auto' : codecRaw;
       setState(() {
         _fpsMode = (fpsModeRaw?.toLowerCase() == 'cfr') ? 'cfr' : 'vfr';
         _fpsCap = snappedFps;
         _bitrateMbps = bitrateMbps;
-        _codec = (codecRaw == null || codecRaw.isEmpty) ? 'auto' : codecRaw;
+        _codec = (support[loadedCodec] == true) ? loadedCodec : 'auto';
         _codecSupport = support;
         _i444 = i444 && hwI444Any;
         _hdr10 = hdr10 && hwHdr10;

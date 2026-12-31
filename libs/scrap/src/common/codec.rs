@@ -633,6 +633,18 @@ impl Encoder {
                 .all(|d| d.1.prefer_chroma == Chroma::I444.into())
     }
 
+    pub fn can_hw_10bit_444() -> bool {
+        let (enc_mask, _) = local_hw_caps_masks();
+        if (enc_mask & HW_CAP_I444_10BIT) == 0 {
+            return false;
+        }
+        let decodings = PEER_DECODINGS.lock().unwrap().clone();
+        !decodings.is_empty()
+            && decodings.iter().all(|(_, s)| {
+                (s.hw_caps_mask & HW_CAP_PROBED) != 0 && (s.hw_caps_mask & HW_CAP_I444_10BIT) != 0
+            })
+    }
+
     pub fn use_i444(config: &EncoderCfg) -> bool {
         let decodings = PEER_DECODINGS.lock().unwrap().clone();
         if decodings.is_empty() {
