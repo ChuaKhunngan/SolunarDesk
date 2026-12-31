@@ -524,6 +524,7 @@ public:
     }
 
     bool submitted = false;
+    bool query_fatal = false;
     AMF_RESULT last_res = AMF_OK;
     int res_change_retries = 0;
     for (int attempt = 0; attempt < 16; ++attempt) {
@@ -534,7 +535,10 @@ public:
         break;
       }
       if (res == AMF_INPUT_FULL || res == AMF_DECODER_NO_FREE_SURFACES) {
-        DrainReadyOutputs(callback, obj, t_start);
+        DrainReadyOutputs(callback, obj, t_start, nullptr, &query_fatal);
+        if (query_fatal) {
+          break;
+        }
         Sleep(1);
         continue;
       }
@@ -556,19 +560,36 @@ public:
       }
       error_count_++;
       LOG_WARN("AMF decoder SubmitInput returned " + std::to_string(res));
-      return -2; // Request IDR recovery from upstream.
+      return (res == AMF_DIRECTX_FAILED) ? -1 : -2;
     }
 
     if (!submitted) {
       error_count_++;
+      consecutive_submit_stalls_++;
+      if (query_fatal || consecutive_submit_stalls_ >= 3) {
+        LOG_ERROR("AMF decoder surface pool wedged / fatal error (last_res=" +
+                  std::to_string(last_res) + ", last_query_res=" +
+                  std::to_string(last_query_res_) + ", alloc=" +
+                  std::to_string(alloc_w_) + "x" + std::to_string(alloc_h_) +
+                  "); returning fatal -1 for fallback");
+        return -1;
+      }
       LOG_WARN("AMF decoder SubmitInput did not accept packet (last_res=" +
                std::to_string(last_res) + ", alloc=" + std::to_string(alloc_w_) +
                "x" + std::to_string(alloc_h_) + ")");
       return -2;
     }
+    consecutive_submit_stalls_ = 0;
 
     bool needs_resubmit = false;
-    int emitted = DrainReadyOutputs(callback, obj, t_start, &needs_resubmit);
+    int emitted = DrainReadyOutputs(callback, obj, t_start, &needs_resubmit,
+                                    &query_fatal);
+    if (query_fatal) {
+      LOG_ERROR("AMF decoder fatal QueryOutput error (res=" +
+                std::to_string(last_query_res_) +
+                "); returning fatal -1 for fallback");
+      return -1;
+    }
 
     if (needs_resubmit) {
       // QueryOutput signaled AMF_RESOLUTION_CHANGED and we reinitialized the
@@ -578,32 +599,50 @@ public:
       if (AllocInputBuffer(data, len, pkt_pts, fresh_buf)) {
         AMF_RESULT r2 = decoder_->SubmitInput(fresh_buf);
         if (r2 == AMF_OK || r2 == AMF_NEED_MORE_INPUT) {
-          emitted += DrainReadyOutputs(callback, obj, t_start);
+          emitted += DrainReadyOutputs(callback, obj, t_start, nullptr,
+                                       &query_fatal);
         } else {
           LOG_WARN("AMF decoder resubmit after QueryOutput resolution change returned " +
                    std::to_string(r2));
         }
       }
     }
+    if (query_fatal) {
+      LOG_ERROR("AMF decoder fatal QueryOutput error after resubmit (res=" +
+                std::to_string(last_query_res_) +
+                "); returning fatal -1 for fallback");
+      return -1;
+    }
 
     if (emitted == 0 && max_display_delay_ == 0) {
       bool resubmitted_in_poll = false;
-      for (int poll = 0; poll < 40 && emitted == 0; ++poll) {
+      for (int poll = 0; poll < 40 && emitted == 0 && !query_fatal; ++poll) {
         Sleep(1);
         bool poll_resubmit = false;
-        emitted += DrainReadyOutputs(callback, obj, t_start, &poll_resubmit);
+        emitted += DrainReadyOutputs(callback, obj, t_start, &poll_resubmit,
+                                     &query_fatal);
+        if (query_fatal) {
+          break;
+        }
         if (poll_resubmit && !resubmitted_in_poll) {
           resubmitted_in_poll = true;
           amf::AMFBufferPtr fresh_buf;
           if (AllocInputBuffer(data, len, pkt_pts, fresh_buf)) {
             AMF_RESULT r2 = decoder_->SubmitInput(fresh_buf);
             if (r2 == AMF_OK || r2 == AMF_NEED_MORE_INPUT) {
-              emitted += DrainReadyOutputs(callback, obj, t_start);
+              emitted += DrainReadyOutputs(callback, obj, t_start, nullptr,
+                                           &query_fatal);
               poll = 0;
             }
           }
         }
       }
+    }
+    if (query_fatal) {
+      LOG_ERROR("AMF decoder fatal QueryOutput error in poll (res=" +
+                std::to_string(last_query_res_) +
+                "); returning fatal -1 for fallback");
+      return -1;
     }
 
     if (emitted == 0) {
@@ -616,7 +655,9 @@ public:
                  ", main10_comp=" +
                  std::to_string(using_main10_component_ ? 1 : 0) + ")");
         consecutive_empty_packets_ = 0;
-        return -2;
+        return (last_query_res_ != AMF_OK && last_query_res_ != AMF_REPEAT)
+                   ? -1
+                   : -2;
       }
     } else {
       consecutive_empty_packets_ = 0;
@@ -650,6 +691,8 @@ public:
     }
     decoder_->Flush();
     consecutive_empty_packets_ = 0;
+    consecutive_query_errors_ = 0;
+    consecutive_submit_stalls_ = 0;
     return 0;
   }
 
@@ -774,15 +817,14 @@ private:
     bool low_lat = (max_display_delay_ == 0);
     decoder_->SetProperty(AMF_TIMESTAMP_MODE,
                           static_cast<amf_int64>(AMF_TS_DECODE));
-    // Copy decoded frames out of the DPB inside AMF's synchronized DX11
-    // pipeline for 8-bit NV12 streams. On 10-bit P010 (and dynamic-bitness
-    // AMF_SURFACE_UNKNOWN / H265_MAIN10), AMD AMF's internal SURFACE_COPY
-    // CreateTexture2D fails with E_INVALIDARG (0x80070057 -> AMF_DIRECTX_FAILED
-    // 18) in QueryOutput; keep SURFACE_COPY=false there and rely on holding
-    // AMFSurfacePtr alive across AMFDX11Locker + VideoProcessorBlt + Query().
-    const bool use_surface_copy =
-        (surf_fmt == amf::AMF_SURFACE_NV12 && !using_main10_component_);
-    decoder_->SetProperty(AMF_VIDEO_DECODER_SURFACE_COPY, use_surface_copy);
+    // Keep AMF_VIDEO_DECODER_SURFACE_COPY disabled across both 8-bit NV12 and
+    // 10-bit P010 / AMF_SURFACE_UNKNOWN streams. AMD AMF's internal
+    // SURFACE_COPY CreateTexture2D fails with E_INVALIDARG (0x80070057 ->
+    // AMF_DIRECTX_FAILED 18) in QueryOutput on both P010 and non-1080p 8-bit
+    // NV12 (e.g. 2560x1600 on AMD iGPU runtime 1.4.34). EmitSurface already
+    // holds AMFSurfacePtr alive across AMFDX11Locker + YUV->BGRA + Flush() +
+    // EndQuery() + Query(), so no extra AMF internal surface copy is needed.
+    decoder_->SetProperty(AMF_VIDEO_DECODER_SURFACE_COPY, false);
     decoder_->SetProperty(AMF_VIDEO_DECODER_LOW_LATENCY, low_lat);
     decoder_->SetProperty(
         AMF_VIDEO_DECODER_REORDER_MODE,
@@ -839,6 +881,9 @@ private:
       decoder_ = nullptr;
       decoder_inited_ = false;
     }
+    consecutive_empty_packets_ = 0;
+    consecutive_query_errors_ = 0;
+    consecutive_submit_stalls_ = 0;
     if (!CreateDecoderComponent(target_fmt == amf::AMF_SURFACE_P010)) {
       return false;
     }
@@ -918,7 +963,8 @@ private:
   }
 
   int DrainReadyOutputs(AmfNativeDecodeCallback callback, void *obj,
-                        uint64_t t_start, bool *needs_resubmit = nullptr) {
+                        uint64_t t_start, bool *needs_resubmit = nullptr,
+                        bool *fatal_error = nullptr) {
     int count = 0;
     for (int i = 0; i < 8; ++i) {
       amf::AMFDataPtr data;
@@ -926,6 +972,7 @@ private:
       last_query_res_ = res;
       if (res == AMF_OK && data) {
         if (EmitSurface(data, callback, obj, t_start)) {
+          consecutive_query_errors_ = 0;
           count++;
         }
         continue;
@@ -938,8 +985,14 @@ private:
         }
         break;
       }
-      if (res != AMF_REPEAT && res != AMF_OK) {
+      if (res != AMF_REPEAT && res != AMF_OK && res != AMF_EOF) {
+        error_count_++;
+        consecutive_query_errors_++;
         LOG_WARN("AMF decoder QueryOutput returned " + std::to_string(res));
+        if (fatal_error &&
+            (res == AMF_DIRECTX_FAILED || consecutive_query_errors_ >= 3)) {
+          *fatal_error = true;
+        }
       }
       break;
     }
@@ -1120,6 +1173,8 @@ private:
   uint32_t last_convert_us_ = 0;
   uint32_t avg_decode_us_ = 0;
   int consecutive_empty_packets_ = 0;
+  int consecutive_query_errors_ = 0;
+  int consecutive_submit_stalls_ = 0;
   AMF_RESULT last_query_res_ = AMF_OK;
 
   std::unique_ptr<NativeDevice> native_;
