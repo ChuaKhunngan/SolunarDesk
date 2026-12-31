@@ -19,6 +19,7 @@ extern "C" {
         wide_gamut_p3: i32,
         hdr10: i32,
         sdr_10bit: i32,
+        i444: i32,
         queue_depth: i32,
         cb: extern "C" fn(*mut c_void, *mut c_void),
         user_data: *mut c_void,
@@ -88,6 +89,10 @@ impl Capturer {
             && super::WIDE_GAMUT_P3_ACTIVE
                 .load(std::sync::atomic::Ordering::Relaxed)
             && is_wide_gamut;
+        let use_i444 = (use_hdr10 || use_sdr10)
+            && super::I444_ACTIVE.load(std::sync::atomic::Ordering::Relaxed)
+            && !super::I444_10BIT_CAPTURE_UNSUPPORTED
+                .load(std::sync::atomic::Ordering::Relaxed);
         let queue_depth = super::sck_queue_depth();
 
         // Prefer modern ScreenCaptureKit (120Hz ProMotion zero-copy IOSurface)
@@ -105,11 +110,34 @@ impl Capturer {
                     if use_p3 { 1 } else { 0 },
                     if use_hdr10 { 1 } else { 0 },
                     if use_sdr10 { 1 } else { 0 },
+                    if use_i444 { 1 } else { 0 },
                     queue_depth,
                     sck_trampoline,
                     cb_ptr as *mut c_void,
                 )
             };
+            // If 10-bit 4:4:4 (l10r) SCK capture failed, retry 10-bit 4:2:0 (P010)
+            // first without latching HDR10/SDR10 unsupported.
+            if sck_handle.is_null() && use_i444 {
+                super::I444_10BIT_CAPTURE_UNSUPPORTED
+                    .store(true, std::sync::atomic::Ordering::Relaxed);
+                super::set_i444_active(false);
+                sck_handle = unsafe {
+                    solunar_sck_start(
+                        display.id(),
+                        width as i32,
+                        height as i32,
+                        120,
+                        if use_p3 { 1 } else { 0 },
+                        if use_hdr10 { 1 } else { 0 },
+                        if use_sdr10 { 1 } else { 0 },
+                        0,
+                        queue_depth,
+                        sck_trampoline,
+                        cb_ptr as *mut c_void,
+                    )
+                };
+            }
             // If macOS 15+ SCK HDR capture is unavailable or failed, latch unsupported
             // and immediately retry in canonical P3 / sRGB mode.
             if sck_handle.is_null() && use_hdr10 {
@@ -126,6 +154,7 @@ impl Capturer {
                         height as i32,
                         120,
                         if fallback_p3 { 1 } else { 0 },
+                        0,
                         0,
                         0,
                         queue_depth,
@@ -145,6 +174,7 @@ impl Capturer {
                         height as i32,
                         120,
                         if use_p3 { 1 } else { 0 },
+                        0,
                         0,
                         0,
                         queue_depth,

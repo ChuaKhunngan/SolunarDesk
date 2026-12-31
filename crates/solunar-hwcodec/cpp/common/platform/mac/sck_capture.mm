@@ -22,7 +22,7 @@ int solunar_sck_display_is_wide_gamut(uint32_t display_id);
 int solunar_sck_display_hdr_info(uint32_t display_id, int *is_hdr,
                                  int *max_nits);
 void *solunar_sck_start(uint32_t display_id, int width, int height, int max_fps,
-                        int wide_gamut_p3, int hdr10, int sdr_10bit,
+                        int wide_gamut_p3, int hdr10, int sdr_10bit, int i444,
                         int queue_depth, SolunarSckFrameCallback cb,
                         void *user_data);
 void solunar_sck_set_queue_depth(int queue_depth);
@@ -168,7 +168,7 @@ int clamp_queue_depth(int q) {
 
 extern "C" void *solunar_sck_start(uint32_t display_id, int width, int height,
                                    int max_fps, int wide_gamut_p3, int hdr10,
-                                   int sdr_10bit, int queue_depth,
+                                   int sdr_10bit, int i444, int queue_depth,
                                    SolunarSckFrameCallback cb,
                                    void *user_data) {
   if (!cb || width <= 0 || height <= 0) {
@@ -217,7 +217,9 @@ extern "C" void *solunar_sck_start(uint32_t display_id, int width, int height,
           if ([cfg respondsToSelector:setRangeSel]) {
             // SCCaptureDynamicRangeHDRCanonicalDisplay == 2
             [cfg setValue:@(2) forKey:@"captureDynamicRange"];
-            cfg.pixelFormat = kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange;
+            cfg.pixelFormat = i444
+                                  ? kCVPixelFormatType_ARGB2101010LEPacked
+                                  : kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange;
             cfg.colorSpaceName = kCGColorSpaceITUR_2100_PQ;
             hdr_configured = true;
           }
@@ -230,7 +232,8 @@ extern "C" void *solunar_sck_start(uint32_t display_id, int width, int height,
       }
       if (!hdr_configured) {
         cfg.pixelFormat = sdr_10bit
-                              ? kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange
+                              ? (i444 ? kCVPixelFormatType_ARGB2101010LEPacked
+                                      : kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange)
                               : kCVPixelFormatType_32BGRA;
         // Convert from the host display's native ICC profile (including third-party
         // monitors) into canonical Display P3 (when auto-negotiated on wide-gamut

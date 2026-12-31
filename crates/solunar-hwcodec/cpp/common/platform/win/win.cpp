@@ -2068,5 +2068,9 @@ hwcodec_windows_query_d3d11_decode_caps(WinD3D11DecodeCapsFFI *out) {
         out->dec_i444_10bit = 1;
       }
     }
+    // Probe only the primary physical render adapter (first valid D3D11 video
+    // adapter in DXGI order) to prevent multi-GPU laptops (iGPU + dGPU) from
+    // cross-contaminating decode profiles across separate adapters.
+    break;
   }
 }

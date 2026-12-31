@@ -5732,6 +5732,18 @@ impl Connection<'_> {
                     qos.user_phase_v2_enabled(self.inner.id(), enabled);
                 }
             }
+            if let Some(policy) = scene_policy_opt {
+                let codec_policy = match policy {
+                    video_qos::ScenePolicy::Office => scrap::codec::CodecScenePolicy::Office,
+                    video_qos::ScenePolicy::Balanced => scrap::codec::CodecScenePolicy::Cinema,
+                    video_qos::ScenePolicy::Editing => scrap::codec::CodecScenePolicy::Editing,
+                    video_qos::ScenePolicy::Gaming => scrap::codec::CodecScenePolicy::Gaming,
+                };
+                scrap::codec::set_scene_policy(codec_policy);
+                if o.supported_decoding.is_none() {
+                    scrap::codec::Encoder::update(scrap::codec::EncodingUpdate::Check);
+                }
+            }
         }
         if let Some(q) = o.supported_decoding.clone().take() {
             scrap::codec::Encoder::update(scrap::codec::EncodingUpdate::Update(self.inner.id(), q));

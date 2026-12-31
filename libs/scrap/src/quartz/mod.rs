@@ -58,6 +58,15 @@ pub static SDR10_ACTIVE: AtomicBool = AtomicBool::new(false);
 /// automatically falling back to 8-bit `NV12`.
 pub static SDR10_ENCODE_UNSUPPORTED: AtomicBool = AtomicBool::new(false);
 
+/// Active 10-bit 4:4:4 capture state on macOS (e.g. hardware HEVC Main 4:4:4 10).
+/// When true alongside HDR10 or 10-bit SDR, ScreenCaptureKit captures 10-bit 4:4:4
+/// (`kCVPixelFormatType_ARGB2101010LEPacked`) instead of 4:2:0 (`P010`).
+pub static I444_ACTIVE: AtomicBool = AtomicBool::new(false);
+
+/// Latched true if ScreenCaptureKit rejects 10-bit 4:4:4 (`l10r`) capture on this Mac,
+/// cleanly falling back to 10-bit 4:2:0 (`P010`) without poisoning HDR10/SDR10.
+pub static I444_10BIT_CAPTURE_UNSUPPORTED: AtomicBool = AtomicBool::new(false);
+
 /// Viewer's Adaptive Frame Pacing preference (`true` -> SCK `queueDepth = 4` for
 /// smooth cadence; `false` -> `queueDepth = 2` for lowest interactive latency).
 pub static ADAPTIVE_PACING_ACTIVE: AtomicBool = AtomicBool::new(false);
@@ -100,6 +109,11 @@ pub fn set_hdr10_active(enabled: bool) {
 /// Updates the active macOS 10-bit SDR (`P010` HEVC Main10) pipeline state.
 pub fn set_sdr10_active(enabled: bool) {
     SDR10_ACTIVE.store(enabled, Ordering::Relaxed);
+}
+
+/// Updates the active macOS 10-bit 4:4:4 capture pixel-format state.
+pub fn set_i444_active(enabled: bool) {
+    I444_ACTIVE.store(enabled, Ordering::Relaxed);
 }
 
 /// Returns the target ScreenCaptureKit `queueDepth`.

@@ -213,8 +213,18 @@ pub struct WinHardwareCaps {
     pub dec_av1: bool,
     pub dec_sdr10: bool,
     pub dec_hdr10: bool,
+    /// True when either D3D11VA or NVDEC RAM-assisted decoder supports 4:4:4 8-bit.
     pub dec_i444_8bit: bool,
+    /// True when either D3D11VA or NVDEC RAM-assisted decoder supports 4:4:4 10-bit.
     pub dec_i444_10bit: bool,
+    /// True only when D3D11VA itself reports native 4:4:4 8-bit profile.
+    pub dec_d3d11_i444_8bit: bool,
+    /// True only when D3D11VA itself reports native 4:4:4 10-bit profile.
+    pub dec_d3d11_i444_10bit: bool,
+    /// True when CUVID/NVDEC reports 4:4:4 8-bit (uses HwRamDecoder, Tier 1).
+    pub dec_nv_ram_i444_8bit: bool,
+    /// True when CUVID/NVDEC reports 4:4:4 10-bit (uses HwRamDecoder, Tier 1).
+    pub dec_nv_ram_i444_10bit: bool,
 }
 
 #[cfg(windows)]
@@ -250,6 +260,10 @@ pub fn query_windows_hardware_caps() -> WinHardwareCaps {
         dec_hdr10: d3d.dec_hdr10 != 0,
         dec_i444_8bit: d3d.dec_i444_8bit != 0,
         dec_i444_10bit: d3d.dec_i444_10bit != 0,
+        dec_d3d11_i444_8bit: d3d.dec_i444_8bit != 0,
+        dec_d3d11_i444_10bit: d3d.dec_i444_10bit != 0,
+        dec_nv_ram_i444_8bit: false,
+        dec_nv_ram_i444_10bit: false,
     };
 
     #[cfg(feature = "vram")]
@@ -264,9 +278,11 @@ pub fn query_windows_hardware_caps() -> WinHardwareCaps {
                 out.dec_hdr10 = true;
             }
             if nv.dec_i444_8bit != 0 {
+                out.dec_nv_ram_i444_8bit = true;
                 out.dec_i444_8bit = true;
             }
             if nv.dec_i444_10bit != 0 {
+                out.dec_nv_ram_i444_10bit = true;
                 out.dec_i444_10bit = true;
             }
         }

@@ -582,8 +582,10 @@ impl<T: InvokeUiSession> Session<T> {
 
     pub fn hw_capability_matrix(&self) -> serde_json::Value {
         use scrap::codec::{
-            local_hw_caps_masks, HW_CAP_AV1, HW_CAP_H264, HW_CAP_H265, HW_CAP_HDR10,
-            HW_CAP_I444_10BIT, HW_CAP_I444_8BIT, HW_CAP_PROBED, HW_CAP_SDR10,
+            cap_tier, effective_cap_tier, local_hw_caps_masks, CapTier, HW_ASIC_AV1, HW_ASIC_H264,
+            HW_ASIC_H265, HW_ASIC_HDR10, HW_ASIC_I444_10BIT, HW_ASIC_I444_8BIT, HW_ASIC_SDR10,
+            HW_CAP_AV1, HW_CAP_H264, HW_CAP_H265, HW_CAP_HDR10, HW_CAP_I444_10BIT,
+            HW_CAP_I444_8BIT, HW_CAP_PROBED, HW_CAP_SDR10,
         };
         let enc = self.lc.read().unwrap().supported_encoding.clone();
         let (_, dec_mask) = local_hw_caps_masks();
@@ -591,7 +593,8 @@ impl<T: InvokeUiSession> Session<T> {
         let dec_probed = (dec_mask & HW_CAP_PROBED) != 0;
 
         // If a remote peer is an older build (hw_caps_mask == 0), derive a conservative
-        // mask from its legacy SupportedEncoding flags so we never false-disable.
+        // legacy mask from its SupportedEncoding flags (without HW_CAP_TIER_V2 so cap_tier
+        // infers PureAsic for 4:2:0/10-bit and HeavyHw for 4:4:4).
         let host_mask = if host_probed {
             enc.hw_caps_mask
         } else {
@@ -611,48 +614,71 @@ impl<T: InvokeUiSession> Session<T> {
             m
         };
 
-        let intersect = |bit: u32| -> bool {
-            let h = (host_mask & bit) != 0;
-            let c = if dec_probed {
-                (dec_mask & bit) != 0
-            } else {
-                true
-            };
-            h && c
+        let tier_of = |hw_bit: u32, asic_bit: u32| -> CapTier {
+            effective_cap_tier(host_mask, dec_mask, dec_probed, hw_bit, asic_bit)
         };
 
-        let reason_for = |bit: u32, label: &str| -> String {
-            let h = (host_mask & bit) != 0;
+        let reason_for = |hw_bit: u32, asic_bit: u32, label: &str| -> String {
+            let h = cap_tier(host_mask, hw_bit, asic_bit);
             let c = if dec_probed {
-                (dec_mask & bit) != 0
+                cap_tier(dec_mask, hw_bit, asic_bit)
             } else {
-                true
+                h
             };
-            match (h, c) {
-                (true, true) => String::new(),
+            match (h.is_hw(), c.is_hw()) {
+                (true, true) => {
+                    let eff = h.min(c);
+                    if eff == CapTier::HeavyHw {
+                        format!("{label} 使用 GPU 3D/内存辅助硬编解（高开销）")
+                    } else {
+                        String::new()
+                    }
+                }
                 (false, true) => format!("远程主机不支持 {label} 硬件编码"),
                 (true, false) => format!("本机不支持 {label} 硬件解码"),
                 (false, false) => format!("两端均不支持 {label} 硬件编解码"),
             }
         };
 
-        let hw_h264 = intersect(HW_CAP_H264);
-        let hw_h265 = intersect(HW_CAP_H265);
-        let hw_av1 = intersect(HW_CAP_AV1);
-        let hw_sdr10 = intersect(HW_CAP_SDR10);
-        let hw_hdr10 = intersect(HW_CAP_HDR10);
-        let hw_i444_8bit = intersect(HW_CAP_I444_8BIT);
-        let hw_i444_10bit = intersect(HW_CAP_I444_10BIT);
-        let hw_i444_any = hw_i444_8bit || hw_i444_10bit;
+        let t_h264 = tier_of(HW_CAP_H264, HW_ASIC_H264);
+        let t_h265 = tier_of(HW_CAP_H265, HW_ASIC_H265);
+        let t_av1 = tier_of(HW_CAP_AV1, HW_ASIC_AV1);
+        let t_sdr10 = tier_of(HW_CAP_SDR10, HW_ASIC_SDR10);
+        let t_hdr10 = tier_of(HW_CAP_HDR10, HW_ASIC_HDR10);
+        let t_i444_8 = tier_of(HW_CAP_I444_8BIT, HW_ASIC_I444_8BIT);
+        let t_i444_10 = tier_of(HW_CAP_I444_10BIT, HW_ASIC_I444_10BIT);
+        let t_i444_any = t_i444_8.max(t_i444_10);
+
+        let hw_h264 = t_h264.is_hw();
+        let hw_h265 = t_h265.is_hw();
+        let hw_av1 = t_av1.is_hw();
+        let hw_sdr10 = t_sdr10.is_hw();
+        let hw_hdr10 = t_hdr10.is_hw();
+        let hw_i444_8bit = t_i444_8.is_hw();
+        let hw_i444_10bit = t_i444_10.is_hw();
+        let hw_i444_any = t_i444_any.is_hw();
         let can_coexist_hdr10_i444 = hw_hdr10 && hw_i444_10bit && hw_h265;
         let can_coexist_sdr10_i444 = hw_sdr10 && hw_i444_10bit && hw_h265;
+        let tier_coexist_hdr10_i444 = if can_coexist_hdr10_i444 {
+            t_hdr10.min(t_i444_10).min(t_h265)
+        } else {
+            CapTier::Software
+        };
 
         let i444_reason = if hw_i444_any {
-            String::new()
+            if t_i444_any == CapTier::HeavyHw {
+                "4:4:4 走 GPU 3D/内存辅助硬编解（高开销）".to_string()
+            } else {
+                String::new()
+            }
         } else {
-            let h_any = (host_mask & (HW_CAP_I444_8BIT | HW_CAP_I444_10BIT)) != 0;
+            let h_any = cap_tier(host_mask, HW_CAP_I444_8BIT, HW_ASIC_I444_8BIT)
+                .max(cap_tier(host_mask, HW_CAP_I444_10BIT, HW_ASIC_I444_10BIT))
+                .is_hw();
             let c_any = if dec_probed {
-                (dec_mask & (HW_CAP_I444_8BIT | HW_CAP_I444_10BIT)) != 0
+                cap_tier(dec_mask, HW_CAP_I444_8BIT, HW_ASIC_I444_8BIT)
+                    .max(cap_tier(dec_mask, HW_CAP_I444_10BIT, HW_ASIC_I444_10BIT))
+                    .is_hw()
             } else {
                 true
             };
@@ -678,11 +704,23 @@ impl<T: InvokeUiSession> Session<T> {
             "hw_i444_any": hw_i444_any,
             "can_coexist_hdr10_i444": can_coexist_hdr10_i444,
             "can_coexist_sdr10_i444": can_coexist_sdr10_i444,
+            // 3-Tier SSOT values: 2 = Pure ASIC Zero-Copy (Gold), 1 = Heavy HW (Purple), 0 = Software (Dark Slate)
+            "tier_h264": t_h264.as_u8(),
+            "tier_h265": t_h265.as_u8(),
+            "tier_av1": t_av1.as_u8(),
+            "tier_sdr10": t_sdr10.as_u8(),
+            "tier_hdr10": t_hdr10.as_u8(),
+            "tier_i444_8bit": t_i444_8.as_u8(),
+            "tier_i444_10bit": t_i444_10.as_u8(),
+            "tier_i444_any": t_i444_any.as_u8(),
+            "tier_coexist_hdr10_i444": tier_coexist_hdr10_i444.as_u8(),
             "reasons": {
-                "hdr10": reason_for(HW_CAP_HDR10, "HDR10"),
-                "sdr10": reason_for(HW_CAP_SDR10, "10-bit"),
+                "h264": reason_for(HW_CAP_H264, HW_ASIC_H264, "H.264"),
+                "h265": reason_for(HW_CAP_H265, HW_ASIC_H265, "H.265"),
+                "av1": reason_for(HW_CAP_AV1, HW_ASIC_AV1, "AV1"),
+                "sdr10": reason_for(HW_CAP_SDR10, HW_ASIC_SDR10, "10-bit"),
+                "hdr10": reason_for(HW_CAP_HDR10, HW_ASIC_HDR10, "HDR10"),
                 "i444": i444_reason,
-                "av1": reason_for(HW_CAP_AV1, "AV1"),
             }
         })
     }

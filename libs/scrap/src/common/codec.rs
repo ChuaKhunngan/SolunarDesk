@@ -73,6 +73,62 @@ pub fn prefer_10bit_sdr() -> bool {
     !allow_8bit_fallback()
 }
 
+/// Active streaming scene policy synced from viewer (`OPTION_SCENE_POLICY_FIELD`).
+/// Governs 4:4:4 software fallback and HDR10 vs 4:4:4 conflict resolution on the host.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum CodecScenePolicy {
+    /// 办公 (Office): disallows SW 4:4:4; 4:4:4 wins over HDR10 only when HW 4:4:4 is available.
+    Office = 1,
+    /// 电影 / 均衡 (Cinema / Balanced, default): disallows SW 4:4:4; HDR10 wins over 4:4:4.
+    Cinema = 2,
+    /// 剪辑 (Editing): color accuracy first — allows VP9 4:4:4 SW fallback, 4:4:4 wins over HDR10.
+    Editing = 3,
+    /// 游戏 (Gaming): latency & HDR10 first — disallows SW 4:4:4, HDR10 wins over 4:4:4.
+    Gaming = 4,
+}
+
+impl CodecScenePolicy {
+    #[inline]
+    pub fn from_u8(v: u8) -> Self {
+        match v {
+            1 => Self::Office,
+            3 => Self::Editing,
+            4 => Self::Gaming,
+            _ => Self::Cinema,
+        }
+    }
+
+    /// Whether this scene permits falling back to software VP9 4:4:4 when HW 4:4:4 is unavailable.
+    #[inline]
+    pub fn allows_sw_i444(self) -> bool {
+        matches!(self, Self::Editing)
+    }
+
+    /// Whether 4:4:4 takes precedence over HDR10 when 10-bit 4:4:4 coexistence is unavailable.
+    #[inline]
+    pub fn prioritize_i444_over_hdr10(self, has_hw_i444: bool) -> bool {
+        match self {
+            Self::Editing => true,
+            Self::Office => has_hw_i444,
+            Self::Cinema | Self::Gaming => false,
+        }
+    }
+}
+
+static CODEC_SCENE_POLICY: std::sync::atomic::AtomicU8 =
+    std::sync::atomic::AtomicU8::new(CodecScenePolicy::Cinema as u8);
+
+#[inline]
+pub fn scene_policy() -> CodecScenePolicy {
+    CodecScenePolicy::from_u8(CODEC_SCENE_POLICY.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+#[inline]
+pub fn set_scene_policy(policy: CodecScenePolicy) {
+    CODEC_SCENE_POLICY.store(policy as u8, std::sync::atomic::Ordering::Relaxed);
+}
+
 #[derive(Debug, Clone)]
 pub enum EncoderCfg {
     VPX(VpxEncoderConfig),
@@ -201,6 +257,42 @@ pub struct Decoder {
     awaiting_idr_until: Option<Instant>,
     last_idr_request: Option<Instant>,
     vram_consecutive_errors: u32,
+    hwram_consecutive_errors: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HwRamErrorAction {
+    /// Keep the active hardware decoder alive and request an IDR keyframe.
+    RequestIdr,
+    /// Recreate a fresh hardware decoder session and request an IDR keyframe.
+    RecreateHwAndRequestIdr,
+    /// Consecutive keyframe failures exceeded threshold; allow software fallback.
+    FallbackSoft,
+}
+
+fn decide_hwram_error_action(
+    err_str: &str,
+    awaiting_idr: bool,
+    has_keyframe: bool,
+    consecutive_keyframe_errors: u32,
+) -> HwRamErrorAction {
+    // HWCODEC_ERR_HEVC_COULD_NOT_FIND_POC (-2): missing reference frame.
+    // Always stay on hardware and request an IDR keyframe.
+    if err_str == "-2" {
+        return HwRamErrorAction::RequestIdr;
+    }
+    // Never drop to software while awaiting IDR or on a mid-GOP P-frame error.
+    if awaiting_idr && !has_keyframe {
+        return HwRamErrorAction::RequestIdr;
+    }
+    if !has_keyframe {
+        return HwRamErrorAction::RequestIdr;
+    }
+    if consecutive_keyframe_errors < 3 {
+        HwRamErrorAction::RecreateHwAndRequestIdr
+    } else {
+        HwRamErrorAction::FallbackSoft
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -410,13 +502,12 @@ impl Encoder {
             }
             PreferCodec::Auto => auto_codec,
         };
-        // If viewers explicitly requested True Color 4:4:4 (I444), keep H.265/H.264
-        // when the host has NVENC hardware 4:4:4 and peers support decoding it;
-        // otherwise automatically switch to an I444-capable codec instead of
-        // silently ignoring the I444 toggle.
-        // Exception: when HDR10 is requested AND an active host display is in HDR mode,
-        // HDR10 takes priority over 4:4:4 uniformly across NVIDIA, AMD, and Intel, so
-        // do not downgrade H.265/AV1 to VP9 4:4:4.
+        // Per-scene 4:4:4 & HDR10 negotiation matrix:
+        // - Editing: color accuracy first; allows VP9 4:4:4 SW fallback when HW 4:4:4
+        //   is unavailable, and prioritizes 4:4:4 over HDR10 when 10-bit 4:4:4 cannot coexist.
+        // - Office: disallows SW 4:4:4; 4:4:4 wins over HDR10 only when HW 4:4:4 is available.
+        // - Cinema / Gaming: disallows SW 4:4:4; HDR10 wins over 4:4:4 when non-coexisting.
+        let policy = scene_policy();
         let all_prefer_i444 = !decodings.is_empty()
             && decodings
                 .iter()
@@ -440,50 +531,67 @@ impl Encoder {
             && decodings
                 .iter()
                 .all(|(_, s)| peer_supports_hw_444(s, s.i444.h264));
+        let has_hw_i444 = h265_i444 || h264_i444;
         let can_hw_hdr10_444 = h265_i444
             && (host_enc.hw_caps_mask & HW_CAP_I444_10BIT) != 0
             && decodings.iter().all(|(_, s)| {
                 (s.hw_caps_mask & HW_CAP_PROBED) != 0 && (s.hw_caps_mask & HW_CAP_I444_10BIT) != 0
             });
-        let hdr10_takes_priority =
+        let hdr10_active_conflict =
             Self::hdr10_prioritized() && matches!(*format, CodecFormat::H265 | CodecFormat::AV1);
-        if all_prefer_i444 && (!hdr10_takes_priority || can_hw_hdr10_444) {
+        let hdr10_wins = hdr10_active_conflict
+            && !can_hw_hdr10_444
+            && !policy.prioritize_i444_over_hdr10(has_hw_i444);
+        if all_prefer_i444 && !hdr10_wins {
             let current_supports_hw_i444 = match *format {
                 CodecFormat::H265 => h265_i444,
                 CodecFormat::H264 => h264_i444,
                 _ => false,
             };
             if !current_supports_hw_i444 {
-                // Hardware-only codec selection: NEVER drop from hardware to CPU software (VP9/AV1 SW).
                 if h265_i444 {
                     log::info!(
-                        "i444 requested: switching negotiated codec {:?} -> H265 (HW I444, hdr10_coexist={})",
+                        "i444 requested (scene={:?}): switching negotiated codec {:?} -> H265 (HW I444, hdr10_coexist={})",
+                        policy,
                         *format,
                         can_hw_hdr10_444
                     );
                     *format = CodecFormat::H265;
-                } else if h264_i444 && !hdr10_takes_priority {
+                } else if h264_i444 {
                     log::info!(
-                        "i444 requested: switching negotiated codec {:?} -> H264 (HW I444)",
+                        "i444 requested (scene={:?}): switching negotiated codec {:?} -> H264 (HW I444)",
+                        policy,
                         *format
                     );
                     *format = CodecFormat::H264;
+                } else if policy.allows_sw_i444()
+                    && decodings.iter().all(|(_, s)| s.i444.vp9)
+                {
+                    log::info!(
+                        "i444 requested (scene={:?}, HW 4:4:4 unavailable): switching negotiated codec {:?} -> VP9 (SW 4:4:4 color-accurate)",
+                        policy,
+                        *format
+                    );
+                    *format = CodecFormat::VP9;
                 } else {
                     log::info!(
-                        "i444 requested, but HW 4:4:4 intersection unavailable; keeping HW {:?} (4:2:0, zero SW fallback)",
+                        "i444 requested (scene={:?}), HW 4:4:4 unavailable and SW 4:4:4 disallowed; keeping HW {:?} (4:2:0)",
+                        policy,
                         *format
                     );
                 }
             } else {
                 log::info!(
-                    "i444 requested: keeping negotiated codec {:?} (HW I444, hdr10_coexist={})",
+                    "i444 requested (scene={:?}): keeping negotiated codec {:?} (HW I444, hdr10_coexist={})",
+                    policy,
                     *format,
                     can_hw_hdr10_444
                 );
             }
-        } else if all_prefer_i444 && hdr10_takes_priority {
+        } else if all_prefer_i444 && hdr10_wins {
             log::info!(
-                "HDR10 active on host display (10-bit 4:4:4 coexistence unavailable): prioritizing {:?} HDR10 4:2:0",
+                "HDR10 prioritized over 4:4:4 (scene={:?}, 10-bit 4:4:4 coexistence unavailable): keeping {:?} HDR10 4:2:0",
+                policy,
                 *format
             );
         }
@@ -957,6 +1065,7 @@ impl Decoder {
             awaiting_idr_until: None,
             last_idr_request: None,
             vram_consecutive_errors: 0,
+            hwram_consecutive_errors: 0,
         }
     }
 
@@ -1088,6 +1197,7 @@ impl Decoder {
         self.awaiting_idr_until = None;
         self.last_idr_request = None;
         self.vram_consecutive_errors = 0;
+        self.hwram_consecutive_errors = 0;
     }
 
     fn request_idr_throttled(&mut self, min_interval_ms: u64, reason: String) -> ResultType<bool> {
@@ -1129,10 +1239,12 @@ impl Decoder {
                 }
             }
             video_frame::Union::Av1s(av1s) => {
+                #[allow(unused_mut)]
+                let mut fell_back_from_vram = false;
+                let has_keyframe = av1s.frames.iter().any(|f| f.key);
                 #[cfg(feature = "vram")]
                 if let Some(decoder) = &mut self.av1_vram {
                     *chroma = Some(Chroma::I420);
-                    let has_keyframe = av1s.frames.iter().any(|f| f.key);
                     match Decoder::handle_vram_video_frame(decoder, av1s, _texture) {
                         Ok(true) => {
                             *_pixelbuffer = false;
@@ -1182,6 +1294,7 @@ impl Decoder {
                             );
                             self.av1_vram = None;
                             self.vram_consecutive_errors = 0;
+                            fell_back_from_vram = true;
                             self.mark_awaiting_idr(1500);
                             #[cfg(feature = "hwcodec")]
                             if self.av1_ram.is_none()
@@ -1197,29 +1310,130 @@ impl Decoder {
                     }
                 }
                 #[cfg(feature = "hwcodec")]
-                if let Some(hw_av1) = &mut self.av1_ram {
-                    match Decoder::handle_hwram_video_frame(
-                        hw_av1,
+                if self.av1_ram.is_some() {
+                    let was_hw = self.av1_ram.as_ref().map(|d| d.is_hw()).unwrap_or(false);
+                    let waiting_for_idr =
+                        fell_back_from_vram || (self.is_awaiting_idr() && !has_keyframe);
+                    let res = Decoder::handle_hwram_video_frame(
+                        self.av1_ram.as_mut().unwrap(),
                         av1s,
                         rgb,
                         _texture,
                         _pixelbuffer,
                         &mut self.i420,
                         chroma,
-                    ) {
-                        Ok(res) => {
+                    );
+                    match res {
+                        Ok(true) => {
                             if chroma.is_none() {
                                 *chroma = Some(Chroma::I420);
                             }
                             self.clear_awaiting_idr();
-                            return Ok(res);
+                            return Ok(true);
+                        }
+                        Ok(false) if waiting_for_idr => {
+                            return self.request_idr_throttled(
+                                300,
+                                "AV1 HW RAM awaiting IDR keyframe".to_owned(),
+                            );
+                        }
+                        Ok(false) => return Ok(false),
+                        Err(_) if waiting_for_idr => {
+                            return self.request_idr_throttled(
+                                300,
+                                "AV1 HW RAM awaiting IDR keyframe".to_owned(),
+                            );
+                        }
+                        Err(e) if was_hw => {
+                            let err_str = e.to_string();
+                            let next_kf_err = if has_keyframe && err_str != "-2" {
+                                self.hwram_consecutive_errors =
+                                    self.hwram_consecutive_errors.saturating_add(1);
+                                self.hwram_consecutive_errors
+                            } else {
+                                self.hwram_consecutive_errors
+                            };
+                            match decide_hwram_error_action(
+                                &err_str,
+                                waiting_for_idr,
+                                has_keyframe,
+                                next_kf_err,
+                            ) {
+                                HwRamErrorAction::RequestIdr => {
+                                    log::warn!(
+                                        "AV1 hardware decode transient error ({}), keeping HW decoder and requesting IDR",
+                                        err_str
+                                    );
+                                    self.mark_awaiting_idr(1500);
+                                    return self.request_idr_throttled(
+                                        250,
+                                        format!("AV1 HW RAM transient error ({err_str})"),
+                                    );
+                                }
+                                HwRamErrorAction::RecreateHwAndRequestIdr => {
+                                    log::warn!(
+                                        "AV1 hardware keyframe decode failed #{} ({}), recreating HW decoder before SW fallback",
+                                        next_kf_err,
+                                        err_str
+                                    );
+                                    if let Ok(recreated) = HwRamDecoder::new(CodecFormat::AV1) {
+                                        if recreated.is_hw() {
+                                            self.av1_ram = Some(recreated);
+                                            if let Ok(true) = Decoder::handle_hwram_video_frame(
+                                                self.av1_ram.as_mut().unwrap(),
+                                                av1s,
+                                                rgb,
+                                                _texture,
+                                                _pixelbuffer,
+                                                &mut self.i420,
+                                                chroma,
+                                            ) {
+                                                if chroma.is_none() {
+                                                    *chroma = Some(Chroma::I420);
+                                                }
+                                                self.clear_awaiting_idr();
+                                                return Ok(true);
+                                            }
+                                            self.mark_awaiting_idr(1500);
+                                            return self.request_idr_throttled(
+                                                250,
+                                                format!("AV1 HW RAM recreated, awaiting IDR ({err_str})"),
+                                            );
+                                        }
+                                    }
+                                    log::warn!(
+                                        "AV1 hardware decoder recreate failed ({}), falling back to AomDecoder",
+                                        err_str
+                                    );
+                                    self.av1_ram = None;
+                                    self.hwram_consecutive_errors = 0;
+                                    self.mark_awaiting_idr(1500);
+                                    if self.av1.is_none() {
+                                        self.av1 = AomDecoder::new().ok();
+                                    }
+                                }
+                                HwRamErrorAction::FallbackSoft => {
+                                    log::warn!(
+                                        "AV1 hardware decode failed {} consecutive keyframes ({}), falling back to AomDecoder",
+                                        next_kf_err,
+                                        err_str
+                                    );
+                                    self.av1_ram = None;
+                                    self.hwram_consecutive_errors = 0;
+                                    self.mark_awaiting_idr(1500);
+                                    if self.av1.is_none() {
+                                        self.av1 = AomDecoder::new().ok();
+                                    }
+                                }
+                            }
                         }
                         Err(e) => {
                             log::warn!(
-                                "AV1 hardware decode failed ({}), seamlessly falling back to AomDecoder",
+                                "AV1 RAM decode failed ({}), falling back to AomDecoder",
                                 e
                             );
                             self.av1_ram = None;
+                            self.hwram_consecutive_errors = 0;
                             if self.av1.is_none() {
                                 self.av1 = AomDecoder::new().ok();
                             }
@@ -1335,24 +1549,102 @@ impl Decoder {
                             );
                         }
                         Err(e) if was_hw => {
-                            log::warn!(
-                                "H264 hardware RAM decode failed ({}), seamlessly falling back to software FFmpeg decoder",
-                                e
-                            );
-                            if let Ok(soft) = HwRamDecoder::new_soft(CodecFormat::H264) {
-                                self.h264_ram = Some(soft);
-                                self.mark_awaiting_idr(1500);
-                                return Decoder::handle_hwram_video_frame(
-                                    self.h264_ram.as_mut().unwrap(),
-                                    h264s,
-                                    rgb,
-                                    _texture,
-                                    _pixelbuffer,
-                                    &mut self.i420,
-                                    chroma,
-                                );
+                            let err_str = e.to_string();
+                            let next_kf_err = if has_keyframe && err_str != "-2" {
+                                self.hwram_consecutive_errors =
+                                    self.hwram_consecutive_errors.saturating_add(1);
+                                self.hwram_consecutive_errors
+                            } else {
+                                self.hwram_consecutive_errors
+                            };
+                            match decide_hwram_error_action(
+                                &err_str,
+                                waiting_for_idr,
+                                has_keyframe,
+                                next_kf_err,
+                            ) {
+                                HwRamErrorAction::RequestIdr => {
+                                    log::warn!(
+                                        "H264 hardware RAM transient error ({}), keeping HW decoder and requesting IDR",
+                                        err_str
+                                    );
+                                    self.mark_awaiting_idr(1500);
+                                    return self.request_idr_throttled(
+                                        250,
+                                        format!("H264 HW RAM transient error ({err_str})"),
+                                    );
+                                }
+                                HwRamErrorAction::RecreateHwAndRequestIdr => {
+                                    log::warn!(
+                                        "H264 hardware RAM keyframe decode failed #{} ({}), recreating HW decoder before SW fallback",
+                                        next_kf_err,
+                                        err_str
+                                    );
+                                    if let Ok(recreated) = HwRamDecoder::new(CodecFormat::H264) {
+                                        if recreated.is_hw() {
+                                            self.h264_ram = Some(recreated);
+                                            if let Ok(true) = Decoder::handle_hwram_video_frame(
+                                                self.h264_ram.as_mut().unwrap(),
+                                                h264s,
+                                                rgb,
+                                                _texture,
+                                                _pixelbuffer,
+                                                &mut self.i420,
+                                                chroma,
+                                            ) {
+                                                self.clear_awaiting_idr();
+                                                return Ok(true);
+                                            }
+                                            self.mark_awaiting_idr(1500);
+                                            return self.request_idr_throttled(
+                                                250,
+                                                format!("H264 HW RAM recreated, awaiting IDR ({err_str})"),
+                                            );
+                                        }
+                                    }
+                                    log::warn!(
+                                        "H264 hardware RAM recreate failed ({}), falling back to software FFmpeg decoder",
+                                        err_str
+                                    );
+                                    self.hwram_consecutive_errors = 0;
+                                    if let Ok(soft) = HwRamDecoder::new_soft(CodecFormat::H264) {
+                                        self.h264_ram = Some(soft);
+                                        self.mark_awaiting_idr(1500);
+                                        return Decoder::handle_hwram_video_frame(
+                                            self.h264_ram.as_mut().unwrap(),
+                                            h264s,
+                                            rgb,
+                                            _texture,
+                                            _pixelbuffer,
+                                            &mut self.i420,
+                                            chroma,
+                                        );
+                                    }
+                                    return Err(e);
+                                }
+                                HwRamErrorAction::FallbackSoft => {
+                                    log::warn!(
+                                        "H264 hardware RAM decode failed {} consecutive keyframes ({}), falling back to software FFmpeg decoder",
+                                        next_kf_err,
+                                        err_str
+                                    );
+                                    self.hwram_consecutive_errors = 0;
+                                    if let Ok(soft) = HwRamDecoder::new_soft(CodecFormat::H264) {
+                                        self.h264_ram = Some(soft);
+                                        self.mark_awaiting_idr(1500);
+                                        return Decoder::handle_hwram_video_frame(
+                                            self.h264_ram.as_mut().unwrap(),
+                                            h264s,
+                                            rgb,
+                                            _texture,
+                                            _pixelbuffer,
+                                            &mut self.i420,
+                                            chroma,
+                                        );
+                                    }
+                                    return Err(e);
+                                }
                             }
-                            return Err(e);
                         }
                         Err(e) => return Err(e),
                     }
@@ -1466,24 +1758,102 @@ impl Decoder {
                             );
                         }
                         Err(e) if was_hw => {
-                            log::warn!(
-                                "H265 hardware RAM decode failed ({}), seamlessly falling back to software FFmpeg decoder",
-                                e
-                            );
-                            if let Ok(soft) = HwRamDecoder::new_soft(CodecFormat::H265) {
-                                self.h265_ram = Some(soft);
-                                self.mark_awaiting_idr(1500);
-                                return Decoder::handle_hwram_video_frame(
-                                    self.h265_ram.as_mut().unwrap(),
-                                    h265s,
-                                    rgb,
-                                    _texture,
-                                    _pixelbuffer,
-                                    &mut self.i420,
-                                    chroma,
-                                );
+                            let err_str = e.to_string();
+                            let next_kf_err = if has_keyframe && err_str != "-2" {
+                                self.hwram_consecutive_errors =
+                                    self.hwram_consecutive_errors.saturating_add(1);
+                                self.hwram_consecutive_errors
+                            } else {
+                                self.hwram_consecutive_errors
+                            };
+                            match decide_hwram_error_action(
+                                &err_str,
+                                waiting_for_idr,
+                                has_keyframe,
+                                next_kf_err,
+                            ) {
+                                HwRamErrorAction::RequestIdr => {
+                                    log::warn!(
+                                        "H265 hardware RAM transient error ({}), keeping HW decoder and requesting IDR",
+                                        err_str
+                                    );
+                                    self.mark_awaiting_idr(1500);
+                                    return self.request_idr_throttled(
+                                        250,
+                                        format!("H265 HW RAM transient error ({err_str})"),
+                                    );
+                                }
+                                HwRamErrorAction::RecreateHwAndRequestIdr => {
+                                    log::warn!(
+                                        "H265 hardware RAM keyframe decode failed #{} ({}), recreating HW decoder before SW fallback",
+                                        next_kf_err,
+                                        err_str
+                                    );
+                                    if let Ok(recreated) = HwRamDecoder::new(CodecFormat::H265) {
+                                        if recreated.is_hw() {
+                                            self.h265_ram = Some(recreated);
+                                            if let Ok(true) = Decoder::handle_hwram_video_frame(
+                                                self.h265_ram.as_mut().unwrap(),
+                                                h265s,
+                                                rgb,
+                                                _texture,
+                                                _pixelbuffer,
+                                                &mut self.i420,
+                                                chroma,
+                                            ) {
+                                                self.clear_awaiting_idr();
+                                                return Ok(true);
+                                            }
+                                            self.mark_awaiting_idr(1500);
+                                            return self.request_idr_throttled(
+                                                250,
+                                                format!("H265 HW RAM recreated, awaiting IDR ({err_str})"),
+                                            );
+                                        }
+                                    }
+                                    log::warn!(
+                                        "H265 hardware RAM recreate failed ({}), falling back to software FFmpeg decoder",
+                                        err_str
+                                    );
+                                    self.hwram_consecutive_errors = 0;
+                                    if let Ok(soft) = HwRamDecoder::new_soft(CodecFormat::H265) {
+                                        self.h265_ram = Some(soft);
+                                        self.mark_awaiting_idr(1500);
+                                        return Decoder::handle_hwram_video_frame(
+                                            self.h265_ram.as_mut().unwrap(),
+                                            h265s,
+                                            rgb,
+                                            _texture,
+                                            _pixelbuffer,
+                                            &mut self.i420,
+                                            chroma,
+                                        );
+                                    }
+                                    return Err(e);
+                                }
+                                HwRamErrorAction::FallbackSoft => {
+                                    log::warn!(
+                                        "H265 hardware RAM decode failed {} consecutive keyframes ({}), falling back to software FFmpeg decoder",
+                                        next_kf_err,
+                                        err_str
+                                    );
+                                    self.hwram_consecutive_errors = 0;
+                                    if let Ok(soft) = HwRamDecoder::new_soft(CodecFormat::H265) {
+                                        self.h265_ram = Some(soft);
+                                        self.mark_awaiting_idr(1500);
+                                        return Decoder::handle_hwram_video_frame(
+                                            self.h265_ram.as_mut().unwrap(),
+                                            h265s,
+                                            rgb,
+                                            _texture,
+                                            _pixelbuffer,
+                                            &mut self.i420,
+                                            chroma,
+                                        );
+                                    }
+                                    return Err(e);
+                                }
                             }
-                            return Err(e);
                         }
                         Err(e) => return Err(e),
                     }
@@ -1859,6 +2229,16 @@ pub fn codec_thread_num(limit: usize) -> usize {
 
 pub const OPTION_LOCAL_HW_PROFILE: &str = "solunar-local-hw-profile";
 
+/// Hardware capability bitmask constants shared across host (`SupportedEncoding.hw_caps_mask`)
+/// and client (`SupportedDecoding.hw_caps_mask`).
+///
+/// 3-Tier bit layout (zero Protobuf breaking changes):
+/// - `bits 0..=6`  (`HW_CAP_*`): Hardware-accelerated capability supported (`Tier >= 1`).
+/// - `bits 8..=14` (`HW_ASIC_*`): Pure ASIC zero-copy fixed-function path (`Tier == 2`).
+///   When `HW_CAP_*` is set and `HW_ASIC_*` is NOT set (with `HW_CAP_TIER_V2` set), the
+///   capability is classified as `Tier 1` (Heavy HW: 3D/Shader-assisted or RAM round-trip).
+/// - `bit 30` (`HW_CAP_TIER_V2`): Marks the 3-tier `HW_ASIC_*` bits as valid.
+/// - `bit 31` (`HW_CAP_PROBED`): Marks this mask as populated by a live hardware probe.
 pub const HW_CAP_H264: u32 = 1 << 0;
 pub const HW_CAP_H265: u32 = 1 << 1;
 pub const HW_CAP_AV1: u32 = 1 << 2;
@@ -1866,7 +2246,80 @@ pub const HW_CAP_SDR10: u32 = 1 << 3;
 pub const HW_CAP_HDR10: u32 = 1 << 4;
 pub const HW_CAP_I444_8BIT: u32 = 1 << 5;
 pub const HW_CAP_I444_10BIT: u32 = 1 << 6;
+
+pub const HW_ASIC_H264: u32 = 1 << 8;
+pub const HW_ASIC_H265: u32 = 1 << 9;
+pub const HW_ASIC_AV1: u32 = 1 << 10;
+pub const HW_ASIC_SDR10: u32 = 1 << 11;
+pub const HW_ASIC_HDR10: u32 = 1 << 12;
+pub const HW_ASIC_I444_8BIT: u32 = 1 << 13;
+pub const HW_ASIC_I444_10BIT: u32 = 1 << 14;
+
+pub const HW_CAP_TIER_V2: u32 = 1 << 30;
 pub const HW_CAP_PROBED: u32 = 1 << 31;
+
+/// 3-Tier hardware acceleration classification shared as Single Source of Truth
+/// across Hardware Probe, Settings About page, Host-Client Negotiation, and Live Panel UI.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[repr(u8)]
+pub enum CapTier {
+    /// Tier 0 (Dark Slate `#525C72`): Pure software encode/decode or OS/HW prerequisite unmet.
+    Software = 0,
+    /// Tier 1 (Purple `#818CF8`): Hardware codec requiring GPU 3D/Shader pass or RAM round-trip.
+    HeavyHw = 1,
+    /// Tier 2 (Gold `#F5B963`): Pure fixed-function ASIC zero-copy pipeline.
+    PureAsic = 2,
+}
+
+impl CapTier {
+    #[inline]
+    pub fn as_u8(self) -> u8 {
+        self as u8
+    }
+
+    #[inline]
+    pub fn is_hw(self) -> bool {
+        self != Self::Software
+    }
+}
+
+/// Extracts the 3-tier classification for a single capability from a `hw_caps_mask`.
+/// Legacy peers that set `HW_CAP_PROBED` without `HW_CAP_TIER_V2` infer conservative tiers
+/// (4:4:4 -> `HeavyHw`, standard 4:2:0/10-bit -> `PureAsic`).
+#[inline]
+pub fn cap_tier(mask: u32, hw_bit: u32, asic_bit: u32) -> CapTier {
+    if (mask & hw_bit) == 0 {
+        return CapTier::Software;
+    }
+    if (mask & HW_CAP_TIER_V2) != 0 {
+        if (mask & asic_bit) != 0 {
+            CapTier::PureAsic
+        } else {
+            CapTier::HeavyHw
+        }
+    } else if hw_bit == HW_CAP_I444_8BIT || hw_bit == HW_CAP_I444_10BIT {
+        CapTier::HeavyHw
+    } else {
+        CapTier::PureAsic
+    }
+}
+
+/// Computes the end-to-end effective tier `min(host_enc_tier, client_dec_tier)`.
+#[inline]
+pub fn effective_cap_tier(
+    host_mask: u32,
+    client_mask: u32,
+    client_probed: bool,
+    hw_bit: u32,
+    asic_bit: u32,
+) -> CapTier {
+    let h = cap_tier(host_mask, hw_bit, asic_bit);
+    if !client_probed {
+        return h;
+    }
+    let c = cap_tier(client_mask, hw_bit, asic_bit);
+    h.min(c)
+}
 
 static LOCAL_HW_CAPS_CACHE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
@@ -1911,19 +2364,22 @@ fn probe_local_hw_caps_masks() -> (u32, u32) {
                 matches!(c.vendor, crate::vram::Driver::AMF | crate::vram::Driver::MFX)
             });
             let enc_sdr10 = win_caps.enc_nv_10bit || has_non_nv_10bit_enc;
-            let mut enc = HW_CAP_PROBED;
+            let mut enc = HW_CAP_PROBED | HW_CAP_TIER_V2;
+            // Windows VRAM 4:2:0 encoders (NVENC/AMF/QSV) run on fixed-function ASIC zero-copy (Tier 2).
             if !v_e264.is_empty() {
-                enc |= HW_CAP_H264;
+                enc |= HW_CAP_H264 | HW_ASIC_H264;
             }
             if !v_e265.is_empty() {
-                enc |= HW_CAP_H265;
+                enc |= HW_CAP_H265 | HW_ASIC_H265;
             }
             if !v_eav1.is_empty() {
-                enc |= HW_CAP_AV1;
+                enc |= HW_CAP_AV1 | HW_ASIC_AV1;
             }
             if enc_sdr10 {
-                enc |= HW_CAP_SDR10 | HW_CAP_HDR10;
+                enc |= HW_CAP_SDR10 | HW_ASIC_SDR10 | HW_CAP_HDR10 | HW_ASIC_HDR10;
             }
+            // Windows NVIDIA D3D11 4:4:4 encode uses ABGR10/ARGB + GPU 3D/Shader conversion:
+            // classified accurately as Tier 1 (Heavy HW, HW_CAP set, HW_ASIC unset).
             if win_caps.enc_nv_i444_8bit {
                 enc |= HW_CAP_I444_8BIT;
             }
@@ -1950,22 +2406,25 @@ fn probe_local_hw_caps_masks() -> (u32, u32) {
                         && d.luid != 0
                         && d.data_format == hwcodec::common::DataFormat::AV1
                 });
-            let mut dec = HW_CAP_PROBED;
+            let mut dec = HW_CAP_PROBED | HW_CAP_TIER_V2;
+            // Windows D3D11VA 4:2:0/P010 decode is Pure ASIC zero-copy (Tier 2).
             if dec_h264 {
-                dec |= HW_CAP_H264;
+                dec |= HW_CAP_H264 | HW_ASIC_H264;
             }
             if dec_h265 {
-                dec |= HW_CAP_H265;
+                dec |= HW_CAP_H265 | HW_ASIC_H265;
             }
             if dec_av1 {
-                dec |= HW_CAP_AV1;
+                dec |= HW_CAP_AV1 | HW_ASIC_AV1;
             }
             if win_caps.dec_sdr10 {
-                dec |= HW_CAP_SDR10;
+                dec |= HW_CAP_SDR10 | HW_ASIC_SDR10;
             }
             if win_caps.dec_hdr10 {
-                dec |= HW_CAP_HDR10;
+                dec |= HW_CAP_HDR10 | HW_ASIC_HDR10;
             }
+            // Windows 4:4:4 decode currently runs via HwRamDecoder (RAM round-trip), never
+            // D3D11VA VRAM zero-copy: classified as Tier 1 (Heavy HW, HW_ASIC unset).
             if win_caps.dec_i444_8bit {
                 dec |= HW_CAP_I444_8BIT;
             }
@@ -1976,7 +2435,7 @@ fn probe_local_hw_caps_masks() -> (u32, u32) {
         }
         #[cfg(not(feature = "vram"))]
         {
-            return (HW_CAP_PROBED, HW_CAP_PROBED);
+            return (HW_CAP_PROBED | HW_CAP_TIER_V2, HW_CAP_PROBED | HW_CAP_TIER_V2);
         }
     }
 
@@ -1985,65 +2444,68 @@ fn probe_local_hw_caps_masks() -> (u32, u32) {
         #[cfg(feature = "hwcodec")]
         {
             let p = ::hwcodec::common::query_macos_hardware_profile();
-            let mut enc = HW_CAP_PROBED;
+            // On macOS, VideoToolbox Apple Media Engine capabilities that pass the live
+            // mini-session round-trip probe are fixed-function ASIC zero-copy (Tier 2).
+            let mut enc = HW_CAP_PROBED | HW_CAP_TIER_V2;
             if p.enc_h264 {
-                enc |= HW_CAP_H264;
+                enc |= HW_CAP_H264 | HW_ASIC_H264;
             }
             if p.enc_h265 {
-                enc |= HW_CAP_H265;
+                enc |= HW_CAP_H265 | HW_ASIC_H265;
             }
             if p.enc_av1 {
-                enc |= HW_CAP_AV1;
+                enc |= HW_CAP_AV1 | HW_ASIC_AV1;
             }
             if p.enc_sdr10 {
-                enc |= HW_CAP_SDR10;
+                enc |= HW_CAP_SDR10 | HW_ASIC_SDR10;
             }
             if p.enc_hdr10 {
-                enc |= HW_CAP_HDR10;
+                enc |= HW_CAP_HDR10 | HW_ASIC_HDR10;
             }
             if p.enc_i444_8bit {
-                enc |= HW_CAP_I444_8BIT;
+                enc |= HW_CAP_I444_8BIT | HW_ASIC_I444_8BIT;
             }
             if p.enc_i444_10bit {
-                enc |= HW_CAP_I444_10BIT;
+                enc |= HW_CAP_I444_10BIT | HW_ASIC_I444_10BIT;
             }
 
-            let mut dec = HW_CAP_PROBED;
+            let mut dec = HW_CAP_PROBED | HW_CAP_TIER_V2;
             if p.dec_h264 {
-                dec |= HW_CAP_H264;
+                dec |= HW_CAP_H264 | HW_ASIC_H264;
             }
             if p.dec_h265 {
-                dec |= HW_CAP_H265;
+                dec |= HW_CAP_H265 | HW_ASIC_H265;
             }
             if p.dec_av1 {
-                dec |= HW_CAP_AV1;
+                dec |= HW_CAP_AV1 | HW_ASIC_AV1;
             }
             if p.dec_sdr10 {
-                dec |= HW_CAP_SDR10;
+                dec |= HW_CAP_SDR10 | HW_ASIC_SDR10;
             }
             if p.dec_hdr10 {
-                dec |= HW_CAP_HDR10;
+                dec |= HW_CAP_HDR10 | HW_ASIC_HDR10;
             }
             if p.dec_i444_8bit {
-                dec |= HW_CAP_I444_8BIT;
+                dec |= HW_CAP_I444_8BIT | HW_ASIC_I444_8BIT;
             }
             if p.dec_i444_10bit {
-                dec |= HW_CAP_I444_10BIT;
+                dec |= HW_CAP_I444_10BIT | HW_ASIC_I444_10BIT;
             }
             return (enc, dec);
         }
         #[cfg(not(feature = "hwcodec"))]
         {
-            return (HW_CAP_PROBED, HW_CAP_PROBED);
+            return (HW_CAP_PROBED | HW_CAP_TIER_V2, HW_CAP_PROBED | HW_CAP_TIER_V2);
         }
     }
 
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     {
-        let mut enc = HW_CAP_PROBED;
-        let mut dec = HW_CAP_PROBED;
+        let mut enc = HW_CAP_PROBED | HW_CAP_TIER_V2;
+        let mut dec = HW_CAP_PROBED | HW_CAP_TIER_V2;
         #[cfg(feature = "hwcodec")]
         {
+            // Linux / non-VRAM HwRam codecs use RAM round-trip -> Tier 1 (Heavy HW).
             if HwRamEncoder::try_get(CodecFormat::H264).is_some() {
                 enc |= HW_CAP_H264;
             }
@@ -2064,12 +2526,52 @@ fn probe_local_hw_caps_masks() -> (u32, u32) {
     }
 }
 
-/// Returns a lightweight, read-only JSON summary of this machine's hardware
-/// GPU/codec/render capabilities across Windows (NVIDIA / AMD / Intel DXGI +
-/// native VRAM) and macOS (Apple Silicon / Intel VideoToolbox + Direct Metal).
-/// Runs zero stress probes and creates zero GPU encode/decode contexts.
+fn mask_to_profile_json(mask: u32) -> (hbb_common::serde_json::Value, hbb_common::serde_json::Value) {
+    use hbb_common::serde_json::json;
+    let t_h264 = cap_tier(mask, HW_CAP_H264, HW_ASIC_H264);
+    let t_h265 = cap_tier(mask, HW_CAP_H265, HW_ASIC_H265);
+    let t_av1 = cap_tier(mask, HW_CAP_AV1, HW_ASIC_AV1);
+    let t_sdr10 = cap_tier(mask, HW_CAP_SDR10, HW_ASIC_SDR10);
+    let t_hdr10 = cap_tier(mask, HW_CAP_HDR10, HW_ASIC_HDR10);
+    let t_i444_8 = cap_tier(mask, HW_CAP_I444_8BIT, HW_ASIC_I444_8BIT);
+    let t_i444_10 = cap_tier(mask, HW_CAP_I444_10BIT, HW_ASIC_I444_10BIT);
+    let t_i444 = t_i444_8.max(t_i444_10);
+
+    let bools = json!({
+        "h264": t_h264.is_hw(),
+        "h265": t_h265.is_hw(),
+        "av1": t_av1.is_hw(),
+        "sdr10": t_sdr10.is_hw(),
+        "hdr10": t_hdr10.is_hw(),
+        "i444": t_i444.is_hw(),
+        "i444_8bit": t_i444_8.is_hw(),
+        "i444_10bit": t_i444_10.is_hw(),
+    });
+    let tiers = json!({
+        "h264": t_h264.as_u8(),
+        "h265": t_h265.as_u8(),
+        "av1": t_av1.as_u8(),
+        "sdr10": t_sdr10.as_u8(),
+        "hdr10": t_hdr10.as_u8(),
+        "i444": t_i444.as_u8(),
+        "i444_8bit": t_i444_8.as_u8(),
+        "i444_10bit": t_i444_10.as_u8(),
+    });
+    (bools, tiers)
+}
+
+/// Returns a read-only JSON summary of this machine's hardware GPU/codec/render
+/// capabilities across Windows, macOS, and Linux.
+///
+/// Single Source of Truth (SSOT): `encode`, `decode`, `encode_tiers`, and `decode_tiers`
+/// are derived directly from `local_hw_caps_masks()`, guaranteeing that the Settings ->
+/// About page and the runtime host/client negotiation engine never diverge.
 pub fn local_hardware_profile_json() -> String {
     use hbb_common::serde_json::json;
+
+    let (enc_mask, dec_mask) = local_hw_caps_masks();
+    let (encode_bools, encode_tiers) = mask_to_profile_json(enc_mask);
+    let (decode_bools, decode_tiers) = mask_to_profile_json(dec_mask);
 
     #[cfg(target_os = "windows")]
     {
@@ -2129,78 +2631,14 @@ pub fn local_hardware_profile_json() -> String {
             }
         }
 
-        #[allow(unused_mut, unused_assignments)]
-        let (
-            mut enc_h264,
-            mut enc_h265,
-            mut enc_av1,
-            mut enc_sdr10,
-            mut enc_hdr10,
-            mut enc_i444_8bit,
-            mut enc_i444_10bit,
-        ) = (false, false, false, false, false, false, false);
-        #[allow(unused_mut, unused_assignments)]
-        let (
-            mut dec_h264,
-            mut dec_h265,
-            mut dec_av1,
-            mut dec_sdr10,
-            mut dec_hdr10,
-            mut dec_i444_8bit,
-            mut dec_i444_10bit,
-        ) = (false, false, false, false, false, false, false);
         #[allow(unused_mut)]
         let mut vendors = Vec::<&'static str>::new();
-
         #[cfg(feature = "vram")]
         {
-            let v_e264 = VRamEncoder::available(CodecFormat::H264);
-            let v_e265 = VRamEncoder::available(CodecFormat::H265);
-            let v_eav1 = VRamEncoder::available(CodecFormat::AV1);
-            enc_h264 = !v_e264.is_empty();
-            enc_h265 = !v_e265.is_empty();
-            enc_av1 = !v_eav1.is_empty();
-
-            let win_caps = ::hwcodec::common::query_windows_hardware_caps();
-
-            // AMD AMF and Intel QSV native encoders support 10-bit P010 for HEVC/AV1,
-            // while NVIDIA NVENC 10-bit and 4:4:4 are queried directly from nvEncGetEncodeCaps.
-            let has_non_nv_10bit_enc = v_e265.iter().chain(v_eav1.iter()).any(|c| {
-                matches!(c.vendor, crate::vram::Driver::AMF | crate::vram::Driver::MFX)
-            });
-            enc_sdr10 = win_caps.enc_nv_10bit || has_non_nv_10bit_enc;
-            enc_hdr10 = enc_sdr10;
-            enc_i444_8bit = win_caps.enc_nv_i444_8bit;
-            enc_i444_10bit = win_caps.enc_nv_i444_10bit;
-
-            let vram_decodes = crate::hwcodec::HwCodecConfig::get().vram_decode;
-            dec_h264 = win_caps.dec_h264
-                || vram_decodes.iter().any(|d| {
-                    d.driver == crate::vram::Driver::FFMPEG
-                        && d.luid != 0
-                        && d.data_format == hwcodec::common::DataFormat::H264
-                });
-            dec_h265 = win_caps.dec_h265
-                || vram_decodes.iter().any(|d| {
-                    d.driver == crate::vram::Driver::FFMPEG
-                        && d.luid != 0
-                        && d.data_format == hwcodec::common::DataFormat::H265
-                });
-            dec_av1 = win_caps.dec_av1
-                || vram_decodes.iter().any(|d| {
-                    d.driver == crate::vram::Driver::FFMPEG
-                        && d.luid != 0
-                        && d.data_format == hwcodec::common::DataFormat::AV1
-                });
-            dec_sdr10 = win_caps.dec_sdr10;
-            dec_hdr10 = win_caps.dec_hdr10;
-            dec_i444_8bit = win_caps.dec_i444_8bit;
-            dec_i444_10bit = win_caps.dec_i444_10bit;
-
-            for drv in v_e265
+            for drv in VRamEncoder::available(CodecFormat::H265)
                 .iter()
-                .chain(v_e264.iter())
-                .chain(v_eav1.iter())
+                .chain(VRamEncoder::available(CodecFormat::H264).iter())
+                .chain(VRamEncoder::available(CodecFormat::AV1).iter())
                 .map(|c| &c.vendor)
             {
                 let label = match drv {
@@ -2214,8 +2652,6 @@ pub fn local_hardware_profile_json() -> String {
                 }
             }
         }
-        let enc_i444 = enc_i444_8bit || enc_i444_10bit;
-        let dec_i444 = dec_i444_8bit || dec_i444_10bit;
         let engine = if vendors.is_empty() {
             "Software Fallback".to_string()
         } else {
@@ -2226,26 +2662,10 @@ pub fn local_hardware_profile_json() -> String {
             "render_backend": "DirectComposition (D3D11 Zero-Copy)",
             "engine": engine,
             "gpus": gpus,
-            "encode": {
-                "h264": enc_h264,
-                "h265": enc_h265,
-                "av1": enc_av1,
-                "sdr10": enc_sdr10,
-                "hdr10": enc_hdr10,
-                "i444": enc_i444,
-                "i444_8bit": enc_i444_8bit,
-                "i444_10bit": enc_i444_10bit,
-            },
-            "decode": {
-                "h264": dec_h264,
-                "h265": dec_h265,
-                "av1": dec_av1,
-                "sdr10": dec_sdr10,
-                "hdr10": dec_hdr10,
-                "i444": dec_i444,
-                "i444_8bit": dec_i444_8bit,
-                "i444_10bit": dec_i444_10bit,
-            },
+            "encode": encode_bools,
+            "decode": decode_bools,
+            "encode_tiers": encode_tiers,
+            "decode_tiers": decode_tiers,
         })
         .to_string();
     }
@@ -2253,112 +2673,58 @@ pub fn local_hardware_profile_json() -> String {
     #[cfg(target_os = "macos")]
     {
         #[cfg(feature = "hwcodec")]
-        {
-            let p = ::hwcodec::common::query_macos_hardware_profile();
-            let gpus: Vec<_> = p
-                .gpus
-                .into_iter()
-                .map(|g| {
-                    let vendor = if g.name.contains("Apple") {
-                        "Apple"
-                    } else if g.name.contains("AMD") || g.name.contains("Radeon") {
-                        "AMD"
-                    } else if g.name.contains("Intel") {
-                        "Intel"
-                    } else {
-                        "Metal"
-                    };
-                    json!({
-                        "name": g.name,
-                        "vendor": vendor,
-                        "vram_mb": g.vram_mb,
-                        "is_uma": g.is_uma,
-                    })
+        let gpus: Vec<_> = ::hwcodec::common::query_macos_hardware_profile()
+            .gpus
+            .into_iter()
+            .map(|g| {
+                let vendor = if g.name.contains("Apple") {
+                    "Apple"
+                } else if g.name.contains("AMD") || g.name.contains("Radeon") {
+                    "AMD"
+                } else if g.name.contains("Intel") {
+                    "Intel"
+                } else {
+                    "Metal"
+                };
+                json!({
+                    "name": g.name,
+                    "vendor": vendor,
+                    "vram_mb": g.vram_mb,
+                    "is_uma": g.is_uma,
                 })
-                .collect();
-            return json!({
-                "platform": "macos",
-                "render_backend": "Direct Metal (CVPixelBuffer Zero-Copy)",
-                "engine": "Apple VideoToolbox (Zero-Copy)",
-                "gpus": gpus,
-                "encode": {
-                    "h264": p.enc_h264,
-                    "h265": p.enc_h265,
-                    "av1": p.enc_av1,
-                    "sdr10": p.enc_sdr10,
-                    "hdr10": p.enc_hdr10,
-                    "i444": p.enc_i444,
-                    "i444_8bit": p.enc_i444_8bit,
-                    "i444_10bit": p.enc_i444_10bit,
-                },
-                "decode": {
-                    "h264": p.dec_h264,
-                    "h265": p.dec_h265,
-                    "av1": p.dec_av1,
-                    "sdr10": p.dec_sdr10,
-                    "hdr10": p.dec_hdr10,
-                    "i444": p.dec_i444,
-                    "i444_8bit": p.dec_i444_8bit,
-                    "i444_10bit": p.dec_i444_10bit,
-                },
             })
-            .to_string();
-        }
+            .collect();
         #[cfg(not(feature = "hwcodec"))]
-        {
-            return json!({
-                "platform": "macos",
-                "render_backend": "Direct Metal (CVPixelBuffer Zero-Copy)",
-                "engine": "Software Fallback",
-                "gpus": [],
-                "encode": {
-                    "h264": false,
-                    "h265": false,
-                    "av1": false,
-                    "sdr10": false,
-                    "hdr10": false,
-                    "i444": false,
-                    "i444_8bit": false,
-                    "i444_10bit": false,
-                },
-                "decode": {
-                    "h264": false,
-                    "h265": false,
-                    "av1": false,
-                    "sdr10": false,
-                    "hdr10": false,
-                    "i444": false,
-                    "i444_8bit": false,
-                    "i444_10bit": false,
-                },
-            })
-            .to_string();
-        }
+        let gpus: Vec<hbb_common::serde_json::Value> = Vec::new();
+        let engine = if cfg!(feature = "hwcodec") {
+            "Apple VideoToolbox (Zero-Copy)"
+        } else {
+            "Software Fallback"
+        };
+        return json!({
+            "platform": "macos",
+            "render_backend": "Direct Metal (CVPixelBuffer Zero-Copy)",
+            "engine": engine,
+            "gpus": gpus,
+            "encode": encode_bools,
+            "decode": decode_bools,
+            "encode_tiers": encode_tiers,
+            "decode_tiers": decode_tiers,
+        })
+        .to_string();
     }
 
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     {
-        let enc = Encoder::supported_encoding();
-        let dec = Decoder::supported_decodings(None, true, None, &vec![]);
         return json!({
             "platform": std::env::consts::OS,
             "render_backend": "Texture Renderer",
             "engine": "Native / Software",
             "gpus": [],
-            "encode": {
-                "h264": enc.h264,
-                "h265": enc.h265,
-                "av1": enc.av1,
-                "hdr10": false,
-                "i444": enc.i444.as_ref().map(|a| a.h265 || a.vp9).unwrap_or(false),
-            },
-            "decode": {
-                "h264": dec.ability_h264 > 0,
-                "h265": dec.ability_h265 > 0,
-                "av1": dec.ability_av1 > 0,
-                "hdr10": false,
-                "i444": dec.i444.as_ref().map(|a| a.h265 || a.vp9).unwrap_or(false),
-            },
+            "encode": encode_bools,
+            "decode": decode_bools,
+            "encode_tiers": encode_tiers,
+            "decode_tiers": decode_tiers,
         })
         .to_string();
     }
@@ -2492,9 +2858,7 @@ pub fn test_av1() {
 
 #[cfg(test)]
 mod hw_caps_cache_tests {
-    use super::{
-        invalidate_local_hw_caps_cache, local_hw_caps_masks, HW_CAP_PROBED, LOCAL_HW_CAPS_CACHE,
-    };
+    use super::*;
     use std::sync::atomic::Ordering;
 
     #[test]
@@ -2512,5 +2876,141 @@ mod hw_caps_cache_tests {
 
         invalidate_local_hw_caps_cache();
         assert_eq!(LOCAL_HW_CAPS_CACHE.load(Ordering::Acquire), 0);
+    }
+
+    #[test]
+    fn hwram_transient_errors_never_fallback_to_software() {
+        // Missing reference (-2) always requests IDR, even if flagged as keyframe or repeated.
+        assert_eq!(
+            decide_hwram_error_action("-2", false, false, 0),
+            HwRamErrorAction::RequestIdr
+        );
+        assert_eq!(
+            decide_hwram_error_action("-2", false, true, 99),
+            HwRamErrorAction::RequestIdr
+        );
+        // Mid-GOP P-frame errors never drop to software, regardless of count.
+        assert_eq!(
+            decide_hwram_error_action("decode error -12909", false, false, 0),
+            HwRamErrorAction::RequestIdr
+        );
+        assert_eq!(
+            decide_hwram_error_action("decode error -12909", false, false, 50),
+            HwRamErrorAction::RequestIdr
+        );
+        assert_eq!(
+            decide_hwram_error_action("any error", true, false, 10),
+            HwRamErrorAction::RequestIdr
+        );
+        // Keyframe failures #1 and #2 recreate HW decoder first; #3 allows SW fallback.
+        assert_eq!(
+            decide_hwram_error_action("vt error", false, true, 1),
+            HwRamErrorAction::RecreateHwAndRequestIdr
+        );
+        assert_eq!(
+            decide_hwram_error_action("vt error", false, true, 2),
+            HwRamErrorAction::RecreateHwAndRequestIdr
+        );
+        assert_eq!(
+            decide_hwram_error_action("vt error", false, true, 3),
+            HwRamErrorAction::FallbackSoft
+        );
+    }
+
+    #[test]
+    fn cap_tier_three_level_classification_and_legacy_fallback() {
+        // V2 mask: H.265 is Pure ASIC (Tier 2), I444_10BIT is Heavy HW (Tier 1), AV1 is Software (Tier 0).
+        let host_v2 = HW_CAP_PROBED
+            | HW_CAP_TIER_V2
+            | HW_CAP_H265
+            | HW_ASIC_H265
+            | HW_CAP_I444_10BIT;
+        assert_eq!(cap_tier(host_v2, HW_CAP_H265, HW_ASIC_H265), CapTier::PureAsic);
+        assert_eq!(
+            cap_tier(host_v2, HW_CAP_I444_10BIT, HW_ASIC_I444_10BIT),
+            CapTier::HeavyHw
+        );
+        assert_eq!(cap_tier(host_v2, HW_CAP_AV1, HW_ASIC_AV1), CapTier::Software);
+
+        // Client V2 mask: H.265 Pure ASIC (Tier 2), I444_10BIT Pure ASIC (Tier 2).
+        let client_v2 = HW_CAP_PROBED
+            | HW_CAP_TIER_V2
+            | HW_CAP_H265
+            | HW_ASIC_H265
+            | HW_CAP_I444_10BIT
+            | HW_ASIC_I444_10BIT;
+        // Effective tier = min(host, client).
+        assert_eq!(
+            effective_cap_tier(host_v2, client_v2, true, HW_CAP_H265, HW_ASIC_H265),
+            CapTier::PureAsic
+        );
+        assert_eq!(
+            effective_cap_tier(host_v2, client_v2, true, HW_CAP_I444_10BIT, HW_ASIC_I444_10BIT),
+            CapTier::HeavyHw
+        );
+        assert_eq!(
+            effective_cap_tier(host_v2, client_v2, true, HW_CAP_AV1, HW_ASIC_AV1),
+            CapTier::Software
+        );
+
+        // Legacy peer (HW_CAP_PROBED without HW_CAP_TIER_V2): conservative inference.
+        let legacy = HW_CAP_PROBED | HW_CAP_H265 | HW_CAP_I444_8BIT;
+        assert_eq!(cap_tier(legacy, HW_CAP_H265, HW_ASIC_H265), CapTier::PureAsic);
+        assert_eq!(
+            cap_tier(legacy, HW_CAP_I444_8BIT, HW_ASIC_I444_8BIT),
+            CapTier::HeavyHw
+        );
+    }
+
+    #[test]
+    fn scene_policy_four_scene_conflict_matrix() {
+        // Only Editing permits SW VP9 4:4:4 fallback on Tier 0.
+        assert!(!CodecScenePolicy::Office.allows_sw_i444());
+        assert!(!CodecScenePolicy::Cinema.allows_sw_i444());
+        assert!(CodecScenePolicy::Editing.allows_sw_i444());
+        assert!(!CodecScenePolicy::Gaming.allows_sw_i444());
+
+        // HDR10 vs 4:4:4 conflict when 10-bit 4:4:4 coexistence is unavailable:
+        // - Editing: 4:4:4 always wins (even SW).
+        assert!(CodecScenePolicy::Editing.prioritize_i444_over_hdr10(true));
+        assert!(CodecScenePolicy::Editing.prioritize_i444_over_hdr10(false));
+        // - Office: 4:4:4 wins only when HW 4:4:4 is available.
+        assert!(CodecScenePolicy::Office.prioritize_i444_over_hdr10(true));
+        assert!(!CodecScenePolicy::Office.prioritize_i444_over_hdr10(false));
+        // - Cinema & Gaming: HDR10 always wins.
+        assert!(!CodecScenePolicy::Cinema.prioritize_i444_over_hdr10(true));
+        assert!(!CodecScenePolicy::Cinema.prioritize_i444_over_hdr10(false));
+        assert!(!CodecScenePolicy::Gaming.prioritize_i444_over_hdr10(true));
+        assert!(!CodecScenePolicy::Gaming.prioritize_i444_over_hdr10(false));
+    }
+
+    #[test]
+    fn local_hardware_profile_json_is_ssot_with_hw_caps_masks() {
+        let (enc_mask, dec_mask) = local_hw_caps_masks();
+        assert_ne!(enc_mask & HW_CAP_TIER_V2, 0);
+        assert_ne!(dec_mask & HW_CAP_TIER_V2, 0);
+        let parsed: hbb_common::serde_json::Value =
+            hbb_common::serde_json::from_str(&local_hardware_profile_json())
+                .expect("valid profile json");
+        assert_eq!(
+            parsed["encode_tiers"]["h265"].as_u64().unwrap() as u8,
+            cap_tier(enc_mask, HW_CAP_H265, HW_ASIC_H265).as_u8()
+        );
+        assert_eq!(
+            parsed["decode_tiers"]["h265"].as_u64().unwrap() as u8,
+            cap_tier(dec_mask, HW_CAP_H265, HW_ASIC_H265).as_u8()
+        );
+        assert_eq!(
+            parsed["encode_tiers"]["i444_10bit"].as_u64().unwrap() as u8,
+            cap_tier(enc_mask, HW_CAP_I444_10BIT, HW_ASIC_I444_10BIT).as_u8()
+        );
+        assert_eq!(
+            parsed["decode_tiers"]["i444_10bit"].as_u64().unwrap() as u8,
+            cap_tier(dec_mask, HW_CAP_I444_10BIT, HW_ASIC_I444_10BIT).as_u8()
+        );
+        assert_eq!(
+            parsed["encode"]["i444_10bit"].as_bool().unwrap(),
+            cap_tier(enc_mask, HW_CAP_I444_10BIT, HW_ASIC_I444_10BIT).is_hw()
+        );
     }
 }

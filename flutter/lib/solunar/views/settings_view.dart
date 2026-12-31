@@ -2747,36 +2747,113 @@ class _LocalHardwareProfileCardState extends State<_LocalHardwareProfileCard> {
     }
   }
 
-  Widget _capChip(SolunarColors c, String label, bool supported) {
+  static const Color _kTierPureAsic = Color(0xFFF5B963);
+  static const Color _kTierHeavyHw = Color(0xFF818CF8);
+  static const Color _kTierSoftware = Color(0xFF525C72);
+
+  int _tierOf(
+    Map<String, dynamic> tiers,
+    Map<String, dynamic> bools,
+    String key,
+  ) {
+    final raw = tiers[key];
+    if (raw is num) {
+      return raw.toInt().clamp(0, 2);
+    }
+    return bools[key] == true ? 1 : 0;
+  }
+
+  Widget _capChip(SolunarColors c, String label, int tier) {
+    final Color fg;
+    final Color bg;
+    final Color border;
+    if (tier >= 2) {
+      fg = _kTierPureAsic;
+      bg = _kTierPureAsic.withOpacity(0.14);
+      border = _kTierPureAsic.withOpacity(0.45);
+    } else if (tier == 1) {
+      fg = _kTierHeavyHw;
+      bg = _kTierHeavyHw.withOpacity(0.14);
+      border = _kTierHeavyHw.withOpacity(0.42);
+    } else {
+      fg = c.textTertiary;
+      bg = c.bgInput;
+      border = c.borderSubtle;
+    }
+
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
       decoration: BoxDecoration(
-        color: supported ? c.accentPrimarySoft : c.bgInput,
+        color: bg,
         borderRadius: BorderRadius.circular(6),
-        border: Border.all(
-          color: supported ? c.borderAccent : c.borderSubtle,
-        ),
+        border: Border.all(color: border),
       ),
-      child: Text(
-        label,
-        style: TextStyle(
-          fontFamily: SolunarTheme.monoFont,
-          fontSize: 11,
-          fontWeight: supported ? FontWeight.w600 : FontWeight.w400,
-          color: supported ? c.accentPrimary : c.textTertiary,
-        ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Container(
+            width: 5.5,
+            height: 5.5,
+            decoration: BoxDecoration(
+              color: tier >= 2
+                  ? _kTierPureAsic
+                  : (tier == 1 ? _kTierHeavyHw : _kTierSoftware),
+              shape: BoxShape.circle,
+            ),
+          ),
+          const SizedBox(width: 5),
+          Text(
+            label,
+            style: TextStyle(
+              fontFamily: SolunarTheme.monoFont,
+              fontSize: 11,
+              fontWeight: tier > 0 ? FontWeight.w600 : FontWeight.w400,
+              color: fg,
+            ),
+          ),
+        ],
       ),
     );
   }
 
-  Widget _capRow(SolunarColors c, String title, Map<String, dynamic> caps) {
+  Widget _tierLegendDot(SolunarColors c, Color dotColor, String label) {
     return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Container(
+          width: 6.5,
+          height: 6.5,
+          decoration: BoxDecoration(color: dotColor, shape: BoxShape.circle),
+        ),
+        const SizedBox(width: 4),
+        Text(
+          st(label),
+          style: TextStyle(fontSize: 11, color: c.textTertiary),
+        ),
+      ],
+    );
+  }
+
+  Widget _capRow(
+    SolunarColors c,
+    String title,
+    Map<String, dynamic> caps,
+    Map<String, dynamic> tiers,
+  ) {
+    final sdr10Tier = _tierOf(tiers, caps, 'sdr10');
+    final hdr10Tier = _tierOf(tiers, caps, 'hdr10');
+    final tenBitTier = sdr10Tier > hdr10Tier ? sdr10Tier : hdr10Tier;
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         SizedBox(
           width: 76,
-          child: Text(
-            st(title),
-            style: TextStyle(fontSize: 12, color: c.textSecondary),
+          child: Padding(
+            padding: const EdgeInsets.only(top: 3),
+            child: Text(
+              st(title),
+              style: TextStyle(fontSize: 12, color: c.textSecondary),
+            ),
           ),
         ),
         Expanded(
@@ -2784,13 +2861,13 @@ class _LocalHardwareProfileCardState extends State<_LocalHardwareProfileCard> {
             spacing: 6,
             runSpacing: 6,
             children: [
-              _capChip(c, 'H.264', caps['h264'] == true),
-              _capChip(c, 'H.265', caps['h265'] == true),
-              _capChip(c, 'AV1', caps['av1'] == true),
-              _capChip(c, '10-bit', caps['sdr10'] == true || caps['hdr10'] == true),
-              _capChip(c, 'HDR10', caps['hdr10'] == true),
-              _capChip(c, '4:4:4 8-bit', caps['i444_8bit'] == true),
-              _capChip(c, '4:4:4 10-bit', caps['i444_10bit'] == true),
+              _capChip(c, 'H.264', _tierOf(tiers, caps, 'h264')),
+              _capChip(c, 'H.265', _tierOf(tiers, caps, 'h265')),
+              _capChip(c, 'AV1', _tierOf(tiers, caps, 'av1')),
+              _capChip(c, '10-bit', tenBitTier),
+              _capChip(c, 'HDR10', hdr10Tier),
+              _capChip(c, '4:4:4 8-bit', _tierOf(tiers, caps, 'i444_8bit')),
+              _capChip(c, '4:4:4 10-bit', _tierOf(tiers, caps, 'i444_10bit')),
             ],
           ),
         ),
@@ -2849,6 +2926,10 @@ class _LocalHardwareProfileCardState extends State<_LocalHardwareProfileCard> {
         (profile['encode'] as Map?)?.cast<String, dynamic>() ?? const {};
     final decodeCaps =
         (profile['decode'] as Map?)?.cast<String, dynamic>() ?? const {};
+    final encodeTiers =
+        (profile['encode_tiers'] as Map?)?.cast<String, dynamic>() ?? const {};
+    final decodeTiers =
+        (profile['decode_tiers'] as Map?)?.cast<String, dynamic>() ?? const {};
 
     String formatGpu(Map gpu) {
       final name = (gpu['name'] as String?)?.trim() ?? 'Unknown GPU';
@@ -2894,9 +2975,19 @@ class _LocalHardwareProfileCardState extends State<_LocalHardwareProfileCard> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              _capRow(c, '硬件编码', encodeCaps),
+              _capRow(c, '硬件编码', encodeCaps, encodeTiers),
               const SizedBox(height: 8),
-              _capRow(c, '硬件解码', decodeCaps),
+              _capRow(c, '硬件解码', decodeCaps, decodeTiers),
+              const SizedBox(height: 10),
+              Wrap(
+                spacing: 14,
+                runSpacing: 4,
+                children: [
+                  _tierLegendDot(c, _kTierPureAsic, '纯 ASIC 零拷贝'),
+                  _tierLegendDot(c, _kTierHeavyHw, '高开销硬编解'),
+                  _tierLegendDot(c, _kTierSoftware, '纯软或不支持'),
+                ],
+              ),
             ],
           ),
         ),

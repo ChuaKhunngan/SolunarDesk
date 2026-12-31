@@ -727,8 +727,16 @@ fn run(vs: VideoService) -> ResultType<()> {
         // capturer so we never enter a cap_p010=true / enc_p010=false SWITCH loop.
         scrap::quartz::set_hdr10_active(false);
         scrap::quartz::set_sdr10_active(false);
-    } else if !scrap::codec::prefer_10bit_sdr() {
-        scrap::quartz::set_sdr10_active(false);
+        scrap::quartz::set_i444_active(false);
+    } else {
+        if !scrap::codec::prefer_10bit_sdr() {
+            scrap::quartz::set_sdr10_active(false);
+        }
+        let allow_10bit_i444 = Encoder::prefer_i444()
+            && Encoder::can_hw_10bit_444()
+            && !scrap::quartz::I444_10BIT_CAPTURE_UNSUPPORTED
+                .load(std::sync::atomic::Ordering::Relaxed);
+        scrap::quartz::set_i444_active(allow_10bit_i444);
     }
     let mut c = get_capturer(vs.source, display_idx, last_portable_service_running)?;
     #[cfg(windows)]
@@ -765,6 +773,9 @@ fn run(vs: VideoService) -> ResultType<()> {
     #[cfg(all(target_os = "macos", feature = "hwcodec"))]
     let cap_was_p010 = scrap::quartz::HDR10_ACTIVE.load(std::sync::atomic::Ordering::Relaxed)
         || scrap::quartz::SDR10_ACTIVE.load(std::sync::atomic::Ordering::Relaxed);
+    #[cfg(all(target_os = "macos", feature = "hwcodec"))]
+    let cap_was_i444 =
+        cap_was_p010 && scrap::quartz::I444_ACTIVE.load(std::sync::atomic::Ordering::Relaxed);
     let (mut encoder, encoder_cfg, codec_format, use_i444, recorder) = match setup_encoder(
         &c,
         sp.name(),
@@ -808,11 +819,26 @@ fn run(vs: VideoService) -> ResultType<()> {
             if !enc_is_p010 {
                 scrap::quartz::set_hdr10_active(false);
                 scrap::quartz::set_sdr10_active(false);
+                scrap::quartz::set_i444_active(false);
             }
             log::info!(
                 "switch due to macOS P010 capturer/encoder pixel format sync (cap_p010={}, enc_p010={})",
                 cap_was_p010,
                 enc_is_p010
+            );
+            bail!("SWITCH");
+        }
+        let enc_wants_10bit_i444 = enc_is_p010
+            && use_i444
+            && Encoder::can_hw_10bit_444()
+            && !scrap::quartz::I444_10BIT_CAPTURE_UNSUPPORTED
+                .load(std::sync::atomic::Ordering::Relaxed);
+        if cap_was_i444 != enc_wants_10bit_i444 {
+            scrap::quartz::set_i444_active(enc_wants_10bit_i444);
+            log::info!(
+                "switch due to macOS 10-bit 4:4:4 capturer/encoder pixel format sync (cap_i444={}, enc_i444={})",
+                cap_was_i444,
+                enc_wants_10bit_i444
             );
             bail!("SWITCH");
         }
