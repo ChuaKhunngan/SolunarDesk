@@ -2989,9 +2989,9 @@ class _LocalHardwareProfileCardState extends State<_LocalHardwareProfileCard> {
                 spacing: 14,
                 runSpacing: 4,
                 children: [
-                  _tierLegendDot(c, _kTierPureAsic, '原生硬件直通'),
-                  _tierLegendDot(c, _kTierHeavyHw, 'GPU 辅助硬编解'),
-                  _tierLegendDot(c, _kTierSoftware, '软件处理 / 不支持'),
+                  _tierLegendDot(c, _kTierPureAsic, 'GPU 零拷贝'),
+                  _tierLegendDot(c, _kTierHeavyHw, 'GPU'),
+                  _tierLegendDot(c, _kTierSoftware, 'CPU / 不可用'),
                 ],
               ),
             ],

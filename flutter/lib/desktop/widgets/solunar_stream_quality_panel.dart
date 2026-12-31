@@ -113,16 +113,16 @@ class _SolunarStreamQualityPanelState extends State<SolunarStreamQualityPanel> {
     return _kTierSoftwareColor;
   }
 
-  static String _tierShortLabel(int tier) {
-    if (tier >= 2) return '原生硬件';
-    if (tier == 1) return 'GPU 辅助';
-    return '软件';
+  static String _tierShortLabel(int tier, {bool allowCpuFallback = true}) {
+    if (tier >= 2) return '零拷贝';
+    if (tier == 1) return 'GPU';
+    return allowCpuFallback ? 'CPU' : '不可用';
   }
 
   static String _localizedReason(String code, String label, String fallback) {
     switch (code) {
       case 'heavy_hw':
-        return st('{codec} 使用 GPU 辅助硬编解', {'codec': label});
+        return st('{codec} 使用 GPU 处理（非零拷贝）', {'codec': label});
       case 'host_unsupported':
         return st('远程主机不支持 {codec} 硬件编码', {'codec': label});
       case 'client_unsupported':
@@ -431,7 +431,7 @@ class _SolunarStreamQualityPanelState extends State<SolunarStreamQualityPanel> {
     // Enforce 4-scene 4:4:4 & HDR10 negotiation contract on preset switch.
     if (wantI444 && _tierI444Any == 0) {
       if (spec.id == 'editing') {
-        notice = st('剪辑模式当前无 4:4:4 硬件编解码，已启用 VP9 4:4:4 软件编解码（色彩准确度优先）');
+        notice = st('剪辑模式当前无 4:4:4 硬件编解码，已启用 VP9 4:4:4 CPU 软编解（色彩准确度优先）');
         noticeColor = _kTierSoftwareColor;
       } else {
         wantI444 = false;
@@ -465,8 +465,8 @@ class _SolunarStreamQualityPanelState extends State<SolunarStreamQualityPanel> {
     }
     if (wantI444 && _tierI444Any == 1 && notice.isEmpty) {
       notice = spec.id == 'gaming'
-          ? st('4:4:4 当前使用 GPU 辅助硬编解，可能增加显卡负载并影响游戏帧率')
-          : st('4:4:4 当前使用 GPU 辅助硬编解');
+          ? st('4:4:4 当前使用 GPU 处理（非零拷贝），可能增加显卡负载并影响游戏帧率')
+          : st('4:4:4 当前使用 GPU 处理（非零拷贝）');
       noticeColor = _kTierHeavyHwColor;
     }
 
@@ -562,8 +562,8 @@ class _SolunarStreamQualityPanelState extends State<SolunarStreamQualityPanel> {
 
     if (codec == 'vp9') {
       final notice = (_hdr10 || _sdr10bit)
-          ? st('VP9 为软件编解码且仅支持 8-bit，10-bit 与 HDR10 将自动切换为 8-bit')
-          : st('已选择 VP9 软件编解码（CPU 占用较高）');
+          ? st('VP9 为 CPU 软编解且仅支持 8-bit，10-bit 与 HDR10 将自动切换为 8-bit')
+          : st('已选择 VP9 CPU 软编解（CPU 占用较高）');
       setState(() {
         _codec = 'vp9';
         _policyNotice = notice;
@@ -591,7 +591,7 @@ class _SolunarStreamQualityPanelState extends State<SolunarStreamQualityPanel> {
                     }),
               'codec': _codecDisplayName(fallback),
             })
-          : st('{reason}，已切换至软件编解码', {
+          : st('{reason}，已切换至 CPU 软编解', {
               'reason': reason.isNotEmpty
                   ? reason
                   : st('两端暂不支持硬件编解码'),
@@ -614,7 +614,7 @@ class _SolunarStreamQualityPanelState extends State<SolunarStreamQualityPanel> {
       notice = st('H.264 仅支持 8-bit，HDR10 与 10-bit 将自动切换为 8-bit');
       noticeColor = _kTierPureAsicColor;
     } else if (tier == 1 && _scenePolicy == 'gaming') {
-      notice = st('{codec} 当前使用 GPU 辅助硬编解，可能增加显卡负载并影响游戏帧率', {
+      notice = st('{codec} 当前使用 GPU 处理（非零拷贝），可能增加显卡负载并影响游戏帧率', {
         'codec': _codecDisplayName(codec),
       });
       noticeColor = _kTierHeavyHwColor;
@@ -771,7 +771,7 @@ class _SolunarStreamQualityPanelState extends State<SolunarStreamQualityPanel> {
           _localizedReason(_i444ReasonCode, '4:4:4', _i444Reason);
       setState(() {
         _i444 = false;
-        _policyNotice = st('{reason}；{scene}模式不启用软件 4:4:4，可切换至「剪辑」模式使用 VP9 4:4:4', {
+        _policyNotice = st('{reason}；{scene}模式不启用 CPU 4:4:4，可切换至「剪辑」模式使用 VP9 4:4:4', {
           'reason': i444ReasonText.isNotEmpty
               ? i444ReasonText
               : st('两端暂不支持 4:4:4 硬件编解码'),
@@ -815,9 +815,9 @@ class _SolunarStreamQualityPanelState extends State<SolunarStreamQualityPanel> {
         }
         if (_tierI444Any == 1) {
           notice = _scenePolicy == 'gaming'
-              ? st('4:4:4 当前使用 GPU 辅助硬编解，可能增加显卡负载并影响游戏帧率')
+              ? st('4:4:4 当前使用 GPU 处理（非零拷贝），可能增加显卡负载并影响游戏帧率')
               : (notice.isEmpty
-                  ? st('4:4:4 当前使用 GPU 辅助硬编解')
+                  ? st('4:4:4 当前使用 GPU 处理（非零拷贝）')
                   : notice);
           noticeColor = _kTierHeavyHwColor;
         }
@@ -826,7 +826,7 @@ class _SolunarStreamQualityPanelState extends State<SolunarStreamQualityPanel> {
         if (_codec != 'vp9' && _codec != 'auto') {
           nextCodec = 'auto';
         }
-        notice = st('剪辑模式已启用 VP9 4:4:4 软件编解码（优先保证色彩准确度，帧率受 CPU 性能影响）');
+        notice = st('剪辑模式已启用 VP9 4:4:4 CPU 软编解（优先保证色彩准确度，帧率受 CPU 性能影响）');
         noticeColor = _kTierSoftwareColor;
       }
     }
@@ -1052,11 +1052,11 @@ class _SolunarStreamQualityPanelState extends State<SolunarStreamQualityPanel> {
                   children: [
                     _sectionLabel(st('视频编码'), mutedText),
                     const Spacer(),
-                    _tierLegendItem(_kTierPureAsicColor, st('原生硬件')),
+                    _tierLegendItem(_kTierPureAsicColor, st('零拷贝')),
                     const SizedBox(width: 8),
-                    _tierLegendItem(_kTierHeavyHwColor, st('GPU 辅助')),
+                    _tierLegendItem(_kTierHeavyHwColor, st('GPU')),
                     const SizedBox(width: 8),
-                    _tierLegendItem(_kTierSoftwareColor, st('软件')),
+                    _tierLegendItem(_kTierSoftwareColor, st('CPU')),
                   ],
                 ),
                 const SizedBox(height: 6),
@@ -1113,7 +1113,7 @@ class _SolunarStreamQualityPanelState extends State<SolunarStreamQualityPanel> {
                   value: _hdr10,
                   onChanged: _toggleHdr10,
                   accent: _colorForTier(_tierHdr10),
-                  badge: st(_tierShortLabel(_tierHdr10)),
+                  badge: st(_tierShortLabel(_tierHdr10, allowCpuFallback: false)),
                   badgeColor: _colorForTier(_tierHdr10),
                 ),
                 _toggleRow(
@@ -1121,7 +1121,7 @@ class _SolunarStreamQualityPanelState extends State<SolunarStreamQualityPanel> {
                   value: _sdr10bit,
                   onChanged: _toggleSdr10bit,
                   accent: _colorForTier(_tierSdr10),
-                  badge: st(_tierShortLabel(_tierSdr10)),
+                  badge: st(_tierShortLabel(_tierSdr10, allowCpuFallback: false)),
                   badgeColor: _colorForTier(_tierSdr10),
                 ),
                 _toggleRow(
@@ -1133,7 +1133,7 @@ class _SolunarStreamQualityPanelState extends State<SolunarStreamQualityPanel> {
                       ? '10-bit · ${st(_tierShortLabel(_tierI44410Bit))}'
                       : (_tierI444Any > 0
                           ? st(_tierShortLabel(_tierI444Any))
-                          : (_i444 ? st('软件 4:4:4') : st('软件'))),
+                          : (_i444 ? st('CPU 4:4:4') : st('CPU'))),
                   badgeColor: _colorForTier(_tierI444Any),
                 ),
                 if (_hdr10 && _i444 && _canCoexistHdr10I444)
