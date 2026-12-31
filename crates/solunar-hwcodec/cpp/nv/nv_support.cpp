@@ -59,6 +59,122 @@ int nv_decode_driver_support() {
   }
 }
 
+#ifdef _WIN32
+// Genuinely probes whether the active NVENC driver/GPU accepts a real D3D11
+// 4:4:4 (8-bit or 10-bit) encoder initialization + DXGI texture registration
+// without hardcoding GPU architectures.
+static bool probeNvencD3D11Profile(ID3D11Device *d3dDev,
+                                   NV_ENCODE_API_FUNCTION_LIST &fn,
+                                   const GUID &codecGuid, bool use444,
+                                   bool use10Bit) {
+  if (!d3dDev || !fn.nvEncOpenEncodeSessionEx ||
+      !fn.nvEncGetEncodePresetConfigEx || !fn.nvEncInitializeEncoder ||
+      !fn.nvEncRegisterResource || !fn.nvEncUnregisterResource ||
+      !fn.nvEncDestroyEncoder) {
+    return false;
+  }
+
+  void *enc = nullptr;
+  NV_ENC_OPEN_ENCODE_SESSION_EX_PARAMS openParams = {};
+  openParams.version = NV_ENC_OPEN_ENCODE_SESSION_EX_PARAMS_VER;
+  openParams.deviceType = NV_ENC_DEVICE_TYPE_DIRECTX;
+  openParams.device = d3dDev;
+  openParams.apiVersion = NVENCAPI_VERSION;
+  if (fn.nvEncOpenEncodeSessionEx(&openParams, &enc) != NV_ENC_SUCCESS ||
+      !enc) {
+    return false;
+  }
+
+  bool ok = false;
+  NV_ENC_PRESET_CONFIG presetCfg = {};
+  presetCfg.version = NV_ENC_PRESET_CONFIG_VER;
+  presetCfg.presetCfg.version = NV_ENC_CONFIG_VER;
+
+  GUID chosenPreset = NV_ENC_PRESET_P1_GUID;
+  NV_ENC_TUNING_INFO chosenTuning = NV_ENC_TUNING_INFO_ULTRA_LOW_LATENCY;
+  NVENCSTATUS pst = fn.nvEncGetEncodePresetConfigEx(
+      enc, codecGuid, chosenPreset, chosenTuning, &presetCfg);
+  if (pst != NV_ENC_SUCCESS) {
+    chosenTuning = NV_ENC_TUNING_INFO_LOW_LATENCY;
+    pst = fn.nvEncGetEncodePresetConfigEx(enc, codecGuid, chosenPreset,
+                                          chosenTuning, &presetCfg);
+  }
+  if (pst != NV_ENC_SUCCESS) {
+    chosenPreset = NV_ENC_PRESET_P4_GUID;
+    chosenTuning = NV_ENC_TUNING_INFO_HIGH_QUALITY;
+    pst = fn.nvEncGetEncodePresetConfigEx(enc, codecGuid, chosenPreset,
+                                          chosenTuning, &presetCfg);
+  }
+
+  if (pst == NV_ENC_SUCCESS) {
+    NV_ENC_CONFIG cfg = presetCfg.presetCfg;
+    cfg.version = NV_ENC_CONFIG_VER;
+    if (std::memcmp(&codecGuid, &NV_ENC_CODEC_HEVC_GUID, sizeof(GUID)) == 0) {
+      if (use444) {
+        cfg.profileGUID = NV_ENC_HEVC_PROFILE_FREXT_GUID;
+        cfg.encodeCodecConfig.hevcConfig.chromaFormatIDC = 3;
+      }
+      cfg.encodeCodecConfig.hevcConfig.pixelBitDepthMinus8 = use10Bit ? 2 : 0;
+    } else if (std::memcmp(&codecGuid, &NV_ENC_CODEC_H264_GUID, sizeof(GUID)) ==
+               0) {
+      if (use444) {
+        cfg.profileGUID = NV_ENC_H264_PROFILE_HIGH_444_GUID;
+        cfg.encodeCodecConfig.h264Config.chromaFormatIDC = 3;
+      }
+    }
+
+    NV_ENC_INITIALIZE_PARAMS initParams = {};
+    initParams.version = NV_ENC_INITIALIZE_PARAMS_VER;
+    initParams.encodeGUID = codecGuid;
+    initParams.presetGUID = chosenPreset;
+    initParams.tuningInfo = chosenTuning;
+    initParams.encodeWidth = 256;
+    initParams.encodeHeight = 256;
+    initParams.darWidth = 256;
+    initParams.darHeight = 256;
+    initParams.frameRateNum = 60;
+    initParams.frameRateDen = 1;
+    initParams.enablePTD = 1;
+    initParams.encodeConfig = &cfg;
+
+    if (fn.nvEncInitializeEncoder(enc, &initParams) == NV_ENC_SUCCESS) {
+      D3D11_TEXTURE2D_DESC texDesc = {};
+      texDesc.Width = 256;
+      texDesc.Height = 256;
+      texDesc.MipLevels = 1;
+      texDesc.ArraySize = 1;
+      texDesc.Format = use10Bit ? DXGI_FORMAT_R10G10B10A2_UNORM
+                                : DXGI_FORMAT_B8G8R8A8_UNORM;
+      texDesc.SampleDesc.Count = 1;
+      texDesc.Usage = D3D11_USAGE_DEFAULT;
+      texDesc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+
+      Microsoft::WRL::ComPtr<ID3D11Texture2D> tex;
+      if (SUCCEEDED(d3dDev->CreateTexture2D(&texDesc, nullptr, &tex)) && tex) {
+        NV_ENC_REGISTER_RESOURCE reg = {};
+        reg.version = NV_ENC_REGISTER_RESOURCE_VER;
+        reg.resourceType = NV_ENC_INPUT_RESOURCE_TYPE_DIRECTX;
+        reg.resourceToRegister = tex.Get();
+        reg.width = 256;
+        reg.height = 256;
+        reg.pitch = 0;
+        reg.bufferFormat = use10Bit ? NV_ENC_BUFFER_FORMAT_ABGR10
+                                    : NV_ENC_BUFFER_FORMAT_ARGB;
+        reg.bufferUsage = NV_ENC_INPUT_IMAGE;
+        if (fn.nvEncRegisterResource(enc, &reg) == NV_ENC_SUCCESS &&
+            reg.registeredResource) {
+          ok = true;
+          fn.nvEncUnregisterResource(enc, reg.registeredResource);
+        }
+      }
+    }
+  }
+
+  fn.nvEncDestroyEncoder(enc);
+  return ok;
+}
+#endif
+
 int nv_query_hw_caps(NvHwCaps *out) {
   if (!out)
     return -1;
@@ -108,6 +224,10 @@ int nv_query_hw_caps(NvHwCaps *out) {
           openParams.device = d3dDev.Get();
           openParams.apiVersion = NVENCAPI_VERSION;
 
+          bool capHevc444_8 = false;
+          bool capHevc444_10 = false;
+          bool capH264_444 = false;
+
           if (fn.nvEncOpenEncodeSessionEx(&openParams, &encoder) ==
                   NV_ENC_SUCCESS &&
               encoder) {
@@ -150,14 +270,14 @@ int nv_query_hw_caps(NvHwCaps *out) {
                   if (c10)
                     out->enc_10bit = 1;
                   if (c444)
-                    out->enc_i444_8bit = 1;
+                    capHevc444_8 = true;
                   if (c10 && c444)
-                    out->enc_i444_10bit = 1;
+                    capHevc444_10 = true;
                 }
                 if (hasGuid(NV_ENC_CODEC_H264_GUID)) {
                   if (queryCap(NV_ENC_CODEC_H264_GUID,
                                NV_ENC_CAPS_SUPPORT_YUV444_ENCODE) != 0) {
-                    out->enc_i444_8bit = 1;
+                    capH264_444 = true;
                   }
                 }
                 if (hasGuid(NV_ENC_CODEC_AV1_GUID)) {
@@ -168,8 +288,26 @@ int nv_query_hw_caps(NvHwCaps *out) {
                 }
               }
             }
+            // Destroy cap-query session before opening real D3D11 profile probes
+            // so we never hold two concurrent NVENC sessions on consumer GPUs.
             fn.nvEncDestroyEncoder(encoder);
             encoder = nullptr;
+          }
+
+          if (capHevc444_8 &&
+              probeNvencD3D11Profile(d3dDev.Get(), fn, NV_ENC_CODEC_HEVC_GUID,
+                                     true, false)) {
+            out->enc_i444_8bit = 1;
+          } else if (capH264_444 &&
+                     probeNvencD3D11Profile(d3dDev.Get(), fn,
+                                            NV_ENC_CODEC_H264_GUID, true,
+                                            false)) {
+            out->enc_i444_8bit = 1;
+          }
+          if (capHevc444_10 &&
+              probeNvencD3D11Profile(d3dDev.Get(), fn, NV_ENC_CODEC_HEVC_GUID,
+                                     true, true)) {
+            out->enc_i444_10bit = 1;
           }
         }
       }

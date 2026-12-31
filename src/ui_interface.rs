@@ -503,10 +503,14 @@ pub fn set_auth_option(key: String, value: String) -> hbb_common::ResultType<()>
 
 #[inline]
 pub fn set_option(key: String, value: String) {
-    if key == crate::net_kernel::OPTION_NET_KERNEL_INFO
-        || key == scrap::codec::OPTION_LOCAL_HW_PROFILE
-    {
+    if key == crate::net_kernel::OPTION_NET_KERNEL_INFO {
         // Read-only computed diagnostic JSON.
+        return;
+    }
+    if key == scrap::codec::OPTION_LOCAL_HW_PROFILE {
+        if value == "redetect" {
+            scrap::codec::invalidate_local_hw_caps_cache();
+        }
         return;
     }
     if key == crate::net_kernel::OPTION_NET_PLUGIN_PATH {

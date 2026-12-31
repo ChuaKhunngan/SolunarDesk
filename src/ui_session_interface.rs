@@ -618,7 +618,7 @@ impl<T: InvokeUiSession> Session<T> {
             effective_cap_tier(host_mask, dec_mask, dec_probed, hw_bit, asic_bit)
         };
 
-        let reason_for = |hw_bit: u32, asic_bit: u32, label: &str| -> String {
+        let reason_code_for = |hw_bit: u32, asic_bit: u32| -> &'static str {
             let h = cap_tier(host_mask, hw_bit, asic_bit);
             let c = if dec_probed {
                 cap_tier(dec_mask, hw_bit, asic_bit)
@@ -627,16 +627,25 @@ impl<T: InvokeUiSession> Session<T> {
             };
             match (h.is_hw(), c.is_hw()) {
                 (true, true) => {
-                    let eff = h.min(c);
-                    if eff == CapTier::HeavyHw {
-                        format!("{label} 使用 GPU 3D/内存辅助硬编解（高开销）")
+                    if h.min(c) == CapTier::HeavyHw {
+                        "heavy_hw"
                     } else {
-                        String::new()
+                        "none"
                     }
                 }
-                (false, true) => format!("远程主机不支持 {label} 硬件编码"),
-                (true, false) => format!("本机不支持 {label} 硬件解码"),
-                (false, false) => format!("两端均不支持 {label} 硬件编解码"),
+                (false, true) => "host_unsupported",
+                (true, false) => "client_unsupported",
+                (false, false) => "both_unsupported",
+            }
+        };
+
+        let reason_for = |hw_bit: u32, asic_bit: u32, label: &str| -> String {
+            match reason_code_for(hw_bit, asic_bit) {
+                "heavy_hw" => format!("{label} 使用 GPU 辅助硬编解"),
+                "host_unsupported" => format!("远程主机不支持 {label} 硬件编码"),
+                "client_unsupported" => format!("本机不支持 {label} 硬件解码"),
+                "both_unsupported" => format!("两端均不支持 {label} 硬件编解码"),
+                _ => String::new(),
             }
         };
 
@@ -665,11 +674,11 @@ impl<T: InvokeUiSession> Session<T> {
             CapTier::Software
         };
 
-        let i444_reason = if hw_i444_any {
+        let i444_reason_code: &'static str = if hw_i444_any {
             if t_i444_any == CapTier::HeavyHw {
-                "4:4:4 走 GPU 3D/内存辅助硬编解（高开销）".to_string()
+                "heavy_hw"
             } else {
-                String::new()
+                "none"
             }
         } else {
             let h_any = cap_tier(host_mask, HW_CAP_I444_8BIT, HW_ASIC_I444_8BIT)
@@ -683,10 +692,18 @@ impl<T: InvokeUiSession> Session<T> {
                 true
             };
             match (h_any, c_any) {
-                (false, true) => "远程主机不支持 4:4:4 硬件编码".to_string(),
-                (true, false) => "本机不支持 4:4:4 硬件解码".to_string(),
-                _ => "两端均不支持 4:4:4 硬件编解码".to_string(),
+                (false, true) => "host_unsupported",
+                (true, false) => "client_unsupported",
+                _ => "both_unsupported",
             }
+        };
+
+        let i444_reason = match i444_reason_code {
+            "heavy_hw" => "4:4:4 使用 GPU 辅助硬编解".to_string(),
+            "host_unsupported" => "远程主机不支持 4:4:4 硬件编码".to_string(),
+            "client_unsupported" => "本机不支持 4:4:4 硬件解码".to_string(),
+            "both_unsupported" => "两端均不支持 4:4:4 硬件编解码".to_string(),
+            _ => String::new(),
         };
 
         serde_json::json!({
@@ -704,7 +721,7 @@ impl<T: InvokeUiSession> Session<T> {
             "hw_i444_any": hw_i444_any,
             "can_coexist_hdr10_i444": can_coexist_hdr10_i444,
             "can_coexist_sdr10_i444": can_coexist_sdr10_i444,
-            // 3-Tier SSOT values: 2 = Pure ASIC Zero-Copy (Gold), 1 = Heavy HW (Purple), 0 = Software (Dark Slate)
+            // 3-Tier SSOT values: 2 = Native Hardware Pass-through (Gold), 1 = GPU-Assisted HW (Purple), 0 = Software (Dark Slate)
             "tier_h264": t_h264.as_u8(),
             "tier_h265": t_h265.as_u8(),
             "tier_av1": t_av1.as_u8(),
@@ -714,6 +731,14 @@ impl<T: InvokeUiSession> Session<T> {
             "tier_i444_10bit": t_i444_10.as_u8(),
             "tier_i444_any": t_i444_any.as_u8(),
             "tier_coexist_hdr10_i444": tier_coexist_hdr10_i444.as_u8(),
+            "reason_codes": {
+                "h264": reason_code_for(HW_CAP_H264, HW_ASIC_H264),
+                "h265": reason_code_for(HW_CAP_H265, HW_ASIC_H265),
+                "av1": reason_code_for(HW_CAP_AV1, HW_ASIC_AV1),
+                "sdr10": reason_code_for(HW_CAP_SDR10, HW_ASIC_SDR10),
+                "hdr10": reason_code_for(HW_CAP_HDR10, HW_ASIC_HDR10),
+                "i444": i444_reason_code,
+            },
             "reasons": {
                 "h264": reason_for(HW_CAP_H264, HW_ASIC_H264, "H.264"),
                 "h265": reason_for(HW_CAP_H265, HW_ASIC_H265, "H.265"),

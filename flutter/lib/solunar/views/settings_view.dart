@@ -2721,11 +2721,17 @@ class _LocalHardwareProfileCardState extends State<_LocalHardwareProfileCard> {
     _loadProfile();
   }
 
-  Future<void> _loadProfile() async {
+  Future<void> _loadProfile({bool forceRedetect = false}) async {
     if (mounted && !_loading) {
       setState(() => _loading = true);
     }
     try {
+      if (forceRedetect) {
+        await bind.mainSetOption(
+          key: 'solunar-local-hw-profile',
+          value: 'redetect',
+        );
+      }
       final raw = await bind.mainGetOption(key: 'solunar-local-hw-profile');
       if (!mounted) return;
       if (raw != null && raw.trim().isNotEmpty) {
@@ -2912,7 +2918,7 @@ class _LocalHardwareProfileCardState extends State<_LocalHardwareProfileCard> {
             trailing: SolunarButton(
               label: '重新检测',
               small: true,
-              onPressed: _loadProfile,
+              onPressed: () => _loadProfile(forceRedetect: true),
             ),
           ),
         ],
@@ -2956,7 +2962,7 @@ class _LocalHardwareProfileCardState extends State<_LocalHardwareProfileCard> {
           trailing: SolunarButton(
             label: '重新检测',
             small: true,
-            onPressed: _loadProfile,
+            onPressed: () => _loadProfile(forceRedetect: true),
           ),
         ),
         _SettingRow(
@@ -2983,9 +2989,9 @@ class _LocalHardwareProfileCardState extends State<_LocalHardwareProfileCard> {
                 spacing: 14,
                 runSpacing: 4,
                 children: [
-                  _tierLegendDot(c, _kTierPureAsic, '纯 ASIC 零拷贝'),
-                  _tierLegendDot(c, _kTierHeavyHw, '高开销硬编解'),
-                  _tierLegendDot(c, _kTierSoftware, '纯软或不支持'),
+                  _tierLegendDot(c, _kTierPureAsic, '原生硬件直通'),
+                  _tierLegendDot(c, _kTierHeavyHw, 'GPU 辅助硬编解'),
+                  _tierLegendDot(c, _kTierSoftware, '软件处理 / 不支持'),
                 ],
               ),
             ],

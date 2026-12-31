@@ -199,9 +199,11 @@ struct MiniProbeEncOut {
 };
 
 static void miniProbeEncCallback(void *refCon, void *, OSStatus status,
-                                 VTEncodeInfoFlags, CMSampleBufferRef sbuf) {
+                                 VTEncodeInfoFlags infoFlags, CMSampleBufferRef sbuf) {
     MiniProbeEncOut *out = (MiniProbeEncOut *)refCon;
     if (!out || out->fmt || status != noErr || !sbuf) return;
+    if ((infoFlags & kVTEncodeInfo_FrameDropped) != 0) return;
+    if (CMSampleBufferGetTotalSampleSize(sbuf) == 0) return;
     CMFormatDescriptionRef f = CMSampleBufferGetFormatDescription(sbuf);
     if (f) {
         out->fmt = (CMFormatDescriptionRef)CFRetain(f);
@@ -221,9 +223,13 @@ static bool verifyHvcc444(CMFormatDescriptionRef fmt, int expectedBitDepthMinus8
     // ISO/IEC 14496-15 §8.3.3.1.2 HEVCDecoderConfigurationRecord:
     // byte 16 bits [1:0] = chromaFormat (1=4:2:0, 2=4:2:2, 3=4:4:4)
     // byte 17 bits [2:0] = bitDepthLumaMinus8 (0=8-bit, 2=10-bit)
+    // byte 18 bits [2:0] = bitDepthChromaMinus8 (0=8-bit, 2=10-bit)
     int chromaFormat = bytes[16] & 0x03;
     int bitDepthLumaMinus8 = bytes[17] & 0x07;
-    return (chromaFormat == 3) && (bitDepthLumaMinus8 >= expectedBitDepthMinus8);
+    int bitDepthChromaMinus8 = bytes[18] & 0x07;
+    return (chromaFormat == 3) &&
+           (bitDepthLumaMinus8 >= expectedBitDepthMinus8) &&
+           (bitDepthChromaMinus8 >= expectedBitDepthMinus8);
 }
 
 static bool probeMiniHevc444Encode(CFStringRef profileLevel, OSType pixFmt,
@@ -240,17 +246,21 @@ static bool probeMiniHevc444Encode(CFStringRef profileLevel, OSType pixFmt,
     if (requireHW) {
         CFDictionarySetValue(spec, kVTVideoEncoderSpecification_EnableHardwareAcceleratedVideoEncoder, kCFBooleanTrue);
         CFDictionarySetValue(spec, kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder, kCFBooleanTrue);
+    } else {
+        CFDictionarySetValue(spec, kVTVideoEncoderSpecification_EnableHardwareAcceleratedVideoEncoder, kCFBooleanFalse);
     }
 
     MiniProbeEncOut encOut;
     VTCompressionSessionRef session = NULL;
     OSStatus st = VTCompressionSessionCreate(
-        kCFAllocatorDefault, 64, 64, kCMVideoCodecType_HEVC, spec, NULL, NULL,
+        kCFAllocatorDefault, 128, 128, kCMVideoCodecType_HEVC, spec, NULL, NULL,
         miniProbeEncCallback, &encOut, &session);
     if (spec) CFRelease(spec);
     if (st != noErr || !session) return false;
 
-    VTSessionSetProperty(session, kVTCompressionPropertyKey_RealTime, kCFBooleanTrue);
+    if (requireHW) {
+        VTSessionSetProperty(session, kVTCompressionPropertyKey_RealTime, kCFBooleanTrue);
+    }
     st = VTSessionSetProperty(session, kVTCompressionPropertyKey_ProfileLevel, profileLevel);
     if (st != noErr) {
         VTCompressionSessionInvalidate(session);
@@ -271,19 +281,31 @@ static bool probeMiniHevc444Encode(CFStringRef profileLevel, OSType pixFmt,
         }
         if (hwOk) {
             CVPixelBufferRef pb = NULL;
-            if (CVPixelBufferCreate(kCFAllocatorDefault, 64, 64, pixFmt, NULL, &pb) == kCVReturnSuccess && pb) {
-                VTCompressionSessionEncodeFrame(session, pb, CMTimeMake(0, 60),
-                                                kCMTimeInvalid, NULL, NULL, NULL);
-                VTCompressionSessionCompleteFrames(session, kCMTimeInvalid);
+            bool encoded = false;
+            if (CVPixelBufferCreate(kCFAllocatorDefault, 128, 128, pixFmt, NULL, &pb) == kCVReturnSuccess && pb) {
+                OSStatus est = VTCompressionSessionEncodeFrame(
+                    session, pb, CMTimeMake(0, 60), kCMTimeInvalid, NULL, NULL, NULL);
+                OSStatus cst = VTCompressionSessionCompleteFrames(session, kCMTimeInvalid);
+                encoded = (est == noErr && cst == noErr);
                 CVPixelBufferRelease(pb);
             }
-            if (encOut.fmt && verifyHvcc444(encOut.fmt, expectedBitDepthMinus8)) {
+            if (encoded && requireHW) {
+                // Re-verify after encoding that VideoToolbox did not silently fall back to SW.
+                CFBooleanRef usingHWAfter = NULL;
+                OSStatus pstAfter = VTSessionCopyProperty(
+                    session, kVTCompressionPropertyKey_UsingHardwareAcceleratedVideoEncoder,
+                    kCFAllocatorDefault, (void **)&usingHWAfter);
+                hwOk = (pstAfter == noErr && usingHWAfter && CFBooleanGetValue(usingHWAfter));
+                if (usingHWAfter) CFRelease(usingHWAfter);
+            }
+            if (encoded && hwOk && encOut.fmt && encOut.sbuf &&
+                verifyHvcc444(encOut.fmt, expectedBitDepthMinus8)) {
                 ok = true;
                 if (outFmt) {
                     *outFmt = encOut.fmt;
                     encOut.fmt = NULL;
                 }
-                if (outSample && encOut.sbuf) {
+                if (outSample) {
                     *outSample = encOut.sbuf;
                     encOut.sbuf = NULL;
                 }
@@ -357,9 +379,28 @@ static void probeHardwareHevc444Profile(CFStringRef profileLevel, OSType pixFmt,
     if (probeMiniHevc444Encode(profileLevel, pixFmt, true, expectedBitDepthMinus8, &fmt, &sbuf)) {
         *outEncHw = 1;
     } else {
-        // Hardware 4:4:4 encode unavailable; synthesize a 64x64 4:4:4 CMSampleBuffer
-        // so we still probe real hardware 4:4:4 frame decode independently without hardcoding chips.
-        probeMiniHevc444Encode(profileLevel, pixFmt, false, expectedBitDepthMinus8, &fmt, &sbuf);
+        // Hardware 4:4:4 encode unavailable; synthesize a 128x128 4:4:4 CMSampleBuffer
+        // in software so hardware 4:4:4 decode is probed independently without chip hardcoding.
+        const OSType swCandidates10[] = {
+            kCVPixelFormatType_444YpCbCr10BiPlanarVideoRange,
+            kCVPixelFormatType_444YpCbCr10,
+            kCVPixelFormatType_ARGB2101010LEPacked,
+        };
+        const OSType swCandidates8[] = {
+            kCVPixelFormatType_444YpCbCr8,
+            kCVPixelFormatType_444YpCbCr8BiPlanarVideoRange,
+            kCVPixelFormatType_32BGRA,
+        };
+        const OSType *candidates = (expectedBitDepthMinus8 >= 2) ? swCandidates10 : swCandidates8;
+        const size_t count = (expectedBitDepthMinus8 >= 2)
+            ? (sizeof(swCandidates10) / sizeof(swCandidates10[0]))
+            : (sizeof(swCandidates8) / sizeof(swCandidates8[0]));
+        for (size_t i = 0; i < count && !(fmt && sbuf); ++i) {
+            if (fmt) { CFRelease(fmt); fmt = NULL; }
+            if (sbuf) { CFRelease(sbuf); sbuf = NULL; }
+            probeMiniHevc444Encode(profileLevel, candidates[i], false,
+                                   expectedBitDepthMinus8, &fmt, &sbuf);
+        }
     }
     if (fmt && sbuf) {
         if (probeMiniHevc444Decode(fmt, sbuf)) {

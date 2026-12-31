@@ -96,6 +96,12 @@ class _SolunarStreamQualityPanelState extends State<SolunarStreamQualityPanel> {
   String _hdr10Reason = '';
   String _sdr10Reason = '';
   String _i444Reason = '';
+  String _h264ReasonCode = '';
+  String _h265ReasonCode = '';
+  String _av1ReasonCode = '';
+  String _hdr10ReasonCode = '';
+  String _sdr10ReasonCode = '';
+  String _i444ReasonCode = '';
   String _policyNotice = '';
   Color _policyNoticeColor = _kTierPureAsicColor;
 
@@ -108,9 +114,24 @@ class _SolunarStreamQualityPanelState extends State<SolunarStreamQualityPanel> {
   }
 
   static String _tierShortLabel(int tier) {
-    if (tier >= 2) return 'ASIC';
-    if (tier == 1) return '高开销硬编';
-    return '纯软';
+    if (tier >= 2) return '原生硬件';
+    if (tier == 1) return 'GPU 辅助';
+    return '软件';
+  }
+
+  static String _localizedReason(String code, String label, String fallback) {
+    switch (code) {
+      case 'heavy_hw':
+        return st('{codec} 使用 GPU 辅助硬编解', {'codec': label});
+      case 'host_unsupported':
+        return st('远程主机不支持 {codec} 硬件编码', {'codec': label});
+      case 'client_unsupported':
+        return st('本机不支持 {codec} 硬件解码', {'codec': label});
+      case 'both_unsupported':
+        return st('两端均不支持 {codec} 硬件编解码', {'codec': label});
+      default:
+        return fallback.isNotEmpty ? st(fallback) : '';
+    }
   }
 
   static String _sceneDisplayName(String policy) {
@@ -161,11 +182,11 @@ class _SolunarStreamQualityPanelState extends State<SolunarStreamQualityPanel> {
   String _reasonForCodec(String codec) {
     switch (codec) {
       case 'h265':
-        return _h265Reason;
+        return _localizedReason(_h265ReasonCode, 'H.265', _h265Reason);
       case 'h264':
-        return _h264Reason;
+        return _localizedReason(_h264ReasonCode, 'H.264', _h264Reason);
       case 'av1':
-        return _av1Reason;
+        return _localizedReason(_av1ReasonCode, 'AV1', _av1Reason);
       default:
         return '';
     }
@@ -283,6 +304,12 @@ class _SolunarStreamQualityPanelState extends State<SolunarStreamQualityPanel> {
       String hdr10Reason = '';
       String sdr10Reason = '';
       String i444Reason = '';
+      String h264ReasonCode = '';
+      String h265ReasonCode = '';
+      String av1ReasonCode = '';
+      String hdr10ReasonCode = '';
+      String sdr10ReasonCode = '';
+      String i444ReasonCode = '';
       try {
         final decoded = jsonDecode(altCodecsRaw);
         if (decoded is Map) {
@@ -310,6 +337,15 @@ class _SolunarStreamQualityPanelState extends State<SolunarStreamQualityPanel> {
               hdr10Reason = (reasons['hdr10'] ?? '').toString();
               sdr10Reason = (reasons['sdr10'] ?? '').toString();
               i444Reason = (reasons['i444'] ?? '').toString();
+            }
+            final reasonCodes = hm['reason_codes'];
+            if (reasonCodes is Map) {
+              h264ReasonCode = (reasonCodes['h264'] ?? '').toString();
+              h265ReasonCode = (reasonCodes['h265'] ?? '').toString();
+              av1ReasonCode = (reasonCodes['av1'] ?? '').toString();
+              hdr10ReasonCode = (reasonCodes['hdr10'] ?? '').toString();
+              sdr10ReasonCode = (reasonCodes['sdr10'] ?? '').toString();
+              i444ReasonCode = (reasonCodes['i444'] ?? '').toString();
             }
           }
         }
@@ -344,6 +380,12 @@ class _SolunarStreamQualityPanelState extends State<SolunarStreamQualityPanel> {
         _hdr10Reason = hdr10Reason;
         _sdr10Reason = sdr10Reason;
         _i444Reason = i444Reason;
+        _h264ReasonCode = h264ReasonCode;
+        _h265ReasonCode = h265ReasonCode;
+        _av1ReasonCode = av1ReasonCode;
+        _hdr10ReasonCode = hdr10ReasonCode;
+        _sdr10ReasonCode = sdr10ReasonCode;
+        _i444ReasonCode = i444ReasonCode;
         _i444 = i444 && (tierI444Any > 0 || scenePolicy == 'editing');
         _hdr10 = hdr10 && tierHdr10 > 0;
         _sdr10bit = sdr10bit && tierSdr10 > 0;
@@ -389,12 +431,18 @@ class _SolunarStreamQualityPanelState extends State<SolunarStreamQualityPanel> {
     // Enforce 4-scene 4:4:4 & HDR10 negotiation contract on preset switch.
     if (wantI444 && _tierI444Any == 0) {
       if (spec.id == 'editing') {
-        notice = st('剪辑模式无 4:4:4 硬编解，已启用 VP9 4:4:4 软编解（色准优先）');
+        notice = st('剪辑模式当前无 4:4:4 硬件编解码，已启用 VP9 4:4:4 软件编解码（色彩准确度优先）');
         noticeColor = _kTierSoftwareColor;
       } else {
         wantI444 = false;
-        notice =
-            '${_i444Reason.isNotEmpty ? st(_i444Reason) : st('无 4:4:4 硬编解')}，${_sceneDisplayName(spec.id)}${st('模式保持 4:2:0 硬编解')}';
+        final i444ReasonText =
+            _localizedReason(_i444ReasonCode, '4:4:4', _i444Reason);
+        notice = st('{reason}，{scene}模式保持 4:2:0 硬件编解码', {
+          'reason': i444ReasonText.isNotEmpty
+              ? i444ReasonText
+              : st('两端暂不支持 4:4:4 硬件编解码'),
+          'scene': _sceneDisplayName(spec.id),
+        });
         noticeColor = _kTierPureAsicColor;
       }
     }
@@ -403,20 +451,22 @@ class _SolunarStreamQualityPanelState extends State<SolunarStreamQualityPanel> {
           spec.id == 'editing' || (spec.id == 'office' && _tierI444Any > 0);
       if (i444Wins) {
         wantHdr10 = false;
-        notice =
-            '${_sceneDisplayName(spec.id)}${st('模式优先 4:4:4，HDR10 与 4:4:4 无法共存，已自动关闭 HDR10')}';
+        notice = st('{scene}模式优先 4:4:4 色彩准确度，当前无法与 HDR10 同时开启，已自动关闭 HDR10', {
+          'scene': _sceneDisplayName(spec.id),
+        });
         noticeColor = _colorForTier(_tierI444Any);
       } else {
         wantI444 = false;
-        notice =
-            '${_sceneDisplayName(spec.id)}${st('模式优先 HDR10，已自动关闭 4:4:4')}';
+        notice = st('{scene}模式优先 HDR10，已自动关闭 4:4:4', {
+          'scene': _sceneDisplayName(spec.id),
+        });
         noticeColor = _colorForTier(_tierHdr10);
       }
     }
     if (wantI444 && _tierI444Any == 1 && notice.isEmpty) {
       notice = spec.id == 'gaming'
-          ? st('4:4:4 当前走高开销硬编解，可能与游戏争抢显卡 3D 性能')
-          : st('4:4:4 当前走高开销硬编解（GPU 3D 转换/内存回传）');
+          ? st('4:4:4 当前使用 GPU 辅助硬编解，可能增加显卡负载并影响游戏帧率')
+          : st('4:4:4 当前使用 GPU 辅助硬编解');
       noticeColor = _kTierHeavyHwColor;
     }
 
@@ -512,8 +562,8 @@ class _SolunarStreamQualityPanelState extends State<SolunarStreamQualityPanel> {
 
     if (codec == 'vp9') {
       final notice = (_hdr10 || _sdr10bit)
-          ? st('VP9 为纯软编解且仅支持 8-bit，10-bit/HDR10 将回落 8-bit')
-          : st('已选择 VP9 纯软编解（CPU 占用较高）');
+          ? st('VP9 为软件编解码且仅支持 8-bit，10-bit 与 HDR10 将自动切换为 8-bit')
+          : st('已选择 VP9 软件编解码（CPU 占用较高）');
       setState(() {
         _codec = 'vp9';
         _policyNotice = notice;
@@ -533,8 +583,19 @@ class _SolunarStreamQualityPanelState extends State<SolunarStreamQualityPanel> {
       final reason = _reasonForCodec(codec);
       final target = fallback ?? 'auto';
       final msg = fallback != null
-          ? '${reason.isNotEmpty ? st(reason) : '${_codecDisplayName(codec)} ${st('两端无硬编解交集')}'}，${st('已回弹至')} ${_codecDisplayName(fallback)} ${st('硬编解')}'
-          : '${reason.isNotEmpty ? st(reason) : st('两端无可用硬编解交集')}，${st('已回退软编解')}';
+          ? st('{reason}，已自动切换至 {codec} 硬件编解码', {
+              'reason': reason.isNotEmpty
+                  ? reason
+                  : st('两端均不支持 {codec} 硬件编解码', {
+                      'codec': _codecDisplayName(codec),
+                    }),
+              'codec': _codecDisplayName(fallback),
+            })
+          : st('{reason}，已切换至软件编解码', {
+              'reason': reason.isNotEmpty
+                  ? reason
+                  : st('两端暂不支持硬件编解码'),
+            });
       setState(() {
         _codec = target;
         _policyNotice = msg;
@@ -550,11 +611,12 @@ class _SolunarStreamQualityPanelState extends State<SolunarStreamQualityPanel> {
     String notice = '';
     Color noticeColor = _colorForTier(tier);
     if (codec == 'h264' && (_hdr10 || _sdr10bit)) {
-      notice = st('H.264 仅支持 8-bit，HDR10 / 10-bit 将自动回落 8-bit');
+      notice = st('H.264 仅支持 8-bit，HDR10 与 10-bit 将自动切换为 8-bit');
       noticeColor = _kTierPureAsicColor;
     } else if (tier == 1 && _scenePolicy == 'gaming') {
-      notice =
-          '${_codecDisplayName(codec)} ${st('当前走高开销硬编解，可能与游戏争抢显卡 3D 性能')}';
+      notice = st('{codec} 当前使用 GPU 辅助硬编解，可能增加显卡负载并影响游戏帧率', {
+        'codec': _codecDisplayName(codec),
+      });
       noticeColor = _kTierHeavyHwColor;
     }
 
@@ -571,11 +633,13 @@ class _SolunarStreamQualityPanelState extends State<SolunarStreamQualityPanel> {
   Future<void> _toggleHdr10(bool value) async {
     if (value && _tierHdr10 == 0) {
       // Never greyed out: bounce back off with exact probe reason.
+      final reasonText =
+          _localizedReason(_hdr10ReasonCode, 'HDR10', _hdr10Reason);
       setState(() {
         _hdr10 = false;
-        _policyNotice = _hdr10Reason.isNotEmpty
-            ? st(_hdr10Reason)
-            : st('两端暂不支持 HDR10 硬编解，已回弹关闭');
+        _policyNotice = reasonText.isNotEmpty
+            ? reasonText
+            : st('两端暂不支持 HDR10 硬件编解码，无法开启');
         _policyNoticeColor = _kTierSoftwareColor;
       });
       widget.ffi.qualityMonitorModel.setHdr10(false);
@@ -599,8 +663,9 @@ class _SolunarStreamQualityPanelState extends State<SolunarStreamQualityPanel> {
         // 4:4:4 wins in Editing / Office(HW 4:4:4): bounce HDR10 back off.
         setState(() {
           _hdr10 = false;
-          _policyNotice =
-              '${_sceneDisplayName(_scenePolicy)}${st('模式优先保证 4:4:4 色准，HDR10 与 4:4:4 无法共存，已回弹关闭 HDR10')}';
+          _policyNotice = st('{scene}模式优先 4:4:4 色彩准确度，当前无法与 HDR10 同时开启', {
+            'scene': _sceneDisplayName(_scenePolicy),
+          });
           _policyNoticeColor = _colorForTier(_tierI444Any);
         });
         widget.ffi.qualityMonitorModel.setHdr10(false);
@@ -613,16 +678,18 @@ class _SolunarStreamQualityPanelState extends State<SolunarStreamQualityPanel> {
       } else {
         // HDR10 wins in Cinema / Gaming: auto-bounce 4:4:4 off.
         nextI444 = false;
-        notice =
-            '${_sceneDisplayName(_scenePolicy)}${st('模式优先 HDR10，已自动关闭 4:4:4')}';
+        notice = st('{scene}模式优先 HDR10，已自动关闭 4:4:4', {
+          'scene': _sceneDisplayName(_scenePolicy),
+        });
       }
     }
 
     if (value && (_codec == 'h264' || _codec == 'vp9')) {
       nextCodec = _best10BitHwCodec() ?? 'auto';
       if (notice.isEmpty) {
-        notice =
-            '${st('开启 HDR10 已自动切换至')} ${_codecDisplayName(nextCodec)}';
+        notice = st('已开启 HDR10，编码器自动切换至 {codec}', {
+          'codec': _codecDisplayName(nextCodec),
+        });
       }
     }
 
@@ -654,11 +721,13 @@ class _SolunarStreamQualityPanelState extends State<SolunarStreamQualityPanel> {
 
   Future<void> _toggleSdr10bit(bool value) async {
     if (value && _tierSdr10 == 0) {
+      final reasonText =
+          _localizedReason(_sdr10ReasonCode, '10-bit SDR', _sdr10Reason);
       setState(() {
         _sdr10bit = false;
-        _policyNotice = _sdr10Reason.isNotEmpty
-            ? st(_sdr10Reason)
-            : st('两端暂不支持 10-bit SDR 硬编解，已回弹关闭');
+        _policyNotice = reasonText.isNotEmpty
+            ? reasonText
+            : st('两端暂不支持 10-bit SDR 硬件编解码，无法开启');
         _policyNoticeColor = _kTierSoftwareColor;
       });
       await bind.sessionPeerOption(
@@ -673,8 +742,9 @@ class _SolunarStreamQualityPanelState extends State<SolunarStreamQualityPanel> {
     String notice = '';
     if (value && (_codec == 'h264' || _codec == 'vp9')) {
       nextCodec = _best10BitHwCodec() ?? 'auto';
-      notice =
-          '${st('开启 10-bit SDR 已自动切换至')} ${_codecDisplayName(nextCodec)}';
+      notice = st('已开启 10-bit SDR，编码器自动切换至 {codec}', {
+        'codec': _codecDisplayName(nextCodec),
+      });
     }
     setState(() {
       _sdr10bit = value;
@@ -697,10 +767,16 @@ class _SolunarStreamQualityPanelState extends State<SolunarStreamQualityPanel> {
 
     if (value && _tierI444Any == 0 && _scenePolicy != 'editing') {
       // Non-editing scenes disallow SW VP9 4:4:4 fallback -> bounce off with hint.
+      final i444ReasonText =
+          _localizedReason(_i444ReasonCode, '4:4:4', _i444Reason);
       setState(() {
         _i444 = false;
-        _policyNotice =
-            '${_i444Reason.isNotEmpty ? st(_i444Reason) : st('当前组合无 4:4:4 硬编解')}；${_sceneDisplayName(_scenePolicy)}${st('模式不回落软编，请切换至「剪辑」模式开启 VP9 4:4:4')}';
+        _policyNotice = st('{reason}；{scene}模式不启用软件 4:4:4，可切换至「剪辑」模式使用 VP9 4:4:4', {
+          'reason': i444ReasonText.isNotEmpty
+              ? i444ReasonText
+              : st('两端暂不支持 4:4:4 硬件编解码'),
+          'scene': _sceneDisplayName(_scenePolicy),
+        });
         _policyNoticeColor = _kTierSoftwareColor;
       });
       return;
@@ -719,16 +795,18 @@ class _SolunarStreamQualityPanelState extends State<SolunarStreamQualityPanel> {
           // Cinema / Gaming: HDR10 wins -> bounce 4:4:4 off.
           setState(() {
             _i444 = false;
-            _policyNotice =
-                '${_sceneDisplayName(_scenePolicy)}${st('模式优先 HDR10，无法与 4:4:4 共存，已回弹关闭 4:4:4（关闭 HDR10 后可开启）')}';
+            _policyNotice = st('{scene}模式优先 HDR10，当前无法与 4:4:4 同时开启（关闭 HDR10 后可开启）', {
+              'scene': _sceneDisplayName(_scenePolicy),
+            });
             _policyNoticeColor = _colorForTier(_tierHdr10);
           });
           return;
         }
         // Editing / Office(HW 4:4:4): 4:4:4 wins -> auto-bounce HDR10 off.
         nextHdr10 = false;
-        notice =
-            '${_sceneDisplayName(_scenePolicy)}${st('模式优先 4:4:4，已自动关闭 HDR10')}';
+        notice = st('{scene}模式优先 4:4:4 色彩准确度，已自动关闭 HDR10', {
+          'scene': _sceneDisplayName(_scenePolicy),
+        });
       }
 
       if (_tierI444Any > 0) {
@@ -737,9 +815,9 @@ class _SolunarStreamQualityPanelState extends State<SolunarStreamQualityPanel> {
         }
         if (_tierI444Any == 1) {
           notice = _scenePolicy == 'gaming'
-              ? st('4:4:4 当前走高开销硬编解，可能与游戏争抢显卡 3D 性能')
+              ? st('4:4:4 当前使用 GPU 辅助硬编解，可能增加显卡负载并影响游戏帧率')
               : (notice.isEmpty
-                  ? st('4:4:4 当前走高开销硬编解（GPU 3D 转换/内存回传）')
+                  ? st('4:4:4 当前使用 GPU 辅助硬编解')
                   : notice);
           noticeColor = _kTierHeavyHwColor;
         }
@@ -748,7 +826,7 @@ class _SolunarStreamQualityPanelState extends State<SolunarStreamQualityPanel> {
         if (_codec != 'vp9' && _codec != 'auto') {
           nextCodec = 'auto';
         }
-        notice = st('剪辑模式已启用 VP9 4:4:4 软编解（优先色彩准确度，帧率受 CPU 影响）');
+        notice = st('剪辑模式已启用 VP9 4:4:4 软件编解码（优先保证色彩准确度，帧率受 CPU 性能影响）');
         noticeColor = _kTierSoftwareColor;
       }
     }
@@ -974,11 +1052,11 @@ class _SolunarStreamQualityPanelState extends State<SolunarStreamQualityPanel> {
                   children: [
                     _sectionLabel(st('视频编码'), mutedText),
                     const Spacer(),
-                    _tierLegendItem(_kTierPureAsicColor, st('ASIC')),
+                    _tierLegendItem(_kTierPureAsicColor, st('原生硬件')),
                     const SizedBox(width: 8),
-                    _tierLegendItem(_kTierHeavyHwColor, st('高开销硬编')),
+                    _tierLegendItem(_kTierHeavyHwColor, st('GPU 辅助')),
                     const SizedBox(width: 8),
-                    _tierLegendItem(_kTierSoftwareColor, st('纯软')),
+                    _tierLegendItem(_kTierSoftwareColor, st('软件')),
                   ],
                 ),
                 const SizedBox(height: 6),
@@ -1055,14 +1133,14 @@ class _SolunarStreamQualityPanelState extends State<SolunarStreamQualityPanel> {
                       ? '10-bit · ${st(_tierShortLabel(_tierI44410Bit))}'
                       : (_tierI444Any > 0
                           ? st(_tierShortLabel(_tierI444Any))
-                          : (_i444 ? st('软编 4:4:4') : st('纯软'))),
+                          : (_i444 ? st('软件 4:4:4') : st('软件'))),
                   badgeColor: _colorForTier(_tierI444Any),
                 ),
                 if (_hdr10 && _i444 && _canCoexistHdr10I444)
                   Padding(
                     padding: const EdgeInsets.only(bottom: 4),
                     child: Text(
-                      st('两端均支持 10-bit 4:4:4 硬编解，HDR10 与 4:4:4 同时生效'),
+                      st('两端均支持 10-bit 4:4:4 硬件编解码，HDR10 与 4:4:4 同时生效'),
                       style: TextStyle(
                         fontSize: 10.5,
                         color: _colorForTier(_tierI44410Bit).withOpacity(0.92),
