@@ -60,9 +60,9 @@ int nv_decode_driver_support() {
 }
 
 #ifdef _WIN32
-// Genuinely probes whether the active NVENC driver/GPU accepts a real D3D11
-// 4:4:4 (8-bit or 10-bit) encoder initialization + DXGI texture registration
-// without hardcoding GPU architectures.
+// Genuinely probes whether the active NVENC driver/GPU completes a real 1-frame
+// D3D11 4:4:4 (8-bit or 10-bit) encode (initialize -> register -> map -> encode ->
+// lock bitstream) without hardcoding GPU architectures.
 static bool probeNvencD3D11Profile(ID3D11Device *d3dDev,
                                    NV_ENCODE_API_FUNCTION_LIST &fn,
                                    const GUID &codecGuid, bool use444,
@@ -70,7 +70,10 @@ static bool probeNvencD3D11Profile(ID3D11Device *d3dDev,
   if (!d3dDev || !fn.nvEncOpenEncodeSessionEx ||
       !fn.nvEncGetEncodePresetConfigEx || !fn.nvEncInitializeEncoder ||
       !fn.nvEncRegisterResource || !fn.nvEncUnregisterResource ||
-      !fn.nvEncDestroyEncoder) {
+      !fn.nvEncCreateBitstreamBuffer || !fn.nvEncDestroyBitstreamBuffer ||
+      !fn.nvEncMapInputResource || !fn.nvEncUnmapInputResource ||
+      !fn.nvEncEncodePicture || !fn.nvEncLockBitstream ||
+      !fn.nvEncUnlockBitstream || !fn.nvEncDestroyEncoder) {
     return false;
   }
 
@@ -106,9 +109,19 @@ static bool probeNvencD3D11Profile(ID3D11Device *d3dDev,
                                           chosenTuning, &presetCfg);
   }
 
+  const char *codecLabel =
+      (std::memcmp(&codecGuid, &NV_ENC_CODEC_HEVC_GUID, sizeof(GUID)) == 0)
+          ? "HEVC"
+          : "H264";
+  const char *failStage = "preset";
+  NVENCSTATUS failSt = pst;
+
   if (pst == NV_ENC_SUCCESS) {
     NV_ENC_CONFIG cfg = presetCfg.presetCfg;
     cfg.version = NV_ENC_CONFIG_VER;
+    cfg.frameIntervalP = 1;
+    cfg.rcParams.zeroReorderDelay = 1;
+    cfg.rcParams.enableLookahead = 0;
     if (std::memcmp(&codecGuid, &NV_ENC_CODEC_HEVC_GUID, sizeof(GUID)) == 0) {
       if (use444) {
         cfg.profileGUID = NV_ENC_HEVC_PROFILE_FREXT_GUID;
@@ -135,9 +148,12 @@ static bool probeNvencD3D11Profile(ID3D11Device *d3dDev,
     initParams.frameRateNum = 60;
     initParams.frameRateDen = 1;
     initParams.enablePTD = 1;
+    initParams.enableEncodeAsync = 0;
     initParams.encodeConfig = &cfg;
 
-    if (fn.nvEncInitializeEncoder(enc, &initParams) == NV_ENC_SUCCESS) {
+    failStage = "initialize";
+    failSt = fn.nvEncInitializeEncoder(enc, &initParams);
+    if (failSt == NV_ENC_SUCCESS) {
       D3D11_TEXTURE2D_DESC texDesc = {};
       texDesc.Width = 256;
       texDesc.Height = 256;
@@ -147,10 +163,18 @@ static bool probeNvencD3D11Profile(ID3D11Device *d3dDev,
                                 : DXGI_FORMAT_B8G8R8A8_UNORM;
       texDesc.SampleDesc.Count = 1;
       texDesc.Usage = D3D11_USAGE_DEFAULT;
-      texDesc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+      texDesc.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
 
       Microsoft::WRL::ComPtr<ID3D11Texture2D> tex;
-      if (SUCCEEDED(d3dDev->CreateTexture2D(&texDesc, nullptr, &tex)) && tex) {
+      HRESULT hr = d3dDev->CreateTexture2D(&texDesc, nullptr, &tex);
+      if (FAILED(hr) || !tex) {
+        texDesc.BindFlags = D3D11_BIND_RENDER_TARGET;
+        hr = d3dDev->CreateTexture2D(&texDesc, nullptr, &tex);
+      }
+      failStage = "create_tex";
+      if (SUCCEEDED(hr) && tex) {
+        const NV_ENC_BUFFER_FORMAT nvBufFmt =
+            use10Bit ? NV_ENC_BUFFER_FORMAT_ABGR10 : NV_ENC_BUFFER_FORMAT_ARGB;
         NV_ENC_REGISTER_RESOURCE reg = {};
         reg.version = NV_ENC_REGISTER_RESOURCE_VER;
         reg.resourceType = NV_ENC_INPUT_RESOURCE_TYPE_DIRECTX;
@@ -158,17 +182,66 @@ static bool probeNvencD3D11Profile(ID3D11Device *d3dDev,
         reg.width = 256;
         reg.height = 256;
         reg.pitch = 0;
-        reg.bufferFormat = use10Bit ? NV_ENC_BUFFER_FORMAT_ABGR10
-                                    : NV_ENC_BUFFER_FORMAT_ARGB;
+        reg.bufferFormat = nvBufFmt;
         reg.bufferUsage = NV_ENC_INPUT_IMAGE;
-        if (fn.nvEncRegisterResource(enc, &reg) == NV_ENC_SUCCESS &&
-            reg.registeredResource) {
-          ok = true;
+
+        failStage = "register";
+        failSt = fn.nvEncRegisterResource(enc, &reg);
+        if (failSt == NV_ENC_SUCCESS && reg.registeredResource) {
+          NV_ENC_CREATE_BITSTREAM_BUFFER bsBuf = {};
+          bsBuf.version = NV_ENC_CREATE_BITSTREAM_BUFFER_VER;
+          failStage = "create_bitstream";
+          failSt = fn.nvEncCreateBitstreamBuffer(enc, &bsBuf);
+          if (failSt == NV_ENC_SUCCESS && bsBuf.bitstreamBuffer) {
+            NV_ENC_MAP_INPUT_RESOURCE map = {};
+            map.version = NV_ENC_MAP_INPUT_RESOURCE_VER;
+            map.registeredResource = reg.registeredResource;
+            failStage = "map_input";
+            failSt = fn.nvEncMapInputResource(enc, &map);
+            if (failSt == NV_ENC_SUCCESS && map.mappedResource) {
+              NV_ENC_PIC_PARAMS pic = {};
+              pic.version = NV_ENC_PIC_PARAMS_VER;
+              pic.inputWidth = 256;
+              pic.inputHeight = 256;
+              pic.inputPitch = 256;
+              pic.inputBuffer = map.mappedResource;
+              pic.outputBitstream = bsBuf.bitstreamBuffer;
+              pic.bufferFmt = nvBufFmt;
+              pic.pictureStruct = NV_ENC_PIC_STRUCT_FRAME;
+              pic.encodePicFlags =
+                  NV_ENC_PIC_FLAG_FORCEIDR | NV_ENC_PIC_FLAG_OUTPUT_SPSPPS;
+
+              failStage = "encode_picture";
+              failSt = fn.nvEncEncodePicture(enc, &pic);
+              if (failSt == NV_ENC_SUCCESS) {
+                NV_ENC_LOCK_BITSTREAM lock = {};
+                lock.version = NV_ENC_LOCK_BITSTREAM_VER;
+                lock.outputBitstream = bsBuf.bitstreamBuffer;
+                failStage = "lock_bitstream";
+                failSt = fn.nvEncLockBitstream(enc, &lock);
+                if (failSt == NV_ENC_SUCCESS) {
+                  ok = (lock.bitstreamBufferPtr != nullptr &&
+                        lock.bitstreamSizeInBytes > 0);
+                  fn.nvEncUnlockBitstream(enc, bsBuf.bitstreamBuffer);
+                }
+              }
+              fn.nvEncUnmapInputResource(enc, map.mappedResource);
+            }
+            fn.nvEncDestroyBitstreamBuffer(enc, bsBuf.bitstreamBuffer);
+          }
           fn.nvEncUnregisterResource(enc, reg.registeredResource);
         }
       }
     }
   }
+
+  LOG_INFO(std::string("NVENC D3D11 probe ") + codecLabel +
+           " 444=" + std::to_string(use444 ? 1 : 0) +
+           " 10bit=" + std::to_string(use10Bit ? 1 : 0) +
+           " -> ok=" + std::to_string(ok ? 1 : 0) +
+           (ok ? ""
+               : (std::string(" (failed at ") + failStage +
+                  " st=" + std::to_string(failSt) + ")")));
 
   fn.nvEncDestroyEncoder(enc);
   return ok;

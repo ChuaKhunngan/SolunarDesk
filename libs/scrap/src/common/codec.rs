@@ -2431,6 +2431,15 @@ fn probe_local_hw_caps_masks() -> (u32, u32) {
             if win_caps.dec_i444_10bit {
                 dec |= HW_CAP_I444_10BIT;
             }
+            log::info!(
+                "Probed Windows HW caps: enc_mask=0x{:08x} dec_mask=0x{:08x} (nv_enc_444_8={} nv_enc_444_10={} dec_444_8={} dec_444_10={})",
+                enc,
+                dec,
+                win_caps.enc_nv_i444_8bit,
+                win_caps.enc_nv_i444_10bit,
+                win_caps.dec_i444_8bit,
+                win_caps.dec_i444_10bit
+            );
             return (enc, dec);
         }
         #[cfg(not(feature = "vram"))]
@@ -2491,6 +2500,15 @@ fn probe_local_hw_caps_masks() -> (u32, u32) {
             if p.dec_i444_10bit {
                 dec |= HW_CAP_I444_10BIT | HW_ASIC_I444_10BIT;
             }
+            log::info!(
+                "Probed macOS HW caps: enc_mask=0x{:08x} dec_mask=0x{:08x} (enc_444_8={} enc_444_10={} dec_444_8={} dec_444_10={})",
+                enc,
+                dec,
+                p.enc_i444_8bit,
+                p.enc_i444_10bit,
+                p.dec_i444_8bit,
+                p.dec_i444_10bit
+            );
             return (enc, dec);
         }
         #[cfg(not(feature = "hwcodec"))]
