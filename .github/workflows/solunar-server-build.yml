@@ -17,30 +17,28 @@ concurrency:
 jobs:
   build:
     name: solunar-server (${{ matrix.arch }})
-    runs-on: ubuntu-22.04
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
         include:
           - arch: x86_64
+            os: ubuntu-22.04
             target: x86_64-unknown-linux-musl
-            linker_pkg: musl-tools
-            linker_bin: musl-gcc
           - arch: aarch64
+            os: ubuntu-24.04-arm
             target: aarch64-unknown-linux-musl
-            linker_pkg: gcc-aarch64-linux-gnu
-            linker_bin: aarch64-linux-gnu-gcc
 
     steps:
       - name: Checkout this repo
         uses: actions/checkout@v4
 
-      - name: Install musl/cross linker
+      - name: Install musl toolchain
         run: |
           set -euo pipefail
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends ${{ matrix.linker_pkg }}
+          sudo apt-get install -y --no-install-recommends musl-tools
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
@@ -54,8 +52,10 @@ jobs:
 
       - name: Build solunar-server (static musl)
         env:
+          CC_x86_64_unknown_linux_musl: musl-gcc
+          CC_aarch64_unknown_linux_musl: musl-gcc
           CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER: musl-gcc
-          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: aarch64-linux-gnu-gcc
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: musl-gcc
           RUSTFLAGS: -C target-feature=+crt-static -C relocation-model=static -C link-arg=-static
         run: |
           set -euo pipefail
@@ -71,10 +71,8 @@ jobs:
           info="$(file "$bin")"
           echo "$info"
           echo "$info" | grep -Eq 'statically linked|static-pie linked'
-          if [ "${{ matrix.arch }}" = "x86_64" ]; then
-            "$bin" --help
-            "$bin" --version
-          fi
+          "$bin" --help
+          "$bin" --version
           cp "$bin" "$out_dir/solunar-server"
           cp deploy/install-solunar-server.sh "$out_dir/install-solunar-server.sh"
           cp deploy/README.md "$out_dir/README.md"
