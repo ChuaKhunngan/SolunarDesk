@@ -788,21 +788,12 @@ fn run(vs: VideoService) -> ResultType<()> {
     ) {
         Ok(result) => result,
         Err(err) => {
-            log::error!("Failed to create encoder: {err:?}, fallback to VP9");
-            Encoder::set_fallback(&EncoderCfg::VPX(VpxEncoderConfig {
-                width: c.width as _,
-                height: c.height as _,
-                quality,
-                codec: VpxVideoCodecId::VP9,
-                keyframe_interval: None,
-            }));
-            setup_encoder(
+            log::error!("Failed to create encoder: {err:?}, fallback directly to VP9");
+            setup_vp9_fallback_encoder(
                 &c,
-                sp.name(),
                 quality,
                 client_record,
                 record_incoming,
-                last_portable_service_running,
                 vs.source,
                 display_idx,
             )?
@@ -1054,24 +1045,11 @@ fn run(vs: VideoService) -> ResultType<()> {
             log::info!("switch due to portable service running changed");
             bail!("SWITCH");
         }
-        let hw_444_switch_needed = matches!(codec_format, CodecFormat::H264 | CodecFormat::H265)
-            && Encoder::prefer_i444() != use_i444
-            && Encoder::supported_encoding()
-                .i444
-                .as_ref()
-                .map(|a| {
-                    if codec_format == CodecFormat::H265 {
-                        a.h265
-                    } else {
-                        a.h264
-                    }
-                })
-                .unwrap_or(false);
         if Encoder::use_i444(&encoder_cfg) != use_i444
             || (codec_format == CodecFormat::AV1
                 && !Encoder::hdr10_prioritized()
+                && scrap::codec::scene_policy().allows_sw_i444()
                 && Encoder::prefer_i444() != use_i444)
-            || hw_444_switch_needed
         {
             log::info!("switch due to i444 changed");
             bail!("SWITCH");
@@ -1813,6 +1791,59 @@ fn setup_encoder(
     Ok((encoder, encoder_cfg, codec_format, use_i444, recorder))
 }
 
+/// Constructs a guaranteed VP9 software fallback encoder directly without
+/// re-running `get_encoder_config` / `EncodingUpdate::Check` (which could
+/// bounce back to a failing hardware codec and cause an infinite crash loop).
+fn setup_vp9_fallback_encoder(
+    c: &CapturerInfo,
+    quality: f32,
+    client_record: bool,
+    record_incoming: bool,
+    source: VideoSource,
+    display_idx: usize,
+) -> ResultType<(
+    Encoder,
+    EncoderCfg,
+    CodecFormat,
+    bool,
+    Arc<Mutex<Option<Recorder>>>,
+)> {
+    let keyframe_interval = if client_record || record_incoming {
+        Some(240)
+    } else {
+        None
+    };
+    let encoder_cfg = EncoderCfg::VPX(VpxEncoderConfig {
+        width: c.width as _,
+        height: c.height as _,
+        quality,
+        codec: VpxVideoCodecId::VP9,
+        keyframe_interval,
+    });
+    Encoder::set_fallback(&encoder_cfg);
+    let codec_format = CodecFormat::VP9;
+    let recorder = get_recorder(record_incoming, display_idx, source == VideoSource::Camera);
+    let use_i444 = Encoder::use_i444(&encoder_cfg);
+    let encoder = Encoder::new(encoder_cfg.clone(), use_i444)?;
+    Ok((encoder, encoder_cfg, codec_format, use_i444, recorder))
+}
+
+#[cfg(any(feature = "vram", test))]
+fn should_use_vram_for_h26x(
+    hdr10: bool,
+    prefer_i444: bool,
+    hdr10_prioritized: bool,
+    host_supports_hw_i444: bool,
+    is_nv_vendor: bool,
+    nv_cuda_i444_supported: bool,
+) -> bool {
+    hdr10
+        || !prefer_i444
+        || hdr10_prioritized
+        || !host_supports_hw_i444
+        || (is_nv_vendor && nv_cuda_i444_supported)
+}
+
 fn get_encoder_config(
     c: &CapturerInfo,
     #[allow(unused_variables)] name: String,
@@ -1849,13 +1880,16 @@ fn get_encoder_config(
                 #[cfg(not(windows))]
                 let hdr10 = false;
                 // HDR10 takes priority over 4:4:4 uniformly across NVIDIA, AMD, and Intel
-                // when the captured display is actively in Windows HDR mode.
-                if hdr10
-                    || !Encoder::prefer_i444()
-                    || Encoder::hdr10_prioritized()
-                    || (feature.vendor == scrap::vram::Driver::NV
-                        && scrap::vram::is_vram_cuda_i444_supported())
-                {
+                // when the captured display is actively in Windows HDR mode. Non-4:4:4 GPUs
+                // (e.g. AMD AMF / Intel QSV) stay on VRAM 4:2:0 even when the client prefers 4:4:4.
+                if should_use_vram_for_h26x(
+                    hdr10,
+                    Encoder::prefer_i444(),
+                    Encoder::hdr10_prioritized(),
+                    Encoder::host_supports_hw_i444(negotiated_codec),
+                    feature.vendor == scrap::vram::Driver::NV,
+                    scrap::vram::is_vram_cuda_i444_supported(),
+                ) {
                     let (target_fps, max_bitrate_kbps) = {
                         let qos = VIDEO_QOS.lock().unwrap();
                         (
@@ -1929,7 +1963,11 @@ fn get_encoder_config(
                     .load(std::sync::atomic::Ordering::Relaxed);
             #[cfg(not(windows))]
             let av1_hdr10 = false;
-            if av1_hdr10 || !Encoder::prefer_i444() || Encoder::hdr10_prioritized() {
+            let av1_sw_i444 = Encoder::prefer_i444()
+                && !av1_hdr10
+                && !Encoder::hdr10_prioritized()
+                && scrap::codec::scene_policy().allows_sw_i444();
+            if !av1_sw_i444 {
                 #[cfg(feature = "vram")]
                 if let Some(feature) =
                     VRamEncoder::try_get_for_display(&name, &c.device(), CodecFormat::AV1)
@@ -2513,5 +2551,30 @@ mod tests {
         let parsed = VideoFrame::parse_from_bytes(&bytes).expect("parse VideoFrame");
         assert_eq!(parsed.display, 1);
         assert_eq!(extract_capture_ts_us(&parsed), Some(123_456_789));
+    }
+
+    #[test]
+    fn non_nv_gpu_stays_on_vram_when_client_prefers_444_without_host_hw_444() {
+        use super::should_use_vram_for_h26x;
+
+        // AMD iGPU / Intel QSV without HW 4:4:4: client prefers 4:4:4, SDR -> MUST stay on VRAM 4:2:0.
+        assert!(should_use_vram_for_h26x(false, true, false, false, false, true));
+        assert!(should_use_vram_for_h26x(false, true, false, false, false, false));
+
+        // NVIDIA GPU with HW 4:4:4 + CUDA 4:4:4 supported -> uses VRAM CUDA 4:4:4.
+        assert!(should_use_vram_for_h26x(false, true, false, true, true, true));
+
+        // NVIDIA GPU with HW 4:4:4, CUDA 4:4:4 latched unsupported, SDR -> falls through to HWRAM 4:4:4.
+        assert!(!should_use_vram_for_h26x(false, true, false, true, true, false));
+
+        // Dual-GPU laptop (NV dGPU provides HW 4:4:4, capture on AMD iGPU) -> falls through to HWRAM NVENC 4:4:4.
+        assert!(!should_use_vram_for_h26x(false, true, false, true, false, true));
+
+        // HDR10 active or prioritized -> always uses VRAM regardless of 4:4:4 preference.
+        assert!(should_use_vram_for_h26x(true, true, false, true, false, false));
+        assert!(should_use_vram_for_h26x(false, true, true, true, false, false));
+
+        // Client does not prefer 4:4:4 -> always uses VRAM.
+        assert!(should_use_vram_for_h26x(false, false, false, true, false, false));
     }
 }

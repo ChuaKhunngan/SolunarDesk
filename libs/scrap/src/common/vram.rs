@@ -48,6 +48,10 @@ pub fn is_vram_cuda_i444_supported() -> bool {
     !VRAM_CUDA_I444_UNSUPPORTED.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+pub fn reset_vram_cuda_i444_unsupported() {
+    VRAM_CUDA_I444_UNSUPPORTED.store(false, std::sync::atomic::Ordering::Relaxed);
+}
+
 #[derive(Debug, Clone)]
 pub struct VRamEncoderConfig {
     pub device: AdapterDevice,

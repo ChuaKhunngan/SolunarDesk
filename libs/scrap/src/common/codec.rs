@@ -321,12 +321,28 @@ impl Encoder {
                 }),
                 Err(e) if i444 => {
                     log::warn!("HWRAM 4:4:4 encoder failed: {e:?}; stepping down to hardware 4:2:0 without SW fallback");
-                    HwRamEncoder::new(config, false).map(|hw| Encoder {
-                        codec: Box::new(hw),
-                    })
+                    match HwRamEncoder::new(config, false) {
+                        Ok(hw) => Ok(Encoder {
+                            codec: Box::new(hw),
+                        }),
+                        Err(e2) => {
+                            log::error!("HWRAM 4:2:0 step-down encoder also failed: {e2:?}, clear config");
+                            #[cfg(any(windows, target_os = "macos"))]
+                            let _ = crate::hwcodec::trigger_recheck_if_gpu_changed(
+                                "hwram_encoder_create_failed",
+                            );
+                            HwCodecConfig::clear(false, true);
+                            *ENCODE_CODEC_FORMAT.lock().unwrap() = CodecFormat::VP9;
+                            Err(e2)
+                        }
+                    }
                 }
                 Err(e) => {
                     log::error!("new hw encoder failed: {e:?}, clear config");
+                    #[cfg(any(windows, target_os = "macos"))]
+                    let _ = crate::hwcodec::trigger_recheck_if_gpu_changed(
+                        "hwram_encoder_create_failed",
+                    );
                     HwCodecConfig::clear(false, true);
                     *ENCODE_CODEC_FORMAT.lock().unwrap() = CodecFormat::VP9;
                     Err(e)
@@ -339,12 +355,28 @@ impl Encoder {
                 }),
                 Err(e) if i444 => {
                     log::warn!("VRAM 4:4:4 encoder failed: {e:?}; stepping down to hardware 4:2:0 without SW fallback");
-                    VRamEncoder::new(config, false).map(|tex| Encoder {
-                        codec: Box::new(tex),
-                    })
+                    match VRamEncoder::new(config, false) {
+                        Ok(tex) => Ok(Encoder {
+                            codec: Box::new(tex),
+                        }),
+                        Err(e2) => {
+                            log::error!("VRAM 4:2:0 step-down encoder also failed: {e2:?}, clear config");
+                            #[cfg(any(windows, target_os = "macos"))]
+                            let _ = crate::hwcodec::trigger_recheck_if_gpu_changed(
+                                "vram_encoder_create_failed",
+                            );
+                            HwCodecConfig::clear(true, true);
+                            *ENCODE_CODEC_FORMAT.lock().unwrap() = CodecFormat::VP9;
+                            Err(e2)
+                        }
+                    }
                 }
                 Err(e) => {
                     log::error!("new vram encoder failed: {e:?}, clear config");
+                    #[cfg(any(windows, target_os = "macos"))]
+                    let _ = crate::hwcodec::trigger_recheck_if_gpu_changed(
+                        "vram_encoder_create_failed",
+                    );
                     HwCodecConfig::clear(true, true);
                     *ENCODE_CODEC_FORMAT.lock().unwrap() = CodecFormat::VP9;
                     Err(e)
@@ -739,6 +771,19 @@ impl Encoder {
             && decodings
                 .iter()
                 .all(|d| d.1.prefer_chroma == Chroma::I444.into())
+    }
+
+    /// Single source of truth for whether the local host supports hardware 4:4:4
+    /// encoding for `format`, derived directly from `local_hw_caps_masks()`.
+    pub fn host_supports_hw_i444(format: CodecFormat) -> bool {
+        let (enc_mask, _) = local_hw_caps_masks();
+        match format {
+            CodecFormat::H265 => (enc_mask & (HW_CAP_I444_8BIT | HW_CAP_I444_10BIT)) != 0,
+            CodecFormat::H264 => {
+                (enc_mask & HW_CAP_I444_8BIT) != 0 && !cfg!(target_os = "macos")
+            }
+            _ => false,
+        }
     }
 
     pub fn can_hw_10bit_444() -> bool {

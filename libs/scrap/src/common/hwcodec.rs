@@ -1818,6 +1818,8 @@ impl HwCodecConfig {
         *CONFIG_SET_BY_IPC.lock().unwrap() = true;
         COOLDOWN.lock().unwrap().reset_all();
         LEARNED_BITRATE_CEILINGS.lock().unwrap().clear();
+        #[cfg(feature = "vram")]
+        crate::vram::reset_vram_cuda_i444_unsupported();
         crate::codec::invalidate_local_hw_caps_cache();
         crate::codec::Encoder::update(crate::codec::EncodingUpdate::Check);
     }
@@ -2142,22 +2144,48 @@ pub fn start_check_process() {
 }
 
 #[cfg(any(windows, target_os = "macos"))]
+fn invalidate_stale_gpu_state(live_sig: u64, reason: &str) -> bool {
+    let mut guard = CONFIG.lock().unwrap();
+    let cached_sig = guard.as_ref().map(|c| c.signature);
+    if cached_sig == Some(live_sig) {
+        return false;
+    }
+    let had_stale_config = guard.take().is_some();
+    drop(guard);
+    if had_stale_config {
+        *CONFIG_SET_BY_IPC.lock().unwrap() = false;
+        COOLDOWN.lock().unwrap().reset_all();
+        LEARNED_BITRATE_CEILINGS.lock().unwrap().clear();
+        #[cfg(feature = "vram")]
+        crate::vram::reset_vram_cuda_i444_unsupported();
+    }
+    log::info!(
+        "GPU signature changed at runtime ({:?} -> {}, had_stale_config={}, reason={}); evicting stale config and re-probing hwcodec",
+        cached_sig,
+        live_sig,
+        had_stale_config,
+        reason
+    );
+    crate::codec::invalidate_local_hw_caps_cache();
+    if had_stale_config {
+        crate::codec::Encoder::update(crate::codec::EncodingUpdate::Check);
+    }
+    true
+}
+
+#[cfg(any(windows, target_os = "macos"))]
 pub fn trigger_recheck_if_gpu_changed(reason: &str) -> bool {
     if !enable_hwcodec_option() {
         return false;
     }
+    // Populate CONFIG from disk cache on cold start if its signature matches the live GPU.
+    if CONFIG.lock().unwrap().is_none() {
+        let _ = HwCodecConfig::get();
+    }
     let live_sig = hwcodec::common::get_gpu_signature() ^ GPU_SIGNATURE_SALT;
-    let cached_sig = CONFIG.lock().unwrap().as_ref().map(|c| c.signature);
-    if cached_sig == Some(live_sig) {
+    if !invalidate_stale_gpu_state(live_sig, reason) {
         return false;
     }
-    log::info!(
-        "GPU signature changed at runtime ({:?} -> {}, reason={}); re-probing hwcodec config",
-        cached_sig,
-        live_sig,
-        reason
-    );
-    crate::codec::invalidate_local_hw_caps_cache();
     spawn_check_process(true)
 }
 
@@ -2228,5 +2256,50 @@ mod cooldown_tests {
             open_with_bitrate_stepdown(key_fault, 800_000, |_| Err("gpu reset"));
         assert!(fault_res.is_err());
         assert_eq!(learned_bitrate_ceiling(key_fault), SPEC_MAX_HW_BITRATE_KBPS);
+    }
+
+    #[cfg(any(windows, target_os = "macos"))]
+    #[test]
+    fn gpu_signature_change_immediately_evicts_stale_hwcodec_config() {
+        use super::{
+            invalidate_stale_gpu_state, learned_bitrate_ceiling, record_learned_bitrate_ceiling,
+            HwCodecConfig, CONFIG, CONFIG_SET_BY_IPC, COOLDOWN, SPEC_MAX_HW_BITRATE_KBPS,
+        };
+
+        let old_sig = 0x1111_2222_3333_4444;
+        let new_sig = 0x5555_6666_7777_8888;
+        let ceiling_key = "test:stale_gpu_evict";
+
+        *CONFIG.lock().unwrap() = Some(HwCodecConfig {
+            signature: old_sig,
+            ..Default::default()
+        });
+        *CONFIG_SET_BY_IPC.lock().unwrap() = true;
+        COOLDOWN
+            .lock()
+            .unwrap()
+            .ram_encode
+            .record_failure(Instant::now());
+        record_learned_bitrate_ceiling(ceiling_key, 100_000);
+        assert_eq!(learned_bitrate_ceiling(ceiling_key), 100_000);
+
+        // Matching signature keeps config intact.
+        assert!(!invalidate_stale_gpu_state(old_sig, "test_same"));
+        assert!(CONFIG.lock().unwrap().is_some());
+        assert!(*CONFIG_SET_BY_IPC.lock().unwrap());
+
+        // Mismatched signature immediately evicts stale config, resets IPC flag, cooldown, and learned ceilings.
+        assert!(invalidate_stale_gpu_state(new_sig, "test_switch"));
+        assert!(CONFIG.lock().unwrap().is_none());
+        assert!(!*CONFIG_SET_BY_IPC.lock().unwrap());
+        assert!(!COOLDOWN
+            .lock()
+            .unwrap()
+            .ram_encode
+            .is_suppressed(Instant::now()));
+        assert_eq!(
+            learned_bitrate_ceiling(ceiling_key),
+            SPEC_MAX_HW_BITRATE_KBPS
+        );
     }
 }

@@ -2507,6 +2507,8 @@ impl Connection<'_> {
         if self.file_transfer.is_some() || self.terminal {
             res.set_peer_info(pi);
         } else if self.view_camera {
+            #[cfg(all(feature = "hwcodec", any(windows, target_os = "macos")))]
+            scrap::hwcodec::trigger_recheck_if_gpu_changed("login_camera");
             let supported_encoding = scrap::codec::Encoder::supported_encoding();
             self.last_supported_encoding = Some(supported_encoding.clone());
             log::info!("peer info supported_encoding: {:?}", supported_encoding);
@@ -2548,6 +2550,8 @@ impl Connection<'_> {
             res.set_peer_info(pi);
             self.update_codec_on_login();
         } else {
+            #[cfg(all(feature = "hwcodec", any(windows, target_os = "macos")))]
+            scrap::hwcodec::trigger_recheck_if_gpu_changed("login");
             let supported_encoding = scrap::codec::Encoder::supported_encoding();
             self.last_supported_encoding = Some(supported_encoding.clone());
             log::info!("peer info supported_encoding: {:?}", supported_encoding);
@@ -6642,6 +6646,34 @@ impl Connection<'_> {
             .map(|t| t.0 = Instant::now());
     }
 
+    #[cfg(any(feature = "hwcodec", test))]
+    fn build_updated_supported_encoding(
+        last: &SupportedEncoding,
+        usable: &SupportedEncoding,
+        current: &SupportedEncoding,
+    ) -> Option<SupportedEncoding> {
+        let next = SupportedEncoding {
+            vp8: usable.vp8,
+            av1: usable.av1,
+            h264: usable.h264,
+            h265: usable.h265,
+            i444: current.i444.clone(),
+            hw_caps_mask: current.hw_caps_mask,
+            ..last.clone()
+        };
+        if next.vp8 != last.vp8
+            || next.av1 != last.av1
+            || next.h264 != last.h264
+            || next.h265 != last.h265
+            || next.i444 != last.i444
+            || next.hw_caps_mask != last.hw_caps_mask
+        {
+            Some(next)
+        } else {
+            None
+        }
+    }
+
     #[cfg(feature = "hwcodec")]
     fn update_supported_encoding(&mut self) {
         #[cfg(not(target_os = "android"))]
@@ -6653,27 +6685,18 @@ impl Connection<'_> {
         let Some(usable) = usable else {
             return;
         };
-        if usable.vp8 != last.vp8
-            || usable.av1 != last.av1
-            || usable.h264 != last.h264
-            || usable.h265 != last.h265
+        let current = scrap::codec::Encoder::supported_encoding();
+        if let Some(supported_encoding) =
+            Self::build_updated_supported_encoding(last, &usable, &current)
         {
             let mut misc: Misc = Misc::new();
-            let supported_encoding = SupportedEncoding {
-                vp8: usable.vp8,
-                av1: usable.av1,
-                h264: usable.h264,
-                h265: usable.h265,
-                i444: scrap::codec::Encoder::supported_encoding().i444,
-                ..last.clone()
-            };
             log::info!("update supported encoding: {:?}", supported_encoding);
             self.last_supported_encoding = Some(supported_encoding.clone());
             misc.set_supported_encoding(supported_encoding);
             let mut msg = Message::new();
             msg.set_misc(misc);
             self.inner.send(msg.into());
-        };
+        }
     }
 
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -9177,5 +9200,57 @@ mod test {
         // is all three fields, and either of those is someone else's screen to lock.
         assert!(!replaced_by(&conn(3, remote, key(8, "peer")), 2, &mine));
         assert!(!replaced_by(&conn(3, remote, key(7, "other")), 2, &mine));
+    }
+
+    #[test]
+    fn updated_supported_encoding_propagates_hw_caps_and_i444_changes_on_gpu_switch() {
+        let make_encoding = |h265_444: bool, mask: u32| SupportedEncoding {
+            vp8: true,
+            av1: true,
+            h264: true,
+            h265: true,
+            i444: Some(CodecAbility {
+                vp9: true,
+                av1: true,
+                h264: h265_444,
+                h265: h265_444,
+                ..Default::default()
+            })
+            .into(),
+            hw_caps_mask: mask,
+            ..Default::default()
+        };
+
+        // Old NVIDIA GPU: H.265/H.264 HW 4:4:4 available.
+        let old_nv = make_encoding(
+            true,
+            scrap::codec::HW_CAP_PROBED
+                | scrap::codec::HW_CAP_H265
+                | scrap::codec::HW_CAP_I444_8BIT
+                | scrap::codec::HW_CAP_I444_10BIT,
+        );
+        let usable_same = SupportedEncoding {
+            vp8: true,
+            av1: true,
+            h264: true,
+            h265: true,
+            ..Default::default()
+        };
+
+        // Unchanged capabilities produce no redundant update.
+        assert!(Connection::build_updated_supported_encoding(&old_nv, &usable_same, &old_nv).is_none());
+
+        // After GPU switch to AMD iGPU: vp8/av1/h264/h265 stay true, only i444 & hw_caps_mask drop.
+        let amd_igpu = make_encoding(
+            false,
+            scrap::codec::HW_CAP_PROBED | scrap::codec::HW_CAP_H265,
+        );
+        let updated =
+            Connection::build_updated_supported_encoding(&old_nv, &usable_same, &amd_igpu)
+                .expect("must emit update when hw_caps_mask/i444 changes");
+        assert_eq!(updated.hw_caps_mask, amd_igpu.hw_caps_mask);
+        assert!(!updated.i444.h265);
+        assert!(!updated.i444.h264);
+        assert!(updated.h265);
     }
 }
