@@ -114,8 +114,8 @@ const SIGNAL_REPLY_TIMEOUT: Duration = Duration::from_secs(10);
 const STUN_PROBE_TIMEOUT: Duration = Duration::from_millis(1200);
 const RELAY_TOKEN_TTL_MS: u64 = 60_000;
 
-const SIGNAL_KEEPALIVE_INTERVAL: Duration = Duration::from_secs(25);
-const SIGNAL_KEEPALIVE_TIMEOUT: Duration = Duration::from_secs(30);
+const SIGNAL_KEEPALIVE_INTERVAL: Duration = Duration::from_secs(15);
+const SIGNAL_KEEPALIVE_TIMEOUT: Duration = Duration::from_secs(8);
 const SIGNAL_SELF_CHECK_INTERVAL: Duration = Duration::from_secs(300);
 const EGRESS_WARM_SOCKETS: usize = 4;
 const RECONNECT_GRACE_WINDOW: Duration = Duration::from_secs(10);
