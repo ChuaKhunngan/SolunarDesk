@@ -12,7 +12,7 @@
 //! - `0x11` + `u16 id_len` + `device_id` + `u64 exp_ms` + `32B sig` : Controller pairs immediately.
 //! - Server responds `0x00` (OK / paired) or `0x01` (rejected / host offline).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -29,6 +29,15 @@ pub const RELAY_OK: u8 = 0x00;
 pub const RELAY_ERR: u8 = 0x01;
 
 const MAX_WAIT_TTL: Duration = Duration::from_secs(75);
+const MAX_WAIT_PER_DEVICE: usize = 4;
+
+fn ct_eq_32(a: &[u8; 32], b: &[u8; 32]) -> bool {
+    let mut diff: u8 = 0;
+    for (x, y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
 
 /// Compute a 32-byte keyed SHA-256 token for `(device_id, expires_at_ms)`.
 pub fn sign_relay_token(secret: &[u8], device_id: &str, expires_at_ms: u64) -> [u8; 32] {
@@ -54,18 +63,15 @@ pub fn verify_relay_token(secret: &[u8], device_id: &str, expires_at_ms: u64, to
         return false;
     }
     let expected = sign_relay_token(secret, device_id, expires_at_ms);
-    // Constant-time equality check.
-    let mut diff: u8 = 0;
-    for (a, b) in expected.iter().zip(token.iter()) {
-        diff |= a ^ b;
-    }
-    diff == 0
+    let mut tok_arr = [0u8; 32];
+    tok_arr.copy_from_slice(token);
+    ct_eq_32(&expected, &tok_arr)
 }
 
 #[derive(Clone)]
 pub struct RelayServer {
     secret: Arc<Vec<u8>>,
-    waiting_hosts: Arc<Mutex<HashMap<String, (TcpStream, Instant)>>>,
+    waiting_hosts: Arc<Mutex<HashMap<String, VecDeque<([u8; 32], TcpStream, Instant)>>>>,
 }
 
 impl RelayServer {
@@ -85,6 +91,13 @@ impl RelayServer {
                 let _ = srv.handle_conn(stream).await;
             });
         }
+    }
+
+    fn prune_expired(hosts: &mut HashMap<String, VecDeque<([u8; 32], TcpStream, Instant)>>) {
+        hosts.retain(|_, q| {
+            q.retain(|(_, _, inserted_at)| inserted_at.elapsed() < MAX_WAIT_TTL);
+            !q.is_empty()
+        });
     }
 
     async fn handle_conn(&self, mut stream: TcpStream) -> std::io::Result<()> {
@@ -112,16 +125,30 @@ impl RelayServer {
         let now = Instant::now();
         match role {
             RELAY_HOST_REGISTER => {
-                // Keep host socket parked until a controller pairs immediately, pruning expired slots.
+                // Keep up to MAX_WAIT_PER_DEVICE parked host sockets per device_id,
+                // matched by exact token so concurrent requests cannot evict each other.
                 let mut hosts = self.waiting_hosts.lock().await;
-                hosts.retain(|_, (_, inserted_at)| inserted_at.elapsed() < MAX_WAIT_TTL);
-                hosts.insert(device_id, (stream, now));
+                Self::prune_expired(&mut hosts);
+                let queue = hosts.entry(device_id).or_default();
+                while queue.len() >= MAX_WAIT_PER_DEVICE {
+                    queue.pop_front();
+                }
+                queue.push_back((token, stream, now));
             }
             RELAY_CLIENT_PAIR => {
                 let maybe_host = {
                     let mut hosts = self.waiting_hosts.lock().await;
-                    hosts.retain(|_, (_, inserted_at)| inserted_at.elapsed() < MAX_WAIT_TTL);
-                    hosts.remove(&device_id).map(|(s, _)| s)
+                    Self::prune_expired(&mut hosts);
+                    let mut matched = None;
+                    if let Some(queue) = hosts.get_mut(&device_id) {
+                        if let Some(pos) = queue.iter().position(|(t, _, _)| ct_eq_32(t, &token)) {
+                            matched = queue.remove(pos).map(|(_, s, _)| s);
+                        }
+                        if queue.is_empty() {
+                            hosts.remove(&device_id);
+                        }
+                    }
+                    matched
                 };
                 let Some(mut host_stream) = maybe_host else {
                     let _ = stream.write_u8(RELAY_ERR).await;

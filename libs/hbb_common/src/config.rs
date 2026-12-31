@@ -283,6 +283,8 @@ pub struct PeerConfig {
     pub password: Vec<u8>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub trusted_device_v2: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub pinned_pk: String,
     #[serde(default, deserialize_with = "deserialize_size")]
     pub size: Size,
     #[serde(default, deserialize_with = "deserialize_size")]
@@ -411,6 +413,7 @@ impl Default for PeerConfig {
         Self {
             password: Default::default(),
             trusted_device_v2: Default::default(),
+            pinned_pk: Default::default(),
             size: Default::default(),
             size_ft: Default::default(),
             size_pf: Default::default(),
@@ -1937,6 +1940,7 @@ impl PeerConfig {
                 }
                 // Credentials must not reach general-purpose peer settings or UI data.
                 config.trusted_device_v2.clear();
+                config.pinned_pk.clear();
                 config
             }
             Err(err) => {
@@ -1966,9 +1970,12 @@ impl PeerConfig {
             }
         }
         let _lock = PEER_CONFIG_WRITE_LOCK.lock().unwrap();
-        // A stale settings snapshot must not overwrite a newly issued credential.
-        config.trusted_device_v2 = match try_load_path_for_store::<Self>(Self::path(id)) {
-            Ok(stored) => stored.trusted_device_v2,
+        // A stale settings snapshot must not overwrite a newly issued credential or pinned key.
+        match try_load_path_for_store::<Self>(Self::path(id)) {
+            Ok(stored) => {
+                config.trusted_device_v2 = stored.trusted_device_v2;
+                config.pinned_pk = stored.pinned_pk;
+            }
             Err(err) => {
                 crate::throttled_log!(
                     CONFIG_STORE_LOG_INTERVAL,
@@ -1979,7 +1986,7 @@ impl PeerConfig {
                 );
                 return;
             }
-        };
+        }
         if let Err(err) = store_path(Self::path(id), config) {
             log::error!("Failed to store config: {}", err);
         }
@@ -2001,6 +2008,38 @@ impl PeerConfig {
         let mut config: Self = try_load_path(Self::path(id))?;
         config.trusted_device_v2 = value;
         config.info = info;
+        store_path(Self::path(id), config)
+    }
+
+    /// Return the TOFU-pinned 32-byte Ed25519 signing public key for `id`, if any.
+    pub fn get_pinned_pk(id: &str) -> Option<[u8; 32]> {
+        let _lock = PEER_CONFIG_WRITE_LOCK.lock().unwrap();
+        let config: Self = try_load_path(Self::path(id)).ok()?;
+        if config.pinned_pk.is_empty() {
+            return None;
+        }
+        let raw = base64::decode(&config.pinned_pk, base64::Variant::Original).ok()?;
+        if raw.len() != 32 {
+            return None;
+        }
+        let mut out = [0u8; 32];
+        out.copy_from_slice(&raw);
+        Some(out)
+    }
+
+    /// Persist the TOFU-pinned 32-byte Ed25519 signing public key for `id`.
+    pub fn set_pinned_pk(id: &str, pk: &[u8; 32]) -> crate::ResultType<()> {
+        let _lock = PEER_CONFIG_WRITE_LOCK.lock().unwrap();
+        let mut config: Self = try_load_path(Self::path(id))?;
+        config.pinned_pk = base64::encode(pk, base64::Variant::Original);
+        store_path(Self::path(id), config)
+    }
+
+    /// Clear the pinned Ed25519 public key for `id` (e.g. after explicit host reprovisioning).
+    pub fn clear_pinned_pk(id: &str) -> crate::ResultType<()> {
+        let _lock = PEER_CONFIG_WRITE_LOCK.lock().unwrap();
+        let mut config: Self = try_load_path(Self::path(id))?;
+        config.pinned_pk.clear();
         store_path(Self::path(id), config)
     }
 

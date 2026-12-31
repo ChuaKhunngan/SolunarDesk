@@ -12,6 +12,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use bytes::Bytes;
+use ring::rand::SystemRandom;
+use ring::signature::{Ed25519KeyPair, KeyPair};
 use solunar_protocol::signal_v2::{RelayTicket, SigAlg, SignalEnvelope, SuiteId};
 use solunar_pulse::bbr::PulseBbrState;
 use solunar_pulse::engine::{EngineCmd, PulseSession};
@@ -22,7 +24,10 @@ use solunar_pulse::protocol::{
 use solunar_server::relay_server::{
     sign_relay_token, start_relay, RELAY_CLIENT_PAIR, RELAY_HOST_REGISTER, RELAY_OK,
 };
-use solunar_server::signal_server::{start_signal, FRAME_ENVELOPE, FRAME_REGISTER};
+use solunar_server::signal_server::{
+    build_register_sig_payload, start_signal, FRAME_AUTH_CHALLENGE, FRAME_ENVELOPE, FRAME_REGISTER,
+    FRAME_REGISTER_OK,
+};
 use solunar_transport::path_manager::{
     select_connect_route, ActivePath, ConnectRoute, PathDecision, PathManager, RouteContext,
 };
@@ -66,10 +71,23 @@ fn full_v2_make_before_break_live_loopback() {
     let (mut host_rel, mut ctrl_rel, got_ticket) = rt.block_on(async {
         let mut h_sig = TcpStream::connect(signal_addr).await.unwrap();
         let mut c_sig = TcpStream::connect(signal_addr).await.unwrap();
+        let rng = SystemRandom::new();
         for (s, id) in [(&mut h_sig, "host-demo"), (&mut c_sig, "ctrl-demo")] {
+            let pkcs8 = Ed25519KeyPair::generate_pkcs8(&rng).unwrap();
+            let kp = Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()).unwrap();
+            s.write_u8(FRAME_AUTH_CHALLENGE).await.unwrap();
+            assert_eq!(s.read_u8().await.unwrap(), FRAME_AUTH_CHALLENGE);
+            let mut nonce = [0u8; 32];
+            s.read_exact(&mut nonce).await.unwrap();
+            let pk: [u8; 32] = kp.public_key().as_ref().try_into().unwrap();
+            let payload = build_register_sig_payload(id, &nonce, &pk);
+            let sig = kp.sign(&payload);
             s.write_u8(FRAME_REGISTER).await.unwrap();
             s.write_u16(id.len() as u16).await.unwrap();
             s.write_all(id.as_bytes()).await.unwrap();
+            s.write_all(&pk).await.unwrap();
+            s.write_all(sig.as_ref()).await.unwrap();
+            assert_eq!(s.read_u8().await.unwrap(), FRAME_REGISTER_OK);
         }
         tokio::time::sleep(Duration::from_millis(15)).await;
 

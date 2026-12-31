@@ -958,19 +958,23 @@ impl PulseSession {
                                 primary_out_tx = Some(tx);
                                 let _ = reply.send(Ok(make_primary_handle(rx)));
                             } else {
-                                pending_handshake = Some(reply);
                                 if !is_server {
                                     if pqc_client_hs.is_none() {
-                                        pqc_client_hs = PqcClientHandshake::new().ok();
+                                        match PqcClientHandshake::new() {
+                                            Ok(hs) => pqc_client_hs = Some(hs),
+                                            Err(()) => {
+                                                log::error!("[solunar-pulse] SLNP PQC client handshake init failed; refusing legacy fallback");
+                                                let _ = reply.send(Err(()));
+                                                continue;
+                                            }
+                                        }
                                     }
-                                    let (hello_flags, hello_payload) = match pqc_client_hs.as_ref() {
-                                        Some(hs) => (HELLO_FLAGS_V20, hs.client_hello()),
-                                        None => (HELLO_FLAGS_V20 & !HELLO_FLAG_PQC_HYBRID, &[][..]),
-                                    };
+                                    pending_handshake = Some(reply);
+                                    let hello_payload = pqc_client_hs.as_ref().unwrap().client_hello();
                                     let hdr = SlnpHeader {
                                         pkt_type: PKT_HELLO,
                                         lane_id: LANE_PRIMARY,
-                                        flags: hello_flags,
+                                        flags: HELLO_FLAGS_V20,
                                         seq: 0,
                                         msg_id: 0,
                                         frag_idx: 0,
@@ -978,6 +982,8 @@ impl PulseSession {
                                         ts_us: now_us(epoch),
                                     };
                                     let _ = send_datagram(&hdr.encode_with_payload(hello_payload));
+                                } else {
+                                    pending_handshake = Some(reply);
                                     last_hello_at = Instant::now();
                                 }
                             }
@@ -1150,20 +1156,19 @@ impl PulseSession {
 
                         match hdr.pkt_type {
                             PKT_HELLO => {
-                                peer_ext_sack = (hdr.flags & HELLO_FLAG_EXT_SACK) != 0;
-                                peer_audio_cap = (hdr.flags & HELLO_FLAG_AUDIO_LANE) != 0;
-                                _peer_video_cap = (hdr.flags & HELLO_FLAG_VIDEO_LANE) != 0;
-                                peer_phase_feedback = (hdr.flags & HELLO_FLAG_PHASE_FEEDBACK) != 0;
-                                let mut ack_flags = hdr.flags & HELLO_FLAGS_V20;
+                                if (hdr.flags & HELLO_FLAG_PQC_HYBRID) == 0 || payload.is_empty() {
+                                    log::warn!("[solunar-pulse] SLNP rejected non-PQC PKT_HELLO (possible PQ downgrade attempt)");
+                                    continue;
+                                }
                                 let mut ack_payload: Vec<u8> = Vec::new();
-                                if (hdr.flags & HELLO_FLAG_PQC_HYBRID) != 0 && !payload.is_empty() {
-                                    if let Some((ref cached_cli, ref cached_srv)) = pqc_server_cache {
-                                        if cached_cli.as_slice() == payload {
-                                            ack_payload = cached_srv.clone();
-                                        }
+                                if let Some((ref cached_cli, ref cached_srv)) = pqc_server_cache {
+                                    if cached_cli.as_slice() == payload {
+                                        ack_payload = cached_srv.clone();
                                     }
-                                    if ack_payload.is_empty() && pqc_session.is_none() {
-                                        if let Ok((srv_hello, km)) = PqcServerHandshake::respond(payload) {
+                                }
+                                if ack_payload.is_empty() && pqc_session.is_none() {
+                                    match PqcServerHandshake::respond(payload) {
+                                        Ok((srv_hello, km)) => {
                                             stats_c.pqc_suite.store(km.suite.as_u8(), Ordering::Relaxed);
                                             log::info!(
                                                 "[solunar-pulse] SLNP v2.0 PQC active: suite=X25519+ML-KEM-768 (NIST FIPS 203, 0x{:02x}) role=server",
@@ -1174,20 +1179,22 @@ impl PulseSession {
                                             pqc_session = Some(km);
                                             pqc_server_cache = Some((payload.to_vec(), srv_hello.clone()));
                                             ack_payload = srv_hello;
-                                        } else {
-                                            ack_flags &= !HELLO_FLAG_PQC_HYBRID;
-                                            log::warn!("[solunar-pulse] SLNP PQC server handshake failed, falling back to legacy mode");
                                         }
-                                    } else if ack_payload.is_empty() {
-                                        ack_flags &= !HELLO_FLAG_PQC_HYBRID;
-                                    }
-                                } else {
-                                    // Legacy peer (empty PKT_HELLO payload) -> negotiate classic fallback cleanly.
-                                    ack_flags &= !HELLO_FLAG_PQC_HYBRID;
-                                    if !handshake_done {
-                                        log::info!("[solunar-pulse] SLNP handshake fallback: legacy mode (peer pre-PQC) role=server");
+                                        Err(()) => {
+                                            log::warn!("[solunar-pulse] SLNP PQC server handshake failed; ignoring malformed PKT_HELLO");
+                                            continue;
+                                        }
                                     }
                                 }
+                                if ack_payload.is_empty() {
+                                    log::warn!("[solunar-pulse] SLNP ignoring mismatched PKT_HELLO after PQC session established");
+                                    continue;
+                                }
+                                peer_ext_sack = (hdr.flags & HELLO_FLAG_EXT_SACK) != 0;
+                                peer_audio_cap = (hdr.flags & HELLO_FLAG_AUDIO_LANE) != 0;
+                                _peer_video_cap = (hdr.flags & HELLO_FLAG_VIDEO_LANE) != 0;
+                                peer_phase_feedback = (hdr.flags & HELLO_FLAG_PHASE_FEEDBACK) != 0;
+                                let ack_flags = (hdr.flags & HELLO_FLAGS_V20) | HELLO_FLAG_PQC_HYBRID;
                                 let ack = SlnpHeader {
                                     pkt_type: PKT_HELLO_ACK,
                                     lane_id: LANE_PRIMARY,
@@ -1209,50 +1216,43 @@ impl PulseSession {
                                 }
                             }
                             PKT_HELLO_ACK => {
-                                peer_ext_sack = (hdr.flags & HELLO_FLAG_EXT_SACK) != 0;
-                                peer_audio_cap = (hdr.flags & HELLO_FLAG_AUDIO_LANE) != 0;
-                                _peer_video_cap = (hdr.flags & HELLO_FLAG_VIDEO_LANE) != 0;
-                                peer_phase_feedback = (hdr.flags & HELLO_FLAG_PHASE_FEEDBACK) != 0;
-                                let rtt_us = now_us(epoch).wrapping_sub(hdr.ts_us);
-                                if let Ok(mut bbr) = bbr_shared.lock() {
-                                    bbr.on_probe_rtt_us(rtt_us, now);
-                                    stats_c.rtprop_us.store(bbr.rtprop_us, Ordering::Relaxed);
-                                }
                                 if !handshake_done {
-                                    let mut pqc_ok = true;
-                                    if (hdr.flags & HELLO_FLAG_PQC_HYBRID) != 0 && !payload.is_empty() {
-                                        if let Some(ref hs) = pqc_client_hs {
-                                            match hs.finish(payload) {
-                                                Ok(km) => {
-                                                    stats_c.pqc_suite.store(km.suite.as_u8(), Ordering::Relaxed);
-                                                    log::info!(
-                                                        "[solunar-pulse] SLNP v2.0 PQC active: suite=X25519+ML-KEM-768 (NIST FIPS 203, 0x{:02x}) role=client",
-                                                        km.suite.as_u8()
-                                                    );
-                                                    primary_pqc_tx = Some(km.cipher_for(Direction::ClientToServer));
-                                                    primary_pqc_rx = Some(km.cipher_for(Direction::ServerToClient));
-                                                    pqc_session = Some(km);
-                                                    pqc_client_hs = None;
-                                                }
-                                                Err(()) => {
-                                                    pqc_ok = false;
-                                                    log::warn!("[solunar-pulse] SLNP PQC client decapsulation failed; ignoring malformed HELLO_ACK");
-                                                }
+                                    if (hdr.flags & HELLO_FLAG_PQC_HYBRID) == 0 || payload.is_empty() {
+                                        log::warn!("[solunar-pulse] SLNP rejected non-PQC PKT_HELLO_ACK (possible PQ downgrade attempt)");
+                                        continue;
+                                    }
+                                    let Some(ref hs) = pqc_client_hs else {
+                                        continue;
+                                    };
+                                    match hs.finish(payload) {
+                                        Ok(km) => {
+                                            peer_ext_sack = (hdr.flags & HELLO_FLAG_EXT_SACK) != 0;
+                                            peer_audio_cap = (hdr.flags & HELLO_FLAG_AUDIO_LANE) != 0;
+                                            _peer_video_cap = (hdr.flags & HELLO_FLAG_VIDEO_LANE) != 0;
+                                            peer_phase_feedback = (hdr.flags & HELLO_FLAG_PHASE_FEEDBACK) != 0;
+                                            let rtt_us = now_us(epoch).wrapping_sub(hdr.ts_us);
+                                            if let Ok(mut bbr) = bbr_shared.lock() {
+                                                bbr.on_probe_rtt_us(rtt_us, now);
+                                                stats_c.rtprop_us.store(bbr.rtprop_us, Ordering::Relaxed);
+                                            }
+                                            stats_c.pqc_suite.store(km.suite.as_u8(), Ordering::Relaxed);
+                                            log::info!(
+                                                "[solunar-pulse] SLNP v2.0 PQC active: suite=X25519+ML-KEM-768 (NIST FIPS 203, 0x{:02x}) role=client",
+                                                km.suite.as_u8()
+                                            );
+                                            primary_pqc_tx = Some(km.cipher_for(Direction::ClientToServer));
+                                            primary_pqc_rx = Some(km.cipher_for(Direction::ServerToClient));
+                                            pqc_session = Some(km);
+                                            pqc_client_hs = None;
+                                            handshake_done = true;
+                                            if let Some(reply) = pending_handshake.take() {
+                                                let (tx, rx) = mpsc::channel(256);
+                                                primary_out_tx = Some(tx);
+                                                let _ = reply.send(Ok(make_primary_handle(rx)));
                                             }
                                         }
-                                    } else {
-                                        // Peer is pre-PQC (empty PKT_HELLO_ACK payload) -> fall back transparently.
-                                        pqc_client_hs = None;
-                                        pqc_session = None;
-                                        stats_c.pqc_suite.store(0, Ordering::Relaxed);
-                                        log::info!("[solunar-pulse] SLNP handshake fallback: legacy mode (peer pre-PQC) role=client");
-                                    }
-                                    if pqc_ok {
-                                        handshake_done = true;
-                                        if let Some(reply) = pending_handshake.take() {
-                                            let (tx, rx) = mpsc::channel(256);
-                                            primary_out_tx = Some(tx);
-                                            let _ = reply.send(Ok(make_primary_handle(rx)));
+                                        Err(()) => {
+                                            log::warn!("[solunar-pulse] SLNP PQC client decapsulation failed; ignoring malformed HELLO_ACK");
                                         }
                                     }
                                 }
@@ -1581,22 +1581,20 @@ impl PulseSession {
                         if !handshake_done && !is_server_role && pending_handshake.is_some()
                             && now.duration_since(last_hello_at) >= Duration::from_millis(50)
                         {
-                            let (hello_flags, hello_payload) = match pqc_client_hs.as_ref() {
-                                Some(hs) => (HELLO_FLAGS_V20, hs.client_hello()),
-                                None => (HELLO_FLAGS_V20 & !HELLO_FLAG_PQC_HYBRID, &[][..]),
-                            };
-                            let hdr = SlnpHeader {
-                                pkt_type: PKT_HELLO,
-                                lane_id: LANE_PRIMARY,
-                                flags: hello_flags,
-                                seq: 0,
-                                msg_id: 0,
-                                frag_idx: 0,
-                                frag_cnt: 0,
-                                ts_us: now_us(epoch),
-                            };
-                            let _ = send_datagram(&hdr.encode_with_payload(hello_payload));
-                            last_hello_at = now;
+                            if let Some(hs) = pqc_client_hs.as_ref() {
+                                let hdr = SlnpHeader {
+                                    pkt_type: PKT_HELLO,
+                                    lane_id: LANE_PRIMARY,
+                                    flags: HELLO_FLAGS_V20,
+                                    seq: 0,
+                                    msg_id: 0,
+                                    frag_idx: 0,
+                                    frag_cnt: 0,
+                                    ts_us: now_us(epoch),
+                                };
+                                let _ = send_datagram(&hdr.encode_with_payload(hs.client_hello()));
+                                last_hello_at = now;
+                            }
                         }
                         if !handshake_done {
                             continue;
@@ -2225,7 +2223,7 @@ mod tests {
     }
 
     #[test]
-    fn pqc_client_falls_back_cleanly_to_legacy_server() {
+    fn pqc_client_rejects_legacy_downgrade_hello_ack() {
         let rt = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .enable_all()
@@ -2236,8 +2234,8 @@ mod tests {
             Arc::new(StdMutex::new(None));
         let cli_in_for_mock = cli_in_slot.clone();
 
-        // Simulate a legacy pre-PQC server that replies to PKT_HELLO with an empty PKT_HELLO_ACK
-        // and echoes PKT_DATA payloads back in plaintext.
+        // Simulate an attacker / legacy server replying with an empty PKT_HELLO_ACK
+        // to try to force a PQ downgrade.
         let cli_sess = PulseSession::spawn(
             &rt,
             None,
@@ -2250,7 +2248,7 @@ mod tests {
                     let ack = SlnpHeader {
                         pkt_type: PKT_HELLO_ACK,
                         lane_id: LANE_PRIMARY,
-                        flags: hdr.flags & HELLO_FLAGS_V20, // even if legacy v0.7.0 echoes flags, payload is empty!
+                        flags: hdr.flags & !HELLO_FLAG_PQC_HYBRID,
                         seq: 0,
                         msg_id: 0,
                         frag_idx: 0,
@@ -2275,60 +2273,31 @@ mod tests {
             })
             .unwrap();
 
-        let cli_primary = rt
-            .block_on(async { tokio::time::timeout(Duration::from_secs(2), cli_rx).await })
-            .unwrap()
-            .unwrap()
-            .unwrap();
-
-        // Must gracefully fall back to legacy (pqc_suite == 0).
+        // Fail-closed: handshake must NOT complete on an empty/non-PQC HELLO_ACK.
+        let res = rt.block_on(async { tokio::time::timeout(Duration::from_millis(300), cli_rx).await });
+        assert!(res.is_err(), "client must refuse PQ downgrade HELLO_ACK");
         assert_eq!(cli_sess.stats.snapshot().pqc_suite, 0);
-
-        // Deliver a legacy unencrypted PKT_DATA from mock server -> must succeed.
-        let data_hdr = SlnpHeader {
-            pkt_type: PKT_DATA,
-            lane_id: LANE_PRIMARY,
-            flags: 0,
-            seq: 0,
-            msg_id: 0,
-            frag_idx: 0,
-            frag_cnt: 1,
-            ts_us: 1,
-        };
-        let _ = cli_sess
-            .datagram_in
-            .send(Bytes::from(data_hdr.encode_with_payload(b"legacy-hello")));
-        let got = rt
-            .block_on(async {
-                tokio::time::timeout(Duration::from_secs(2), cli_primary.rx.lock().unwrap().recv())
-                    .await
-            })
-            .unwrap()
-            .unwrap()
-            .unwrap();
-        assert_eq!(&got[..], b"legacy-hello");
         let _ = cli_sess.cmd_tx.send(EngineCmd::Shutdown);
     }
 
     #[test]
-    fn pqc_server_falls_back_cleanly_to_legacy_client() {
+    fn pqc_server_rejects_legacy_downgrade_hello() {
         let rt = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .enable_all()
             .build()
             .unwrap();
 
-        let ack_flags_seen = Arc::new(AtomicU8::new(0xFF));
-        let ack_flags_c = ack_flags_seen.clone();
+        let ack_sent = Arc::new(AtomicU8::new(0));
+        let ack_sent_c = ack_sent.clone();
         let srv_sess = PulseSession::spawn(
             &rt,
             None,
             Arc::new(StdMutex::new(PulseBbrState::new(25_000))),
             move |pkt| {
-                if let Some((hdr, pay)) = SlnpHeader::decode(pkt) {
+                if let Some((hdr, _pay)) = SlnpHeader::decode(pkt) {
                     if hdr.pkt_type == PKT_HELLO_ACK {
-                        assert!(pay.is_empty(), "legacy client must receive empty HELLO_ACK");
-                        ack_flags_c.store(hdr.flags, Ordering::Relaxed);
+                        ack_sent_c.store(1, Ordering::Relaxed);
                     }
                 }
                 true
@@ -2344,7 +2313,7 @@ mod tests {
             })
             .unwrap();
 
-        // Simulate legacy client sending empty PKT_HELLO.
+        // Simulate an attacker / legacy client sending an empty PKT_HELLO.
         let hello = SlnpHeader {
             pkt_type: PKT_HELLO,
             lane_id: LANE_PRIMARY,
@@ -2359,41 +2328,11 @@ mod tests {
             .datagram_in
             .send(Bytes::from(hello.encode_with_payload(&[])));
 
-        let srv_primary = rt
-            .block_on(async { tokio::time::timeout(Duration::from_secs(2), srv_rx).await })
-            .unwrap()
-            .unwrap()
-            .unwrap();
-
+        // Fail-closed: server must ignore non-PQC HELLO and send no HELLO_ACK.
+        let res = rt.block_on(async { tokio::time::timeout(Duration::from_millis(300), srv_rx).await });
+        assert!(res.is_err(), "server must refuse non-PQC HELLO");
+        assert_eq!(ack_sent.load(Ordering::Relaxed), 0, "server must not send HELLO_ACK");
         assert_eq!(srv_sess.stats.snapshot().pqc_suite, 0);
-        assert_eq!(
-            ack_flags_seen.load(Ordering::Relaxed) & HELLO_FLAG_PQC_HYBRID,
-            0,
-            "server must clear PQC flag when replying to legacy empty HELLO"
-        );
-
-        let data_hdr = SlnpHeader {
-            pkt_type: PKT_DATA,
-            lane_id: LANE_PRIMARY,
-            flags: 0,
-            seq: 0,
-            msg_id: 0,
-            frag_idx: 0,
-            frag_cnt: 1,
-            ts_us: 1,
-        };
-        let _ = srv_sess
-            .datagram_in
-            .send(Bytes::from(data_hdr.encode_with_payload(b"legacy-client-msg")));
-        let got = rt
-            .block_on(async {
-                tokio::time::timeout(Duration::from_secs(2), srv_primary.rx.lock().unwrap().recv())
-                    .await
-            })
-            .unwrap()
-            .unwrap()
-            .unwrap();
-        assert_eq!(&got[..], b"legacy-client-msg");
         let _ = srv_sess.cmd_tx.send(EngineCmd::Shutdown);
     }
 

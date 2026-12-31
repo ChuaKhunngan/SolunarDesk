@@ -19,7 +19,7 @@
 //!   directly compatible with Cloudflare Workers + Durable Objects and VPS reverse proxies.
 //! - Bare `host:port` or `tcp://host:port` uses raw length-prefixed TCP for local/LAN testing.
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -29,7 +29,7 @@ use base::message_proto::{message, Message, PublicKey};
 use hbb_common::anyhow::{anyhow, bail, Context};
 use hbb_common::base64::{engine::general_purpose::STANDARD as BASE64_STD, Engine as _};
 use hbb_common::bytes::Bytes;
-use hbb_common::config::Config;
+use hbb_common::config::{Config, PeerConfig};
 use hbb_common::futures::future::join_all;
 use hbb_common::protobuf::Message as _;
 use hbb_common::sodiumoxide::crypto::{box_, sign};
@@ -38,7 +38,7 @@ use hbb_common::tcp::{kx_version_for, KxTranscript};
 use hbb_common::tokio::io::{AsyncReadExt, AsyncWriteExt};
 use hbb_common::tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 use hbb_common::tokio::net::{TcpListener, TcpStream, UdpSocket};
-use hbb_common::tokio::sync::{mpsc, oneshot};
+use hbb_common::tokio::sync::{mpsc, oneshot, Semaphore};
 use hbb_common::tokio::{self, time::timeout};
 use hbb_common::websocket::{
     is_ws_endpoint, WsFramedReadHalf, WsFramedStream, WsFramedWriteHalf,
@@ -73,9 +73,9 @@ use crate::kcp_stream::KcpStream;
 use crate::net_kernel::{current_profile, NetProfile};
 use crate::server::{ConnectionMeta, ServerPtr};
 
-/// Default reserved `Solunar Signal v2` WSS (443) endpoint compiled into the kernel.
+/// Default reserved `Solunar Signal v2` WSS (443) authenticated endpoint compiled into the kernel.
 /// Activated by setting `SOLUNAR_SIGNAL_V2=1` (or overridden via `SOLUNAR_SIGNAL_V2_ADDR`).
-pub const DEFAULT_SIGNAL_V2_URL: &str = "wss://solunardesk.chuakhunngan.uk";
+pub const DEFAULT_SIGNAL_V2_URL: &str = "wss://solunardesk.chuakhunngan.uk/v2";
 
 pub const FRAME_REGISTER: u8 = 0x01;
 pub const FRAME_ENVELOPE: u8 = 0x02;
@@ -84,7 +84,20 @@ pub const FRAME_PING: u8 = 0x04;
 pub const FRAME_PONG: u8 = 0x05;
 pub const FRAME_QUERY_ONLINE: u8 = 0x06;
 pub const FRAME_ONLINE_RESULT: u8 = 0x07;
+pub const FRAME_AUTH_CHALLENGE: u8 = 0x08;
+pub const FRAME_REGISTER_OK: u8 = 0x09;
+pub const FRAME_REGISTER_ERR: u8 = 0x0a;
+const REG_SIG_DOMAIN: &[u8] = b"SOLUNAR_SIG_V2_REG:";
 const MAX_QUERY_ONLINE_IDS: usize = 64;
+
+// Anti-oracle / anti-DoS bounds on incoming host signaling requests.
+const HOST_REQ_MAX_CONCURRENT: usize = 4;
+const HOST_REQ_RATE_WINDOW: Duration = Duration::from_secs(30);
+const HOST_REQ_MAX_PER_PEER: usize = 4;
+const HOST_REQ_REPLAY_TTL: Duration = Duration::from_secs(60);
+const HOST_REQ_MAX_CLOCK_SKEW_MS: u64 = 60_000;
+const HOST_REQ_MAX_TTL_MS: u64 = 30_000;
+const HOST_REQ_MAX_TRACKED_MSGS: usize = 1024;
 
 pub const RELAY_HOST_REGISTER: u8 = 0x10;
 pub const RELAY_CLIENT_PAIR: u8 = 0x11;
@@ -610,7 +623,6 @@ enum SignalWriter {
 }
 
 enum OutFrame {
-    Register(String),
     Ping,
     QueryOnline(Vec<String>),
     Envelope(SignalEnvelope),
@@ -621,24 +633,120 @@ enum PendingQuery {
     SelfCheck,
 }
 
-impl SignalWriter {
-    async fn write_register(&mut self, id: &str) -> ResultType<()> {
-        match self {
-            Self::Tcp(stream) => {
-                stream.write_u8(FRAME_REGISTER).await?;
-                stream.write_u16(id.len() as u16).await?;
-                stream.write_all(id.as_bytes()).await?;
-                Ok(())
+fn build_register_sig_payload(id: &str, nonce: &[u8; 32], pk: &[u8; 32]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(REG_SIG_DOMAIN.len() + 2 + id.len() + 32 + 32);
+    out.extend_from_slice(REG_SIG_DOMAIN);
+    out.extend_from_slice(&(id.len() as u16).to_le_bytes());
+    out.extend_from_slice(id.as_bytes());
+    out.extend_from_slice(nonce);
+    out.extend_from_slice(pk);
+    out
+}
+
+fn ct_eq_32(a: &[u8; 32], b: &[u8; 32]) -> bool {
+    let mut diff = 0u8;
+    for i in 0..32 {
+        diff |= a[i] ^ b[i];
+    }
+    diff == 0
+}
+
+fn verify_or_pin_host_pk(peer: &str, host_sign_pk: &sign::PublicKey) -> ResultType<()> {
+    if let Some(pinned) = PeerConfig::get_pinned_pk(peer) {
+        if !ct_eq_32(&pinned, &host_sign_pk.0) {
+            bail!(
+                "signal_v2: HOST PUBLIC KEY MISMATCH for peer {peer} (possible MITM or ID hijack; refusing connection). If the host was legitimately reinstalled, remove and re-add the peer to reset its pinned key."
+            );
+        }
+        return Ok(());
+    }
+    if let Err(err) = PeerConfig::set_pinned_pk(peer, &host_sign_pk.0) {
+        log::warn!("signal_v2: failed to persist TOFU pinned key for peer {peer}: {err}");
+    } else {
+        log::info!("signal_v2: TOFU-pinned Ed25519 public key for peer {peer}");
+    }
+    Ok(())
+}
+
+#[derive(Default)]
+struct HostRequestLimiter {
+    per_peer: HashMap<String, VecDeque<Instant>>,
+    seen_msgs: HashMap<(String, u64), Instant>,
+}
+
+impl HostRequestLimiter {
+    fn check_and_record(
+        &mut self,
+        from_id: &str,
+        msg_id: u64,
+        created_ms: u64,
+        expires_ms: u64,
+        now: Instant,
+        now_ms: u64,
+    ) -> Result<(), &'static str> {
+        if expires_ms <= created_ms {
+            return Err("invalid envelope lifetime");
+        }
+        if expires_ms.saturating_sub(created_ms) > HOST_REQ_MAX_TTL_MS {
+            return Err("envelope ttl exceeds limit");
+        }
+        if now_ms > expires_ms.saturating_add(HOST_REQ_MAX_CLOCK_SKEW_MS) {
+            return Err("envelope expired");
+        }
+        if created_ms > now_ms.saturating_add(HOST_REQ_MAX_CLOCK_SKEW_MS) {
+            return Err("envelope timestamp too far in future");
+        }
+
+        self.seen_msgs
+            .retain(|_, ts| now.saturating_duration_since(*ts) <= HOST_REQ_REPLAY_TTL);
+        let msg_key = (from_id.to_owned(), msg_id);
+        if self.seen_msgs.contains_key(&msg_key) {
+            return Err("duplicate msg_id replay");
+        }
+
+        let rate_key = from_id.split(":c:").next().unwrap_or(from_id).to_owned();
+        self.per_peer.retain(|_, q| {
+            while let Some(front) = q.front() {
+                if now.saturating_duration_since(*front) > HOST_REQ_RATE_WINDOW {
+                    q.pop_front();
+                } else {
+                    break;
+                }
             }
-            Self::Ws(ws) => {
-                let mut frame = Vec::with_capacity(3 + id.len());
-                frame.push(FRAME_REGISTER);
-                frame.extend_from_slice(&(id.len() as u16).to_be_bytes());
-                frame.extend_from_slice(id.as_bytes());
-                ws.send_bytes(Bytes::from(frame)).await
+            !q.is_empty()
+        });
+        let bucket = self.per_peer.entry(rate_key).or_default();
+        if bucket.len() >= HOST_REQ_MAX_PER_PEER {
+            return Err("per-peer rate limit exceeded");
+        }
+        bucket.push_back(now);
+
+        if self.seen_msgs.len() >= HOST_REQ_MAX_TRACKED_MSGS {
+            if let Some(oldest_key) = self
+                .seen_msgs
+                .iter()
+                .min_by_key(|(_, ts)| *ts)
+                .map(|(k, _)| k.clone())
+            {
+                self.seen_msgs.remove(&oldest_key);
             }
         }
+        self.seen_msgs.insert(msg_key, now);
+        Ok(())
     }
+}
+
+fn host_request_limiter() -> &'static Mutex<HostRequestLimiter> {
+    static LIMITER: OnceLock<Mutex<HostRequestLimiter>> = OnceLock::new();
+    LIMITER.get_or_init(|| Mutex::new(HostRequestLimiter::default()))
+}
+
+fn host_request_semaphore() -> &'static Semaphore {
+    static SEM: OnceLock<Semaphore> = OnceLock::new();
+    SEM.get_or_init(|| Semaphore::new(HOST_REQ_MAX_CONCURRENT))
+}
+
+impl SignalWriter {
 
     async fn write_envelope(&mut self, env: &SignalEnvelope) -> ResultType<()> {
         let raw = env.encode().map_err(|e| anyhow!("signal_v2 encode: {e:?}"))?;
@@ -1048,21 +1156,131 @@ impl SignalConn {
     }
 
     async fn write_register(&mut self, id: &str) -> ResultType<()> {
+        let (sk_bytes, pk_bytes) = Config::get_key_pair();
+        let (Some(sk), Some(pk)) = (
+            sign::SecretKey::from_slice(&sk_bytes),
+            sign::PublicKey::from_slice(&pk_bytes),
+        ) else {
+            bail!("signal_v2: local Ed25519 key pair missing/invalid; cannot authenticate registration");
+        };
+
+        // 1) Request a fresh 32-byte challenge nonce from the signaling server.
+        match self {
+            Self::Tcp(stream) => {
+                stream.write_u8(FRAME_AUTH_CHALLENGE).await?;
+            }
+            Self::Ws(ws) => {
+                ws.send_bytes(Bytes::from_static(&[FRAME_AUTH_CHALLENGE]))
+                    .await?;
+            }
+        }
+
+        // 2) Read [FRAME_AUTH_CHALLENGE][32B nonce], skipping keepalive pongs.
+        let nonce: [u8; 32] = timeout(SIGNAL_REPLY_TIMEOUT, async {
+            loop {
+                match self {
+                    Self::Tcp(stream) => {
+                        let tag = stream.read_u8().await?;
+                        match tag {
+                            FRAME_PONG => continue,
+                            FRAME_AUTH_CHALLENGE => {
+                                let mut n = [0u8; 32];
+                                stream.read_exact(&mut n).await?;
+                                return Ok(n);
+                            }
+                            other => bail!("signal_v2 unexpected auth challenge tag: {other:#x}"),
+                        }
+                    }
+                    Self::Ws(ws) => {
+                        let data = ws
+                            .next()
+                            .await
+                            .ok_or_else(|| anyhow!("signal_v2 WSS closed during auth challenge"))??;
+                        if data.is_empty() || data.as_ref() == b"pong" {
+                            continue;
+                        }
+                        match data[0] {
+                            FRAME_PONG => continue,
+                            FRAME_AUTH_CHALLENGE => {
+                                if data.len() != 33 {
+                                    bail!("signal_v2 malformed auth challenge frame len={}", data.len());
+                                }
+                                let mut n = [0u8; 32];
+                                n.copy_from_slice(&data[1..33]);
+                                return Ok(n);
+                            }
+                            other => bail!("signal_v2 WSS unexpected auth challenge tag: {other:#x}"),
+                        }
+                    }
+                }
+            }
+        })
+        .await
+        .map_err(|_| anyhow!("signal_v2 auth challenge timed out"))??;
+
+        // 3) Sign (domain || id_len_le || id || nonce || pk) with local Ed25519 key.
+        let sig_payload = build_register_sig_payload(id, &nonce, &pk.0);
+        let sig = sign::sign_detached(&sig_payload, &sk);
+
+        // 4) Send authenticated FRAME_REGISTER: [0x01][u16 BE id_len][id][32B pk][64B sig].
         match self {
             Self::Tcp(stream) => {
                 stream.write_u8(FRAME_REGISTER).await?;
                 stream.write_u16(id.len() as u16).await?;
                 stream.write_all(id.as_bytes()).await?;
-                Ok(())
+                stream.write_all(&pk.0).await?;
+                stream.write_all(sig.as_ref()).await?;
             }
             Self::Ws(ws) => {
-                let mut frame = Vec::with_capacity(3 + id.len());
+                let mut frame = Vec::with_capacity(3 + id.len() + 32 + 64);
                 frame.push(FRAME_REGISTER);
                 frame.extend_from_slice(&(id.len() as u16).to_be_bytes());
                 frame.extend_from_slice(id.as_bytes());
-                ws.send_bytes(Bytes::from(frame)).await
+                frame.extend_from_slice(&pk.0);
+                frame.extend_from_slice(sig.as_ref());
+                ws.send_bytes(Bytes::from(frame)).await?;
             }
         }
+
+        // 5) Wait for explicit server confirmation (FRAME_REGISTER_OK / FRAME_REGISTER_ERR).
+        timeout(SIGNAL_REPLY_TIMEOUT, async {
+            loop {
+                match self {
+                    Self::Tcp(stream) => {
+                        let tag = stream.read_u8().await?;
+                        match tag {
+                            FRAME_PONG => continue,
+                            FRAME_REGISTER_OK => return Ok(()),
+                            FRAME_REGISTER_ERR => bail!(
+                                "signal_v2: server rejected registration for '{id}' (ID owned by another key or invalid signature)"
+                            ),
+                            other => bail!("signal_v2 unexpected register status tag: {other:#x}"),
+                        }
+                    }
+                    Self::Ws(ws) => {
+                        let data = ws
+                            .next()
+                            .await
+                            .ok_or_else(|| anyhow!("signal_v2 WSS closed during register ack"))??;
+                        if data.is_empty() || data.as_ref() == b"pong" {
+                            continue;
+                        }
+                        match data[0] {
+                            FRAME_PONG => continue,
+                            FRAME_REGISTER_OK => return Ok(()),
+                            FRAME_REGISTER_ERR => bail!(
+                                "signal_v2: server rejected registration for '{id}' (ID owned by another key or invalid signature)"
+                            ),
+                            other => bail!("signal_v2 WSS unexpected register status tag: {other:#x}"),
+                        }
+                    }
+                }
+            }
+        })
+        .await
+        .map_err(|_| anyhow!("signal_v2 register ack timed out"))??;
+
+        Ok(())
     }
 
     async fn write_query_online(&mut self, ids: &[String]) -> ResultType<()> {
@@ -2602,6 +2820,7 @@ pub async fn try_connect_controller(
 
     let (reply_payload, host_sign_pk) =
         open_host_reply_for_suite(&client_id, peer, msg_id, &ctrl_kem, &reply)?;
+    verify_or_pin_host_pk(peer, &host_sign_pk)?;
     let (tcp_candidates, udp_kcp_candidates, mbb_candidates) =
         split_direct_candidates(&reply_payload.direct_endpoints);
     log::info!(
@@ -2817,7 +3036,6 @@ async fn run_host_once(server: &ServerPtr, cfg: &SignalV2Config) -> ResultType<(
     let _writer_guard = TaskAbortGuard(tokio::spawn(async move {
         while let Some(frame) = out_rx.recv().await {
             let res = match frame {
-                OutFrame::Register(id) => writer.write_register(&id).await,
                 OutFrame::Ping => writer.write_ping().await,
                 OutFrame::QueryOnline(ids) => writer.write_query_online(&ids).await,
                 OutFrame::Envelope(env) => writer.write_envelope(&env).await,
@@ -2995,15 +3213,11 @@ async fn run_host_once(server: &ServerPtr, cfg: &SignalV2Config) -> ResultType<(
                                             cfg.signal_addr
                                         );
                                     } else {
-                                        log::warn!(
-                                            "signal_v2: self-check detected host {} missing from {} registry; re-registering",
+                                        bail!(
+                                            "signal_v2: self-check detected host {} missing from {} registry; reconnecting to re-authenticate",
                                             my_id,
                                             cfg.signal_addr
                                         );
-                                        out_tx
-                                            .send(OutFrame::Register(my_id.clone()))
-                                            .await
-                                            .map_err(|_| anyhow!("signal_v2 WSS writer closed"))?;
                                     }
                                     break;
                                 }
@@ -3089,6 +3303,37 @@ async fn handle_incoming_host_request(
         );
         if Config::get_option("solunar-allow-control") == "N" {
             log::info!("signal_v2: ignored incoming request (solunar-allow-control=N)");
+            return;
+        }
+        if req.from_id == my_id {
+            log::warn!("signal_v2: rejected incoming request with spoofed self from_id={}", req.from_id);
+            return;
+        }
+        let _permit = match host_request_semaphore().try_acquire() {
+            Ok(p) => p,
+            Err(_) => {
+                log::warn!(
+                    "signal_v2: dropped incoming request from {} (concurrency cap={} reached)",
+                    req.from_id,
+                    HOST_REQ_MAX_CONCURRENT
+                );
+                return;
+            }
+        };
+        if let Err(reason) = host_request_limiter().lock().unwrap().check_and_record(
+            &req.from_id,
+            req.msg_id,
+            req.ts_ms,
+            req.ts_ms.saturating_add(req.ttl_ms as u64),
+            Instant::now(),
+            now_ms(),
+        ) {
+            log::warn!(
+                "signal_v2: rejected incoming request from {} (msg_id={}): {}",
+                req.from_id,
+                req.msg_id,
+                reason
+            );
             return;
         }
         let (sk_bytes, pk_bytes) = Config::get_key_pair();
@@ -3981,7 +4226,7 @@ mod tests {
             parse_ws_host_port(DEFAULT_SIGNAL_V2_URL),
             Some(("solunardesk.chuakhunngan.uk".to_owned(), 443))
         );
-        let custom = format!("{}:8443/v2?token=1", DEFAULT_SIGNAL_V2_URL);
+        let custom = "wss://solunardesk.chuakhunngan.uk:8443/v2?token=1".to_owned();
         assert_eq!(
             parse_ws_host_port(&custom),
             Some(("solunardesk.chuakhunngan.uk".to_owned(), 8443))
@@ -4118,5 +4363,85 @@ mod tests {
         assert_eq!(parse_tcp_host_port("47.243.17.108"), None);
         assert_eq!(parse_tcp_host_port("2001:db8::1:443"), None);
         assert_eq!(parse_tcp_host_port(""), None);
+    }
+
+    #[test]
+    fn register_sig_payload_matches_spec() {
+        let nonce = [0x11u8; 32];
+        let pk = [0x22u8; 32];
+        let p = build_register_sig_payload("123456789", &nonce, &pk);
+        assert!(p.starts_with(b"SOLUNAR_SIG_V2_REG:"));
+        let off = b"SOLUNAR_SIG_V2_REG:".len();
+        assert_eq!(&p[off..off + 2], &(9u16).to_le_bytes());
+        assert_eq!(&p[off + 2..off + 11], b"123456789");
+        assert_eq!(&p[off + 11..off + 43], &nonce);
+        assert_eq!(&p[off + 43..off + 75], &pk);
+        assert_eq!(p.len(), off + 2 + 9 + 32 + 32);
+    }
+
+    #[test]
+    fn host_request_limiter_blocks_replay_expiry_and_rate_flood() {
+        let mut lim = HostRequestLimiter::default();
+        let t0 = Instant::now();
+        let now_ms = 1_700_000_000_000u64;
+
+        // Expired envelope rejected.
+        assert!(lim
+            .check_and_record("peer-a:c:1", 1, now_ms - 120_000, now_ms - 100_000, t0, now_ms)
+            .is_err());
+        // Overlong TTL rejected.
+        assert!(lim
+            .check_and_record("peer-a:c:1", 2, now_ms, now_ms + 120_000, t0, now_ms)
+            .is_err());
+        // Valid request accepted.
+        assert!(lim
+            .check_and_record("peer-a:c:1", 10, now_ms, now_ms + 15_000, t0, now_ms)
+            .is_ok());
+        // Replay of same (from_id, msg_id) rejected.
+        assert!(lim
+            .check_and_record("peer-a:c:1", 10, now_ms, now_ms + 15_000, t0, now_ms)
+            .is_err());
+        // Rotating ephemeral suffixes under same base ID shares the rate bucket.
+        assert!(lim
+            .check_and_record("peer-a:c:2", 11, now_ms, now_ms + 15_000, t0, now_ms)
+            .is_ok());
+        assert!(lim
+            .check_and_record("peer-a:c:3", 12, now_ms, now_ms + 15_000, t0, now_ms)
+            .is_ok());
+        assert!(lim
+            .check_and_record("peer-a:c:4", 13, now_ms, now_ms + 15_000, t0, now_ms)
+            .is_ok());
+        // 5th within 30s window is blocked.
+        assert!(lim
+            .check_and_record("peer-a:c:5", 14, now_ms, now_ms + 15_000, t0, now_ms)
+            .is_err());
+        // After window expires, allowed again.
+        assert!(lim
+            .check_and_record(
+                "peer-a:c:5",
+                14,
+                now_ms,
+                now_ms + 15_000,
+                t0 + Duration::from_secs(31),
+                now_ms
+            )
+            .is_ok());
+    }
+
+    #[test]
+    fn verify_or_pin_host_pk_tofu_and_mismatch_rejection() {
+        let peer_id = format!("solunar-pin-test-{}", now_ms());
+        let (pk1, _sk1) = sign::gen_keypair();
+        let (pk2, _sk2) = sign::gen_keypair();
+
+        let _ = PeerConfig::clear_pinned_pk(&peer_id);
+        // First contact pins pk1 (TOFU).
+        assert!(verify_or_pin_host_pk(&peer_id, &pk1).is_ok());
+        // Subsequent contact with same pk1 succeeds.
+        assert!(verify_or_pin_host_pk(&peer_id, &pk1).is_ok());
+        // Different key pk2 is rejected as possible MITM / ID hijack.
+        assert!(verify_or_pin_host_pk(&peer_id, &pk2).is_err());
+        // Cleanup test peer config file.
+        PeerConfig::remove(&peer_id);
     }
 }
