@@ -496,9 +496,9 @@ bool NativeDevice::ConvertScRgbFp16ToP010(ID3D11Texture2D *fp16In,
     static const char *kYPsSrc = R"(
       Texture2D<float4> srcTex : register(t0);
       static const float3x3 REC709_TO_REC2020 = {
-        0.6274040, 0.3292820, 0.0433136,
-        0.0690970, 0.9195400, 0.0113612,
-        0.0163916, 0.0880132, 0.8955950
+        0.6274039, 0.3292830, 0.0433131,
+        0.0690973, 0.9195404, 0.0113623,
+        0.0163914, 0.0880133, 0.8955953
       };
       float3 LinearToPQ(float3 L) {
         const float m1 = 0.1593017578125;
@@ -522,9 +522,9 @@ bool NativeDevice::ConvertScRgbFp16ToP010(ID3D11Texture2D *fp16In,
     static const char *kUvPsSrc = R"(
       Texture2D<float4> srcTex : register(t0);
       static const float3x3 REC709_TO_REC2020 = {
-        0.6274040, 0.3292820, 0.0433136,
-        0.0690970, 0.9195400, 0.0113612,
-        0.0163916, 0.0880132, 0.8955950
+        0.6274039, 0.3292830, 0.0433131,
+        0.0690973, 0.9195404, 0.0113623,
+        0.0163914, 0.0880133, 0.8955953
       };
       float3 LinearToPQ(float3 L) {
         const float m1 = 0.1593017578125;
@@ -739,8 +739,9 @@ bool NativeDevice::ConvertScRgbFp16ToP010(ID3D11Texture2D *fp16In,
   return true;
 }
 
-bool NativeDevice::ConvertScRgbFp16ToPq10(ID3D11Texture2D *fp16In, int width,
-                                          int height) {
+bool NativeDevice::ConvertScRgbFp16ToPq10(ID3D11Texture2D *fp16In,
+                                          ID3D11Texture2D *pq10Out, int width,
+                                          int height, int outArraySlice) {
   if (!hdrPq10Vs_ || !hdrPq10Ps_) {
     using PfnD3DCompile = HRESULT(WINAPI *)(
         LPCVOID, SIZE_T, LPCSTR, const D3D_SHADER_MACRO *, ID3DInclude *,
@@ -771,9 +772,9 @@ bool NativeDevice::ConvertScRgbFp16ToPq10(ID3D11Texture2D *fp16In, int width,
     static const char *kPsSrc = R"(
       Texture2D<float4> srcTex : register(t0);
       static const float3x3 REC709_TO_REC2020 = {
-        0.6274040, 0.3292820, 0.0433136,
-        0.0690970, 0.9195400, 0.0113612,
-        0.0163916, 0.0880132, 0.8955950
+        0.6274039, 0.3292830, 0.0433131,
+        0.0690973, 0.9195404, 0.0113623,
+        0.0163914, 0.0880133, 0.8955953
       };
       float3 LinearToPQ(float3 L) {
         const float m1 = 0.1593017578125;
@@ -786,100 +787,169 @@ bool NativeDevice::ConvertScRgbFp16ToPq10(ID3D11Texture2D *fp16In, int width,
       }
       float4 main(float4 pos : SV_Position) : SV_Target {
         float3 rgb709 = srcTex.Load(int3(int2(pos.xy), 0)).rgb;
-        float3 rgb2020 = mul(REC709_TO_REC2020, rgb709);
+        float3 rgb2020 = max(mul(REC709_TO_REC2020, rgb709), 0.0);
         float3 norm = clamp(rgb2020 * (80.0 / 10000.0), 0.0, 1.0);
         return float4(LinearToPQ(norm), 1.0);
       }
     )";
 
     ComPtr<ID3DBlob> vsBlob, psBlob, errBlob;
-    HRESULT hr = pD3DCompile(kVsSrc, strlen(kVsSrc), nullptr, nullptr, nullptr,
-                             "main", "vs_5_0", 0, 0,
-                             vsBlob.ReleaseAndGetAddressOf(),
-                             errBlob.ReleaseAndGetAddressOf());
-    if (FAILED(hr) || !vsBlob) {
-      LOG_ERROR(std::string("HDR10 FP16->PQ10 VS compile failed, hr = ") +
-                std::to_string(hr));
-      return false;
+    if (!hdrPq10Vs_) {
+      HRESULT hr = pD3DCompile(kVsSrc, strlen(kVsSrc), nullptr, nullptr,
+                               nullptr, "main", "vs_5_0", 0, 0,
+                               vsBlob.ReleaseAndGetAddressOf(),
+                               errBlob.ReleaseAndGetAddressOf());
+      if (FAILED(hr) || !vsBlob) {
+        LOG_ERROR(std::string("HDR10 FP16->PQ10 VS compile failed, hr = ") +
+                  std::to_string(hr));
+        return false;
+      }
+      HRB(device_->CreateVertexShader(vsBlob->GetBufferPointer(),
+                                      vsBlob->GetBufferSize(), nullptr,
+                                      hdrPq10Vs_.ReleaseAndGetAddressOf()));
     }
-    hr = pD3DCompile(kPsSrc, strlen(kPsSrc), nullptr, nullptr, nullptr, "main",
-                     "ps_5_0", 0, 0, psBlob.ReleaseAndGetAddressOf(),
-                     errBlob.ReleaseAndGetAddressOf());
-    if (FAILED(hr) || !psBlob) {
-      LOG_ERROR(std::string("HDR10 FP16->PQ10 PS compile failed, hr = ") +
-                std::to_string(hr));
-      return false;
+    if (!hdrPq10Ps_) {
+      HRESULT hr = pD3DCompile(kPsSrc, strlen(kPsSrc), nullptr, nullptr,
+                               nullptr, "main", "ps_5_0", 0, 0,
+                               psBlob.ReleaseAndGetAddressOf(),
+                               errBlob.ReleaseAndGetAddressOf());
+      if (FAILED(hr) || !psBlob) {
+        LOG_ERROR(std::string("HDR10 FP16->PQ10 PS compile failed, hr = ") +
+                  std::to_string(hr));
+        return false;
+      }
+      HRB(device_->CreatePixelShader(psBlob->GetBufferPointer(),
+                                     psBlob->GetBufferSize(), nullptr,
+                                     hdrPq10Ps_.ReleaseAndGetAddressOf()));
     }
-    HRB(device_->CreateVertexShader(vsBlob->GetBufferPointer(),
-                                    vsBlob->GetBufferSize(), nullptr,
-                                    hdrPq10Vs_.ReleaseAndGetAddressOf()));
-    HRB(device_->CreatePixelShader(psBlob->GetBufferPointer(),
-                                   psBlob->GetBufferSize(), nullptr,
-                                   hdrPq10Ps_.ReleaseAndGetAddressOf()));
   }
 
-  if (hdrPq10Width_ != width || hdrPq10Height_ != height || !hdrPq10Texture_ ||
-      !hdrPq10Rtv_ || !hdrFp16SrvTexture_ || !hdrFp16Srv_) {
+  if (hdrPq10Width_ != width || hdrPq10Height_ != height) {
     hdrFp16Srv_.Reset();
     hdrFp16SrvTexture_.Reset();
     hdrPq10Rtv_.Reset();
     hdrPq10Texture_.Reset();
-
-    D3D11_TEXTURE2D_DESC srvTexDesc = {};
-    srvTexDesc.Width = width;
-    srvTexDesc.Height = height;
-    srvTexDesc.MipLevels = 1;
-    srvTexDesc.ArraySize = 1;
-    srvTexDesc.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
-    srvTexDesc.SampleDesc.Count = 1;
-    srvTexDesc.Usage = D3D11_USAGE_DEFAULT;
-    srvTexDesc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-    HRB(device_->CreateTexture2D(&srvTexDesc, nullptr,
-                                 hdrFp16SrvTexture_.ReleaseAndGetAddressOf()));
-
-    D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc = {};
-    srvDesc.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
-    srvDesc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
-    srvDesc.Texture2D.MipLevels = 1;
-    HRB(device_->CreateShaderResourceView(hdrFp16SrvTexture_.Get(), &srvDesc,
-                                          hdrFp16Srv_.ReleaseAndGetAddressOf()));
-
-    D3D11_TEXTURE2D_DESC pqDesc = {};
-    pqDesc.Width = width;
-    pqDesc.Height = height;
-    pqDesc.MipLevels = 1;
-    pqDesc.ArraySize = 1;
-    pqDesc.Format = DXGI_FORMAT_R10G10B10A2_UNORM;
-    pqDesc.SampleDesc.Count = 1;
-    pqDesc.Usage = D3D11_USAGE_DEFAULT;
-    pqDesc.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
-    HRB(device_->CreateTexture2D(&pqDesc, nullptr,
-                                 hdrPq10Texture_.ReleaseAndGetAddressOf()));
-
-    D3D11_RENDER_TARGET_VIEW_DESC rtvDesc = {};
-    rtvDesc.Format = DXGI_FORMAT_R10G10B10A2_UNORM;
-    rtvDesc.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2D;
-    rtvDesc.Texture2D.MipSlice = 0;
-    HRB(device_->CreateRenderTargetView(hdrPq10Texture_.Get(), &rtvDesc,
-                                        hdrPq10Rtv_.ReleaseAndGetAddressOf()));
-
+    hdrPq10DirectRtv_.Reset();
+    hdrPq10DirectRtvTarget_ = nullptr;
+    hdrPq10DirectRtvSlice_ = 0;
     hdrPq10Width_ = width;
     hdrPq10Height_ = height;
   }
 
-  D3D11_BOX srcBox = {0, 0, 0, static_cast<UINT>(width),
-                      static_cast<UINT>(height), 1};
-  context_->CopySubresourceRegion(hdrFp16SrvTexture_.Get(), 0, 0, 0, 0, fp16In,
-                                  0, &srcBox);
+  // Zero-copy direct SRV when fp16In supports SHADER_RESOURCE (standard for
+  // DXGI Desktop Duplication textures), avoiding a 64+ MB/frame 4K FP16 copy.
+  D3D11_TEXTURE2D_DESC inDesc = {};
+  fp16In->GetDesc(&inDesc);
+  ComPtr<ID3D11ShaderResourceView> directSrv;
+  ID3D11ShaderResourceView *srv = nullptr;
+  if ((inDesc.BindFlags & D3D11_BIND_SHADER_RESOURCE) != 0) {
+    D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc = {};
+    srvDesc.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+    srvDesc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+    srvDesc.Texture2D.MipLevels = 1;
+    if (SUCCEEDED(device_->CreateShaderResourceView(
+            fp16In, &srvDesc, directSrv.ReleaseAndGetAddressOf()))) {
+      srv = directSrv.Get();
+    }
+  }
+  if (!srv) {
+    if (!hdrFp16SrvTexture_ || !hdrFp16Srv_) {
+      hdrFp16Srv_.Reset();
+      hdrFp16SrvTexture_.Reset();
+      D3D11_TEXTURE2D_DESC srvTexDesc = {};
+      srvTexDesc.Width = width;
+      srvTexDesc.Height = height;
+      srvTexDesc.MipLevels = 1;
+      srvTexDesc.ArraySize = 1;
+      srvTexDesc.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+      srvTexDesc.SampleDesc.Count = 1;
+      srvTexDesc.Usage = D3D11_USAGE_DEFAULT;
+      srvTexDesc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+      HRB(device_->CreateTexture2D(&srvTexDesc, nullptr,
+                                   hdrFp16SrvTexture_.ReleaseAndGetAddressOf()));
+
+      D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc = {};
+      srvDesc.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+      srvDesc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+      srvDesc.Texture2D.MipLevels = 1;
+      HRB(device_->CreateShaderResourceView(hdrFp16SrvTexture_.Get(), &srvDesc,
+                                            hdrFp16Srv_.ReleaseAndGetAddressOf()));
+    }
+    D3D11_BOX srcBox = {0, 0, 0, static_cast<UINT>(width),
+                        static_cast<UINT>(height), 1};
+    context_->CopySubresourceRegion(hdrFp16SrvTexture_.Get(), 0, 0, 0, 0,
+                                    fp16In, 0, &srcBox);
+    srv = hdrFp16Srv_.Get();
+  }
+
+  // Zero-copy direct RTV when pq10Out is a renderable R10G10B10A2_UNORM target
+  // (e.g. NVENC ABGR10 input texture), eliminating the 36+ MB/frame 4K output copy.
+  ID3D11RenderTargetView *rtv = nullptr;
+  bool renderedToFallback = false;
+  UINT rtArraySlice = static_cast<UINT>(outArraySlice >= 0 ? outArraySlice : 0);
+  if (pq10Out != nullptr) {
+    D3D11_TEXTURE2D_DESC outDesc = {};
+    pq10Out->GetDesc(&outDesc);
+    if (outDesc.Format == DXGI_FORMAT_R10G10B10A2_UNORM &&
+        (outDesc.BindFlags & D3D11_BIND_RENDER_TARGET) != 0) {
+      if (!hdrPq10DirectRtv_ || hdrPq10DirectRtvTarget_ != pq10Out ||
+          hdrPq10DirectRtvSlice_ != rtArraySlice) {
+        hdrPq10DirectRtv_.Reset();
+        hdrPq10DirectRtvTarget_ = nullptr;
+        hdrPq10DirectRtvSlice_ = 0;
+
+        D3D11_RENDER_TARGET_VIEW_DESC rtvDesc = {};
+        rtvDesc.Format = DXGI_FORMAT_R10G10B10A2_UNORM;
+        if (outDesc.ArraySize > 1) {
+          rtvDesc.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2DARRAY;
+          rtvDesc.Texture2DArray.MipSlice = 0;
+          rtvDesc.Texture2DArray.FirstArraySlice = rtArraySlice;
+          rtvDesc.Texture2DArray.ArraySize = 1;
+        } else {
+          rtvDesc.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2D;
+          rtvDesc.Texture2D.MipSlice = 0;
+        }
+        if (SUCCEEDED(device_->CreateRenderTargetView(
+                pq10Out, &rtvDesc, hdrPq10DirectRtv_.ReleaseAndGetAddressOf()))) {
+          hdrPq10DirectRtvTarget_ = pq10Out;
+          hdrPq10DirectRtvSlice_ = rtArraySlice;
+        }
+      }
+      rtv = hdrPq10DirectRtv_.Get();
+    }
+  }
+  if (!rtv) {
+    renderedToFallback = true;
+    if (!hdrPq10Texture_ || !hdrPq10Rtv_) {
+      hdrPq10Rtv_.Reset();
+      hdrPq10Texture_.Reset();
+      D3D11_TEXTURE2D_DESC pqDesc = {};
+      pqDesc.Width = width;
+      pqDesc.Height = height;
+      pqDesc.MipLevels = 1;
+      pqDesc.ArraySize = 1;
+      pqDesc.Format = DXGI_FORMAT_R10G10B10A2_UNORM;
+      pqDesc.SampleDesc.Count = 1;
+      pqDesc.Usage = D3D11_USAGE_DEFAULT;
+      pqDesc.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+      HRB(device_->CreateTexture2D(&pqDesc, nullptr,
+                                   hdrPq10Texture_.ReleaseAndGetAddressOf()));
+
+      D3D11_RENDER_TARGET_VIEW_DESC rtvDesc = {};
+      rtvDesc.Format = DXGI_FORMAT_R10G10B10A2_UNORM;
+      rtvDesc.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2D;
+      rtvDesc.Texture2D.MipSlice = 0;
+      HRB(device_->CreateRenderTargetView(hdrPq10Texture_.Get(), &rtvDesc,
+                                          hdrPq10Rtv_.ReleaseAndGetAddressOf()));
+    }
+    rtv = hdrPq10Rtv_.Get();
+  }
 
   D3D11_VIEWPORT vp = {};
   vp.Width = static_cast<FLOAT>(width);
   vp.Height = static_cast<FLOAT>(height);
   vp.MinDepth = 0.0f;
   vp.MaxDepth = 1.0f;
-
-  ID3D11RenderTargetView *rtv = hdrPq10Rtv_.Get();
-  ID3D11ShaderResourceView *srv = hdrFp16Srv_.Get();
   FLOAT blendFactor[4] = {0.f, 0.f, 0.f, 0.f};
 
   context_->OMSetRenderTargets(1, &rtv, nullptr);
@@ -898,6 +968,13 @@ bool NativeDevice::ConvertScRgbFp16ToPq10(ID3D11Texture2D *fp16In, int width,
   ID3D11RenderTargetView *nullRtv = nullptr;
   context_->PSSetShaderResources(0, 1, &nullSrv);
   context_->OMSetRenderTargets(1, &nullRtv, nullptr);
+
+  if (pq10Out != nullptr && renderedToFallback) {
+    D3D11_BOX box = {0, 0, 0, static_cast<UINT>(width),
+                     static_cast<UINT>(height), 1};
+    context_->CopySubresourceRegion(pq10Out, rtArraySlice, 0, 0, 0,
+                                    hdrPq10Texture_.Get(), 0, &box);
+  }
   return true;
 }
 
@@ -1233,16 +1310,12 @@ bool NativeDevice::Process(ID3D11Texture2D *in, ID3D11Texture2D *out, int width,
         ConvertScRgbFp16ToP010(in, out, width, height)) {
       return true;
     }
-    if (!ConvertScRgbFp16ToPq10(in, width, height)) {
-      return false;
-    }
     if (outDesc.Format == DXGI_FORMAT_R10G10B10A2_UNORM &&
         colorSpace_out == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020) {
-      D3D11_BOX box = {0, 0, 0, static_cast<UINT>(width),
-                       static_cast<UINT>(height), 1};
-      context_->CopySubresourceRegion(out, arraySlice, 0, 0, 0,
-                                      hdrPq10Texture_.Get(), 0, &box);
-      return true;
+      return ConvertScRgbFp16ToPq10(in, out, width, height, arraySlice);
+    }
+    if (!ConvertScRgbFp16ToPq10(in, nullptr, width, height, 0)) {
+      return false;
     }
     effectiveIn = hdrPq10Texture_.Get();
     effectiveColorSpaceIn = DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020;

@@ -38,7 +38,7 @@ struct VertexOut {
 
 struct SolunarDirectUniforms {
     uint fullRange;
-    uint colorMatrix; // 0 = BT.601 (SMPTE170M), 1 = BT.709
+    uint colorMatrix; // 0 = BT.601 (SMPTE170M), 1 = BT.709, 2 = BT.2020
     uint is10Bit;     // 0 = 8-bit UNORM, 1 = 10-bit P010 (UNORM16 << 6)
     uint isP3;        // 0 = sRGB/BT.709 primaries, 1 = Display P3 primaries
     float4 uvRect;    // (originX, originY, width, height) in normalized [0, 1]
@@ -74,9 +74,17 @@ inline float3 ycbcr_to_rgb(float y, float2 cbcr, uint fullRange, uint colorMatri
             y = (y - (16.0 / 255.0)) * (255.0 / 219.0);
             cbcr *= (255.0 / 224.0);
         }
+    } else if (is10Bit != 0u) {
+        y *= (65535.0 / 65472.0);
+        cbcr *= (65535.0 / 65472.0);
     }
     float r, g, b;
-    if (colorMatrix == 1u) {
+    if (colorMatrix == 2u) {
+        // ITU-R BT.2020 NCL
+        r = y + 1.4746 * cbcr.y;
+        g = y - 0.164553 * cbcr.x - 0.571353 * cbcr.y;
+        b = y + 1.8814 * cbcr.x;
+    } else if (colorMatrix == 1u) {
         // ITU-R BT.709
         r = y + 1.5748 * cbcr.y;
         g = y - 0.187324 * cbcr.x - 0.468124 * cbcr.y;
@@ -132,6 +140,9 @@ inline float3 sample_p010_bt2020(texture2d<float, access::sample> texY,
     if (fullRange == 0u) {
         y = (y - (4096.0 / 65535.0)) * (65535.0 / 56064.0);
         cbcr *= (65535.0 / 57344.0);
+    } else {
+        y *= (65535.0 / 65472.0);
+        cbcr *= (65535.0 / 65472.0);
     }
     // ITU-R BT.2020 non-constant luminance matrix
     float r = y + 1.4746 * cbcr.y;
@@ -238,9 +249,9 @@ inline float3 sdr_to_linear_bt2020(float3 sdr, uint isP3) {
     } else {
         // Linear Rec.709 (sRGB) -> Linear ITU-R BT.2020 (D65) for EDR rgba16Float output
         lin2020 = float3(
-            0.6274040 * lin.r + 0.3292820 * lin.g + 0.0433136 * lin.b,
-            0.0690970 * lin.r + 0.9195400 * lin.g + 0.0113612 * lin.b,
-            0.0163916 * lin.r + 0.0880132 * lin.g + 0.8955950 * lin.b
+            0.6274039 * lin.r + 0.3292830 * lin.g + 0.0433131 * lin.b,
+            0.0690973 * lin.r + 0.9195404 * lin.g + 0.0113623 * lin.b,
+            0.0163914 * lin.r + 0.0880133 * lin.g + 0.8955953 * lin.b
         );
     }
     return max(lin2020, float3(0.0));
@@ -627,11 +638,15 @@ final class SolunarMetalDirectRenderer {
     }
 
     /// Detects the YCbCr->RGB matrix from VideoToolbox VUI attachments.
-    /// Returns 1 for BT.709, or 0 for BT.601 (SMPTE 170M, matching Solunar SDR encoders).
+    /// Returns 2 for BT.2020, 1 for BT.709, or 0 for BT.601 (SMPTE 170M, matching Solunar SDR encoders).
     private func detectYuvMatrixMode(for pixelBuffer: CVPixelBuffer) -> UInt32 {
-        if let matrix = CVBufferGetAttachment(pixelBuffer, kCVImageBufferYCbCrMatrixKey, nil)?.takeUnretainedValue(),
-           CFEqual(matrix, kCVImageBufferYCbCrMatrix_ITU_R_709_2) {
-            return 1
+        if let matrix = CVBufferGetAttachment(pixelBuffer, kCVImageBufferYCbCrMatrixKey, nil)?.takeUnretainedValue() {
+            if CFEqual(matrix, kCVImageBufferYCbCrMatrix_ITU_R_2020) {
+                return 2
+            }
+            if CFEqual(matrix, kCVImageBufferYCbCrMatrix_ITU_R_709_2) {
+                return 1
+            }
         }
         return 0
     }

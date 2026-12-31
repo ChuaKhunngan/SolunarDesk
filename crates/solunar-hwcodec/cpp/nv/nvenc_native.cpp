@@ -725,6 +725,11 @@ private:
         vui.transferCharacteristics = NV_ENC_VUI_TRANSFER_CHARACTERISTIC_SRGB;
         vui.colourMatrix = NV_ENC_VUI_MATRIX_COEFFS_BT709;
       }
+      if (!use444_) {
+        vui.chromaSampleLocationFlag = 1;
+        vui.chromaSampleLocationTop = 0;
+        vui.chromaSampleLocationBot = 0;
+      }
     } else if (dataFormat_ == H264) {
       auto &h264 = encodeConfig_.encodeCodecConfig.h264Config;
       if (use444_) {
@@ -745,6 +750,11 @@ private:
       vui.colourPrimaries = NV_ENC_VUI_COLOR_PRIMARIES_BT709;
       vui.transferCharacteristics = NV_ENC_VUI_TRANSFER_CHARACTERISTIC_SRGB;
       vui.colourMatrix = NV_ENC_VUI_MATRIX_COEFFS_BT709;
+      if (!use444_) {
+        vui.chromaSampleLocationFlag = 1;
+        vui.chromaSampleLocationTop = 0;
+        vui.chromaSampleLocationBot = 0;
+      }
     } else if (dataFormat_ == AV1) {
       auto &av1 = encodeConfig_.encodeCodecConfig.av1Config;
       encodeConfig_.profileGUID = NV_ENC_AV1_PROFILE_MAIN_GUID;
@@ -754,6 +764,7 @@ private:
       av1.idrPeriod = encodeConfig_.gopLength;
       av1.repeatSeqHdr = 1;
       av1.colorRange = 0;
+      av1.chromaSamplePosition = 1; // CSP_VERTICAL (LEFT-sited, matches DXGI_*_LEFT_*)
       if (hdr10_) {
         av1.colorPrimaries = NV_ENC_VUI_COLOR_PRIMARIES_BT2020;
         av1.transferCharacteristics =

@@ -79,8 +79,9 @@ private:
   bool ConvertBgra8ToP010(ID3D11Texture2D *bgraIn, ID3D11Texture2D *p010Out,
                           int width, int height, DXGI_FORMAT inFormat,
                           int outArraySlice);
-  // scRGB FP16 -> R10G10B10A2_UNORM (ST.2084 PQ BT.2020) fallback pre-pass for HDR10 encode
-  bool ConvertScRgbFp16ToPq10(ID3D11Texture2D *fp16In, int width, int height);
+  // scRGB FP16 -> R10G10B10A2_UNORM (ST.2084 PQ BT.2020) direct or fallback pass for HDR10 encode
+  bool ConvertScRgbFp16ToPq10(ID3D11Texture2D *fp16In, ID3D11Texture2D *pq10Out,
+                              int width, int height, int outArraySlice = 0);
 
 public:
   // Direct3D 11
@@ -119,6 +120,9 @@ public:
   ID3D11Texture2D *hdrP010RtvTarget_ = nullptr;
   ComPtr<ID3D11Texture2D> hdrPq10Texture_ = nullptr;
   ComPtr<ID3D11RenderTargetView> hdrPq10Rtv_ = nullptr;
+  ComPtr<ID3D11RenderTargetView> hdrPq10DirectRtv_ = nullptr;
+  ID3D11Texture2D *hdrPq10DirectRtvTarget_ = nullptr;
+  UINT hdrPq10DirectRtvSlice_ = 0;
   ComPtr<ID3D11VertexShader> hdrPq10Vs_ = nullptr;
   ComPtr<ID3D11PixelShader> hdrPq10Ps_ = nullptr;
   ComPtr<ID3D11PixelShader> hdrP010YPs_ = nullptr;
