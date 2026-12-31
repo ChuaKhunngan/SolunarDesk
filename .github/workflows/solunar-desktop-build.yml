@@ -3,6 +3,10 @@ name: Build Desktop Client (SolunarDesk)
 # Selectively build Windows x86_64, macOS aarch64, and/or Linux x86_64 desktop
 # clients with optional thin-LTO fast build mode. Net kernel plugins are built
 # independently via `Build Net Kernel (solunar-net-plugin)`.
+#
+# Manual-only (`workflow_dispatch`): pushing code never triggers CI builds.
+# Enable `publish_nightly` to move the rolling `nightly` tag to this commit and
+# publish the fresh packages to the `Nightly (Rolling)` GitHub Pre-Release.
 
 on:
   workflow_dispatch:
@@ -35,13 +39,17 @@ on:
         description: "Fast CI build (thin LTO + 4 codegen-units; disable for final release)"
         type: boolean
         default: true
+      publish_nightly:
+        description: "Publish built packages to the rolling 'nightly' pre-release (auto-moves 'nightly' tag)"
+        type: boolean
+        default: false
 
 concurrency:
   group: solunardesk-desktop-${{ github.ref }}
   cancel-in-progress: true
 
 permissions:
-  contents: read
+  contents: write
   actions: write
 
 jobs:
@@ -66,3 +74,97 @@ jobs:
       build-installer: ${{ inputs.build_installer }}
       msix-identity-name: "ChuaKhunngan.SolunarDesk"
       msix-publisher: "CN=3BEF06A8-24CF-403F-ADA3-8724D257F17C"
+
+  publish-nightly:
+    name: Publish Rolling Nightly Pre-Release
+    needs: [build-desktop]
+    if: ${{ inputs.publish_nightly }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - name: Checkout built commit
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          fetch-depth: 1
+
+      - name: Download built artifacts
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          path: ./nightly-artifacts
+
+      - name: Assemble nightly release assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p ./nightly-release
+
+          PUBSPEC_VER=$(sed -nE 's/^version:[[:space:]]*([0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.]+)?(\+[0-9]+)?).*/\1/p' flutter/pubspec.yaml | head -n 1)
+          APP_VER="${PUBSPEC_VER%%+*}"
+          SHORT_SHA="$(git rev-parse --short HEAD)"
+          COMMIT_MSG="$(git log -1 --pretty=%s)"
+          BUILD_UTC="$(date -u '+%Y-%m-%d %H:%M UTC')"
+
+          echo "PUBSPEC_VER=${PUBSPEC_VER}" >> "$GITHUB_ENV"
+          echo "APP_VER=${APP_VER}" >> "$GITHUB_ENV"
+          echo "SHORT_SHA=${SHORT_SHA}" >> "$GITHUB_ENV"
+          echo "COMMIT_MSG=${COMMIT_MSG}" >> "$GITHUB_ENV"
+          echo "BUILD_UTC=${BUILD_UTC}" >> "$GITHUB_ENV"
+
+          # Collect packaged installers / DMGs / MSIX / Linux packages
+          find ./nightly-artifacts -type f \( -name "*.dmg" -o -name "*.exe" -o -name "*.msix" -o -name "*.deb" \) -exec cp -v {} ./nightly-release/ \;
+
+          # Pack Windows portable folder into a clean zip if present
+          if [ -d "./nightly-artifacts/solunardesk-windows-x86_64" ]; then
+            (cd "./nightly-artifacts/solunardesk-windows-x86_64" && zip -qr "../../nightly-release/solunardesk-windows-${APP_VER}-x86_64-portable.zip" .)
+          fi
+
+          # If signed macOS DMG was not built, include the unsigned macOS .zip test app
+          if ! compgen -G "./nightly-release/*.dmg" > /dev/null; then
+            find ./nightly-artifacts -type f -name "solunardesk-macOS-*.zip" -exec cp -v {} ./nightly-release/ \;
+          fi
+
+          if [ -z "$(ls -A ./nightly-release)" ]; then
+            echo "::error::No release assets were assembled from build artifacts."
+            exit 1
+          fi
+
+          (cd ./nightly-release && sha256sum * > SHA256SUMS.txt)
+          ls -lh ./nightly-release
+
+      - name: Move rolling 'nightly' tag to built commit
+        shell: bash
+        run: |
+          set -euo pipefail
+          git tag -f nightly "${{ github.sha }}"
+          git push -f origin refs/tags/nightly
+
+      - name: Prune stale assets on existing 'nightly' release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if gh release view nightly > /dev/null 2>&1; then
+            gh release view nightly --json assets -q '.assets[].name' | while IFS= read -r asset; do
+              [ -n "$asset" ] && gh release delete-asset nightly "$asset" --yes || true
+            done
+          fi
+
+      - name: Publish rolling 'nightly' pre-release
+        uses: softprops/action-gh-release@de2c0eb89ae2a093876385947365aca7b0e5f844 # v1
+        with:
+          tag_name: nightly
+          name: "Nightly (Rolling Pre-Release)"
+          prerelease: true
+          make_latest: "false"
+          body: |
+            Rolling manual build from `main` — versioned tags (`v1.0.0`, `v1.0.1`, ...) remain immutable.
+
+            - **Commit**: `${{ env.SHORT_SHA }}` — ${{ env.COMMIT_MSG }}
+            - **Base Version**: `${{ env.PUBSPEC_VER }}`
+            - **Built At**: `${{ env.BUILD_UTC }}`
+            - **Workflow Run**: [${{ github.run_id }}](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }})
+          files: |
+            ./nightly-release/*
