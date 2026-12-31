@@ -451,6 +451,15 @@ struct SolunarVtZcDecoder {
       CFRelease(fmt_desc);
     }
     fmt_desc = new_fmt;
+
+    // Avoid tearing down the hardware decompression session on benign PPS/SPS
+    // updates (e.g. NVENC dynamic QP/bitrate VUI changes) when VideoToolbox can
+    // seamlessly accept the new format description on the live session.
+    if (session &&
+        VTDecompressionSessionCanAcceptFormatDescription(session, fmt_desc)) {
+      return true;
+    }
+
     return CreateSessionFromCurrentFormat();
   }
 
@@ -470,22 +479,50 @@ struct SolunarVtZcDecoder {
         kVTVideoDecoderSpecification_EnableHardwareAcceleratedVideoDecoder,
         kCFBooleanTrue);
 
-    // Do NOT hardcode kCVPixelBufferPixelFormatTypeKey: let VideoToolbox pick
-    // the optimal native IOSurface format for the current chip and bitstream
-    // (8/10-bit, 4:2:0/4:4:4, SDR/HDR10/P3) while guaranteeing zero-copy Metal.
+    // Provide the full set of uncompressed zero-copy IOSurface pixel formats
+    // natively sampled by Metal so VideoToolbox picks the exact matching format
+    // for the current bitstream (8/10-bit, 4:2:0/4:4:4, video/full range) and
+    // does NOT default to Apple lossless-compressed formats ('&8v0'/'&xv0')
+    // which would force a VTPixelTransferSession 32BGRA copy per frame.
+    const OSType supported_fmts[] = {
+        kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,  // '420v'
+        kCVPixelFormatType_420YpCbCr8BiPlanarFullRange,   // '420f'
+        kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange, // 'x420'
+        kCVPixelFormatType_420YpCbCr10BiPlanarFullRange,  // 'xf20'
+        static_cast<OSType>(0x34343476),                  // '444v'
+        static_cast<OSType>(0x34343466),                  // '444f'
+        static_cast<OSType>(0x78343434),                  // 'x444'
+        static_cast<OSType>(0x78663434),                  // 'xf44'
+    };
+    constexpr CFIndex kNumFmts =
+        static_cast<CFIndex>(sizeof(supported_fmts) / sizeof(supported_fmts[0]));
+    CFNumberRef fmt_nums[kNumFmts];
+    for (CFIndex i = 0; i < kNumFmts; ++i) {
+      fmt_nums[i] = CFNumberCreate(kCFAllocatorDefault, kCFNumberSInt32Type,
+                                   &supported_fmts[i]);
+    }
+    CFArrayRef fmt_array = CFArrayCreate(
+        kCFAllocatorDefault, reinterpret_cast<const void **>(fmt_nums),
+        kNumFmts, &kCFTypeArrayCallBacks);
+    for (CFIndex i = 0; i < kNumFmts; ++i) {
+      CFRelease(fmt_nums[i]);
+    }
+
     CFDictionaryRef io_props = CFDictionaryCreate(
         kCFAllocatorDefault, nullptr, nullptr, 0,
         &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
     const void *dst_keys[] = {
+        kCVPixelBufferPixelFormatTypeKey,
         kCVPixelBufferMetalCompatibilityKey,
         kCVPixelBufferIOSurfacePropertiesKey,
     };
     const void *dst_vals[] = {
+        fmt_array,
         kCFBooleanTrue,
         io_props,
     };
     CFDictionaryRef dst_attrs = CFDictionaryCreate(
-        kCFAllocatorDefault, dst_keys, dst_vals, 2,
+        kCFAllocatorDefault, dst_keys, dst_vals, 3,
         &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
 
     VTDecompressionOutputCallbackRecord cb_rec;
@@ -497,6 +534,7 @@ struct SolunarVtZcDecoder {
 
     CFRelease(dst_attrs);
     CFRelease(io_props);
+    CFRelease(fmt_array);
     CFRelease(dec_spec);
 
     if (st != noErr || !session) {
