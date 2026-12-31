@@ -14,7 +14,7 @@ Windows User-Mode Indirect Display Driver (**UMDF 2.25 / `IddCx 1.10+`**) for **
 - **Dynamic 256-Byte CTA-861 HDR10 EDID (`SolunarVDD/edid.h`)**: Injects per-monitor serial number, 13-byte product name (`SolunarVDD`), and recalculated EDID checksum on top of a CEA-861 HDR Static Metadata Data Block (`BT.2020 / PQ`).
 - **Hardware Cursor Plane Separation**: Configures a dedicated `64×64` hardware cursor plane (`IDDCX_XOR_CURSOR_SUPPORT_FULL` + alpha cursor) via `IddCxMonitorSetupHardwareCursor`, allowing SolunarDesk to separate or composite host cursors cleanly.
 - **Explicit GPU LUID Binding &amp; Multi-Monitor**: Supports up to `10` concurrent virtual monitors (configurable via registry) and binds the D3D11 swapchain render adapter explicitly via `IOCTL_SET_RENDER_ADAPTER` (`IddCxAdapterSetRenderAdapter`).
-- **Built-In Host Watchdog**: A background watchdog thread (default `3 s` timeout, reset on any non-query IOCTL) automatically calls `IddCxMonitorDeparture` for all virtual monitors if the host service exits unexpectedly — preventing orphaned ghost displays.
+- **Built-In Host Watchdog &amp; Hardened Disconnect Cleanup**: A background watchdog thread (default `3 s` timeout, reset on any non-query IOCTL) automatically calls `IddCxMonitorDeparture` for all virtual monitors if the host service exits unexpectedly. On the host side, SolunarDesk reinforces this with a `force_all` unplug path across lock-screen/Winlogon sessions, 5-attempt IOCTL removal retries, and a 0-remote-session watchdog reset to prevent orphaned ghost displays.
 - **Zero-Conflict Coexistence with Apollo / `SudoVDA`**: Uses completely isolated Windows device identifiers so `SolunarVDD` never collides with an existing `SudoVDA` or Apollo installation:
 
 | Identifier | Value |
@@ -89,7 +89,7 @@ Or run the bundled packaging script [`build.ps1`](build.ps1).
 
 Because `SolunarVDD` is a **user-mode (UMDF)** driver (`SolunarVDD.dll` hosted inside `WUDFHost.exe`) rather than a kernel-mode `.sys` driver, it is **not** blocked by Secure Boot KMCI:
 - **GitHub One-Click Installer (`-install.exe`) &amp; Portable Builds**: Ship `SolunarVDD` with UAC-elevated `.cer` import (`LocalMachine\Root` + `LocalMachine\TrustedPublisher`) and silent `pnputil` / SetupAPI installation on stock Windows 10/11 with Secure Boot enabled.
-- **Microsoft Store (`MSIX`) Builds**: Fall back to WHQL-signed Amyuni `usbmmidd_v2` for out-of-the-box Store / Smart App Control compatibility until `SolunarVDD` completes Microsoft Partner Center Attestation Signing (planned for `v0.7.x`).
+- **Microsoft Store (`MSIX`) Builds**: Fall back to WHQL-signed Amyuni `usbmmidd_v2` for out-of-the-box Store / Smart App Control compatibility until `SolunarVDD` completes Microsoft Partner Center Attestation Signing (planned for `v1.x`).
 
 ---
 

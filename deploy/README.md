@@ -9,10 +9,10 @@ SolunarDesk 1.0+ ships with a built-in default signaling service so you can star
 
 ## Highlights
 
-- **Single static pure-Rust binary** — zero OpenSSL, SQLite, or runtime dependencies; runs on any Linux distro (`x86_64` and `aarch64` / ARM64).
+- **Single static pure-Rust binary (`solunar-server v2.0.1`)** — zero OpenSSL, SQLite, or runtime dependencies; runs on any Linux distro (`x86_64` and `aarch64` / ARM64).
 - **Decoupled topologies** — run **Signal v2 only**, **Relay v2 only**, or **Signal + Relay + STUN (All-in-One)** on one VPS.
-- **Zero-knowledge signaling** — `solunar-server` blind-forwards E2E-encrypted `SSV2` envelopes and never decrypts session keys or payloads.
-- **Direct-first, zero-relay by default** — you can deploy Signal v2 alone for pure P2P hole-punching, and add a private BYOR Relay v2 only if you need fallback behind strict symmetric NATs.
+- **Zero-knowledge, authenticated signaling** — `solunar-server` verifies **Ed25519** device identities, pairs with client-side **fail-closed TOFU server key pinning**, and blind-forwards E2E-encrypted `SSV2` envelopes without ever decrypting session keys or payloads.
+- **Direct-first, zero-relay by default** — deploy Signal v2 alone for pure P2P hole-punching, and add a private multi-slot HMAC-authenticated BYOR Relay v2 only if you need fallback behind strict symmetric NATs.
 - **POSIX `sh` installer** — works out of the box on Debian, Ubuntu, CentOS/RHEL (`systemd`), and Alpine Linux (`OpenRC`).
 
 ## Prerequisites

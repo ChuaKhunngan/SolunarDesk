@@ -24,8 +24,12 @@ Reads `versions.toml` at the repository root and synchronizes (or checks):
       drivers/solunar_vdd/build.ps1
       drivers/solunar_vdd/SolunarVDD/SolunarVDD.inf
   - Documentation:
-      README.md (release badge + Architecture & Modules version table)
+      README.md (release/Pulse badges + Core Engines & Complete Module Directory tables)
       crates/solunar-hwcodec/README.md (header version)
+      crates/solunar-pulse/README.md (header version)
+      crates/solunar-phase/README.md (header version)
+      flutter/lib/solunar/canvas/README.md (header version)
+      drivers/solunar_vdd/README.md (header version)
 
 Usage:
   python3 scripts/sync_versions.py          # apply versions.toml across the repo
@@ -241,7 +245,7 @@ def main() -> int:
         check_only=args.check,
     )
 
-    # 5. README.md release badge & Architecture table
+    # 5. README.md release/Pulse badges, Core Engines table & Complete Module Directory
     replace_regex(
         "README.md",
         r"(release-v)[0-9]+\.[0-9]+\.[0-9]+(-6B7CFF\?style=flat-square\" alt=\"Release v)[0-9]+\.[0-9]+\.[0-9]+(\")",
@@ -249,6 +253,29 @@ def main() -> int:
         changes=changes,
         check_only=args.check,
     )
+    replace_regex(
+        "README.md",
+        r"(transport-Solunar%20Pulse%20v)[0-9]+\.[0-9]+\.[0-9]+(%20\(SLNP\)-10B981\?style=flat-square\" alt=\"Solunar Pulse v)[0-9]+\.[0-9]+\.[0-9]+( SLNP\")",
+        rf"\g<1>{mods['solunar_pulse']}\g<2>{mods['solunar_pulse']}\g<3>",
+        changes=changes,
+        check_only=args.check,
+    )
+    core_engine_rows = [
+        ("solunar-hwcodec", f"`v{mods['solunar_hwcodec']}`"),
+        ("solunar-phase", f"`v{mods['solunar_phase']}`"),
+        ("solunar-pulse", f"`v{mods['solunar_pulse']}`<br/>*(SLNP v2.0)*"),
+        ("SolunarCanvas", f"`v{mods['solunar_canvas']}`"),
+        ("SolunarVDD", f"`v{mods['solunar_vdd']}`"),
+    ]
+    for mod_code, ver_cell in core_engine_rows:
+        escaped = re.escape(mod_code)
+        replace_regex(
+            "README.md",
+            rf"(^\| [^|\n]*<br/>`{escaped}` \| )[^|\n]+( \|)",
+            rf"\g<1>{ver_cell}\g<2>",
+            changes=changes,
+            check_only=args.check,
+        )
     readme_rows = [
         ("SolunarDesk Client", f"`{app_ver}` *(base `{base_ver}`)*"),
         ("solunar-hwcodec", f"`{mods['solunar_hwcodec']}`"),
@@ -267,11 +294,39 @@ def main() -> int:
     for label, cell in readme_rows:
         sync_readme_module_row(label, cell, changes=changes, check_only=args.check)
 
-    # 6. crates/solunar-hwcodec/README.md header
+    # 6. Independent module README headers
     replace_regex(
         "crates/solunar-hwcodec/README.md",
         r"^(# `?solunar-hwcodec`? \(`hwcodec` v)[0-9]+\.[0-9]+\.[0-9]+(\))",
         rf"\g<1>{mods['solunar_hwcodec']}\g<2>",
+        changes=changes,
+        check_only=args.check,
+    )
+    replace_regex(
+        "crates/solunar-pulse/README.md",
+        r"^(# Solunar Pulse \(`solunar-pulse` v)[0-9]+\.[0-9]+\.[0-9]+( / SLNP v2\.0\))",
+        rf"\g<1>{mods['solunar_pulse']}\g<2>",
+        changes=changes,
+        check_only=args.check,
+    )
+    replace_regex(
+        "crates/solunar-phase/README.md",
+        r"^(# Solunar-Phase 2\.0 \(`solunar-phase` v)[0-9]+\.[0-9]+\.[0-9]+(\))",
+        rf"\g<1>{mods['solunar_phase']}\g<2>",
+        changes=changes,
+        check_only=args.check,
+    )
+    replace_regex(
+        "flutter/lib/solunar/canvas/README.md",
+        r"^(# `solunar-canvas` \(`SolunarCanvas` v)[0-9]+\.[0-9]+\.[0-9]+(\))",
+        rf"\g<1>{mods['solunar_canvas']}\g<2>",
+        changes=changes,
+        check_only=args.check,
+    )
+    replace_regex(
+        "drivers/solunar_vdd/README.md",
+        r"^(# `SolunarVDD` \(`v)[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+(`\))",
+        rf"\g<1>{mods['solunar_vdd']}\g<2>",
         changes=changes,
         check_only=args.check,
     )
@@ -286,8 +341,9 @@ def main() -> int:
         print(
             f"OK: all versions aligned with versions.toml "
             f"(app={app_ver}+{build_num}, hwcodec={mods['solunar_hwcodec']}, "
-            f"phase={mods['solunar_phase']}, scrap={mods['scrap']}, "
-            f"canvas={mods['solunar_canvas']})"
+            f"phase={mods['solunar_phase']}, pulse={mods['solunar_pulse']}, "
+            f"transport={mods['solunar_transport']}, server={mods['solunar_server']}, "
+            f"scrap={mods['scrap']}, canvas={mods['solunar_canvas']})"
         )
         return 0
 

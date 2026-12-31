@@ -54,7 +54,7 @@ On Windows hosts, `SolunarCanvas` ships with [**`SolunarVDD v0.6.11.0`**](../../
 | **90° Rotation &amp; Canvas Linkage** | ✅ Live mid-session 90° rotation, 1-click CCD activation, &amp; zero-exposure Privacy Mode coexistence | ⚠️ Manual / host-app managed | ⚠️ Standard OS rotation only |
 | **GPU Binding &amp; Multi-Monitor** | ✅ Up to 10 virtual monitors + explicit DXGI GPU LUID binding (`IOCTL_SET_RENDER_ADAPTER`) + `solunar-hwcodec` IDD proxy filtering | ✅ Explicit GPU LUID binding via registry / IOCTL | ⚠️ Up to 4 monitors; no explicit GPU LUID binding |
 | **Watchdog &amp; Auto-Cleanup** | ✅ Built-in 3 s watchdog cleanly unplugs monitors on unexpected host exit | ✅ Built-in watchdog | ⚠️ Service/manual teardown |
-| **Signing &amp; Distribution** | UMDF (Secure Boot compatible via UAC `.cer` install in GitHub Installer &amp; Portable; WHQL Attestation Signing planned `v0.7.x`) | UMDF (self-signed / manual or Apollo installer) | ✅ WHQL-signed out-of-the-box *(Microsoft Store MSIX / Smart App Control)* |
+| **Signing &amp; Distribution** | UMDF (Secure Boot compatible via UAC `.cer` install in GitHub Installer &amp; Portable; WHQL Attestation Signing planned `v1.x`) | UMDF (self-signed / manual or Apollo installer) | ✅ WHQL-signed out-of-the-box *(Microsoft Store MSIX / Smart App Control)* |
 
 ---
 

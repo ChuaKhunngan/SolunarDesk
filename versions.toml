@@ -6,19 +6,19 @@
 
 [app]
 version = "1.0.0"
-build_number = 80
+build_number = 81
 rustdesk_base = "1.5.4"
 
 [modules]
-solunar_hwcodec = "1.1.0"
+solunar_hwcodec = "1.2.0"
 solunar_phase = "2.0.0"
 scrap = "0.5.3"
 solunar_canvas = "1.0.1"
 solunar_pulse = "2.0.0"
 solunar_protocol = "0.3.0"
-solunar_transport = "0.6.0"
+solunar_transport = "0.6.1"
 solunar_net_plugin = "0.6.1"
 solunar_net_rustdesk = "0.5.1"
 hbb_common = "0.1.2"
 solunar_vdd = "0.6.11.0"
-solunar_server = "2.0.0"
+solunar_server = "2.0.1"

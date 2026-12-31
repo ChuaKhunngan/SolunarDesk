@@ -1,8 +1,8 @@
-# `solunar-hwcodec` (`hwcodec` v1.1.0)
+# `solunar-hwcodec` (`hwcodec` v1.2.0)
 
 Native, zero-copy GPU hardware video encode/decode engine for **SolunarDesk**.
 
-Starting in **v0.6.12**, `solunar-hwcodec` removed FFmpeg from the hot path on Windows and macOS capture-encode, binding directly to vendor SDKs and OS graphics pipelines (**NVIDIA NVENC 12.1 + CUVID NVDEC**, **AMD AMF SDK v1.5.3**, **Intel oneVPL v2.18.0**, and **Apple VideoToolbox + Metal**). Legacy FFmpeg VRAM/RAM paths are retained strictly as automatic last-resort fallbacks.
+`solunar-hwcodec` removes FFmpeg from the hot path on **both** Windows (encode + decode) and macOS (HEVC/H.264 encode + decode), binding directly to vendor SDKs and OS graphics pipelines (**NVIDIA NVENC 12.1 + CUVID NVDEC**, **AMD AMF SDK v1.5.3**, **Intel oneVPL v2.18.0**, and **Apple VideoToolbox + Metal**). FFmpeg paths are retained strictly for macOS hardware AV1 decode (M3+) and automatic last-resort fallbacks.
 
 ---
 
@@ -43,23 +43,28 @@ Removing FFmpeg wrappers and CPU staging copies lets a single mid-range mobile G
 
 | GPU Vendor | Native Zero-Copy Encode | Native Zero-Copy Decode | Capabilities & Highlights |
 | :--- | :--- | :--- | :--- |
-| **NVIDIA** (`Driver::NV`) | D3D11 + **NVENC 12.1** (`cpp/nv/nvenc_native.cpp`) | D3D11 + **CUDA / CUVID NVDEC** (`cpp/nv/nvdec_native.cpp`) | H.264 / H.265 / AV1, 8-bit `NV12`, 10-bit `P010` SDR &amp; PQ HDR10, **CUDA–D3D11 Interop `4:4:4`** (`cuda_d3d11_interop.cpp`), per-frame `QP` &amp; `SATD` telemetry |
-| **AMD** (`Driver::AMF`) | D3D11 + **AMF SDK v1.5.3** (`cpp/amf/amf_enc_native.cpp`) | D3D11 + **AMF SDK v1.5.3** (`cpp/amf/amf_dec_native.cpp`) | H.264 / H.265 / AV1, 8-bit `NV12`, 10-bit `P010` SDR &amp; PQ HDR10, atomic dynamic bitrate / FPS / VBV / QP / IDR &amp; telemetry |
+| **NVIDIA** (`Driver::NV`) | D3D11 + **NVENC 12.1** (`cpp/nv/nvenc_native.cpp`) | D3D11 + **CUDA / CUVID NVDEC** (`cpp/nv/nvdec_native.cpp`) | H.264 / H.265 / AV1, 8-bit `NV12`, 10-bit `P010` SDR &amp; PQ HDR10, **8-bit &amp; 10-bit CUDA–D3D11 Interop `4:4:4`** (`cuda_d3d11_interop.cpp`), zero-copy `FP16 → PQ10` with exact BT.2087 D65 matrix &amp; VUI chroma siting, per-frame `QP` &amp; `SATD` telemetry |
+| **AMD** (`Driver::AMF`) | D3D11 + **AMF SDK v1.5.3** (`cpp/amf/amf_enc_native.cpp`) | D3D11 + **AMF SDK v1.5.3** (`cpp/amf/amf_dec_native.cpp`) | H.264 / H.265 / AV1, 8-bit `NV12`, 10-bit `P010` SDR &amp; PQ HDR10, atomic dynamic bitrate / FPS / VBV / QP / IDR &amp; telemetry, hardened NV12 decode (`SURFACE_COPY` disabled, fatal `QueryOutput`/pool-stall error propagation) |
 | **Intel** (`Driver::MFX`) | D3D11 + **oneVPL v2.18.0** (`cpp/mfx/qsv_enc_native.cpp`) | D3D11 + **oneVPL v2.18.0** (`cpp/mfx/qsv_dec_native.cpp`) | H.264 / H.265 / AV1, 8-bit `NV12`, 10-bit `P010` SDR &amp; PQ HDR10, 4-step runtime reset ladder, telemetry |
 
-- **Hybrid-GPU &amp; Virtual Display Hygiene (`cpp/common/platform/win/win.cpp`)**:
+- **Hybrid-GPU, Virtual Display Hygiene &amp; 3-Tier SSOT Capability Probe (`cpp/common/platform/win/win.cpp`)**:
   - `query_adapter_is_uma(luid)` detects D3D12 UMA integrated GPUs so wired iGPUs keep same-GPU zero-copy without unnecessary cross-adapter transfers.
   - `is_physical_render_adapter(luid)` filters out Indirect Display / virtual display proxy adapters (`SolunarVDD`, `usbmmidd`, `ParsecVDA`) and software WARP adapters via D3DKMT while preserving multiple identical physical GPUs.
+  - 3-tier SSOT capability probing verifies real 1-frame D3D11 NVENC/decoder support (including 10-bit and 4:4:4) and drives the viewer/host hardware matrix UI directly, with automatic GPU-switch cache eviction.
 
-### macOS (Apple Silicon)
+### macOS (Apple Silicon — Hardware-Agnostic M1–M6+ &amp; Future Generations)
 
-- **Zero-Copy Async Encode (`cpp/common/platform/mac/vt_zero_copy_encode.mm`)**: Callback-driven async-push **VideoToolbox (`VT_ZC`)** directly ingesting `ScreenCaptureKit` `IOSurfaceRef` handles (`kMaxInFlightFrames = 6`, `kMaxReadyQueueFrames = 12`). Supports `H.264` High and `HEVC` Main / Main10 (`8-bit`, `10-bit SDR`, `P010 HDR10`) with explicit `sRGB / BT.709`, `Display P3`, and `BT.2020 PQ` NCLC color metadata tagging.
-- **Hardware Decode**: Direct VideoToolbox `CVPixelBuffer` → Metal pass-through (`H.264`, `HEVC`, `AV1` on M3+, `4:4:4` zero-copy `'444v'`/`'444f'`, `10-bit` `'x420'`).
-- **Live Hardware Probing (`cpp/common/platform/mac/mac.mm`)**: `query_macos_hardware_profile()` enumerates live Metal devices (`MTLCopyAllDevices`) and probes VideoToolbox encode/decode capabilities (`H.264`, `HEVC`, `AV1`, `HDR10`, `4:4:4`).
+- **Zero-Copy Async Encode (`cpp/common/platform/mac/vt_zero_copy_encode.mm`)**: Callback-driven async-push **VideoToolbox (`VT_ZC`)** directly ingesting `ScreenCaptureKit` `IOSurfaceRef` handles (`kMaxInFlightFrames = 6`, `kMaxReadyQueueFrames = 12`). Supports `H.264` High and `HEVC` Main / Main10 / **10-bit 4:4:4** (`8-bit`, `10-bit SDR`, `P010 HDR10`) with explicit `sRGB / BT.709`, `Display P3`, and `BT.2020 PQ` / full-range NCLC color metadata tagging, plus recreate-storm protection under dynamic `min_qp` updates.
+- **Decoupled Native Zero-Copy Decode (`cpp/common/platform/mac/vt_zero_copy_decode.mm`)**: Hardware-agnostic native `VTDecompressionSession` decoder for `HEVC` and `H.264` that completely bypasses FFmpeg on the decode hot path:
+  - Parses Annex-B NALUs (3-byte/4-byte start codes, SEI/HDR10 metadata) into AVCC/HVCC `CMSampleBuffer`s with zero per-frame heap allocations and synchronous zero-reorder decode.
+  - Requests an explicit whitelist of uncompressed Metal-compatible `IOSurface` formats (`'420v'`, `'420f'`, `'x420'`, `'xf20'`, `'444v'`, `'444f'`, `'x444'`, `'xf44'`) so VideoToolbox delivers direct zero-copy `CVPixelBuffer`s to Metal across all Apple Silicon generations without falling back to Apple Lossless Compressed (`'&8v0'`/`'&xv0'`) formats.
+  - Reuses the live `VTDecompressionSession` via `VTDecompressionSessionCanAcceptFormatDescription` across benign SPS/PPS/VUI changes (such as NVENC dynamic bitrate/QP updates) and includes an automatic `VTPixelTransferSession` 32BGRA GPU fallback for any future unrecognized pixel format.
+  - Hardware `AV1` decode (M3+) continues to pass direct `CVPixelBuffer`s to Metal via FFmpeg VideoToolbox.
+- **Live 3-Tier Hardware Probing (`cpp/common/platform/mac/mac.mm`)**: `query_macos_hardware_profile()` enumerates live Metal devices (`MTLCopyAllDevices`) and executes genuine per-direction VideoToolbox runtime probes (`H.264`, `HEVC`, `AV1`, `HDR10`, `8-bit`/`10-bit`, `4:4:4` encode &amp; decode).
 
 ### Linux
 
-- `VA-API` / `NVENC` / `NVDEC` via FFmpeg RAM fallback (`cpp/common/platform/linux/`). Native `PipeWire` / `DMA-BUF` zero-copy support is planned for `v0.7.x`.
+- `VA-API` / `NVENC` / `NVDEC` via FFmpeg RAM fallback (`cpp/common/platform/linux/`). Native `PipeWire` / `DMA-BUF` zero-copy support is planned for `v1.x`.
 
 ---
 
@@ -126,7 +131,7 @@ Queried via `Encoder::telemetry() -> Option<EncoderTelemetry>` and `Decoder::tel
 | `is_hdr10` / `direct_interop` | `bool` | Active BT.2020 PQ HDR10 flag &amp; zero-copy direct output ring status |
 | `dpb_surfaces` / `max_display_delay` | `i32` / `u32` | Allocated DPB surface count and active display delay setting |
 
-### 3.4 macOS `VT_ZC` C-ABI Parameters (`cpp/common/platform/mac/vt_zero_copy_encode.mm`)
+### 3.4 macOS `VT_ZC` Encode &amp; Decode C-ABI (`vt_zero_copy_encode.mm` &amp; `vt_zero_copy_decode.mm`)
 
 | Function | Key Parameters &amp; Behavior |
 | :--- | :--- |
@@ -134,6 +139,9 @@ Queried via `Encoder::telemetry() -> Option<EncoderTelemetry>` and `Decoder::tel
 | `solunar_vt_zc_set_async_sink` | Registers callback-driven push sink so completed Annex-B packets emit immediately from `VtZcOutputCallback` without capture-tick clumping |
 | `solunar_vt_zc_encode_iosurface` | Zero-copy `IOSurfaceRef` submission (`0` = emitted in pull mode, `1` = async warmup/EAGAIN, `2` = submitted to async push sink, `< 0` = error/`OSStatus`) |
 | `solunar_vt_zc_set_rate_control` | `(avg_kbs, peak_kbs, fps, vbv_window_ms, min_qp, max_qp)` — applies `AverageBitRate`, `ExpectedFrameRate`, `MinAllowedFrameQP` / `MaxAllowedFrameQP`, and VBV-scaled `DataRateLimits` (`100–500 ms` sliding window with `1.20×–1.75×` peak headroom) without triggering `kVTEncodeInfo_FrameDropped` |
+| `solunar_vt_zc_dec_create` | `(is_hevc, cb)` — initializes a decoupled native `VTDecompressionSession` decoder with uncompressed zero-copy pixel-format whitelist (`420v`/`420f`/`x420`/`xf20`/`444v`/`444f`/`x444`/`xf44`) |
+| `solunar_vt_zc_dec_decode` | `(handle, data, length, obj)` — parses Annex-B NALUs, reuses the live VT session via `VTDecompressionSessionCanAcceptFormatDescription` when compatible, and emits retained zero-copy `CVPixelBufferRef` handles via `cb` |
+| `solunar_vt_zc_dec_destroy` | `(handle)` — invalidates and releases `VTDecompressionSession`, format description, and fallback transfer pool |
 
 ### 3.5 Runtime Environment Switches (A/B Benchmarking &amp; Debugging)
 

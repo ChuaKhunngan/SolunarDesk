@@ -1,4 +1,4 @@
-# Solunar Pulse (`solunar-pulse` v1.8.0 / SLNP v2.0)
+# Solunar Pulse (`solunar-pulse` v2.0.0 / SLNP v2.0)
 
 **Solunar Pulse** is SolunarDesk's pure-Rust, zero-Head-of-Line-blocking UDP transport engine (**SLNP v2.0** — *Solunar Low-Latency Network Protocol*). Built as a hot-swappable C-ABI v4 network plugin (`cdylib` + `rlib`) with zero C/`libclang` dependencies, it combines **default Hybrid Post-Quantum E2E encryption (`X25519 + ML-KEM-768`, NIST FIPS 203)**, a **4-lane QoS wire protocol**, a **flight-control-inspired 4 Hz congestion controller**, and **GF(256) sliding-window systematic RLNC FEC** to deliver sub-millisecond input responsiveness and stall-free 120–480 Hz desktop streaming over Gigabit LAN, Dual-Wi-Fi, and WAN links.
 
@@ -96,7 +96,7 @@ Implemented in [`src/crypto.rs`](src/crypto.rs) using pure-Rust audited primitiv
   - **96-bit explicit nonce**: `salt(4) | dir_lane(1) | key_epoch(1) | msg_id_48(6 BE)`.
   - **10-byte AAD**: `[dir_lane, key_epoch, flags, 0x00, msg_id_48]`.
   - Because every datagram carries its own explicit nonce/epoch identity, packet drops, reordering, or GOP IDR fast-forwards never desynchronize decryption state.
-  - **Legacy Compatibility**: Automatically falls back to legacy encryption when handshaking with pre-PQC peers.
+  - **Fail-Closed PQC Enforcement**: Protocol v2 enforces hybrid post-quantum encryption (`X25519 + ML-KEM-768`) fail-closed and rejects silent downgrades to legacy or unauthenticated handshakes.
 
 ---
 
