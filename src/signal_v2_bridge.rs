@@ -4350,18 +4350,18 @@ mod tests {
     #[test]
     fn parse_tcp_host_port_handles_domain_v4_v6_and_invalid() {
         assert_eq!(
-            parse_tcp_host_port("solunar-relay-hk.chuakhunngan.uk:443"),
-            Some(("solunar-relay-hk.chuakhunngan.uk".to_owned(), 443))
+            parse_tcp_host_port("relay.example.test:443"),
+            Some(("relay.example.test".to_owned(), 443))
         );
         assert_eq!(
-            parse_tcp_host_port("47.243.17.108:21127"),
-            Some(("47.243.17.108".to_owned(), 21127))
+            parse_tcp_host_port("198.51.100.10:21127"),
+            Some(("198.51.100.10".to_owned(), 21127))
         );
         assert_eq!(
             parse_tcp_host_port("[2001:db8::1]:443"),
             Some(("2001:db8::1".to_owned(), 443))
         );
-        assert_eq!(parse_tcp_host_port("47.243.17.108"), None);
+        assert_eq!(parse_tcp_host_port("198.51.100.10"), None);
         assert_eq!(parse_tcp_host_port("2001:db8::1:443"), None);
         assert_eq!(parse_tcp_host_port(""), None);
     }

@@ -2553,18 +2553,18 @@ mod tests {
     fn lan_blob_roundtrip_and_private_addresses_are_lan() {
         let info = DirectInfo {
             lan: vec![SocketAddr::from(([192, 168, 0, 5], 40000))],
-            egress: vec![SocketAddr::from(([182, 93, 37, 138], 42547))],
+            egress: vec![SocketAddr::from(([198, 51, 100, 42], 42547))],
             hard: true,
         };
         let back = decode_direct(&encode_direct(&info));
         assert_eq!(back, info);
         assert!(decode_direct("").targets().is_empty());
         assert!(is_lan_ip(IpAddr::V4(Ipv4Addr::new(10, 1, 2, 3))));
-        assert!(!is_lan_ip(IpAddr::V4(Ipv4Addr::new(182, 93, 37, 138))));
+        assert!(!is_lan_ip(IpAddr::V4(Ipv4Addr::new(198, 51, 100, 42))));
         let plan = PunchPlan::v4(SocketAddr::from(([1, 2, 3, 4], 9)), 0, PortHint::plain(9), false)
             .with_peer_targets(info.targets());
         assert_eq!(plan.lan, info.lan);
-        assert!(plan.exact.iter().any(|addr| addr.ip().to_string() == "182.93.37.138"));
+        assert!(plan.exact.iter().any(|addr| addr.ip().to_string() == "198.51.100.42"));
     }
 
     #[test]

@@ -132,7 +132,7 @@ pub async fn resolve_one(host: String) -> String {
 ///
 /// - If `host` already contains a `:port` or the active profile is `rustdesk-native`,
 ///   fall back to the classic `check_port(host, RELAY_PORT)` (`:21117`).
-/// - Otherwise (Solunar / Plugin mode with a bare IP or hostname such as `47.243.17.108`),
+/// - Otherwise (Solunar / Plugin mode with a bare IP or hostname such as `198.51.100.10`),
 ///   probe `RELAY_CANDIDATES` (`443, 8443, 3479, 5350, 21117, ...`) in parallel and cache
 ///   the highest-priority reachable port for the current gateway so users never have to
 ///   type `:443` manually.
@@ -591,8 +591,8 @@ mod tests {
 
     #[test]
     fn explicit_port_is_honored_and_bare_host_is_not() {
-        assert!(has_explicit_port("82.108.73.185:31116"));
-        assert!(!has_explicit_port("82.108.73.185"));
+        assert!(has_explicit_port("203.0.113.10:31116"));
+        assert!(!has_explicit_port("203.0.113.10"));
         assert!(!has_explicit_port("2001:db8::1"));
         assert!(has_explicit_port("[2001:db8::1]:21116"));
     }
@@ -615,17 +615,17 @@ mod tests {
     #[test]
     fn empty_relay_uses_the_rendezvous_group() {
         assert_eq!(
-            effective_relay("", "82.108.73.185:31116"),
-            "82.108.73.185:31117"
+            effective_relay("", "203.0.113.10:31116"),
+            "203.0.113.10:31117"
         );
         // hbbs already picked this relay. Do not move it onto the rendezvous group.
         assert_eq!(
-            effective_relay("82.108.73.185:31117", "82.108.73.185:21116"),
-            "82.108.73.185:31117"
+            effective_relay("203.0.113.10:31117", "203.0.113.10:21116"),
+            "203.0.113.10:31117"
         );
         assert_eq!(
-            effective_relay("82.108.73.185:21117", "82.108.73.185:31116"),
-            "82.108.73.185:21117"
+            effective_relay("203.0.113.10:21117", "203.0.113.10:31116"),
+            "203.0.113.10:21117"
         );
     }
 
@@ -639,15 +639,15 @@ mod tests {
     #[test]
     fn relay_port_follows_the_rendezvous_group() {
         assert_eq!(
-            align_relay("82.108.73.185:21117", "82.108.73.185:31116"),
-            "82.108.73.185:31117"
+            align_relay("203.0.113.10:21117", "203.0.113.10:31116"),
+            "203.0.113.10:31117"
         );
         assert_eq!(
-            align_relay("82.108.73.185:31117", "82.108.73.185:31116"),
-            "82.108.73.185:31117"
+            align_relay("203.0.113.10:31117", "203.0.113.10:31116"),
+            "203.0.113.10:31117"
         );
         assert_eq!(
-            align_relay("10.0.0.2:21117", "82.108.73.185:31116"),
+            align_relay("10.0.0.2:21117", "203.0.113.10:31116"),
             "10.0.0.2:21117"
         );
     }
