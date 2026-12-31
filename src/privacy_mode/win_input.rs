@@ -174,13 +174,17 @@ pub fn hook() -> ResultType<()> {
 
 pub fn unhook() -> ResultType<()> {
     unsafe {
-        let cur_hook_thread_id = CUR_HOOK_THREAD_ID.lock().unwrap();
+        let mut cur_hook_thread_id = CUR_HOOK_THREAD_ID.lock().unwrap();
         if *cur_hook_thread_id != 0 {
-            if FALSE == PostThreadMessageA(*cur_hook_thread_id, WM_USER_EXIT_HOOK, 0, 0) {
-                bail!(
-                    "Failed to post message to exit hook, error {}",
-                    Error::last_os_error()
-                );
+            let tid = *cur_hook_thread_id;
+            if FALSE == PostThreadMessageA(tid, WM_USER_EXIT_HOOK, 0, 0) {
+                let err = Error::last_os_error();
+                // ERROR_INVALID_THREAD_ID (1444): hook thread already exited; clear stale ID.
+                if err.raw_os_error() == Some(1444) {
+                    *cur_hook_thread_id = 0;
+                    return Ok(());
+                }
+                bail!("Failed to post message to exit hook, error {}", err);
             }
         }
     }

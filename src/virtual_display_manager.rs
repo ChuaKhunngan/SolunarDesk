@@ -1643,20 +1643,44 @@ pub mod solunar_vdd {
     }
 
     fn ensure_watchdog_thread() {
-        WATCHDOG_ACTIVE.store(true, Ordering::Relaxed);
+        WATCHDOG_ACTIVE.store(true, Ordering::SeqCst);
         if WATCHDOG_STARTED
             .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
             .is_ok()
         {
             std::thread::Builder::new()
                 .name("solunar-vdd-watchdog".into())
-                .spawn(|| loop {
-                    std::thread::sleep(Duration::from_secs(1));
-                    if !WATCHDOG_ACTIVE.load(Ordering::Relaxed) {
-                        continue;
-                    }
-                    if let Err(e) = ping_driver() {
-                        log::debug!("SolunarVDD watchdog ping failed: {}", e);
+                .spawn(|| {
+                    let mut no_remote_ticks: u32 = 0;
+                    loop {
+                        std::thread::sleep(Duration::from_secs(1));
+                        if !WATCHDOG_ACTIVE.load(Ordering::Acquire) {
+                            no_remote_ticks = 0;
+                            continue;
+                        }
+                        let remote_count = crate::server::AUTHED_CONNS
+                            .lock()
+                            .unwrap()
+                            .iter()
+                            .filter(|c| c.conn_type == crate::server::AuthConnType::Remote)
+                            .count();
+                        if remote_count == 0 {
+                            no_remote_ticks = no_remote_ticks.saturating_add(1);
+                            if no_remote_ticks >= 10 {
+                                log::warn!(
+                                    "SolunarVDD watchdog detected {}s with 0 remote sessions; forcing virtual display & privacy reset",
+                                    no_remote_ticks
+                                );
+                                no_remote_ticks = 0;
+                                let _ = reset_all();
+                                continue;
+                            }
+                        } else {
+                            no_remote_ticks = 0;
+                        }
+                        if let Err(e) = ping_driver() {
+                            log::debug!("SolunarVDD watchdog ping failed: {}", e);
+                        }
                     }
                 })
                 .ok();
@@ -2115,13 +2139,19 @@ pub mod solunar_vdd {
     pub fn plug_out_monitor(index: i32, force_all: bool, _force_one: bool) -> ResultType<()> {
         let _op = OP_LOCK.lock().unwrap();
         let all_count = windows::get_device_names(None).len();
-        if all_count == 0 {
+        // On lock screen / Winlogon / display power-off, GDI may report 0 displays.
+        // When `force_all` is set (e.g. session disconnect cleanup), we must still
+        // unplug all tracked monitors and stop the watchdog.
+        if all_count == 0 && !force_all {
             return Ok(());
         }
         let plug_out_all = index == super::IDD_PLUG_OUT_ALL_INDEX;
         let to_remove: Vec<TrackedMonitor> = {
             let mut st = STATE.lock().unwrap();
             if st.monitors.is_empty() {
+                if force_all {
+                    WATCHDOG_ACTIVE.store(false, Ordering::SeqCst);
+                }
                 return Ok(());
             }
             if all_count == 1 && !force_all {
@@ -2143,18 +2173,41 @@ pub mod solunar_vdd {
         };
 
         for m in to_remove {
-            if let Err(e) = remove_virtual_display_guid(m.guid) {
-                // ERROR_NOT_FOUND (1168) means the monitor was already unplugged/cleaned up.
-                let is_not_found = e.to_string().contains("1168");
-                if is_not_found {
-                    log::debug!("SolunarVDD monitor idx={} already removed ({})", m.index, e);
-                } else {
-                    log::warn!("SolunarVDD remove monitor idx={} failed: {}", m.index, e);
+            let mut removed = false;
+            for attempt in 1..=5 {
+                match remove_virtual_display_guid(m.guid) {
+                    Ok(()) => {
+                        removed = true;
+                        break;
+                    }
+                    Err(e) => {
+                        // ERROR_NOT_FOUND (1168) means the monitor was already unplugged/cleaned up.
+                        if e.to_string().contains("1168") {
+                            log::debug!("SolunarVDD monitor idx={} already removed ({})", m.index, e);
+                            removed = true;
+                            break;
+                        }
+                        log::warn!(
+                            "SolunarVDD remove monitor idx={} attempt {}/5 failed: {}",
+                            m.index,
+                            attempt,
+                            e
+                        );
+                        if attempt < 5 {
+                            std::thread::sleep(Duration::from_millis(150));
+                        }
+                    }
                 }
             }
+            if !removed {
+                log::error!(
+                    "SolunarVDD monitor idx={} failed to remove after 5 attempts; stopping watchdog so driver reclaims it",
+                    m.index
+                );
+            }
         }
-        if STATE.lock().unwrap().monitors.is_empty() {
-            WATCHDOG_ACTIVE.store(false, Ordering::Relaxed);
+        if force_all || STATE.lock().unwrap().monitors.is_empty() {
+            WATCHDOG_ACTIVE.store(false, Ordering::SeqCst);
         }
         Ok(())
     }
@@ -2169,6 +2222,9 @@ pub mod solunar_vdd {
     pub fn reset_all() -> ResultType<()> {
         let _ = crate::privacy_mode::turn_off_privacy(0, None);
         let _ = plug_out_monitor(super::IDD_PLUG_OUT_ALL_INDEX, true, false);
+        // Unconditionally stop watchdog pings on full reset so even any untracked
+        // virtual monitor will be reclaimed by the driver's orphan watchdog.
+        WATCHDOG_ACTIVE.store(false, Ordering::SeqCst);
         let mut st = STATE.lock().unwrap();
         st.last_headless_plug_in = None;
         st.last_gdi_self_heal = None;

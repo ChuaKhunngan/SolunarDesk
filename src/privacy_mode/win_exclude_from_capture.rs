@@ -27,6 +27,7 @@ use winapi::{
     },
     um::{
         libloaderapi::GetModuleHandleW,
+        processthreadsapi::GetCurrentThreadId,
         wingdi::{
             CreateFontW, CreateSolidBrush, DeleteObject, SelectObject, SetBkMode,
             SetStretchBltMode, SetTextColor, StretchDIBits, BITMAPINFO, BITMAPINFOHEADER, BI_RGB,
@@ -37,13 +38,13 @@ use winapi::{
         winuser::{
             BeginPaint, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
             DrawTextW, EndPaint, EnumDisplayMonitors, FillRect, GetClientRect, GetMessageW,
-            LoadCursorW, PeekMessageW, PostMessageW, PostQuitMessage, RegisterClassW,
-            SetLayeredWindowAttributes, SetWindowDisplayAffinity, ShowWindow, TranslateMessage,
-            UpdateWindow, CS_HREDRAW, CS_VREDRAW, DT_CENTER, DT_SINGLELINE, DT_VCENTER,
-            HTTRANSPARENT, IDC_ARROW, LWA_ALPHA, MSG, PAINTSTRUCT, PM_REMOVE, SW_SHOWNOACTIVATE,
-            WM_APP, WM_DESTROY, WM_DISPLAYCHANGE, WM_ERASEBKGND, WM_NCHITTEST, WM_PAINT,
-            WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-            WS_EX_TRANSPARENT, WS_POPUP,
+            LoadCursorW, PeekMessageW, PostMessageW, PostQuitMessage, PostThreadMessageW,
+            RegisterClassW, SetLayeredWindowAttributes, SetWindowDisplayAffinity, ShowWindow,
+            TranslateMessage, UpdateWindow, CS_HREDRAW, CS_VREDRAW, DT_CENTER, DT_SINGLELINE,
+            DT_VCENTER, HTTRANSPARENT, IDC_ARROW, LWA_ALPHA, MSG, PAINTSTRUCT, PM_REMOVE,
+            SW_SHOWNOACTIVATE, WM_APP, WM_DESTROY, WM_DISPLAYCHANGE, WM_ERASEBKGND, WM_NCHITTEST,
+            WM_PAINT, WM_QUIT, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+            WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
         },
     },
 };
@@ -357,7 +358,6 @@ unsafe extern "system" fn privacy_wnd_proc(
             0
         }
         WM_SOLUNAR_PRIVACY_QUIT => {
-            DestroyWindow(hwnd);
             PostQuitMessage(0);
             0
         }
@@ -427,7 +427,10 @@ unsafe fn create_overlays_for_current_monitors(
     hwnds
 }
 
-fn run_overlay_thread(ready_tx: mpsc::Sender<ResultType<Vec<usize>>>, stop: Arc<AtomicBool>) {
+fn run_overlay_thread(
+    ready_tx: mpsc::Sender<ResultType<(u32, Vec<usize>)>>,
+    stop: Arc<AtomicBool>,
+) {
     unsafe {
         let hinstance = GetModuleHandleW(null());
         let class_name = to_wide(CLASS_NAME);
@@ -454,14 +457,19 @@ fn run_overlay_thread(ready_tx: mpsc::Sender<ResultType<Vec<usize>>>, stop: Arc<
             return;
         }
 
+        let tid = GetCurrentThreadId();
         let raw_hwnds: Vec<usize> = hwnds.iter().map(|h| *h as usize).collect();
         if let Ok(mut guard) = OVERLAY_HWNDS.lock() {
             *guard = raw_hwnds.clone();
         }
-        let _ = ready_tx.send(Ok(raw_hwnds));
+        let _ = ready_tx.send(Ok((tid, raw_hwnds)));
 
         let mut msg: MSG = zeroed();
-        while !stop.load(Ordering::Relaxed) && GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
+        while !stop.load(Ordering::Acquire) {
+            let ret = GetMessageW(&mut msg, null_mut(), 0, 0);
+            if ret <= 0 || stop.load(Ordering::Acquire) {
+                break;
+            }
             if msg.message == WM_SOLUNAR_PRIVACY_REFRESH {
                 // Coalesce burst WM_DISPLAYCHANGE / virtual-display refresh notifications.
                 let mut extra: MSG = zeroed();
@@ -473,6 +481,9 @@ fn run_overlay_thread(ready_tx: mpsc::Sender<ResultType<Vec<usize>>>, stop: Arc<
                     PM_REMOVE,
                 ) != 0
                 {}
+                if stop.load(Ordering::Acquire) {
+                    break;
+                }
                 // Privacy-first zero-exposure swap: create and show all NEW overlay windows
                 // covering the updated monitor topology BEFORE destroying any old ones.
                 let new_hwnds =
@@ -508,6 +519,7 @@ pub struct PrivacyModeImpl {
     impl_key: String,
     conn_id: i32,
     hwnds: Vec<usize>,
+    worker_tid: u32,
     stop: Arc<AtomicBool>,
     worker: Option<JoinHandle<()>>,
 }
@@ -518,6 +530,7 @@ impl PrivacyModeImpl {
             impl_key: impl_key.to_owned(),
             conn_id: INVALID_PRIVACY_MODE_CONN_ID,
             hwnds: Vec::new(),
+            worker_tid: 0,
             stop: Arc::new(AtomicBool::new(false)),
             worker: None,
         }
@@ -541,9 +554,21 @@ impl PrivacyModeImpl {
                 }
             }
         }
+        // Unconditionally post WM_QUIT to the overlay thread ID so GetMessageW
+        // always wakes up even if all cached HWNDs were swapped or invalidated
+        // during a concurrent display topology change.
+        if self.worker_tid != 0 {
+            unsafe {
+                let _ = PostThreadMessageW(self.worker_tid, WM_QUIT, 0, 0);
+            }
+            self.worker_tid = 0;
+        }
         self.hwnds.clear();
         if let Some(worker) = self.worker.take() {
             let _ = worker.join();
+        }
+        if let Ok(mut guard) = OVERLAY_HWNDS.lock() {
+            guard.clear();
         }
         if let Ok(mut wp) = ACTIVE_WALLPAPER.lock() {
             *wp = None;
@@ -589,12 +614,13 @@ impl PrivacyMode for PrivacyModeImpl {
             .spawn(move || run_overlay_thread(tx, stop_clone))?;
 
         match rx.recv_timeout(Duration::from_secs(3)) {
-            Ok(Ok(hwnds)) => {
+            Ok(Ok((tid, hwnds))) => {
                 if let Err(e) = super::win_input::hook() {
                     log::warn!("Privacy mode input hook failed: {}", e);
                 }
                 self.stop = stop;
                 self.hwnds = hwnds;
+                self.worker_tid = tid;
                 self.worker = Some(worker);
                 self.conn_id = conn_id;
                 Ok(true)

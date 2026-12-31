@@ -6199,6 +6199,10 @@ impl Connection<'_> {
         {
             #[cfg(target_os = "macos")]
             privacy_mode::macos::turn_off_before_lock(self.inner.id());
+            #[cfg(windows)]
+            if privacy_mode::get_privacy_mode_conn_id() == Some(self.inner.id()) {
+                let _ = privacy_mode::turn_off_privacy(self.inner.id(), None);
+            }
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             lock_screen().await;
         }
@@ -8288,7 +8292,13 @@ mod raii {
                     *WALLPAPER_REMOVER.lock().unwrap() = None;
                 }
                 #[cfg(windows)]
-                let _ = virtual_display_manager::reset_all();
+                {
+                    let _ = privacy_mode::turn_off_privacy(
+                        privacy_mode::INVALID_PRIVACY_MODE_CONN_ID,
+                        None,
+                    );
+                    let _ = virtual_display_manager::reset_all();
+                }
                 #[cfg(target_os = "macos")]
                 if crate::platform::macos_virtual_display::active_virtual_display_count() > 0 {
                     log::info!("Last remote session ended; destroying macOS virtual displays");
