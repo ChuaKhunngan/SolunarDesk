@@ -34,6 +34,27 @@ pub struct DecodeContext {
 extern "C" {
     fn CVPixelBufferRetain(texture: *mut c_void) -> *mut c_void;
     fn CVPixelBufferRelease(texture: *mut c_void);
+    fn solunar_vt_zc_dec_create(
+        is_hevc: c_int,
+        cb: Option<
+            unsafe extern "C" fn(
+                *const c_void,
+                c_int,
+                c_int,
+                c_int,
+                *mut c_int,
+                *mut *mut u8,
+                c_int,
+            ),
+        >,
+    ) -> *mut c_void;
+    fn solunar_vt_zc_dec_decode(
+        handle: *mut c_void,
+        data: *const u8,
+        length: c_int,
+        obj: *const c_void,
+    ) -> c_int;
+    fn solunar_vt_zc_dec_destroy(handle: *mut c_void);
 }
 
 pub struct DecodeFrame {
@@ -82,6 +103,8 @@ pub struct Decoder {
     codec: *mut c_void,
     frames: *mut Vec<DecodeFrame>,
     pub ctx: DecodeContext,
+    #[cfg(target_os = "macos")]
+    native_vt: bool,
 }
 
 unsafe impl Send for Decoder {}
@@ -90,6 +113,21 @@ unsafe impl Sync for Decoder {}
 impl Decoder {
     pub fn new(ctx: DecodeContext) -> Result<Self, ()> {
         init_av_log();
+        #[cfg(target_os = "macos")]
+        if ctx.device_type == AV_HWDEVICE_TYPE_VIDEOTOOLBOX
+            && (ctx.name == "hevc" || ctx.name == "h264")
+        {
+            let is_hevc = if ctx.name == "hevc" { 1 } else { 0 };
+            let codec = unsafe { solunar_vt_zc_dec_create(is_hevc, Some(Decoder::callback)) };
+            if !codec.is_null() {
+                return Ok(Decoder {
+                    codec,
+                    frames: Box::into_raw(Box::new(Vec::<DecodeFrame>::new())),
+                    ctx,
+                    native_vt: true,
+                });
+            }
+        }
         unsafe {
             let codec = ffmpeg_ram_new_decoder(
                 CString::new(ctx.name.as_str()).map_err(|_| ())?.as_ptr(),
@@ -106,6 +144,8 @@ impl Decoder {
                 codec,
                 frames: Box::into_raw(Box::new(Vec::<DecodeFrame>::new())),
                 ctx,
+                #[cfg(target_os = "macos")]
+                native_vt: false,
             })
         }
     }
@@ -113,6 +153,23 @@ impl Decoder {
     pub fn decode(&mut self, packet: &[u8]) -> Result<&mut Vec<DecodeFrame>, i32> {
         unsafe {
             (&mut *self.frames).clear();
+            #[cfg(target_os = "macos")]
+            let ret = if self.native_vt {
+                solunar_vt_zc_dec_decode(
+                    self.codec,
+                    packet.as_ptr(),
+                    packet.len() as c_int,
+                    self.frames as *const _ as *const c_void,
+                )
+            } else {
+                ffmpeg_ram_decode(
+                    self.codec,
+                    packet.as_ptr(),
+                    packet.len() as c_int,
+                    self.frames as *const _ as *const c_void,
+                )
+            };
+            #[cfg(not(target_os = "macos"))]
             let ret = ffmpeg_ram_decode(
                 self.codec,
                 packet.as_ptr(),
@@ -397,6 +454,13 @@ impl Decoder {
 impl Drop for Decoder {
     fn drop(&mut self) {
         unsafe {
+            #[cfg(target_os = "macos")]
+            if self.native_vt {
+                solunar_vt_zc_dec_destroy(self.codec);
+            } else {
+                ffmpeg_ram_free_decoder(self.codec);
+            }
+            #[cfg(not(target_os = "macos"))]
             ffmpeg_ram_free_decoder(self.codec);
             self.codec = std::ptr::null_mut();
             let _ = Box::from_raw(self.frames);

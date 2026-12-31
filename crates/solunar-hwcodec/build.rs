@@ -74,10 +74,11 @@ fn build_common(builder: &mut Build) {
         let macos_path = _platform_path.join("mac");
         builder.include(&macos_path);
         builder.file(macos_path.join("mac.mm"));
-        // Compile ScreenCaptureKit zero-copy capturer + VideoToolbox zero-copy encoder with ARC + C++17.
+        // Compile ScreenCaptureKit zero-copy capturer + VideoToolbox zero-copy encoder & decoder with ARC + C++17.
         Build::new()
             .file(macos_path.join("sck_capture.mm"))
             .file(macos_path.join("vt_zero_copy_encode.mm"))
+            .file(macos_path.join("vt_zero_copy_decode.mm"))
             .flag("-std=c++17")
             .flag("-fobjc-arc")
             .compile("solunar_sck");
