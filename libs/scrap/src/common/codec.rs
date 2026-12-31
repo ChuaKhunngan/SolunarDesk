@@ -1868,9 +1868,37 @@ pub const HW_CAP_I444_8BIT: u32 = 1 << 5;
 pub const HW_CAP_I444_10BIT: u32 = 1 << 6;
 pub const HW_CAP_PROBED: u32 = 1 << 31;
 
+static LOCAL_HW_CAPS_CACHE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Clears the cached hardware capability bitmasks so the next
+/// `local_hw_caps_masks()` call re-probes live GPU capabilities
+/// (e.g. after `--check-hwcodec-config`, GPU hot-switch, or cooldown recovery).
+#[inline]
+pub fn invalidate_local_hw_caps_cache() {
+    LOCAL_HW_CAPS_CACHE.store(0, std::sync::atomic::Ordering::Release);
+}
+
 /// Returns `(encode_mask, decode_mask)` populated directly from the live
 /// platform hardware probe (vendor-agnostic across NVIDIA, AMD, Intel, Apple).
+///
+/// Results are cached in a lock-free atomic because `Encoder::use_i444()` and
+/// `Encoder::supported_encoding()` are queried on the per-frame video loop;
+/// uncached probing on Windows/macOS re-creates D3D11/CUDA/NVENC or VideoToolbox
+/// mini-session contexts (~200 ms/call), which would stall 4:4:4 streaming to ~5 fps.
 pub fn local_hw_caps_masks() -> (u32, u32) {
+    let cached = LOCAL_HW_CAPS_CACHE.load(std::sync::atomic::Ordering::Acquire);
+    if cached != 0 {
+        return ((cached >> 32) as u32, cached as u32);
+    }
+    let (enc, dec) = probe_local_hw_caps_masks();
+    let packed = ((enc as u64) << 32) | (dec as u64);
+    if packed != 0 {
+        LOCAL_HW_CAPS_CACHE.store(packed, std::sync::atomic::Ordering::Release);
+    }
+    (enc, dec)
+}
+
+fn probe_local_hw_caps_masks() -> (u32, u32) {
     #[cfg(target_os = "windows")]
     {
         #[cfg(feature = "vram")]
@@ -2460,4 +2488,29 @@ pub fn test_av1() {
             );
         });
     });
+}
+
+#[cfg(test)]
+mod hw_caps_cache_tests {
+    use super::{
+        invalidate_local_hw_caps_cache, local_hw_caps_masks, HW_CAP_PROBED, LOCAL_HW_CAPS_CACHE,
+    };
+    use std::sync::atomic::Ordering;
+
+    #[test]
+    fn local_hw_caps_masks_caches_and_invalidates() {
+        invalidate_local_hw_caps_cache();
+        assert_eq!(LOCAL_HW_CAPS_CACHE.load(Ordering::Acquire), 0);
+
+        let first = local_hw_caps_masks();
+        assert_ne!(first.0 & HW_CAP_PROBED, 0);
+        assert_ne!(first.1 & HW_CAP_PROBED, 0);
+        assert_ne!(LOCAL_HW_CAPS_CACHE.load(Ordering::Acquire), 0);
+
+        let second = local_hw_caps_masks();
+        assert_eq!(first, second);
+
+        invalidate_local_hw_caps_cache();
+        assert_eq!(LOCAL_HW_CAPS_CACHE.load(Ordering::Acquire), 0);
+    }
 }

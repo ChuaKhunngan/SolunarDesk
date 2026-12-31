@@ -1818,6 +1818,7 @@ impl HwCodecConfig {
         *CONFIG_SET_BY_IPC.lock().unwrap() = true;
         COOLDOWN.lock().unwrap().reset_all();
         LEARNED_BITRATE_CEILINGS.lock().unwrap().clear();
+        crate::codec::invalidate_local_hw_caps_cache();
         crate::codec::Encoder::update(crate::codec::EncodingUpdate::Check);
     }
 
@@ -1983,6 +1984,7 @@ impl HwCodecConfig {
                 dur.as_secs()
             );
         }
+        crate::codec::invalidate_local_hw_caps_cache();
         crate::codec::Encoder::update(crate::codec::EncodingUpdate::Check);
     }
 
@@ -2000,6 +2002,7 @@ impl HwCodecConfig {
             log::info!(
                 "hwcodec encode cooldown expired (vram_recovered: {vram_recovered}, ram_recovered: {ram_recovered}); re-evaluating supported encodings"
             );
+            crate::codec::invalidate_local_hw_caps_cache();
             crate::codec::Encoder::update(crate::codec::EncodingUpdate::Check);
             return true;
         }
@@ -2154,6 +2157,7 @@ pub fn trigger_recheck_if_gpu_changed(reason: &str) -> bool {
         live_sig,
         reason
     );
+    crate::codec::invalidate_local_hw_caps_cache();
     spawn_check_process(true)
 }
 
