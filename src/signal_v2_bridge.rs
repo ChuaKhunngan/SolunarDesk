@@ -660,11 +660,12 @@ fn verify_or_pin_host_pk(peer: &str, host_sign_pk: &sign::PublicKey) -> ResultTy
         }
         return Ok(());
     }
-    if let Err(err) = PeerConfig::set_pinned_pk(peer, &host_sign_pk.0) {
-        log::warn!("signal_v2: failed to persist TOFU pinned key for peer {peer}: {err}");
-    } else {
-        log::info!("signal_v2: TOFU-pinned Ed25519 public key for peer {peer}");
-    }
+    PeerConfig::set_pinned_pk(peer, &host_sign_pk.0).with_context(|| {
+        format!(
+            "signal_v2: failed to persist TOFU pinned key for peer {peer}; refusing unpinned connection"
+        )
+    })?;
+    log::info!("signal_v2: TOFU-pinned Ed25519 public key for peer {peer}");
     Ok(())
 }
 
