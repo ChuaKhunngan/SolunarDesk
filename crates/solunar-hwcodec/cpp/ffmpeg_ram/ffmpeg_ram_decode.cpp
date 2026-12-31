@@ -388,7 +388,9 @@ private:
 
           bool is_biplanar_444 =
               cv_fmt == (OSType)0x34343476 || // '444v' kCVPixelFormatType_444YpCbCr8BiPlanarVideoRange
-              cv_fmt == (OSType)0x34343466;   // '444f' kCVPixelFormatType_444YpCbCr8BiPlanarFullRange
+              cv_fmt == (OSType)0x34343466 || // '444f' kCVPixelFormatType_444YpCbCr8BiPlanarFullRange
+              cv_fmt == (OSType)0x78343434 || // 'x444' kCVPixelFormatType_444YpCbCr10BiPlanarVideoRange
+              cv_fmt == (OSType)0x78663434;   // 'xf44' kCVPixelFormatType_444YpCbCr10BiPlanarFullRange
           if (is_biplanar_444) {
             if (last_logged_cv_fmt_ != (uint32_t)cv_fmt) {
               last_logged_cv_fmt_ = (uint32_t)cv_fmt;

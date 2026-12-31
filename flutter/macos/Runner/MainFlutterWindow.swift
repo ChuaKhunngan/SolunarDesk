@@ -727,23 +727,25 @@ final class SolunarMetalDirectRenderer {
         let fmt = CVPixelBufferGetPixelFormatType(pixelBuffer)
         let isNv12_8 = fmt == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
             || fmt == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
-        // Apple Silicon HEVC 4:4:4 bi-planar: '444v' (0x34343476) / '444f' (0x34343466)
+        // Apple Silicon HEVC 4:4:4 bi-planar: 8-bit '444v'/'444f' and 10-bit 'x444'/'xf44'
         let isBiPlanar444 = fmt == OSType(0x34343476) || fmt == OSType(0x34343466)
+        let isBiPlanar444_10 = fmt == OSType(0x78343434) || fmt == OSType(0x78663434)
         let isP010 = fmt == kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange
             || fmt == kCVPixelFormatType_420YpCbCr10BiPlanarFullRange
+        let isBiPlanar10 = isP010 || isBiPlanar444_10
         let isYuv444Planar = CVPixelBufferGetPlaneCount(pixelBuffer) == 3
             && self.yuv444Pipeline != nil
         let isBgra = fmt == kCVPixelFormatType_32BGRA
         // Always convert 10-bit P010 ('x420') and 4:4:4 planar/bi-planar frames into
-        // 32BGRA for FlutterTexture (raw bi-planar P010 renders solid black in Flutter).
-        if !isBiPlanar444 && !isYuv444Planar && !isP010 {
+        // 32BGRA for FlutterTexture (raw bi-planar 10-bit renders solid black in Flutter).
+        if !isBiPlanar444 && !isBiPlanar444_10 && !isYuv444Planar && !isP010 {
             return nil
         }
-        if !isNv12_8 && !isBiPlanar444 && !isP010 && !isYuv444Planar && !isBgra {
+        if !isNv12_8 && !isBiPlanar444 && !isBiPlanar10 && !isYuv444Planar && !isBgra {
             return nil
         }
         var isHdr10Pq = false
-        if isP010,
+        if isBiPlanar10,
            let trc = CVBufferGetAttachment(pixelBuffer, kCVImageBufferTransferFunctionKey, nil)?.takeUnretainedValue(),
            CFEqual(trc, kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ) {
             isHdr10Pq = true
@@ -811,16 +813,17 @@ final class SolunarMetalDirectRenderer {
 
         let fullRange: UInt32 = (fmt == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
             || fmt == kCVPixelFormatType_420YpCbCr10BiPlanarFullRange
-            || fmt == OSType(0x34343466)) ? 1 : 0
+            || fmt == OSType(0x34343466)
+            || fmt == OSType(0x78663434)) ? 1 : 0
         let colorMatrix = detectYuvMatrixMode(for: pixelBuffer)
         var uniforms = SolunarDirectUniformsSwift(
             fullRange: fullRange,
             colorMatrix: colorMatrix,
-            is10Bit: isP010 ? 1 : 0,
+            is10Bit: isBiPlanar10 ? 1 : 0,
             isP3: isDisplayP3(pixelBuffer) ? 1 : 0
         )
 
-        if isNv12_8 || isBiPlanar444 || isP010 {
+        if isNv12_8 || isBiPlanar444 || isBiPlanar10 {
             guard let pipe = (isHdr10Pq ? (self.hdr10PqTonemapPipeline ?? self.nv12Pipeline) : self.nv12Pipeline) else {
                 enc.endEncoding()
                 return nil
@@ -829,8 +832,8 @@ final class SolunarMetalDirectRenderer {
             let hY = CVPixelBufferGetHeightOfPlane(pixelBuffer, 0)
             let wUV = CVPixelBufferGetWidthOfPlane(pixelBuffer, 1)
             let hUV = CVPixelBufferGetHeightOfPlane(pixelBuffer, 1)
-            let fmtY: MTLPixelFormat = isP010 ? .r16Unorm : .r8Unorm
-            let fmtUV: MTLPixelFormat = isP010 ? .rg16Unorm : .rg8Unorm
+            let fmtY: MTLPixelFormat = isBiPlanar10 ? .r16Unorm : .r8Unorm
+            let fmtUV: MTLPixelFormat = isBiPlanar10 ? .rg16Unorm : .rg8Unorm
             var cvY: CVMetalTexture?
             var cvUV: CVMetalTexture?
             let r1 = CVMetalTextureCacheCreateTextureFromImage(
@@ -1151,12 +1154,14 @@ final class SolunarMetalDirectRenderer {
         let isNv12_8 = fmt == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
             || fmt == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
         let isBiPlanar444 = fmt == OSType(0x34343476) || fmt == OSType(0x34343466)
+        let isBiPlanar444_10 = fmt == OSType(0x78343434) || fmt == OSType(0x78663434)
         let isP010 = fmt == kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange
             || fmt == kCVPixelFormatType_420YpCbCr10BiPlanarFullRange
+        let isBiPlanar10 = isP010 || isBiPlanar444_10
         let isYuv444Planar = CVPixelBufferGetPlaneCount(pixelBuffer) == 3
             && self.yuv444Pipeline != nil
         let isBgra = fmt == kCVPixelFormatType_32BGRA
-        if !isNv12_8 && !isBiPlanar444 && !isP010 && !isYuv444Planar && !isBgra {
+        if !isNv12_8 && !isBiPlanar444 && !isBiPlanar10 && !isYuv444Planar && !isBgra {
             return false
         }
 
@@ -1196,9 +1201,10 @@ final class SolunarMetalDirectRenderer {
 
         let fullRange: UInt32 = (fmt == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
             || fmt == kCVPixelFormatType_420YpCbCr10BiPlanarFullRange
-            || fmt == OSType(0x34343466)) ? 1 : 0
+            || fmt == OSType(0x34343466)
+            || fmt == OSType(0x78663434)) ? 1 : 0
         var isHdr10Pq = false
-        if isP010 {
+        if isBiPlanar10 {
             if let trc = CVBufferGetAttachment(pixelBuffer, kCVImageBufferTransferFunctionKey, nil)?.takeUnretainedValue() {
                 if CFEqual(trc, kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ) {
                     isHdr10Pq = true
@@ -1213,8 +1219,9 @@ final class SolunarMetalDirectRenderer {
                 uvRect: uvRect,
                 fullRange: fullRange,
                 isNv12_8: isNv12_8,
-                isBiPlanar444: isBiPlanar444,
+                isBiPlanar444: isBiPlanar444 || isBiPlanar444_10,
                 isP010: isP010,
+                isBiPlanar10: isBiPlanar10,
                 isYuv444Planar: isYuv444Planar,
                 isHdr10Pq: isHdr10Pq
             )
@@ -1233,6 +1240,7 @@ final class SolunarMetalDirectRenderer {
         isNv12_8: Bool,
         isBiPlanar444: Bool,
         isP010: Bool,
+        isBiPlanar10: Bool,
         isYuv444Planar: Bool,
         isHdr10Pq: Bool
     ) {
@@ -1252,7 +1260,7 @@ final class SolunarMetalDirectRenderer {
         }()
         let useNativeHdr = isHdr10Pq && screenSupportsHdr && self.hdr10PqPipeline != nil
         let useTonemapHdr = isHdr10Pq && !useNativeHdr && self.hdr10PqTonemapPipeline != nil
-        let useSdr10 = !useNativeHdr && isP010 && self.nv12Pipeline10 != nil
+        let useSdr10 = !useNativeHdr && isBiPlanar10 && self.nv12Pipeline10 != nil
             && (!useTonemapHdr || self.hdr10PqTonemapPipeline10 != nil)
         let chromaStr = (isBiPlanar444 || isYuv444Planar) ? "4:4:4" : ((isNv12_8 || isP010) ? "4:2:0" : "")
         os_unfair_lock_lock(&self.lock)
@@ -1302,7 +1310,7 @@ final class SolunarMetalDirectRenderer {
             var uniforms = SolunarDirectUniformsSwift(
                 fullRange: fullRange,
                 colorMatrix: colorMatrix,
-                is10Bit: isP010 ? 1 : 0,
+                is10Bit: isBiPlanar10 ? 1 : 0,
                 isP3: self.isDisplayP3(pixelBuffer) ? 1 : 0,
                 uvX: Float(uvRect.origin.x),
                 uvY: Float(uvRect.origin.y),
@@ -1312,7 +1320,7 @@ final class SolunarMetalDirectRenderer {
             )
 
             var retainedTextures: [CVMetalTexture] = []
-            if isNv12_8 || isBiPlanar444 || isP010 {
+            if isNv12_8 || isBiPlanar444 || isBiPlanar10 {
                 let chosenPipe: MTLRenderPipelineState?
                 if useNativeHdr {
                     chosenPipe = self.hdr10PqPipeline
@@ -1329,8 +1337,8 @@ final class SolunarMetalDirectRenderer {
                 let hY = CVPixelBufferGetHeightOfPlane(pixelBuffer, 0)
                 let wUV = CVPixelBufferGetWidthOfPlane(pixelBuffer, 1)
                 let hUV = CVPixelBufferGetHeightOfPlane(pixelBuffer, 1)
-                let fmtY: MTLPixelFormat = isP010 ? .r16Unorm : .r8Unorm
-                let fmtUV: MTLPixelFormat = isP010 ? .rg16Unorm : .rg8Unorm
+                let fmtY: MTLPixelFormat = isBiPlanar10 ? .r16Unorm : .r8Unorm
+                let fmtUV: MTLPixelFormat = isBiPlanar10 ? .rg16Unorm : .rg8Unorm
                 var cvTexY: CVMetalTexture?
                 var cvTexUV: CVMetalTexture?
                 let r1 = CVMetalTextureCacheCreateTextureFromImage(
@@ -1456,7 +1464,7 @@ final class SolunarMetalDirectRenderer {
         os_unfair_lock_unlock(&self.lock)
 
         var anyHdr10Pq = false
-        var anyP010 = false
+        var anyBiPlanar10 = false
         var anyYuv444Planar = false
         var detectedChroma = ""
         for item in resolved {
@@ -1464,15 +1472,17 @@ final class SolunarMetalDirectRenderer {
             let isP010 = fmt == kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange
                 || fmt == kCVPixelFormatType_420YpCbCr10BiPlanarFullRange
             let isBiPlanar444 = fmt == OSType(0x34343476) || fmt == OSType(0x34343466)
+            let isBiPlanar444_10 = fmt == OSType(0x78343434) || fmt == OSType(0x78663434)
+            let isBiPlanar10 = isP010 || isBiPlanar444_10
             let isYuv444Planar = CVPixelBufferGetPlaneCount(item.pb) == 3 && self.yuv444Pipeline != nil
             if isYuv444Planar {
                 anyYuv444Planar = true
             }
             if detectedChroma.isEmpty {
-                detectedChroma = (isBiPlanar444 || isYuv444Planar) ? "4:4:4" : "4:2:0"
+                detectedChroma = (isBiPlanar444 || isBiPlanar444_10 || isYuv444Planar) ? "4:4:4" : "4:2:0"
             }
-            if isP010 {
-                anyP010 = true
+            if isBiPlanar10 {
+                anyBiPlanar10 = true
                 if let trc = CVBufferGetAttachment(item.pb, kCVImageBufferTransferFunctionKey, nil)?.takeUnretainedValue(),
                    CFEqual(trc, kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ) {
                     anyHdr10Pq = true
@@ -1481,7 +1491,7 @@ final class SolunarMetalDirectRenderer {
         }
 
         let useNativeHdr = anyHdr10Pq && screenSupportsHdr && self.hdr10PqPipeline != nil
-        let useSdr10 = !useNativeHdr && anyP010 && self.nv12Pipeline10 != nil && self.bgraPipeline10 != nil
+        let useSdr10 = !useNativeHdr && anyBiPlanar10 && self.nv12Pipeline10 != nil && self.bgraPipeline10 != nil
             && (!anyHdr10Pq || self.hdr10PqTonemapPipeline10 != nil)
             && (!anyYuv444Planar || self.yuv444Pipeline10 != nil)
         os_unfair_lock_lock(&self.lock)
@@ -1547,14 +1557,17 @@ final class SolunarMetalDirectRenderer {
                 let isNv12_8 = fmt == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
                     || fmt == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
                 let isBiPlanar444 = fmt == OSType(0x34343476) || fmt == OSType(0x34343466)
+                let isBiPlanar444_10 = fmt == OSType(0x78343434) || fmt == OSType(0x78663434)
                 let isP010 = fmt == kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange
                     || fmt == kCVPixelFormatType_420YpCbCr10BiPlanarFullRange
+                let isBiPlanar10 = isP010 || isBiPlanar444_10
                 let isYuv444Planar = CVPixelBufferGetPlaneCount(pb) == 3 && self.yuv444Pipeline != nil
                 let fullRange: UInt32 = (fmt == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
                     || fmt == kCVPixelFormatType_420YpCbCr10BiPlanarFullRange
-                    || fmt == OSType(0x34343466)) ? 1 : 0
+                    || fmt == OSType(0x34343466)
+                    || fmt == OSType(0x78663434)) ? 1 : 0
                 var pieceIsHdr10Pq = false
-                if isP010,
+                if isBiPlanar10,
                    let trc = CVBufferGetAttachment(pb, kCVImageBufferTransferFunctionKey, nil)?.takeUnretainedValue(),
                    CFEqual(trc, kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ) {
                     pieceIsHdr10Pq = true
@@ -1563,7 +1576,7 @@ final class SolunarMetalDirectRenderer {
                 var uniforms = SolunarDirectUniformsSwift(
                     fullRange: fullRange,
                     colorMatrix: colorMatrix,
-                    is10Bit: isP010 ? 1 : 0,
+                    is10Bit: isBiPlanar10 ? 1 : 0,
                     isP3: self.isDisplayP3(pb) ? 1 : 0,
                     uvX: Float(piece.srcUv.origin.x),
                     uvY: Float(piece.srcUv.origin.y),
@@ -1572,7 +1585,7 @@ final class SolunarMetalDirectRenderer {
                     edrHeadroom: edrHeadroom
                 )
 
-                if isNv12_8 || isBiPlanar444 || isP010 {
+                if isNv12_8 || isBiPlanar444 || isBiPlanar10 {
                     let chosenPipe: MTLRenderPipelineState?
                     if pieceIsHdr10Pq {
                         chosenPipe = useNativeHdr ? self.hdr10PqPipeline : (useSdr10 ? self.hdr10PqTonemapPipeline10 : self.hdr10PqTonemapPipeline)
@@ -1584,8 +1597,8 @@ final class SolunarMetalDirectRenderer {
                     let hY = CVPixelBufferGetHeightOfPlane(pb, 0)
                     let wUV = CVPixelBufferGetWidthOfPlane(pb, 1)
                     let hUV = CVPixelBufferGetHeightOfPlane(pb, 1)
-                    let fmtY: MTLPixelFormat = isP010 ? .r16Unorm : .r8Unorm
-                    let fmtUV: MTLPixelFormat = isP010 ? .rg16Unorm : .rg8Unorm
+                    let fmtY: MTLPixelFormat = isBiPlanar10 ? .r16Unorm : .r8Unorm
+                    let fmtUV: MTLPixelFormat = isBiPlanar10 ? .rg16Unorm : .rg8Unorm
                     var cvTexY: CVMetalTexture?
                     var cvTexUV: CVMetalTexture?
                     let r1 = CVMetalTextureCacheCreateTextureFromImage(kCFAllocatorDefault, cache, pb, nil, fmtY, wY, hY, 0, &cvTexY)
@@ -1693,15 +1706,18 @@ final class SolunarMetalDirectRenderer {
         let isNv12_8 = fmt == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
             || fmt == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
         let isBiPlanar444 = fmt == OSType(0x34343476) || fmt == OSType(0x34343466)
+        let isBiPlanar444_10 = fmt == OSType(0x78343434) || fmt == OSType(0x78663434)
         let isP010 = fmt == kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange
             || fmt == kCVPixelFormatType_420YpCbCr10BiPlanarFullRange
+        let isBiPlanar10 = isP010 || isBiPlanar444_10
         let isYuv444Planar = CVPixelBufferGetPlaneCount(pixelBuffer) == 3
             && self.yuv444Pipeline != nil
         let fullRange: UInt32 = (fmt == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
             || fmt == kCVPixelFormatType_420YpCbCr10BiPlanarFullRange
-            || fmt == OSType(0x34343466)) ? 1 : 0
+            || fmt == OSType(0x34343466)
+            || fmt == OSType(0x78663434)) ? 1 : 0
         var isHdr10Pq = false
-        if isP010,
+        if isBiPlanar10,
            let trc = CVBufferGetAttachment(pixelBuffer, kCVImageBufferTransferFunctionKey, nil)?.takeUnretainedValue(),
            CFEqual(trc, kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ) {
             isHdr10Pq = true
@@ -1712,8 +1728,9 @@ final class SolunarMetalDirectRenderer {
             uvRect: uvRect,
             fullRange: fullRange,
             isNv12_8: isNv12_8,
-            isBiPlanar444: isBiPlanar444,
+            isBiPlanar444: isBiPlanar444 || isBiPlanar444_10,
             isP010: isP010,
+            isBiPlanar10: isBiPlanar10,
             isYuv444Planar: isYuv444Planar,
             isHdr10Pq: isHdr10Pq
         )
@@ -2805,13 +2822,15 @@ final class SolunarCvTexture: NSObject, FlutterTexture {
         let fmt = CVPixelBufferGetPixelFormatType(buffer)
         let isP010 = (fmt == kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange
             || fmt == kCVPixelFormatType_420YpCbCr10BiPlanarFullRange)
+        let isBiPlanar444_10 = (fmt == OSType(0x78343434) || fmt == OSType(0x78663434))
+        let isBiPlanar10 = isP010 || isBiPlanar444_10
         let isNv12 = (fmt == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
             || fmt == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange)
-        let is444 = (fmt == OSType(0x34343476) || fmt == OSType(0x34343466)
+        let is444 = (fmt == OSType(0x34343476) || fmt == OSType(0x34343466) || isBiPlanar444_10
             || (CVPixelBufferGetPlaneCount(buffer) == 3
                 && CVPixelBufferGetWidthOfPlane(buffer, 1) == CVPixelBufferGetWidthOfPlane(buffer, 0)))
         var rawHdr10Pq = false
-        if isP010,
+        if isBiPlanar10,
            let trc = CVBufferGetAttachment(buffer, kCVImageBufferTransferFunctionKey, nil)?.takeUnretainedValue(),
            CFEqual(trc, kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ) {
             rawHdr10Pq = true

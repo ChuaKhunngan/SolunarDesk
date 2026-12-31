@@ -286,7 +286,9 @@ DONE_P016:
 }
 )PTX",
 R"PTX(
-// 3) P016 HDR10 (BT.2020 NCL + SMPTE ST 2084 PQ) -> tone-mapped sRGB BGRA8
+// 3) P016 HDR10 (exact 16-bit studio BT.2020 NCL + SMPTE ST 2084 PQ EOTF
+//    -> BT.2020-to-Rec.709 gamut -> luminance-preserving soft shoulder
+//    -> exact piecewise sRGB OETF) -> BGRA8
 .visible .entry nvdec_p016_hdr10_to_bgra(
     .param .u64 p_src,
     .param .s32 p_pitch,
@@ -296,9 +298,9 @@ R"PTX(
     .param .s32 p_width,
     .param .s32 p_height
 ) {
-    .reg .pred %p<3>;
+    .reg .pred %p<6>;
     .reg .b32 %r<20>;
-    .reg .f32 %f<26>;
+    .reg .f32 %f<34>;
     .reg .b64 %rd<10>;
 
     mov.u32 %r1, %ctaid.x;
@@ -341,27 +343,28 @@ R"PTX(
     ld.global.u16 %r16, [%rd8];
     ld.global.u16 %r17, [%rd8+2];
 
-    // Normalized [0..1] studio-range BT.2020 YCbCr -> PQ RGB [0..1]
+    // Exact 16-bit UNORM studio-range decode: Y=(u/65535-4096/65535)*(65535/56064),
+    // Cb/Cr=(u/65535-32768/65535)*(65535/57344)
     cvt.rn.f32.u32 %f1, %r13;
     cvt.rn.f32.u32 %f2, %r16;
     cvt.rn.f32.u32 %f3, %r17;
-    mul.f32 %f1, %f1, 0f37800000; // / 65536.0
-    mul.f32 %f2, %f2, 0f37800000;
-    mul.f32 %f3, %f3, 0f37800000;
+    mul.f32 %f1, %f1, 0f37800080;
+    mul.f32 %f2, %f2, 0f37800080;
+    mul.f32 %f3, %f3, 0f37800080;
 
-    sub.f32 %f1, %f1, 0f3D800000; // - 16/256 (0.0625)
-    mul.f32 %f1, %f1, 0f3F951EB8; // * 1.165
-    sub.f32 %f2, %f2, 0f3F000000; // - 0.5
-    sub.f32 %f3, %f3, 0f3F000000; // - 0.5
+    sub.f32 %f1, %f1, 0f3D800080;
+    mul.f32 %f1, %f1, 0f3F959F90;
+    sub.f32 %f2, %f2, 0f3F000080;
+    mul.f32 %f2, %f2, 0f3F924892;
+    sub.f32 %f3, %f3, 0f3F000080;
+    mul.f32 %f3, %f3, 0f3F924892;
 
-    // BT.2020 NCL studio matrix:
-    // R = Y + 1.6787*V, G = Y - 0.1873*U - 0.6504*V, B = Y + 2.1418*U
-    fma.rn.f32 %f10, %f3, 0f3FD6DF3B, %f1;
-    fma.rn.f32 %f11, %f2, 0fBE3FCC9D, %f1;
-    fma.rn.f32 %f11, %f3, 0fBF26809D, %f11;
-    fma.rn.f32 %f12, %f2, 0f40091340, %f1;
+    // Exact BT.2020 NCL full-scale matrix -> PQ RGB [0..1]
+    fma.rn.f32 %f10, %f3, 0f3FBCBFB1, %f1;
+    fma.rn.f32 %f11, %f2, 0fBE28809D, %f1;
+    fma.rn.f32 %f11, %f3, 0fBF124433, %f11;
+    fma.rn.f32 %f12, %f2, 0f3FF0D1B7, %f1;
 
-    // Clamp PQ [1e-6, 1.0]
     max.f32 %f10, %f10, 0f358637BD;
     min.f32 %f10, %f10, 0f3F800000;
     max.f32 %f11, %f11, 0f358637BD;
@@ -369,12 +372,8 @@ R"PTX(
     max.f32 %f12, %f12, 0f358637BD;
     min.f32 %f12, %f12, 0f3F800000;
 
-    // PQ EOTF -> linear (normalized to 203 nits SDR white) + Reinhard + gamma 1/2.2
-    // Constants: inv_m2 = 0.0126833 (0f3C4FCCF0), c1 = 0.8359375 (0f3F560000),
-    // c2 = 18.8515625 (0f4196D000), c3 = 18.6875 (0f41958000),
-    // inv_m1 = 6.2773946 (0f40C8E06A), scale = 10000/203 = 49.26108 (0f42450B5A),
-    // inv_gamma = 0.45454544 (0f3EE8BA2E)
-    // R channel:
+    // SMPTE ST 2084 PQ EOTF -> linear BT.2020 (normalized to 203 nits SDR white)
+    // R:
     lg2.approx.f32 %f20, %f10;
     mul.f32 %f20, %f20, 0f3C4FCCF0;
     ex2.approx.f32 %f20, %f20;
@@ -385,14 +384,9 @@ R"PTX(
     lg2.approx.f32 %f21, %f21;
     mul.f32 %f21, %f21, 0f40C8E06A;
     ex2.approx.f32 %f21, %f21;
-    mul.f32 %f21, %f21, 0f42450B5A;
-    add.f32 %f22, %f21, 0f3F800000;
-    div.approx.f32 %f21, %f21, %f22;
-    lg2.approx.f32 %f21, %f21;
-    mul.f32 %f21, %f21, 0f3EE8BA2E;
-    ex2.approx.f32 %f10, %f21;
+    mul.f32 %f10, %f21, 0f42450B5A;
 
-    // G channel:
+    // G:
     lg2.approx.f32 %f20, %f11;
     mul.f32 %f20, %f20, 0f3C4FCCF0;
     ex2.approx.f32 %f20, %f20;
@@ -403,14 +397,9 @@ R"PTX(
     lg2.approx.f32 %f21, %f21;
     mul.f32 %f21, %f21, 0f40C8E06A;
     ex2.approx.f32 %f21, %f21;
-    mul.f32 %f21, %f21, 0f42450B5A;
-    add.f32 %f22, %f21, 0f3F800000;
-    div.approx.f32 %f21, %f21, %f22;
-    lg2.approx.f32 %f21, %f21;
-    mul.f32 %f21, %f21, 0f3EE8BA2E;
-    ex2.approx.f32 %f11, %f21;
+    mul.f32 %f11, %f21, 0f42450B5A;
 
-    // B channel:
+    // B:
     lg2.approx.f32 %f20, %f12;
     mul.f32 %f20, %f20, 0f3C4FCCF0;
     ex2.approx.f32 %f20, %f20;
@@ -421,12 +410,70 @@ R"PTX(
     lg2.approx.f32 %f21, %f21;
     mul.f32 %f21, %f21, 0f40C8E06A;
     ex2.approx.f32 %f21, %f21;
-    mul.f32 %f21, %f21, 0f42450B5A;
-    add.f32 %f22, %f21, 0f3F800000;
-    div.approx.f32 %f21, %f21, %f22;
-    lg2.approx.f32 %f21, %f21;
-    mul.f32 %f21, %f21, 0f3EE8BA2E;
-    ex2.approx.f32 %f12, %f21;
+    mul.f32 %f12, %f21, 0f42450B5A;
+
+    // Linear BT.2020 -> Linear Rec.709 (D65) gamut matrix
+    mul.f32 %f13, %f10, 0f3FD48AF8;
+    fma.rn.f32 %f13, %f11, 0fBF166FA6, %f13;
+    fma.rn.f32 %f13, %f12, 0fBD953254, %f13;
+    mul.f32 %f14, %f10, 0fBDFF1455;
+    fma.rn.f32 %f14, %f11, 0f3F9102DD, %f14;
+    fma.rn.f32 %f14, %f12, 0fBC08CBEC, %f14;
+    mul.f32 %f15, %f10, 0fBC94B0FD;
+    fma.rn.f32 %f15, %f11, 0fBDCDFC4F, %f15;
+    fma.rn.f32 %f15, %f12, 0f3F8F3289, %f15;
+
+    max.f32 %f10, %f13, 0f00000000;
+    max.f32 %f11, %f14, 0f00000000;
+    max.f32 %f12, %f15, 0f00000000;
+
+    // Luminance-preserving C1 soft shoulder roll-off (knee = 0.85, shoulder = 0.15)
+    mul.f32 %f24, %f10, 0f3E59B3D0;
+    fma.rn.f32 %f24, %f11, 0f3F371759, %f24;
+    fma.rn.f32 %f24, %f12, 0f3D93DD98, %f24;
+    setp.gt.f32 %p3, %f24, 0f3F59999A;
+    @!%p3 bra SKIP_SHOULDER_P016;
+    sub.f32 %f25, %f24, 0f3F59999A;
+    add.f32 %f26, %f25, 0f3E19999A;
+    div.approx.f32 %f25, %f25, %f26;
+    fma.rn.f32 %f25, %f25, 0f3E19999A, 0f3F59999A;
+    div.approx.f32 %f26, %f25, %f24;
+    mul.f32 %f10, %f10, %f26;
+    mul.f32 %f11, %f11, %f26;
+    mul.f32 %f12, %f12, %f26;
+SKIP_SHOULDER_P016:
+    min.f32 %f10, %f10, 0f3F800000;
+    min.f32 %f11, %f11, 0f3F800000;
+    min.f32 %f12, %f12, 0f3F800000;
+
+    // Exact piecewise sRGB OETF
+    // R:
+    setp.le.f32 %p4, %f10, 0f3B4D2E1C;
+    mul.f32 %f27, %f10, 0f414EB852;
+    max.f32 %f28, %f10, 0f358637BD;
+    lg2.approx.f32 %f28, %f28;
+    mul.f32 %f28, %f28, 0f3ED55555;
+    ex2.approx.f32 %f28, %f28;
+    fma.rn.f32 %f28, %f28, 0f3F870A3D, 0fBD6147AE;
+    selp.f32 %f10, %f27, %f28, %p4;
+    // G:
+    setp.le.f32 %p4, %f11, 0f3B4D2E1C;
+    mul.f32 %f27, %f11, 0f414EB852;
+    max.f32 %f28, %f11, 0f358637BD;
+    lg2.approx.f32 %f28, %f28;
+    mul.f32 %f28, %f28, 0f3ED55555;
+    ex2.approx.f32 %f28, %f28;
+    fma.rn.f32 %f28, %f28, 0f3F870A3D, 0fBD6147AE;
+    selp.f32 %f11, %f27, %f28, %p4;
+    // B:
+    setp.le.f32 %p4, %f12, 0f3B4D2E1C;
+    mul.f32 %f27, %f12, 0f414EB852;
+    max.f32 %f28, %f12, 0f358637BD;
+    lg2.approx.f32 %f28, %f28;
+    mul.f32 %f28, %f28, 0f3ED55555;
+    ex2.approx.f32 %f28, %f28;
+    fma.rn.f32 %f28, %f28, 0f3F870A3D, 0fBD6147AE;
+    selp.f32 %f12, %f27, %f28, %p4;
 
     mul.f32 %f10, %f10, 0f437F0000;
     mul.f32 %f11, %f11, 0f437F0000;
@@ -675,6 +722,216 @@ R"PTX(
 DONE_444_16:
     ret;
 }
+)PTX",
+R"PTX(
+// 6) YUV444_16Bit HDR10 (exact 16-bit studio BT.2020 NCL + SMPTE ST 2084 PQ EOTF
+//    -> BT.2020-to-Rec.709 gamut -> luminance-preserving soft shoulder
+//    -> exact piecewise sRGB OETF) -> BGRA8
+.visible .entry nvdec_yuv444_16bit_hdr10_to_bgra(
+    .param .u64 p_src,
+    .param .s32 p_pitch,
+    .param .s32 p_plane_offset,
+    .param .u64 p_bgra,
+    .param .s32 p_bgra_pitch,
+    .param .s32 p_width,
+    .param .s32 p_height
+) {
+    .reg .pred %p<6>;
+    .reg .b32 %r<20>;
+    .reg .f32 %f<34>;
+    .reg .b64 %rd<10>;
+
+    mov.u32 %r1, %ctaid.x;
+    mov.u32 %r2, %ntid.x;
+    mov.u32 %r3, %tid.x;
+    mad.lo.s32 %r4, %r1, %r2, %r3;
+
+    mov.u32 %r5, %ctaid.y;
+    mov.u32 %r6, %ntid.y;
+    mov.u32 %r7, %tid.y;
+    mad.lo.s32 %r8, %r5, %r6, %r7;
+
+    ld.param.s32 %r9, [p_width];
+    ld.param.s32 %r10, [p_height];
+    setp.ge.s32 %p1, %r4, %r9;
+    setp.ge.s32 %p2, %r8, %r10;
+    or.pred %p1, %p1, %p2;
+    @%p1 bra DONE_444_16_HDR;
+
+    ld.param.u64 %rd1, [p_src];
+    ld.param.s32 %r11, [p_pitch];
+    ld.param.s32 %r12, [p_plane_offset];
+
+    mul.wide.s32 %rd2, %r8, %r11;
+    shl.b32 %r13, %r4, 1;
+    cvt.s64.s32 %rd3, %r13;
+    add.s64 %rd4, %rd1, %rd2;
+    add.s64 %rd4, %rd4, %rd3;
+    ld.global.u16 %r13, [%rd4];
+
+    cvt.s64.s32 %rd5, %r12;
+    add.s64 %rd6, %rd4, %rd5;
+    ld.global.u16 %r16, [%rd6];
+
+    add.s64 %rd7, %rd6, %rd5;
+    ld.global.u16 %r17, [%rd7];
+
+    cvt.rn.f32.u32 %f1, %r13;
+    cvt.rn.f32.u32 %f2, %r16;
+    cvt.rn.f32.u32 %f3, %r17;
+    mul.f32 %f1, %f1, 0f37800080;
+    mul.f32 %f2, %f2, 0f37800080;
+    mul.f32 %f3, %f3, 0f37800080;
+
+    sub.f32 %f1, %f1, 0f3D800080;
+    mul.f32 %f1, %f1, 0f3F959F90;
+    sub.f32 %f2, %f2, 0f3F000080;
+    mul.f32 %f2, %f2, 0f3F924892;
+    sub.f32 %f3, %f3, 0f3F000080;
+    mul.f32 %f3, %f3, 0f3F924892;
+
+    fma.rn.f32 %f10, %f3, 0f3FBCBFB1, %f1;
+    fma.rn.f32 %f11, %f2, 0fBE28809D, %f1;
+    fma.rn.f32 %f11, %f3, 0fBF124433, %f11;
+    fma.rn.f32 %f12, %f2, 0f3FF0D1B7, %f1;
+
+    max.f32 %f10, %f10, 0f358637BD;
+    min.f32 %f10, %f10, 0f3F800000;
+    max.f32 %f11, %f11, 0f358637BD;
+    min.f32 %f11, %f11, 0f3F800000;
+    max.f32 %f12, %f12, 0f358637BD;
+    min.f32 %f12, %f12, 0f3F800000;
+
+    // SMPTE ST 2084 PQ EOTF -> linear BT.2020 (203 nits SDR white)
+    lg2.approx.f32 %f20, %f10;
+    mul.f32 %f20, %f20, 0f3C4FCCF0;
+    ex2.approx.f32 %f20, %f20;
+    sub.f32 %f21, %f20, 0f3F560000;
+    max.f32 %f21, %f21, 0f358637BD;
+    fma.rn.f32 %f22, %f20, 0fC1958000, 0f4196D000;
+    div.approx.f32 %f21, %f21, %f22;
+    lg2.approx.f32 %f21, %f21;
+    mul.f32 %f21, %f21, 0f40C8E06A;
+    ex2.approx.f32 %f21, %f21;
+    mul.f32 %f10, %f21, 0f42450B5A;
+
+    lg2.approx.f32 %f20, %f11;
+    mul.f32 %f20, %f20, 0f3C4FCCF0;
+    ex2.approx.f32 %f20, %f20;
+    sub.f32 %f21, %f20, 0f3F560000;
+    max.f32 %f21, %f21, 0f358637BD;
+    fma.rn.f32 %f22, %f20, 0fC1958000, 0f4196D000;
+    div.approx.f32 %f21, %f21, %f22;
+    lg2.approx.f32 %f21, %f21;
+    mul.f32 %f21, %f21, 0f40C8E06A;
+    ex2.approx.f32 %f21, %f21;
+    mul.f32 %f11, %f21, 0f42450B5A;
+
+    lg2.approx.f32 %f20, %f12;
+    mul.f32 %f20, %f20, 0f3C4FCCF0;
+    ex2.approx.f32 %f20, %f20;
+    sub.f32 %f21, %f20, 0f3F560000;
+    max.f32 %f21, %f21, 0f358637BD;
+    fma.rn.f32 %f22, %f20, 0fC1958000, 0f4196D000;
+    div.approx.f32 %f21, %f21, %f22;
+    lg2.approx.f32 %f21, %f21;
+    mul.f32 %f21, %f21, 0f40C8E06A;
+    ex2.approx.f32 %f21, %f21;
+    mul.f32 %f12, %f21, 0f42450B5A;
+
+    // Linear BT.2020 -> Linear Rec.709 (D65) gamut matrix
+    mul.f32 %f13, %f10, 0f3FD48AF8;
+    fma.rn.f32 %f13, %f11, 0fBF166FA6, %f13;
+    fma.rn.f32 %f13, %f12, 0fBD953254, %f13;
+    mul.f32 %f14, %f10, 0fBDFF1455;
+    fma.rn.f32 %f14, %f11, 0f3F9102DD, %f14;
+    fma.rn.f32 %f14, %f12, 0fBC08CBEC, %f14;
+    mul.f32 %f15, %f10, 0fBC94B0FD;
+    fma.rn.f32 %f15, %f11, 0fBDCDFC4F, %f15;
+    fma.rn.f32 %f15, %f12, 0f3F8F3289, %f15;
+
+    max.f32 %f10, %f13, 0f00000000;
+    max.f32 %f11, %f14, 0f00000000;
+    max.f32 %f12, %f15, 0f00000000;
+
+    // Luminance-preserving C1 soft shoulder roll-off (knee = 0.85, shoulder = 0.15)
+    mul.f32 %f24, %f10, 0f3E59B3D0;
+    fma.rn.f32 %f24, %f11, 0f3F371759, %f24;
+    fma.rn.f32 %f24, %f12, 0f3D93DD98, %f24;
+    setp.gt.f32 %p3, %f24, 0f3F59999A;
+    @!%p3 bra SKIP_SHOULDER_444_16;
+    sub.f32 %f25, %f24, 0f3F59999A;
+    add.f32 %f26, %f25, 0f3E19999A;
+    div.approx.f32 %f25, %f25, %f26;
+    fma.rn.f32 %f25, %f25, 0f3E19999A, 0f3F59999A;
+    div.approx.f32 %f26, %f25, %f24;
+    mul.f32 %f10, %f10, %f26;
+    mul.f32 %f11, %f11, %f26;
+    mul.f32 %f12, %f12, %f26;
+SKIP_SHOULDER_444_16:
+    min.f32 %f10, %f10, 0f3F800000;
+    min.f32 %f11, %f11, 0f3F800000;
+    min.f32 %f12, %f12, 0f3F800000;
+
+    // Exact piecewise sRGB OETF
+    setp.le.f32 %p4, %f10, 0f3B4D2E1C;
+    mul.f32 %f27, %f10, 0f414EB852;
+    max.f32 %f28, %f10, 0f358637BD;
+    lg2.approx.f32 %f28, %f28;
+    mul.f32 %f28, %f28, 0f3ED55555;
+    ex2.approx.f32 %f28, %f28;
+    fma.rn.f32 %f28, %f28, 0f3F870A3D, 0fBD6147AE;
+    selp.f32 %f10, %f27, %f28, %p4;
+
+    setp.le.f32 %p4, %f11, 0f3B4D2E1C;
+    mul.f32 %f27, %f11, 0f414EB852;
+    max.f32 %f28, %f11, 0f358637BD;
+    lg2.approx.f32 %f28, %f28;
+    mul.f32 %f28, %f28, 0f3ED55555;
+    ex2.approx.f32 %f28, %f28;
+    fma.rn.f32 %f28, %f28, 0f3F870A3D, 0fBD6147AE;
+    selp.f32 %f11, %f27, %f28, %p4;
+
+    setp.le.f32 %p4, %f12, 0f3B4D2E1C;
+    mul.f32 %f27, %f12, 0f414EB852;
+    max.f32 %f28, %f12, 0f358637BD;
+    lg2.approx.f32 %f28, %f28;
+    mul.f32 %f28, %f28, 0f3ED55555;
+    ex2.approx.f32 %f28, %f28;
+    fma.rn.f32 %f28, %f28, 0f3F870A3D, 0fBD6147AE;
+    selp.f32 %f12, %f27, %f28, %p4;
+
+    mul.f32 %f10, %f10, 0f437F0000;
+    mul.f32 %f11, %f11, 0f437F0000;
+    mul.f32 %f12, %f12, 0f437F0000;
+    max.f32 %f10, %f10, 0f00000000;
+    min.f32 %f10, %f10, 0f437F0000;
+    max.f32 %f11, %f11, 0f00000000;
+    min.f32 %f11, %f11, 0f437F0000;
+    max.f32 %f12, %f12, 0f00000000;
+    min.f32 %f12, %f12, 0f437F0000;
+
+    cvt.rni.u32.f32 %r13, %f10;
+    cvt.rni.u32.f32 %r14, %f11;
+    cvt.rni.u32.f32 %r15, %f12;
+    mov.u32 %r16, 255;
+
+    ld.param.u64 %rd1, [p_bgra];
+    ld.param.s32 %r18, [p_bgra_pitch];
+    mul.wide.s32 %rd2, %r8, %r18;
+    shl.b32 %r19, %r4, 2;
+    cvt.s64.s32 %rd3, %r19;
+    add.s64 %rd4, %rd1, %rd2;
+    add.s64 %rd4, %rd4, %rd3;
+
+    st.global.u8 [%rd4], %r15;
+    st.global.u8 [%rd4+1], %r14;
+    st.global.u8 [%rd4+2], %r13;
+    st.global.u8 [%rd4+3], %r16;
+
+DONE_444_16_HDR:
+    ret;
+}
 )PTX"
 };
 
@@ -836,6 +1093,9 @@ public:
          CUDA_SUCCESS) &&
         (cudaLib_->cuModuleGetFunction(&fnYuv444_16_, cuModule_,
                                        "nvdec_yuv444_16bit_to_bgra") ==
+         CUDA_SUCCESS) &&
+        (cudaLib_->cuModuleGetFunction(&fnYuv444_16Hdr10_, cuModule_,
+                                       "nvdec_yuv444_16bit_hdr10_to_bgra") ==
          CUDA_SUCCESS);
     if (!kernelsOk) {
       LOG_ERROR("cuModuleGetFunction failed for NVDEC PTX kernels");
@@ -1456,11 +1716,17 @@ private:
     const unsigned int gy = (static_cast<unsigned int>(dispHeight_) + by - 1) / by;
 
     CUresult cr = CUDA_SUCCESS;
-    if (surfaceFormat_ == cudaVideoSurfaceFormat_P016 && isHdr10_) {
+    if (isHdr10_ &&
+        (surfaceFormat_ == cudaVideoSurfaceFormat_P016 ||
+         surfaceFormat_ == cudaVideoSurfaceFormat_YUV444_16Bit)) {
       void *params[] = {&p_src, &p_pitch, &p_plane_offset, &p_bgra,
                         &p_bgra_pitch, &p_w, &p_h};
-      cr = cudaLib_->cuLaunchKernel(fnP016Hdr10_, gx, gy, 1, bx, by, 1, 0,
-                                    cuStream_, params, nullptr);
+      CUfunction hdrFn =
+          (surfaceFormat_ == cudaVideoSurfaceFormat_YUV444_16Bit)
+              ? fnYuv444_16Hdr10_
+              : fnP016Hdr10_;
+      cr = cudaLib_->cuLaunchKernel(hdrFn, gx, gy, 1, bx, by, 1, 0, cuStream_,
+                                    params, nullptr);
     } else {
       ColorMatrixCoeffs m = SelectColorMatrix(matrixCoeffs_, fullRange_);
       void *params[] = {&p_src,        &p_pitch,     &p_plane_offset,
@@ -1625,6 +1891,7 @@ private:
   CUfunction fnP016Hdr10_ = nullptr;
   CUfunction fnYuv444_ = nullptr;
   CUfunction fnYuv444_16_ = nullptr;
+  CUfunction fnYuv444_16Hdr10_ = nullptr;
 
   DataFormat dataFormat_ = H265;
   cudaVideoCodec videoCodec_ = cudaVideoCodec_HEVC;

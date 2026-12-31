@@ -244,6 +244,7 @@ mod mac_vt_zc {
             is_10bit: c_int,
             is_hdr10: c_int,
             is_p3: c_int,
+            is_444: c_int,
         ) -> *mut c_void;
         fn solunar_vt_zc_set_async_sink(
             handle: *mut c_void,
@@ -395,6 +396,7 @@ mod mac_vt_zc {
             is_10bit: bool,
             is_hdr10: bool,
             is_p3: bool,
+            is_444: bool,
         ) -> Result<Self, ()> {
             let handle = unsafe {
                 solunar_vt_zc_create(
@@ -407,6 +409,7 @@ mod mac_vt_zc {
                     if is_10bit { 1 } else { 0 },
                     if is_hdr10 { 1 } else { 0 },
                     if is_p3 { 1 } else { 0 },
+                    if is_444 { 1 } else { 0 },
                 )
             };
             if handle.is_null() {
@@ -995,10 +998,10 @@ impl EncoderApi for HwRamEncoder {
                 #[cfg(target_os = "macos")]
                 if config.name.contains("videotoolbox")
                     && matches!(format, DataFormat::H265 | DataFormat::H264)
-                    && !i444
                 {
                     let is_hevc = format == DataFormat::H265;
                     let is_10bit = is_hevc && (prefer_macos_hdr10 || prefer_macos_sdr10);
+                    let is_444 = is_hevc && i444;
                     let is_p3 = !prefer_macos_hdr10
                         && crate::quartz::WIDE_GAMUT_P3_ACTIVE
                             .load(std::sync::atomic::Ordering::Relaxed);
@@ -1014,11 +1017,12 @@ impl EncoderApi for HwRamEncoder {
                                 is_10bit,
                                 prefer_macos_hdr10,
                                 is_p3,
+                                is_444,
                             )
                         })
                     {
                         log::info!(
-                            "macOS VideoToolbox zero-copy IOSurface encoder active ({}, {}x{} @{}fps, 10bit={}, hdr10={}, p3={}, {}kbps)",
+                            "macOS VideoToolbox zero-copy IOSurface encoder active ({}, {}x{} @{}fps, 10bit={}, hdr10={}, p3={}, 444={}, {}kbps)",
                             config.name,
                             config.width,
                             config.height,
@@ -1026,6 +1030,7 @@ impl EncoderApi for HwRamEncoder {
                             is_10bit,
                             prefer_macos_hdr10,
                             is_p3,
+                            is_444,
                             actual_bitrate
                         );
                         return Ok(HwRamEncoder {

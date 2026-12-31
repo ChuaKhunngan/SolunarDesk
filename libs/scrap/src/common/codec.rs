@@ -223,10 +223,16 @@ impl Encoder {
             }),
 
             #[cfg(feature = "hwcodec")]
-            EncoderCfg::HWRAM(_) => match HwRamEncoder::new(config, i444) {
+            EncoderCfg::HWRAM(_) => match HwRamEncoder::new(config.clone(), i444) {
                 Ok(hw) => Ok(Encoder {
                     codec: Box::new(hw),
                 }),
+                Err(e) if i444 => {
+                    log::warn!("HWRAM 4:4:4 encoder failed: {e:?}; stepping down to hardware 4:2:0 without SW fallback");
+                    HwRamEncoder::new(config, false).map(|hw| Encoder {
+                        codec: Box::new(hw),
+                    })
+                }
                 Err(e) => {
                     log::error!("new hw encoder failed: {e:?}, clear config");
                     HwCodecConfig::clear(false, true);
@@ -235,18 +241,20 @@ impl Encoder {
                 }
             },
             #[cfg(feature = "vram")]
-            EncoderCfg::VRAM(_) => match VRamEncoder::new(config, i444) {
+            EncoderCfg::VRAM(_) => match VRamEncoder::new(config.clone(), i444) {
                 Ok(tex) => Ok(Encoder {
                     codec: Box::new(tex),
                 }),
+                Err(e) if i444 => {
+                    log::warn!("VRAM 4:4:4 encoder failed: {e:?}; stepping down to hardware 4:2:0 without SW fallback");
+                    VRamEncoder::new(config, false).map(|tex| Encoder {
+                        codec: Box::new(tex),
+                    })
+                }
                 Err(e) => {
-                    if i444 {
-                        log::warn!("VRAM CUDA 4:4:4 encoder failed: {e:?}; keeping HwCodecConfig for fallback");
-                    } else {
-                        log::error!("new vram encoder failed: {e:?}, clear config");
-                        HwCodecConfig::clear(true, true);
-                        *ENCODE_CODEC_FORMAT.lock().unwrap() = CodecFormat::VP9;
-                    }
+                    log::error!("new vram encoder failed: {e:?}, clear config");
+                    HwCodecConfig::clear(true, true);
+                    *ENCODE_CODEC_FORMAT.lock().unwrap() = CodecFormat::VP9;
                     Err(e)
                 }
             },
@@ -413,63 +421,69 @@ impl Encoder {
             && decodings
                 .iter()
                 .all(|(_, s)| s.prefer_chroma == Chroma::I444.into());
+        let host_enc = Self::supported_encoding();
+        let host_i444 = host_enc.i444.as_ref();
+        let peer_supports_hw_444 = |s: &SupportedDecoding, codec_flag: bool| -> bool {
+            if (s.hw_caps_mask & HW_CAP_PROBED) != 0 {
+                codec_flag && (s.hw_caps_mask & (HW_CAP_I444_8BIT | HW_CAP_I444_10BIT)) != 0
+            } else {
+                codec_flag
+            }
+        };
+        let h265_i444 = h265_useable
+            && host_i444.map(|a| a.h265).unwrap_or(false)
+            && decodings
+                .iter()
+                .all(|(_, s)| peer_supports_hw_444(s, s.i444.h265));
+        let h264_i444 = h264_useable
+            && host_i444.map(|a| a.h264).unwrap_or(false)
+            && decodings
+                .iter()
+                .all(|(_, s)| peer_supports_hw_444(s, s.i444.h264));
+        let can_hw_hdr10_444 = h265_i444
+            && (host_enc.hw_caps_mask & HW_CAP_I444_10BIT) != 0
+            && decodings.iter().all(|(_, s)| {
+                (s.hw_caps_mask & HW_CAP_PROBED) != 0 && (s.hw_caps_mask & HW_CAP_I444_10BIT) != 0
+            });
         let hdr10_takes_priority =
             Self::hdr10_prioritized() && matches!(*format, CodecFormat::H265 | CodecFormat::AV1);
-        if all_prefer_i444 && !hdr10_takes_priority {
-            let host_enc = Self::supported_encoding();
-            let host_i444 = host_enc.i444.as_ref();
-            let h265_i444 = h265_useable
-                && host_i444.map(|a| a.h265).unwrap_or(false)
-                && decodings.iter().all(|(_, s)| s.i444.h265);
-            let h264_i444 = h264_useable
-                && host_i444.map(|a| a.h264).unwrap_or(false)
-                && decodings.iter().all(|(_, s)| s.i444.h264);
-            let vp9_i444 = decodings.iter().all(|(_, s)| s.i444.vp9);
-            let av1_i444 = av1_useable && decodings.iter().all(|(_, s)| s.i444.av1);
-            let current_supports_i444 = match *format {
+        if all_prefer_i444 && (!hdr10_takes_priority || can_hw_hdr10_444) {
+            let current_supports_hw_i444 = match *format {
                 CodecFormat::H265 => h265_i444,
                 CodecFormat::H264 => h264_i444,
-                CodecFormat::VP9 => vp9_i444,
-                CodecFormat::AV1 => av1_i444,
                 _ => false,
             };
-            if !current_supports_i444 {
+            if !current_supports_hw_i444 {
+                // Hardware-only codec selection: NEVER drop from hardware to CPU software (VP9/AV1 SW).
                 if h265_i444 {
                     log::info!(
-                        "i444 requested: switching negotiated codec {:?} -> H265 (NVENC I444)",
-                        *format
+                        "i444 requested: switching negotiated codec {:?} -> H265 (HW I444, hdr10_coexist={})",
+                        *format,
+                        can_hw_hdr10_444
                     );
                     *format = CodecFormat::H265;
-                } else if vp9_i444 {
+                } else if h264_i444 && !hdr10_takes_priority {
                     log::info!(
-                        "i444 requested: switching negotiated codec {:?} -> VP9 (I444)",
-                        *format
-                    );
-                    *format = CodecFormat::VP9;
-                } else if av1_i444 {
-                    log::info!(
-                        "i444 requested: switching negotiated codec {:?} -> AV1 (I444)",
-                        *format
-                    );
-                    *format = CodecFormat::AV1;
-                } else if h264_i444 {
-                    log::info!(
-                        "i444 requested: switching negotiated codec {:?} -> H264 (NVENC I444)",
+                        "i444 requested: switching negotiated codec {:?} -> H264 (HW I444)",
                         *format
                     );
                     *format = CodecFormat::H264;
                 } else {
-                    log::warn!(
-                        "i444 requested, but peers do not support H265/VP9/AV1/H264 I444; keeping {:?}",
+                    log::info!(
+                        "i444 requested, but HW 4:4:4 intersection unavailable; keeping HW {:?} (4:2:0, zero SW fallback)",
                         *format
                     );
                 }
             } else {
-                log::info!("i444 requested: keeping negotiated codec {:?} (I444)", *format);
+                log::info!(
+                    "i444 requested: keeping negotiated codec {:?} (HW I444, hdr10_coexist={})",
+                    *format,
+                    can_hw_hdr10_444
+                );
             }
         } else if all_prefer_i444 && hdr10_takes_priority {
             log::info!(
-                "HDR10 active on host display: prioritizing {:?} HDR10 over I444",
+                "HDR10 active on host display (10-bit 4:4:4 coexistence unavailable): prioritizing {:?} HDR10 4:2:0",
                 *format
             );
         }
@@ -492,6 +506,8 @@ impl Encoder {
     }
 
     pub fn supported_encoding() -> SupportedEncoding {
+        let (enc_mask, _) = local_hw_caps_masks();
+        let probed_hw_444 = (enc_mask & (HW_CAP_I444_8BIT | HW_CAP_I444_10BIT)) != 0;
         #[allow(unused_mut)]
         let mut encoding = SupportedEncoding {
             vp8: true,
@@ -502,6 +518,7 @@ impl Encoder {
                 ..Default::default()
             })
             .into(),
+            hw_caps_mask: enc_mask,
             ..Default::default()
         };
         #[cfg(feature = "hwcodec")]
@@ -511,20 +528,11 @@ impl Encoder {
             encoding.h264 |= h264_hw.is_some();
             encoding.h265 |= h265_hw.is_some();
             if let Some(i444) = encoding.i444.as_mut() {
-                // NVENC natively supports H.264 High 4:4:4 Predictive and HEVC RExt 4:4:4.
-                if h264_hw
-                    .as_ref()
-                    .map(|c| c.name.to_lowercase().contains("nvenc"))
-                    .unwrap_or(false)
-                {
-                    i444.h264 = true;
-                }
-                if h265_hw
-                    .as_ref()
-                    .map(|c| c.name.to_lowercase().contains("nvenc"))
-                    .unwrap_or(false)
-                {
+                if h265_hw.is_some() && probed_hw_444 {
                     i444.h265 = true;
+                }
+                if h264_hw.is_some() && (enc_mask & HW_CAP_I444_8BIT) != 0 && !cfg!(target_os = "macos") {
+                    i444.h264 = true;
                 }
             }
         }
@@ -537,11 +545,11 @@ impl Encoder {
             encoding.h264 |= !vram_h264.is_empty();
             encoding.h265 |= !vram_h265.is_empty();
             if let Some(i444) = encoding.i444.as_mut() {
-                if vram_h264.iter().any(|c| c.vendor == crate::vram::Driver::NV) {
-                    i444.h264 = true;
-                }
-                if vram_h265.iter().any(|c| c.vendor == crate::vram::Driver::NV) {
+                if !vram_h265.is_empty() && probed_hw_444 {
                     i444.h265 = true;
+                }
+                if !vram_h264.is_empty() && (enc_mask & HW_CAP_I444_8BIT) != 0 {
+                    i444.h264 = true;
                 }
             }
         }
@@ -627,10 +635,28 @@ impl Encoder {
 
     pub fn use_i444(config: &EncoderCfg) -> bool {
         let decodings = PEER_DECODINGS.lock().unwrap().clone();
+        if decodings.is_empty() {
+            return false;
+        }
         let prefer_i444 = decodings
             .iter()
             .all(|d| d.1.prefer_chroma == Chroma::I444.into());
-        let i444_useable = match config {
+        if !prefer_i444 {
+            return false;
+        }
+        let (enc_mask, _) = local_hw_caps_masks();
+        let host_hw_444 = (enc_mask & (HW_CAP_I444_8BIT | HW_CAP_I444_10BIT)) != 0;
+        let all_peers_hw_444 = |is_hevc: bool| -> bool {
+            decodings.iter().all(|(_, s)| {
+                let codec_ok = if is_hevc { s.i444.h265 } else { s.i444.h264 };
+                if (s.hw_caps_mask & HW_CAP_PROBED) != 0 {
+                    codec_ok && (s.hw_caps_mask & (HW_CAP_I444_8BIT | HW_CAP_I444_10BIT)) != 0
+                } else {
+                    codec_ok
+                }
+            })
+        };
+        match config {
             EncoderCfg::VPX(vpx) => match vpx.codec {
                 VpxVideoCodecId::VP8 => false,
                 VpxVideoCodecId::VP9 => decodings.iter().all(|d| d.1.i444.vp9),
@@ -638,19 +664,28 @@ impl Encoder {
             EncoderCfg::AOM(_) => decodings.iter().all(|d| d.1.i444.av1),
             #[cfg(feature = "hwcodec")]
             EncoderCfg::HWRAM(cfg) => {
-                cfg.name.contains("nvenc")
-                    && (cfg.name.contains("h264") || cfg.name.contains("hevc"))
+                let name_lc = cfg.name.to_lowercase();
+                let is_hevc = name_lc.contains("hevc") || name_lc.contains("265");
+                let is_h264 = name_lc.contains("264");
+                if is_hevc {
+                    host_hw_444 && all_peers_hw_444(true)
+                } else if is_h264 {
+                    (enc_mask & HW_CAP_I444_8BIT) != 0
+                        && !cfg!(target_os = "macos")
+                        && all_peers_hw_444(false)
+                } else {
+                    false
+                }
             }
             #[cfg(feature = "vram")]
-            EncoderCfg::VRAM(cfg) => {
-                cfg.feature.vendor == crate::vram::Driver::NV
-                    && matches!(
-                        cfg.feature.data_format,
-                        hwcodec::common::DataFormat::H264 | hwcodec::common::DataFormat::H265
-                    )
-            }
-        };
-        prefer_i444 && i444_useable && !decodings.is_empty()
+            EncoderCfg::VRAM(cfg) => match cfg.feature.data_format {
+                hwcodec::common::DataFormat::H265 => host_hw_444 && all_peers_hw_444(true),
+                hwcodec::common::DataFormat::H264 => {
+                    (enc_mask & HW_CAP_I444_8BIT) != 0 && all_peers_hw_444(false)
+                }
+                _ => false,
+            },
+        }
     }
 }
 
@@ -662,6 +697,8 @@ impl Decoder {
         mark_unsupported: &Vec<CodecFormat>,
     ) -> SupportedDecoding {
         let (prefer, prefer_chroma) = Self::preference(id_for_perfer);
+        let (_, dec_mask) = local_hw_caps_masks();
+        let probed_dec_444 = (dec_mask & (HW_CAP_I444_8BIT | HW_CAP_I444_10BIT)) != 0;
 
         #[allow(unused_mut)]
         let mut decoding = SupportedDecoding {
@@ -676,6 +713,7 @@ impl Decoder {
             .into(),
             prefer: prefer.into(),
             prefer_chroma: prefer_chroma.into(),
+            hw_caps_mask: dec_mask,
             ..Default::default()
         };
         #[cfg(feature = "hwcodec")]
@@ -689,8 +727,13 @@ impl Decoder {
             decoding.ability_h264 |= if has_h264_dec { 1 } else { 0 };
             decoding.ability_h265 |= if has_h265_dec { 1 } else { 0 };
             if let Some(i444) = decoding.i444.as_mut() {
-                i444.h264 |= has_h264_dec;
-                i444.h265 |= has_h265_dec;
+                if (dec_mask & HW_CAP_PROBED) != 0 {
+                    i444.h265 |= has_h265_dec && probed_dec_444;
+                    i444.h264 |= has_h264_dec && (dec_mask & HW_CAP_I444_8BIT) != 0 && !cfg!(target_os = "macos");
+                } else {
+                    i444.h264 |= has_h264_dec;
+                    i444.h265 |= has_h265_dec;
+                }
             }
         }
         #[cfg(feature = "vram")]
@@ -703,11 +746,15 @@ impl Decoder {
             } else {
                 0
             };
-            decoding.ability_h265 |= if VRamDecoder::available(CodecFormat::H265, _luid).len() > 0 {
-                1
-            } else {
-                0
-            };
+            let has_vram_h264 = VRamDecoder::available(CodecFormat::H264, _luid).len() > 0;
+            let has_vram_h265 = VRamDecoder::available(CodecFormat::H265, _luid).len() > 0;
+            decoding.ability_h265 |= if has_vram_h265 { 1 } else { 0 };
+            if let Some(i444) = decoding.i444.as_mut() {
+                if (dec_mask & HW_CAP_PROBED) != 0 {
+                    i444.h265 |= has_vram_h265 && probed_dec_444;
+                    i444.h264 |= has_vram_h264 && (dec_mask & HW_CAP_I444_8BIT) != 0;
+                }
+            }
         }
         #[cfg(feature = "mediacodec")]
         if enable_hwcodec_option() {
@@ -1799,6 +1846,183 @@ pub fn codec_thread_num(limit: usize) -> usize {
 }
 
 pub const OPTION_LOCAL_HW_PROFILE: &str = "solunar-local-hw-profile";
+
+pub const HW_CAP_H264: u32 = 1 << 0;
+pub const HW_CAP_H265: u32 = 1 << 1;
+pub const HW_CAP_AV1: u32 = 1 << 2;
+pub const HW_CAP_SDR10: u32 = 1 << 3;
+pub const HW_CAP_HDR10: u32 = 1 << 4;
+pub const HW_CAP_I444_8BIT: u32 = 1 << 5;
+pub const HW_CAP_I444_10BIT: u32 = 1 << 6;
+pub const HW_CAP_PROBED: u32 = 1 << 31;
+
+/// Returns `(encode_mask, decode_mask)` populated directly from the live
+/// platform hardware probe (vendor-agnostic across NVIDIA, AMD, Intel, Apple).
+pub fn local_hw_caps_masks() -> (u32, u32) {
+    #[cfg(target_os = "windows")]
+    {
+        #[cfg(feature = "vram")]
+        {
+            let v_e264 = VRamEncoder::available(CodecFormat::H264);
+            let v_e265 = VRamEncoder::available(CodecFormat::H265);
+            let v_eav1 = VRamEncoder::available(CodecFormat::AV1);
+            let win_caps = ::hwcodec::common::query_windows_hardware_caps();
+            let has_non_nv_10bit_enc = v_e265.iter().chain(v_eav1.iter()).any(|c| {
+                matches!(c.vendor, crate::vram::Driver::AMF | crate::vram::Driver::MFX)
+            });
+            let enc_sdr10 = win_caps.enc_nv_10bit || has_non_nv_10bit_enc;
+            let mut enc = HW_CAP_PROBED;
+            if !v_e264.is_empty() {
+                enc |= HW_CAP_H264;
+            }
+            if !v_e265.is_empty() {
+                enc |= HW_CAP_H265;
+            }
+            if !v_eav1.is_empty() {
+                enc |= HW_CAP_AV1;
+            }
+            if enc_sdr10 {
+                enc |= HW_CAP_SDR10 | HW_CAP_HDR10;
+            }
+            if win_caps.enc_nv_i444_8bit {
+                enc |= HW_CAP_I444_8BIT;
+            }
+            if win_caps.enc_nv_i444_10bit {
+                enc |= HW_CAP_I444_10BIT;
+            }
+
+            let vram_decodes = crate::hwcodec::HwCodecConfig::get().vram_decode;
+            let dec_h264 = win_caps.dec_h264
+                || vram_decodes.iter().any(|d| {
+                    d.driver == crate::vram::Driver::FFMPEG
+                        && d.luid != 0
+                        && d.data_format == hwcodec::common::DataFormat::H264
+                });
+            let dec_h265 = win_caps.dec_h265
+                || vram_decodes.iter().any(|d| {
+                    d.driver == crate::vram::Driver::FFMPEG
+                        && d.luid != 0
+                        && d.data_format == hwcodec::common::DataFormat::H265
+                });
+            let dec_av1 = win_caps.dec_av1
+                || vram_decodes.iter().any(|d| {
+                    d.driver == crate::vram::Driver::FFMPEG
+                        && d.luid != 0
+                        && d.data_format == hwcodec::common::DataFormat::AV1
+                });
+            let mut dec = HW_CAP_PROBED;
+            if dec_h264 {
+                dec |= HW_CAP_H264;
+            }
+            if dec_h265 {
+                dec |= HW_CAP_H265;
+            }
+            if dec_av1 {
+                dec |= HW_CAP_AV1;
+            }
+            if win_caps.dec_sdr10 {
+                dec |= HW_CAP_SDR10;
+            }
+            if win_caps.dec_hdr10 {
+                dec |= HW_CAP_HDR10;
+            }
+            if win_caps.dec_i444_8bit {
+                dec |= HW_CAP_I444_8BIT;
+            }
+            if win_caps.dec_i444_10bit {
+                dec |= HW_CAP_I444_10BIT;
+            }
+            return (enc, dec);
+        }
+        #[cfg(not(feature = "vram"))]
+        {
+            return (HW_CAP_PROBED, HW_CAP_PROBED);
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        #[cfg(feature = "hwcodec")]
+        {
+            let p = ::hwcodec::common::query_macos_hardware_profile();
+            let mut enc = HW_CAP_PROBED;
+            if p.enc_h264 {
+                enc |= HW_CAP_H264;
+            }
+            if p.enc_h265 {
+                enc |= HW_CAP_H265;
+            }
+            if p.enc_av1 {
+                enc |= HW_CAP_AV1;
+            }
+            if p.enc_sdr10 {
+                enc |= HW_CAP_SDR10;
+            }
+            if p.enc_hdr10 {
+                enc |= HW_CAP_HDR10;
+            }
+            if p.enc_i444_8bit {
+                enc |= HW_CAP_I444_8BIT;
+            }
+            if p.enc_i444_10bit {
+                enc |= HW_CAP_I444_10BIT;
+            }
+
+            let mut dec = HW_CAP_PROBED;
+            if p.dec_h264 {
+                dec |= HW_CAP_H264;
+            }
+            if p.dec_h265 {
+                dec |= HW_CAP_H265;
+            }
+            if p.dec_av1 {
+                dec |= HW_CAP_AV1;
+            }
+            if p.dec_sdr10 {
+                dec |= HW_CAP_SDR10;
+            }
+            if p.dec_hdr10 {
+                dec |= HW_CAP_HDR10;
+            }
+            if p.dec_i444_8bit {
+                dec |= HW_CAP_I444_8BIT;
+            }
+            if p.dec_i444_10bit {
+                dec |= HW_CAP_I444_10BIT;
+            }
+            return (enc, dec);
+        }
+        #[cfg(not(feature = "hwcodec"))]
+        {
+            return (HW_CAP_PROBED, HW_CAP_PROBED);
+        }
+    }
+
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        let mut enc = HW_CAP_PROBED;
+        let mut dec = HW_CAP_PROBED;
+        #[cfg(feature = "hwcodec")]
+        {
+            if HwRamEncoder::try_get(CodecFormat::H264).is_some() {
+                enc |= HW_CAP_H264;
+            }
+            if HwRamEncoder::try_get(CodecFormat::H265).is_some() {
+                enc |= HW_CAP_H265;
+            }
+            if HwRamDecoder::try_get(CodecFormat::H264).is_some() {
+                dec |= HW_CAP_H264;
+            }
+            if HwRamDecoder::try_get(CodecFormat::H265).is_some() {
+                dec |= HW_CAP_H265;
+            }
+            if HwRamDecoder::try_get(CodecFormat::AV1).is_some() {
+                dec |= HW_CAP_AV1;
+            }
+        }
+        (enc, dec)
+    }
+}
 
 /// Returns a lightweight, read-only JSON summary of this machine's hardware
 /// GPU/codec/render capabilities across Windows (NVIDIA / AMD / Intel DXGI +

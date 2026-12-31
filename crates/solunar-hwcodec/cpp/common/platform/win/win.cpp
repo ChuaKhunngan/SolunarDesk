@@ -1227,13 +1227,22 @@ bool NativeDevice::Process(ID3D11Texture2D *in, ID3D11Texture2D *out, int width,
   if (inDesc.Format == DXGI_FORMAT_R16G16B16A16_FLOAT &&
       (outDesc.Format == DXGI_FORMAT_P010 ||
        colorSpace_out == DXGI_COLOR_SPACE_YCBCR_STUDIO_G2084_TOPLEFT_P2020 ||
-       colorSpace_out == DXGI_COLOR_SPACE_YCBCR_STUDIO_G2084_LEFT_P2020)) {
+       colorSpace_out == DXGI_COLOR_SPACE_YCBCR_STUDIO_G2084_LEFT_P2020 ||
+       colorSpace_out == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020)) {
     if (outDesc.Format == DXGI_FORMAT_P010 &&
         ConvertScRgbFp16ToP010(in, out, width, height)) {
       return true;
     }
     if (!ConvertScRgbFp16ToPq10(in, width, height)) {
       return false;
+    }
+    if (outDesc.Format == DXGI_FORMAT_R10G10B10A2_UNORM &&
+        colorSpace_out == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020) {
+      D3D11_BOX box = {0, 0, 0, static_cast<UINT>(width),
+                       static_cast<UINT>(height), 1};
+      context_->CopySubresourceRegion(out, arraySlice, 0, 0, 0,
+                                      hdrPq10Texture_.Get(), 0, &box);
+      return true;
     }
     effectiveIn = hdrPq10Texture_.Get();
     effectiveColorSpaceIn = DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020;

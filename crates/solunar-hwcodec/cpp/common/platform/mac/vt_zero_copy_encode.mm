@@ -23,7 +23,8 @@ typedef void (*SolunarVtZcCallback)(const uint8_t *data, int len, int64_t pts,
                                     int key, void *user_data);
 
 void *solunar_vt_zc_create(int is_hevc, int width, int height, int fps, int gop,
-                           int kbs, int is_10bit, int is_hdr10, int is_p3);
+                           int kbs, int is_10bit, int is_hdr10, int is_p3,
+                           int is_444);
 // Optional callback-driven push sink: when set, VtZcOutputCallback delivers
 // each encoded frame immediately on completion instead of buffering in
 // ready_frames for the next capture tick to drain.
@@ -71,11 +72,13 @@ static int FpsBucket(int fps) {
 }
 
 static uint64_t MakeLowLatencyCacheKey(int width, int height, int fps,
-                                       bool is_hevc, bool is_10bit) {
+                                       bool is_hevc, bool is_10bit,
+                                       bool is_444) {
   uint64_t w = static_cast<uint64_t>(width & 0xFFFF);
   uint64_t h = static_cast<uint64_t>(height & 0xFFFF);
   uint64_t fb = static_cast<uint64_t>(FpsBucket(fps) & 0xFFFF);
-  uint64_t flags = (is_hevc ? 1ULL : 0ULL) | (is_10bit ? 2ULL : 0ULL);
+  uint64_t flags = (is_hevc ? 1ULL : 0ULL) | (is_10bit ? 2ULL : 0ULL) |
+                   (is_444 ? 4ULL : 0ULL);
   return (w << 48) | (h << 32) | (fb << 16) | flags;
 }
 
@@ -108,6 +111,7 @@ struct SolunarVtZcEncoder {
   bool is_10bit = false;
   bool is_hdr10 = false;
   bool is_p3 = false;
+  bool is_444 = false;
   int vbv_window_ms = 0;
   int min_qp = -1;
   int max_qp = -1;
@@ -244,16 +248,6 @@ static VTCompressionSessionRef CreateVtSession(SolunarVtZcEncoder *enc,
     }
   }
 
-  if (enc->is_hevc) {
-    VTSessionSetProperty(
-        session, kVTCompressionPropertyKey_ProfileLevel,
-        enc->is_10bit ? kVTProfileLevel_HEVC_Main10_AutoLevel
-                      : kVTProfileLevel_HEVC_Main_AutoLevel);
-  } else {
-    VTSessionSetProperty(session, kVTCompressionPropertyKey_ProfileLevel,
-                         kVTProfileLevel_H264_High_AutoLevel);
-  }
-
   if (enc->is_hdr10) {
     VTSessionSetProperty(session, kVTCompressionPropertyKey_ColorPrimaries,
                          kCVImageBufferColorPrimaries_ITU_R_2020);
@@ -280,8 +274,49 @@ static VTCompressionSessionRef CreateVtSession(SolunarVtZcEncoder *enc,
                          kCVImageBufferYCbCrMatrix_ITU_R_709_2);
   }
 
-  st = VTCompressionSessionPrepareToEncodeFrames(session);
-  if (st != noErr) {
+  // Hardware-only profile ladder (RequireHardwareAcceleratedVideoEncoder=true,
+  // zero software fallback). Steps down chroma/bit-depth within Media Engine.
+  std::vector<CFStringRef> profile_ladder;
+  if (enc->is_hevc) {
+    if (enc->is_444) {
+      if (enc->is_10bit) {
+        profile_ladder.push_back(CFSTR("HEVC_Main44410_AutoLevel"));
+        if (!enc->is_hdr10) {
+          profile_ladder.push_back(CFSTR("HEVC_Main444_AutoLevel"));
+        }
+        profile_ladder.push_back(kVTProfileLevel_HEVC_Main10_AutoLevel);
+        if (!enc->is_hdr10) {
+          profile_ladder.push_back(kVTProfileLevel_HEVC_Main_AutoLevel);
+        }
+      } else {
+        profile_ladder.push_back(CFSTR("HEVC_Main444_AutoLevel"));
+        profile_ladder.push_back(kVTProfileLevel_HEVC_Main_AutoLevel);
+      }
+    } else if (enc->is_10bit) {
+      profile_ladder.push_back(kVTProfileLevel_HEVC_Main10_AutoLevel);
+      if (!enc->is_hdr10) {
+        profile_ladder.push_back(kVTProfileLevel_HEVC_Main_AutoLevel);
+      }
+    } else {
+      profile_ladder.push_back(kVTProfileLevel_HEVC_Main_AutoLevel);
+    }
+  } else {
+    profile_ladder.push_back(kVTProfileLevel_H264_High_AutoLevel);
+  }
+
+  OSStatus prep_st = -1;
+  for (CFStringRef profile : profile_ladder) {
+    OSStatus set_st = VTSessionSetProperty(
+        session, kVTCompressionPropertyKey_ProfileLevel, profile);
+    if (set_st != noErr) {
+      continue;
+    }
+    prep_st = VTCompressionSessionPrepareToEncodeFrames(session);
+    if (prep_st == noErr) {
+      break;
+    }
+  }
+  if (prep_st != noErr) {
     VTCompressionSessionInvalidate(session);
     CFRelease(session);
     return nullptr;
@@ -568,7 +603,8 @@ static void EvaluateLowLatencyProbeLocked(SolunarVtZcEncoder *enc,
         (actual_fps < static_cast<double>(enc->fps) * 0.96 ||
          avg_submit_us > 2000)) {
       uint64_t key = MakeLowLatencyCacheKey(enc->width, enc->height, enc->fps,
-                                            enc->is_hevc, enc->is_10bit);
+                                            enc->is_hevc, enc->is_10bit,
+                                            enc->is_444);
       StoreLowLatencyCache(key, false);
       enc->ll_state = LowLatencyState::RelaxedPipelined;
       RecreateSessionLocked(enc, enc->applied_min_qp, false);
@@ -578,7 +614,8 @@ static void EvaluateLowLatencyProbeLocked(SolunarVtZcEncoder *enc,
     if (elapsed_ms >= 2500) {
       if (active_stream) {
         uint64_t key = MakeLowLatencyCacheKey(enc->width, enc->height, enc->fps,
-                                              enc->is_hevc, enc->is_10bit);
+                                              enc->is_hevc, enc->is_10bit,
+                                              enc->is_444);
         StoreLowLatencyCache(key, true);
         enc->ll_state = LowLatencyState::LockedLowLatency;
       }
@@ -606,8 +643,9 @@ static void EvaluateLowLatencyProbeLocked(SolunarVtZcEncoder *enc,
           avg_submit_us > 2500) {
         enc->guard_consecutive_fails++;
         if (enc->guard_consecutive_fails >= 2) {
-          uint64_t key = MakeLowLatencyCacheKey(
-              enc->width, enc->height, enc->fps, enc->is_hevc, enc->is_10bit);
+          uint64_t key = MakeLowLatencyCacheKey(enc->width, enc->height,
+                                                enc->fps, enc->is_hevc,
+                                                enc->is_10bit, enc->is_444);
           StoreLowLatencyCache(key, false);
           enc->ll_state = LowLatencyState::RelaxedPipelined;
           RecreateSessionLocked(enc, enc->applied_min_qp, false);
@@ -629,7 +667,7 @@ static void EvaluateLowLatencyProbeLocked(SolunarVtZcEncoder *enc,
 
 extern "C" void *solunar_vt_zc_create(int is_hevc, int width, int height,
                                       int fps, int gop, int kbs, int is_10bit,
-                                      int is_hdr10, int is_p3) {
+                                      int is_hdr10, int is_p3, int is_444) {
   if (width <= 0 || height <= 0 || (width % 2) != 0 || (height % 2) != 0) {
     return nullptr;
   }
@@ -643,9 +681,11 @@ extern "C" void *solunar_vt_zc_create(int is_hevc, int width, int height,
   enc->is_10bit = (is_10bit != 0);
   enc->is_hdr10 = (is_hdr10 != 0);
   enc->is_p3 = (is_p3 != 0);
+  enc->is_444 = (is_444 != 0);
 
-  uint64_t cache_key = MakeLowLatencyCacheKey(
-      enc->width, enc->height, enc->fps, enc->is_hevc, enc->is_10bit);
+  uint64_t cache_key = MakeLowLatencyCacheKey(enc->width, enc->height, enc->fps,
+                                              enc->is_hevc, enc->is_10bit,
+                                              enc->is_444);
   int cached = LookupLowLatencyCache(cache_key);
   if (cached == 0) {
     enc->ll_state = LowLatencyState::RelaxedPipelined;
@@ -867,7 +907,8 @@ extern "C" int solunar_vt_zc_set_rate_control(void *handle, int avg_kbs,
   bool target_low_latency = enc->use_low_latency;
   if (new_fps_bucket != prev_fps_bucket) {
     uint64_t key = MakeLowLatencyCacheKey(enc->width, enc->height, enc->fps,
-                                          enc->is_hevc, enc->is_10bit);
+                                          enc->is_hevc, enc->is_10bit,
+                                          enc->is_444);
     int cached = LookupLowLatencyCache(key);
     if (cached == 0) {
       enc->ll_state = LowLatencyState::RelaxedPipelined;

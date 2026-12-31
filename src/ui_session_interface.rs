@@ -580,6 +580,113 @@ impl<T: InvokeUiSession> Session<T> {
         (vp8, av1, h264, h265)
     }
 
+    pub fn hw_capability_matrix(&self) -> serde_json::Value {
+        use scrap::codec::{
+            local_hw_caps_masks, HW_CAP_AV1, HW_CAP_H264, HW_CAP_H265, HW_CAP_HDR10,
+            HW_CAP_I444_10BIT, HW_CAP_I444_8BIT, HW_CAP_PROBED, HW_CAP_SDR10,
+        };
+        let enc = self.lc.read().unwrap().supported_encoding.clone();
+        let (_, dec_mask) = local_hw_caps_masks();
+        let host_probed = (enc.hw_caps_mask & HW_CAP_PROBED) != 0;
+        let dec_probed = (dec_mask & HW_CAP_PROBED) != 0;
+
+        // If a remote peer is an older build (hw_caps_mask == 0), derive a conservative
+        // mask from its legacy SupportedEncoding flags so we never false-disable.
+        let host_mask = if host_probed {
+            enc.hw_caps_mask
+        } else {
+            let mut m = 0u32;
+            if enc.h264 {
+                m |= HW_CAP_H264;
+            }
+            if enc.h265 {
+                m |= HW_CAP_H265 | HW_CAP_SDR10 | HW_CAP_HDR10;
+            }
+            if enc.av1 {
+                m |= HW_CAP_AV1 | HW_CAP_SDR10 | HW_CAP_HDR10;
+            }
+            if enc.i444.as_ref().map(|a| a.h265 || a.h264).unwrap_or(false) {
+                m |= HW_CAP_I444_8BIT;
+            }
+            m
+        };
+
+        let intersect = |bit: u32| -> bool {
+            let h = (host_mask & bit) != 0;
+            let c = if dec_probed {
+                (dec_mask & bit) != 0
+            } else {
+                true
+            };
+            h && c
+        };
+
+        let reason_for = |bit: u32, label: &str| -> String {
+            let h = (host_mask & bit) != 0;
+            let c = if dec_probed {
+                (dec_mask & bit) != 0
+            } else {
+                true
+            };
+            match (h, c) {
+                (true, true) => String::new(),
+                (false, true) => format!("远程主机不支持 {label} 硬件编码"),
+                (true, false) => format!("本机不支持 {label} 硬件解码"),
+                (false, false) => format!("两端均不支持 {label} 硬件编解码"),
+            }
+        };
+
+        let hw_h264 = intersect(HW_CAP_H264);
+        let hw_h265 = intersect(HW_CAP_H265);
+        let hw_av1 = intersect(HW_CAP_AV1);
+        let hw_sdr10 = intersect(HW_CAP_SDR10);
+        let hw_hdr10 = intersect(HW_CAP_HDR10);
+        let hw_i444_8bit = intersect(HW_CAP_I444_8BIT);
+        let hw_i444_10bit = intersect(HW_CAP_I444_10BIT);
+        let hw_i444_any = hw_i444_8bit || hw_i444_10bit;
+        let can_coexist_hdr10_i444 = hw_hdr10 && hw_i444_10bit && hw_h265;
+        let can_coexist_sdr10_i444 = hw_sdr10 && hw_i444_10bit && hw_h265;
+
+        let i444_reason = if hw_i444_any {
+            String::new()
+        } else {
+            let h_any = (host_mask & (HW_CAP_I444_8BIT | HW_CAP_I444_10BIT)) != 0;
+            let c_any = if dec_probed {
+                (dec_mask & (HW_CAP_I444_8BIT | HW_CAP_I444_10BIT)) != 0
+            } else {
+                true
+            };
+            match (h_any, c_any) {
+                (false, true) => "远程主机不支持 4:4:4 硬件编码".to_string(),
+                (true, false) => "本机不支持 4:4:4 硬件解码".to_string(),
+                _ => "两端均不支持 4:4:4 硬件编解码".to_string(),
+            }
+        };
+
+        serde_json::json!({
+            "host_probed": host_probed,
+            "client_probed": dec_probed,
+            "host_enc_mask": host_mask,
+            "client_dec_mask": dec_mask,
+            "hw_h264": hw_h264,
+            "hw_h265": hw_h265,
+            "hw_av1": hw_av1,
+            "hw_sdr10": hw_sdr10,
+            "hw_hdr10": hw_hdr10,
+            "hw_i444_8bit": hw_i444_8bit,
+            "hw_i444_10bit": hw_i444_10bit,
+            "hw_i444_any": hw_i444_any,
+            "can_coexist_hdr10_i444": can_coexist_hdr10_i444,
+            "can_coexist_sdr10_i444": can_coexist_sdr10_i444,
+            "reasons": {
+                "hdr10": reason_for(HW_CAP_HDR10, "HDR10"),
+                "sdr10": reason_for(HW_CAP_SDR10, "10-bit"),
+                "i444": i444_reason,
+                "av1": reason_for(HW_CAP_AV1, "AV1"),
+            }
+        })
+    }
+
     pub fn update_supported_decodings(&self) {
         let msg = self.lc.write().unwrap().update_supported_decodings();
         self.send(Data::Message(msg));

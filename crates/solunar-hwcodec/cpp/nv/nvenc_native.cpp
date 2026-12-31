@@ -185,6 +185,9 @@ public:
     std::vector<FormatAttempt> ladder;
     if (dataFormat_ == H265) {
       if (hdr10_) {
+        if (i444_ && capYuv444 && cap10Bit) {
+          ladder.push_back({true, true});
+        }
         ladder.push_back({true, false});
       } else if (i444_ && capYuv444) {
         if (sdr10_ && cap10Bit) ladder.push_back({true, true});
@@ -886,7 +889,10 @@ private:
         (srcDesc.Format == DXGI_FORMAT_R16G16B16A16_FLOAT)
             ? DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709
             : DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709;
-    DXGI_COLOR_SPACE_TYPE csOut = DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709;
+    DXGI_COLOR_SPACE_TYPE csOut =
+        (dxgiInputFmt_ == DXGI_FORMAT_R10G10B10A2_UNORM && hdr10_)
+            ? DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020
+            : DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709;
     return native_.Process(srcTex, inputTex_.Get(), width_, height_, vpDesc,
                            csIn, csOut, 0);
   }

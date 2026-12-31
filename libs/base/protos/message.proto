@@ -121,6 +121,7 @@ message SupportedEncoding {
   bool vp8 = 3;
   bool av1 = 4;
   CodecAbility i444 = 5;
+  uint32 hw_caps_mask = 6;
 }
 
 message PeerInfo {
@@ -673,6 +674,7 @@ message SupportedDecoding {
   int32 ability_av1 = 6;
   CodecAbility i444 = 7;
   Chroma prefer_chroma = 8;
+  uint32 hw_caps_mask = 9;
 }
 
 message OptionMessage {

@@ -82,6 +82,17 @@ class _SolunarStreamQualityPanelState extends State<SolunarStreamQualityPanel> {
   bool _hdr10 = true;
   bool _sdr10bit = true;
   bool _framePacing = SolunarDirectMetalBridge.framePacingEnabled;
+  // Probe-driven end-to-end hardware capability intersection (Host Encode ∩ Client Decode)
+  bool _hwHdr10 = true;
+  bool _hwSdr10 = true;
+  bool _hwI444Any = true;
+  bool _hwI44410Bit = false;
+  bool _canCoexistHdr10I444 = false;
+  bool _hwH265 = false;
+  bool _hwAv1 = false;
+  String _hdr10Reason = '';
+  String _sdr10Reason = '';
+  String _i444Reason = '';
 
   SessionID get _sessionId => widget.ffi.sessionId;
 
@@ -156,12 +167,38 @@ class _SolunarStreamQualityPanelState extends State<SolunarStreamQualityPanel> {
         'vp9': true,
         'h264': false,
       };
+      bool hwHdr10 = true;
+      bool hwSdr10 = true;
+      bool hwI444Any = true;
+      bool hwI44410Bit = false;
+      bool canCoexistHdr10I444 = false;
+      bool hwH265 = false;
+      bool hwAv1 = false;
+      String hdr10Reason = '';
+      String sdr10Reason = '';
+      String i444Reason = '';
       try {
         final decoded = jsonDecode(altCodecsRaw);
         if (decoded is Map) {
           support['av1'] = decoded['av1'] == true;
           support['h265'] = decoded['h265'] == true;
           support['h264'] = decoded['h264'] == true;
+          final hm = decoded['hw_matrix'];
+          if (hm is Map) {
+            hwHdr10 = hm['hw_hdr10'] != false;
+            hwSdr10 = hm['hw_sdr10'] != false;
+            hwI444Any = hm['hw_i444_any'] != false;
+            hwI44410Bit = hm['hw_i444_10bit'] == true;
+            canCoexistHdr10I444 = hm['can_coexist_hdr10_i444'] == true;
+            hwH265 = hm['hw_h265'] == true;
+            hwAv1 = hm['hw_av1'] == true;
+            final reasons = hm['reasons'];
+            if (reasons is Map) {
+              hdr10Reason = (reasons['hdr10'] ?? '').toString();
+              sdr10Reason = (reasons['sdr10'] ?? '').toString();
+              i444Reason = (reasons['i444'] ?? '').toString();
+            }
+          }
         }
       } catch (_) {}
 
@@ -172,9 +209,19 @@ class _SolunarStreamQualityPanelState extends State<SolunarStreamQualityPanel> {
         _bitrateMbps = bitrateMbps;
         _codec = (codecRaw == null || codecRaw.isEmpty) ? 'auto' : codecRaw;
         _codecSupport = support;
-        _i444 = i444;
-        _hdr10 = hdr10;
-        _sdr10bit = sdr10bit;
+        _i444 = i444 && hwI444Any;
+        _hdr10 = hdr10 && hwHdr10;
+        _sdr10bit = sdr10bit && hwSdr10;
+        _hwHdr10 = hwHdr10;
+        _hwSdr10 = hwSdr10;
+        _hwI444Any = hwI444Any;
+        _hwI44410Bit = hwI44410Bit;
+        _canCoexistHdr10I444 = canCoexistHdr10I444;
+        _hwH265 = hwH265;
+        _hwAv1 = hwAv1;
+        _hdr10Reason = hdr10Reason;
+        _sdr10Reason = sdr10Reason;
+        _i444Reason = i444Reason;
         _framePacing = framePacing;
         _loaded = true;
       });
@@ -294,28 +341,63 @@ class _SolunarStreamQualityPanelState extends State<SolunarStreamQualityPanel> {
   }
 
   Future<void> _toggleHdr10(bool value) async {
-    setState(() => _hdr10 = value);
+    if (!_hwHdr10 && value) return;
+    String nextCodec = _codec;
+    if (value && (_codec == 'h264' || _codec == 'vp9')) {
+      nextCodec = _hwH265 ? 'h265' : (_hwAv1 ? 'av1' : 'auto');
+    }
+    setState(() {
+      _hdr10 = value;
+      _codec = nextCodec;
+    });
     widget.ffi.qualityMonitorModel.setHdr10(value);
+    if (nextCodec != _codec || value) {
+      await bind.sessionPeerOption(
+          sessionId: _sessionId, name: kOptionCodecPreference, value: nextCodec);
+    }
     await bind.sessionPeerOption(
       sessionId: _sessionId,
       name: 'solunar-hdr10',
       value: value ? 'Y' : 'N',
     );
+    await bind.sessionChangePreferCodec(sessionId: _sessionId);
   }
 
   Future<void> _toggleSdr10bit(bool value) async {
-    setState(() => _sdr10bit = value);
+    if (!_hwSdr10 && value) return;
+    String nextCodec = _codec;
+    if (value && (_codec == 'h264' || _codec == 'vp9')) {
+      nextCodec = _hwH265 ? 'h265' : (_hwAv1 ? 'av1' : 'auto');
+    }
+    setState(() {
+      _sdr10bit = value;
+      _codec = nextCodec;
+    });
+    await bind.sessionPeerOption(
+        sessionId: _sessionId, name: kOptionCodecPreference, value: nextCodec);
     await bind.sessionPeerOption(
       sessionId: _sessionId,
       name: 'solunar-allow-8bit-fallback',
       value: value ? 'N' : 'Y',
     );
+    await bind.sessionChangePreferCodec(sessionId: _sessionId);
   }
 
   Future<void> _toggleI444(bool value) async {
+    if (!_hwI444Any && value) return;
     if (_i444 == value) return;
-    setState(() => _i444 = value);
+    String nextCodec = _codec;
+    // Link codec to hardware 4:4:4 capable codec (never drop to VP9/AV1 SW).
+    if (value && (_codec == 'av1' || _codec == 'vp9')) {
+      nextCodec = _hwH265 ? 'h265' : 'auto';
+    }
+    setState(() {
+      _i444 = value;
+      _codec = nextCodec;
+    });
     widget.ffi.qualityMonitorModel.setI444(value);
+    await bind.sessionPeerOption(
+        sessionId: _sessionId, name: kOptionCodecPreference, value: nextCodec);
     await bind.sessionToggleOption(sessionId: _sessionId, value: 'i444');
     await bind.sessionChangePreferCodec(sessionId: _sessionId);
   }
@@ -541,32 +623,73 @@ class _SolunarStreamQualityPanelState extends State<SolunarStreamQualityPanel> {
                 _toggleRow(
                   label: st('HDR10 高动态范围'),
                   value: _hdr10,
-                  enabled: true,
-                  onChanged: _toggleHdr10,
+                  enabled: _hwHdr10,
+                  onChanged: _hwHdr10 ? _toggleHdr10 : null,
                   accent: accent,
                 ),
+                if (!_hwHdr10 && _hdr10Reason.isNotEmpty)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 4),
+                    child: Text(
+                      st(_hdr10Reason),
+                      style: TextStyle(
+                        fontSize: 10.5,
+                        color: mutedText.withOpacity(0.75),
+                        height: 1.3,
+                      ),
+                    ),
+                  ),
                 _toggleRow(
                   label: st('10-bit 色深 (SDR)'),
                   value: _sdr10bit,
-                  enabled: true,
-                  onChanged: _toggleSdr10bit,
+                  enabled: _hwSdr10,
+                  onChanged: _hwSdr10 ? _toggleSdr10bit : null,
                   accent: accent,
                 ),
+                if (!_hwSdr10 && _sdr10Reason.isNotEmpty)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 4),
+                    child: Text(
+                      st(_sdr10Reason),
+                      style: TextStyle(
+                        fontSize: 10.5,
+                        color: mutedText.withOpacity(0.75),
+                        height: 1.3,
+                      ),
+                    ),
+                  ),
                 _toggleRow(
                   label: st('真彩色无损色度 (YUV 4:4:4)'),
                   value: _i444,
-                  enabled: true,
-                  onChanged: _toggleI444,
+                  enabled: _hwI444Any,
+                  onChanged: _hwI444Any ? _toggleI444 : null,
                   accent: accent,
+                  badge: _hwI44410Bit ? '10-bit' : null,
                 ),
+                if (!_hwI444Any && _i444Reason.isNotEmpty)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 4),
+                    child: Text(
+                      st(_i444Reason),
+                      style: TextStyle(
+                        fontSize: 10.5,
+                        color: mutedText.withOpacity(0.75),
+                        height: 1.3,
+                      ),
+                    ),
+                  ),
                 if (_hdr10 && _i444)
                   Padding(
                     padding: const EdgeInsets.only(bottom: 4),
                     child: Text(
-                      st('HDR10 激活时使用 10-bit 4:2:0 (P010)，SDR 桌面自动启用 4:4:4'),
+                      _canCoexistHdr10I444
+                          ? st('两端均支持 10-bit 4:4:4 硬编解，HDR10 与 4:4:4 可同时生效')
+                          : st('HDR10 激活时使用 10-bit 4:2:0 (P010)，SDR 桌面自动启用 4:4:4'),
                       style: TextStyle(
                         fontSize: 10.5,
-                        color: mutedText.withOpacity(0.85),
+                        color: _canCoexistHdr10I444
+                            ? accent.withOpacity(0.92)
+                            : mutedText.withOpacity(0.85),
                         height: 1.35,
                       ),
                     ),
