@@ -3316,44 +3316,74 @@ impl AudioHandler {
         let sample_format = config.sample_format();
         log::info!("Default output format: {:?}", config);
         log::info!("Remote input format: {:?}", format0);
+        let default_sample_rate = config.sample_rate().0;
         #[allow(unused_mut)]
         let mut config: StreamConfig = config.into();
-        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        #[cfg(target_os = "macos")]
+        {
+            // On macOS, cpal's AUHAL output sets `kAudioUnitProperty_StreamFormat` on the AudioUnit's
+            // input scope without modifying the hardware device's nominal sample rate. Feeding the
+            // remote stream's native rate (typically 48 kHz) directly with `BufferSize::Default` lets
+            // CoreAudio's native AudioConverter handle 96 kHz / 44.1 kHz / 192 kHz hardware cleanly,
+            // bypassing software linear upsampling and avoiding 96 kHz Fixed buffer-size crackling.
+            config.sample_rate = cpal::SampleRate(format0.sample_rate);
+            config.buffer_size = cpal::BufferSize::Default;
+        }
+        #[cfg(not(any(target_os = "android", target_os = "ios", target_os = "macos")))]
         {
             // Keep callback period ~5.33 ms at both 48 kHz (256 frames) and 96 kHz (512 frames)
-            // for comfortable CoreAudio/WASAPI real-time headroom under 120 Hz Metal rendering.
+            // for comfortable WASAPI real-time headroom.
             let frames = if config.sample_rate.0 > 48_000 { 512 } else { 256 };
             config.buffer_size = cpal::BufferSize::Fixed(frames);
         }
 
+        let mut try_build_stream = |stream_cfg: &StreamConfig| -> ResultType<()> {
+            let mut build = |cfg: StreamConfig| match sample_format {
+                cpal::SampleFormat::I8 => self.build_output_stream::<i8>(&cfg, &device),
+                cpal::SampleFormat::I16 => self.build_output_stream::<i16>(&cfg, &device),
+                cpal::SampleFormat::I32 => self.build_output_stream::<i32>(&cfg, &device),
+                cpal::SampleFormat::I64 => self.build_output_stream::<i64>(&cfg, &device),
+                cpal::SampleFormat::U8 => self.build_output_stream::<u8>(&cfg, &device),
+                cpal::SampleFormat::U16 => self.build_output_stream::<u16>(&cfg, &device),
+                cpal::SampleFormat::U32 => self.build_output_stream::<u32>(&cfg, &device),
+                cpal::SampleFormat::U64 => self.build_output_stream::<u64>(&cfg, &device),
+                cpal::SampleFormat::F32 => self.build_output_stream::<f32>(&cfg, &device),
+                cpal::SampleFormat::F64 => self.build_output_stream::<f64>(&cfg, &device),
+                f => bail!("unsupported audio format: {:?}", f),
+            };
+            if stream_cfg.channels > format0.channels as _ {
+                let no_rechannel_config = StreamConfig {
+                    channels: format0.channels as _,
+                    ..stream_cfg.clone()
+                };
+                if build(no_rechannel_config).is_err() {
+                    build(stream_cfg.clone())?;
+                }
+            } else {
+                build(stream_cfg.clone())?;
+            }
+            Ok(())
+        };
+
+        if let Err(err) = try_build_stream(&config) {
+            if config.sample_rate.0 != default_sample_rate {
+                log::warn!(
+                    "CoreAudio stream at remote rate {}Hz failed ({err:#}); falling back to device default {}Hz",
+                    config.sample_rate.0,
+                    default_sample_rate
+                );
+                config.sample_rate = cpal::SampleRate(default_sample_rate);
+                try_build_stream(&config)?;
+            } else {
+                return Err(err);
+            }
+        }
         self.sample_rate = (format0.sample_rate, config.sample_rate.0);
         let audio_resampler = create_audio_resampler(
-            format0.sample_rate, config.sample_rate.0, format0.channels as _,
+            format0.sample_rate,
+            config.sample_rate.0,
+            format0.channels as _,
         )?;
-        let mut build_output_stream = |config: StreamConfig| match sample_format {
-            cpal::SampleFormat::I8 => self.build_output_stream::<i8>(&config, &device),
-            cpal::SampleFormat::I16 => self.build_output_stream::<i16>(&config, &device),
-            cpal::SampleFormat::I32 => self.build_output_stream::<i32>(&config, &device),
-            cpal::SampleFormat::I64 => self.build_output_stream::<i64>(&config, &device),
-            cpal::SampleFormat::U8 => self.build_output_stream::<u8>(&config, &device),
-            cpal::SampleFormat::U16 => self.build_output_stream::<u16>(&config, &device),
-            cpal::SampleFormat::U32 => self.build_output_stream::<u32>(&config, &device),
-            cpal::SampleFormat::U64 => self.build_output_stream::<u64>(&config, &device),
-            cpal::SampleFormat::F32 => self.build_output_stream::<f32>(&config, &device),
-            cpal::SampleFormat::F64 => self.build_output_stream::<f64>(&config, &device),
-            f => bail!("unsupported audio format: {:?}", f),
-        };
-        if config.channels > format0.channels as _ {
-            let no_rechannel_config = StreamConfig {
-                channels: format0.channels as _,
-                ..config.clone()
-            };
-            if let Err(_) = build_output_stream(no_rechannel_config) {
-                build_output_stream(config)?;
-            }
-        } else {
-            build_output_stream(config)?;
-        }
         #[cfg(target_os = "windows")]
         ensure_client_playback_unity_volume();
         self.audio_resampler = audio_resampler;
