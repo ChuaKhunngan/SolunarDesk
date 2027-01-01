@@ -385,6 +385,7 @@ pub enum Data {
     UserSid(Option<u32>),
     OnlineStatus(Option<(i64, bool)>),
     SignalV2QueryOnline(Vec<String>, Option<(Vec<String>, Vec<String>)>),
+    SignalV2SessionExchange(String, Vec<u8>, Option<Result<Option<Vec<u8>>, String>>),
     Config((String, Option<String>)),
     Options(Option<HashMap<String, String>>),
     NatType(Option<i32>),
@@ -987,6 +988,24 @@ async fn handle(data: Data, stream: &mut Connection) {
             allow_err!(
                 stream
                     .send(&Data::SignalV2QueryOnline(Vec::new(), res))
+                    .await
+            );
+        }
+        Data::SignalV2SessionExchange(peer_id, req_bytes, None) => {
+            let res = crate::signal_v2_bridge::send_session_request_local(
+                &peer_id,
+                &req_bytes,
+                crate::signal_v2_bridge::SIGNAL_PERSISTENT_REPLY_TIMEOUT,
+            )
+            .await
+            .map_err(|e| e.to_string());
+            allow_err!(
+                stream
+                    .send(&Data::SignalV2SessionExchange(
+                        String::new(),
+                        Vec::new(),
+                        Some(res),
+                    ))
                     .await
             );
         }
@@ -1925,6 +1944,21 @@ pub async fn query_signal_v2_online(
         return Ok(res);
     }
     bail!("signal_v2 IPC online query returned no result");
+}
+
+pub async fn send_signal_v2_session_req(
+    peer_id: String,
+    req_bytes: Vec<u8>,
+    ms_timeout: u64,
+) -> ResultType<Option<Vec<u8>>> {
+    // Fast connect timeout so portable mode (no --server pipe) falls back promptly.
+    let mut c = connect(1_500, "").await?;
+    c.send(&Data::SignalV2SessionExchange(peer_id, req_bytes, None))
+        .await?;
+    if let Some(Data::SignalV2SessionExchange(_, _, Some(res))) = c.next_timeout(ms_timeout).await? {
+        return res.map_err(|e| hbb_common::anyhow::anyhow!(e));
+    }
+    bail!("signal_v2 IPC session request returned no result");
 }
 
 pub async fn set_config_async(name: &str, value: String) -> ResultType<()> {

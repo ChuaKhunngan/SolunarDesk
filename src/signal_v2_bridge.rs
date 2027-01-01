@@ -108,10 +108,10 @@ pub const RELAY_OK: u8 = 0x00;
 const SIGNAL_CONNECT_TIMEOUT: Duration = Duration::from_secs(12);
 const SIGNAL_DIRECT_DNS_TIMEOUT: Duration = Duration::from_millis(1200);
 const SIGNAL_DIRECT_TCP_TIMEOUT: Duration = Duration::from_millis(2500);
-const SIGNAL_DIRECT_WS_TIMEOUT: Duration = Duration::from_millis(3000);
+const SIGNAL_DIRECT_WS_TIMEOUT: Duration = Duration::from_millis(6000);
 const RELAY_DIRECT_TCP_TIMEOUT: Duration = Duration::from_secs(3);
 const HOST_RELAY_PARK_TIMEOUT: Duration = Duration::from_millis(2200);
-const SIGNAL_PERSISTENT_REPLY_TIMEOUT: Duration = Duration::from_secs(8);
+pub(crate) const SIGNAL_PERSISTENT_REPLY_TIMEOUT: Duration = Duration::from_secs(8);
 const SIGNAL_REPLY_TIMEOUT: Duration = Duration::from_secs(10);
 const ECH_FAIL_COOLDOWN_MS: u64 = 10 * 60 * 1000;
 static LAST_ECH_FAIL_MS: AtomicU64 = AtomicU64::new(0);
@@ -533,6 +533,61 @@ pub(crate) async fn query_online_states_local(
         fetched_at: Instant::now(),
     });
     Ok((onlines, offlines))
+}
+
+/// Send a `Solunar Signal v2` session request strictly over this process's local
+/// persistent host WSS connection (used by `--server` IPC handler in split-process
+/// installed mode so GUI clicks reuse the already-authenticated WSS without a cold
+/// TLS/WSS handshake + auth registration).
+pub(crate) async fn send_session_request_local(
+    peer_id: &str,
+    req_bytes: &[u8],
+    reply_timeout: Duration,
+) -> ResultType<Option<Vec<u8>>> {
+    if !is_enabled() {
+        bail!("signal_v2 disabled");
+    }
+    let env = SignalEnvelope::decode(req_bytes)
+        .map_err(|e| anyhow!("signal_v2 decode: {e:?}"))?;
+    let my_id = Config::get_id();
+    if env.from_id != my_id {
+        bail!(
+            "signal_v2 local session request from_id mismatch (got {}, server {})",
+            env.from_id,
+            my_id
+        );
+    }
+    let tx = session_signal_slot()
+        .lock()
+        .unwrap()
+        .clone()
+        .ok_or_else(|| anyhow!("signal_v2 host not connected"))?;
+    let (reply_tx, reply_rx) = oneshot::channel();
+    tx.send(SessionSignalReq {
+        peer_id: peer_id.to_owned(),
+        env,
+        reply: reply_tx,
+    })
+    .await
+    .map_err(|_| anyhow!("signal_v2 persistent session channel closed"))?;
+    match timeout(reply_timeout, reply_rx).await {
+        Ok(Ok(Ok(Some(reply_env)))) => {
+            let raw = reply_env
+                .encode()
+                .map_err(|e| anyhow!("signal_v2 reply encode: {e:?}"))?;
+            Ok(Some(raw))
+        }
+        Ok(Ok(Ok(None))) => Ok(None),
+        Ok(Ok(Err(err))) => Err(err),
+        Ok(Err(_)) => bail!("signal_v2 persistent session channel dropped"),
+        Err(_) => {
+            trigger_host_self_check();
+            bail!(
+                "signal_v2 persistent reply timeout ({}s)",
+                reply_timeout.as_secs()
+            );
+        }
+    }
 }
 
 async fn query_online_states_oneshot(
@@ -2919,6 +2974,65 @@ pub async fn try_connect_controller(
                         peer
                     );
                     trigger_host_self_check();
+                }
+            }
+        }
+    } else if peer != my_id {
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        {
+            let req = SignalEnvelope {
+                to_id: peer.to_owned(),
+                from_id: my_id.clone(),
+                msg_id,
+                ts_ms: msg_id,
+                ttl_ms: SIGNAL_REQ_TTL_MS,
+                suite_id: req_suite_id,
+                sig_alg: SigAlg::Ed25519,
+                kem_blob: req_kem_blob.clone(),
+                ciphertext: ctrl_udp_candidates.join(",").into_bytes(),
+            };
+            if let Ok(req_bytes) = req.encode() {
+                let ipc_timeout_ms = SIGNAL_PERSISTENT_REPLY_TIMEOUT.as_millis() as u64 + 1_500;
+                match crate::ipc::send_signal_v2_session_req(
+                    peer.to_owned(),
+                    req_bytes,
+                    ipc_timeout_ms,
+                )
+                .await
+                {
+                    Ok(Some(reply_bytes)) => match SignalEnvelope::decode(&reply_bytes) {
+                        Ok(env) => {
+                            log::info!(
+                                "signal_v2: sent session request to {} via --server IPC persistent {} (suite={:?}, ctrl_udp_candidates={:?})",
+                                peer,
+                                cfg.signal_addr,
+                                req_suite_id,
+                                ctrl_udp_candidates
+                            );
+                            used_client_id = my_id.clone();
+                            reply_opt = Some(env);
+                            need_fresh_retry = false;
+                        }
+                        Err(err) => {
+                            log::warn!(
+                                "signal_v2: --server IPC persistent WSS reply decode error for {} ({err:?}); retrying on fresh WSS",
+                                peer
+                            );
+                        }
+                    },
+                    Ok(None) => {
+                        log::info!(
+                            "signal_v2: peer {} reported offline via --server IPC persistent WSS; retrying once on fresh WSS after 600ms",
+                            peer
+                        );
+                        tokio::time::sleep(Duration::from_millis(600)).await;
+                    }
+                    Err(err) => {
+                        log::info!(
+                            "signal_v2: --server IPC persistent WSS session request unavailable/failed for {} ({err}); retrying on fresh WSS",
+                            peer
+                        );
+                    }
                 }
             }
         }
