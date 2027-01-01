@@ -111,7 +111,7 @@ const SIGNAL_DIRECT_TCP_TIMEOUT: Duration = Duration::from_millis(2500);
 const SIGNAL_DIRECT_WS_TIMEOUT: Duration = Duration::from_millis(3000);
 const RELAY_DIRECT_TCP_TIMEOUT: Duration = Duration::from_secs(3);
 const HOST_RELAY_PARK_TIMEOUT: Duration = Duration::from_millis(2200);
-const SIGNAL_PERSISTENT_REPLY_TIMEOUT: Duration = Duration::from_secs(4);
+const SIGNAL_PERSISTENT_REPLY_TIMEOUT: Duration = Duration::from_secs(8);
 const SIGNAL_REPLY_TIMEOUT: Duration = Duration::from_secs(10);
 const ECH_FAIL_COOLDOWN_MS: u64 = 10 * 60 * 1000;
 static LAST_ECH_FAIL_MS: AtomicU64 = AtomicU64::new(0);
@@ -1048,33 +1048,40 @@ async fn connect_ws_bypass_tun(addr: &str) -> ResultType<WsFramedStream> {
     let mut last_err = anyhow!("no direct target for {addr}");
     for target in targets {
         // 1) Try TLS 1.3 ECH first when DNS HTTPS RR published an ECHConfigList
-        //    (unless ECH recently timed out on this ISP, in which case skip straight to standard TLS).
-        if let Some(ref ech) = ech_config {
-            let ech_timeout_ms = ws_timeout_ms.min(1500);
-            match connect_direct_signal_tcp(target, SIGNAL_DIRECT_TCP_TIMEOUT).await {
-                Ok((tcp, route_desc)) => {
-                    match WsFramedStream::new_with_tcp_ech(addr, tcp, Some(ech), ech_timeout_ms).await {
-                        Ok(ws) => {
-                            LAST_ECH_FAIL_MS.store(0, Ordering::Relaxed);
-                            log::info!(
-                                "signal_v2: WSS connected directly via {route_desc} -> {target} (TLS ECH enabled)"
-                            );
-                            return Ok(ws);
-                        }
-                        Err(err) => {
-                            LAST_ECH_FAIL_MS.store(now_ms(), Ordering::Relaxed);
-                            log::info!(
-                                "signal_v2: direct ECH WSS failed via {route_desc} -> {target}: {err:#}; trying standard TLS (ECH cooldown 10m)"
-                            );
-                            last_err = anyhow!(
-                                "direct ECH WSS failed via {route_desc} -> {target}: {err:#}"
-                            );
+        //    (unless ECH recently timed out on this ISP or an earlier target in this loop,
+        //    in which case skip straight to standard TLS).
+        let ech_in_cooldown = {
+            let last = LAST_ECH_FAIL_MS.load(Ordering::Relaxed);
+            last > 0 && now_ms().saturating_sub(last) < ECH_FAIL_COOLDOWN_MS
+        };
+        if !ech_in_cooldown {
+            if let Some(ref ech) = ech_config {
+                let ech_timeout_ms = ws_timeout_ms.min(1500);
+                match connect_direct_signal_tcp(target, SIGNAL_DIRECT_TCP_TIMEOUT).await {
+                    Ok((tcp, route_desc)) => {
+                        match WsFramedStream::new_with_tcp_ech(addr, tcp, Some(ech), ech_timeout_ms).await {
+                            Ok(ws) => {
+                                LAST_ECH_FAIL_MS.store(0, Ordering::Relaxed);
+                                log::info!(
+                                    "signal_v2: WSS connected directly via {route_desc} -> {target} (TLS ECH enabled)"
+                                );
+                                return Ok(ws);
+                            }
+                            Err(err) => {
+                                LAST_ECH_FAIL_MS.store(now_ms(), Ordering::Relaxed);
+                                log::info!(
+                                    "signal_v2: direct ECH WSS failed via {route_desc} -> {target}: {err:#}; trying standard TLS (ECH cooldown 10m)"
+                                );
+                                last_err = anyhow!(
+                                    "direct ECH WSS failed via {route_desc} -> {target}: {err:#}"
+                                );
+                            }
                         }
                     }
-                }
-                Err(err) => {
-                    last_err = err;
-                    continue;
+                    Err(err) => {
+                        last_err = err;
+                        continue;
+                    }
                 }
             }
         }
@@ -1876,7 +1883,11 @@ async fn prepare_direct_udp_punch(
             push_unique_candidate(&mut candidates, egress);
         }
 
-        if port_symmetric || egress_varies() {
+        // Only spawn Birthday-Paradox extra sockets for truly port-symmetric NATs.
+        // Multi-egress cone NATs (egress_varies=true, port_symmetric=false) preserve ports
+        // across egresses and do not need 32 sockets (which causes ~1600 pkt/s UDP floods
+        // that can trigger firewall/CGNAT rate-limiting right before KCP handshake).
+        if port_symmetric {
             let more = spawn_birthday_sockets(HARD_NAT_EXTRA_BIRTHDAY_SOCKETS).await;
             extras.extend(more);
         }
@@ -2635,6 +2646,9 @@ async fn finish_controller_udp_punch(
         Ok(v) => v,
         Err(err) => {
             log::warn!("signal_v2: direct {family} KCP connect({peer_addr}) failed: {err}");
+            if !is_lan_ip(peer_addr.ip()) && !peer_addr.ip().is_loopback() {
+                crate::client::record_stalled_direct_ip(peer, peer_addr.ip());
+            }
             return None;
         }
     };
@@ -2777,10 +2791,14 @@ fn parse_relay_endpoint(endpoint: &str) -> String {
 }
 
 /// Controller-side opt-in connect path (direct UDP/KCP + direct TCP first; optional Relay fallback).
+/// Set `allow_relay = false` for background direct-only P2P probes (e.g. one-shot Relay -> Direct
+/// upgrade) so probes never dial the Relay server.
 pub async fn try_connect_controller(
     peer: &str,
     force_relay: bool,
+    allow_relay: bool,
 ) -> ResultType<Option<(Stream, String, &'static str, Option<Vec<u8>>, Option<KcpStream>, Option<IpAddr>)>> {
+    let force_relay = force_relay && allow_relay;
     let Some(cfg) = SignalV2Config::from_env() else {
         return Ok(None);
     };
@@ -2796,14 +2814,14 @@ pub async fn try_connect_controller(
 
     let t_start = Instant::now();
     let my_id = Config::get_id();
-    let msg_id = now_ms();
+    let mut msg_id = now_ms();
     // Use a distinct controller registration ID so opening a session (including
     // same-machine loopback or multi-tab control) never evicts our host listener.
     let client_id = format!("{my_id}:c:{:x}", msg_id & 0xFFFF_FFFF);
 
     // Pre-bind controller UDP sockets + Fake-IP-proof multi-egress STUN + UPnP for zero-relay P2P.
     // Skip when force_relay / session_relay_fallback is active to avoid wasted STUN probes and punch storms.
-    let ctrl_udp = if force_relay {
+    let mut ctrl_udp = if force_relay {
         None
     } else {
         prepare_direct_udp_punch(
@@ -2813,7 +2831,7 @@ pub async fn try_connect_controller(
         )
         .await
     };
-    let ctrl_udp_candidates: Vec<String> = ctrl_udp
+    let mut ctrl_udp_candidates: Vec<String> = ctrl_udp
         .as_ref()
         .map(|p| {
             p.all_candidates()
@@ -2918,6 +2936,32 @@ pub async fn try_connect_controller(
             }
         };
         sig.write_register(&client_id).await?;
+        // Refresh envelope timestamp (within SIGNAL_REQ_TTL_MS) and, if the retry
+        // took >5s, refresh local UDP sockets + STUN candidates so short-lived
+        // CGNAT mappings have not expired before punching begins.
+        msg_id = now_ms();
+        if !force_relay && t_start.elapsed() >= Duration::from_secs(5) {
+            log::info!(
+                "signal_v2: refreshing controller UDP STUN candidates before fresh-WSS retry (elapsed={}ms)",
+                t_start.elapsed().as_millis()
+            );
+            ctrl_udp = prepare_direct_udp_punch(
+                &cfg.signal_addr,
+                discover_local_ip_for(&cfg.signal_addr),
+                "controller",
+            )
+            .await;
+            ctrl_udp_candidates = ctrl_udp
+                .as_ref()
+                .map(|p| {
+                    p.all_candidates()
+                        .into_iter()
+                        .filter(|a| !is_lan_ip(a.ip()) || a.ip().is_loopback())
+                        .map(|a| a.to_string())
+                        .collect()
+                })
+                .unwrap_or_default();
+        }
         let req = SignalEnvelope {
             to_id: peer.to_owned(),
             from_id: client_id.clone(),
@@ -2971,17 +3015,19 @@ pub async fn try_connect_controller(
             .map(|a| !is_lan_ip(a.ip()) || a.ip().is_loopback())
             .unwrap_or(true)
     });
-    let has_relay = reply_payload
-        .ticket
-        .as_ref()
-        .is_some_and(|t| !t.endpoint.trim().is_empty());
+    let has_relay = allow_relay
+        && reply_payload
+            .ticket
+            .as_ref()
+            .is_some_and(|t| !t.endpoint.trim().is_empty());
     log::info!(
-        "signal_v2: peer {} advertised WAN direct candidates udp={:?} tcp={:?} has_relay={} force_relay={}",
+        "signal_v2: peer {} advertised WAN direct candidates udp={:?} tcp={:?} has_relay={} force_relay={} allow_relay={}",
         peer,
         udp_kcp_candidates,
         tcp_candidates,
         has_relay,
-        force_relay
+        force_relay,
+        allow_relay
     );
 
     let mut skip_direct = force_relay && has_relay;
@@ -3025,9 +3071,13 @@ pub async fn try_connect_controller(
     //   WITHOUT cancelling an in-flight direct punch/handshake. If the Relay is healthy,
     //   it wins cleanly right after 4s; if the Relay is unreachable, direct P2P keeps
     //   running for its full budget instead of being aborted.
-    let relay_ticket = reply_payload
-        .ticket
-        .filter(|t| !t.endpoint.trim().is_empty());
+    let relay_ticket = if allow_relay {
+        reply_payload
+            .ticket
+            .filter(|t| !t.endpoint.trim().is_empty())
+    } else {
+        None
+    };
     let has_udp_race = !skip_direct && ctrl_udp.is_some() && !udp_kcp_candidates.is_empty();
     let has_tcp_race = !skip_direct && !tcp_candidates.is_empty();
 
@@ -3058,6 +3108,11 @@ pub async fn try_connect_controller(
     };
     let relay_fut = async {
         let Some(ticket) = relay_ticket else {
+            if !allow_relay {
+                return Err(anyhow!(
+                    "signal_v2: direct-only probe failed for {peer}"
+                ));
+            }
             return Err(anyhow!(
                 "signal_v2: direct connection failed for {peer} and no Solunar Relay v2 is configured"
             ));

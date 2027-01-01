@@ -1845,9 +1845,12 @@ pub async fn punch_candidates(
         .map(|addr| addr.ip())
         .filter(|ip| !is_lan_ip(*ip))
         .collect();
-    // Several public IPs means the NAT is spreading flows. Keep spraying longer
-    // than the single-address punch; relay is already racing underneath.
-    let deadline = if public_ips.len() > 1 {
+    // Keep host-side listener alive for 8s (aligned with DIRECT_ACCEPT_TTL=10s) so
+    // 2-3s WSS reply transit + 1200B MTU verification never race against a 3s cutoff.
+    // Several public IPs on connector also gets 6s; relay is already racing underneath.
+    let deadline = if listen {
+        Duration::from_secs(8)
+    } else if public_ips.len() > 1 {
         Duration::from_secs(6)
     } else {
         Duration::from_secs(3)
@@ -2058,6 +2061,7 @@ pub async fn punch_candidates(
                         }
                     } else if ack.is_none() && mtu_ack.is_none() && n > 0 && n != PUNCH_PACKET_LEN {
                         if !accepts_from(&plan, from) && !seen_peers.contains(&from) {
+                            log::debug!("p2p: ignoring {n}B non-punch packet from unlisted peer {from}");
                             continue;
                         }
                         if rendezvous_message_is_nat_test(&bytes) {

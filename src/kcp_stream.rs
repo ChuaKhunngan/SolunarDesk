@@ -112,6 +112,8 @@ impl KcpStream {
         let udp_tx = udp_socket.clone();
         tokio::spawn(async move {
             let mut batch: Vec<hbb_common::bytes::Bytes> = Vec::with_capacity(32);
+            let mut first_tx_logged = false;
+            let mut tx_err_logged = false;
             loop {
                 let first = tokio::select! {
                     biased;
@@ -121,6 +123,14 @@ impl KcpStream {
                         None => break,
                     }
                 };
+                if !first_tx_logged {
+                    first_tx_logged = true;
+                    log::debug!(
+                        "kcp plugin udp_tx first datagram len={} peer={:?}",
+                        first.len(),
+                        udp_tx.peer_addr().ok()
+                    );
+                }
                 batch.clear();
                 let is_voice_pkt = |p: &[u8]| -> bool {
                     // Only apply per-packet AC_VO QoS toggling on low-rate LANE_INPUT (1)
@@ -131,7 +141,12 @@ impl KcpStream {
                 };
                 if is_voice_pkt(&first) {
                     if solunar_transport::direct_p2p::send_udp_voice(&udp_tx, &first).is_err() {
-                        let _ = udp_tx.send(&first).await;
+                        if let Err(err) = udp_tx.send(&first).await {
+                            if !tx_err_logged {
+                                tx_err_logged = true;
+                                log::warn!("kcp plugin udp_tx voice send failed: {err}");
+                            }
+                        }
                     }
                 } else {
                     batch.push(first);
@@ -155,7 +170,15 @@ impl KcpStream {
                 if !batch.is_empty() {
                     let sent = solunar_transport::direct_p2p::send_udp_batch(&udp_tx, &batch);
                     for rem in &batch[sent..] {
-                        if udp_tx.send(rem).await.is_err() {
+                        if let Err(err) = udp_tx.send(rem).await {
+                            if !tx_err_logged {
+                                tx_err_logged = true;
+                                log::warn!(
+                                    "kcp plugin udp_tx send failed (len={}, peer={:?}): {err}",
+                                    rem.len(),
+                                    udp_tx.peer_addr().ok()
+                                );
+                            }
                             tokio::time::sleep(std::time::Duration::from_millis(5)).await;
                             break;
                         }

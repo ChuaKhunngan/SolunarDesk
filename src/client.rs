@@ -606,7 +606,7 @@ impl Client {
         // bypassed only when the user explicitly switches to `rustdesk-native` profile).
         if crate::signal_v2_bridge::is_enabled() {
             let force_relay = interface.is_force_relay();
-            match crate::signal_v2_bridge::try_connect_controller(peer, force_relay).await {
+            match crate::signal_v2_bridge::try_connect_controller(peer, force_relay, allow_relay).await {
                 Ok(Some((conn, sig_addr, path_label, pk, kcp, direct_peer_ip))) => {
                     let is_direct = path_label != "Solunar-Relay-v2";
                     if is_direct {
