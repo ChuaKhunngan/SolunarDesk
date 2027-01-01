@@ -441,7 +441,9 @@ class _TerminalViewState extends State<TerminalView> {
                             ),
                             const SizedBox(width: 8),
                             PillTag(
-                              label: connected ? '● SSH' : '● 已断开',
+                              label: connected
+                                  ? '● SSH'
+                                  : '● ${st('已断开')}',
                               online: connected,
                             ),
                             if (jumpLabel != null) ...[

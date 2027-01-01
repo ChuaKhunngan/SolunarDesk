@@ -8,6 +8,8 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:xterm/xterm.dart';
 
+import '../i18n/solunar_i18n.dart';
+
 /// Supported proxy protocols for tunneling SSH / SFTP connections.
 enum SshProxyType {
   socks5,
@@ -675,13 +677,13 @@ class _BufferedSocketReader {
   Future<void> _waitForMore(DateTime deadline) async {
     final remaining = deadline.difference(DateTime.now());
     if (remaining <= Duration.zero) {
-      throw TimeoutException('代理握手超时');
+      throw TimeoutException(st('代理握手超时'));
     }
     final w = Completer<void>();
     _waiter = w;
     await w.future.timeout(remaining, onTimeout: () {
       if (identical(_waiter, w)) _waiter = null;
-      throw TimeoutException('代理握手超时');
+      throw TimeoutException(st('代理握手超时'));
     });
   }
 
@@ -689,7 +691,7 @@ class _BufferedSocketReader {
     while (_buffer.length < count) {
       if (_error != null) throw _error!;
       if (_done) {
-        throw const SocketException('代理连接在握手完成前已关闭');
+        throw SocketException(st('代理连接在握手完成前已关闭'));
       }
       await _waitForMore(deadline);
     }
@@ -717,11 +719,11 @@ class _BufferedSocketReader {
         return Uint8List.fromList(Uint8List.sublistView(all, 0, end));
       }
       if (current.length > maxBytes) {
-        throw const SocketException('HTTP 代理响应头过长');
+        throw SocketException(st('HTTP 代理响应头过长'));
       }
       if (_error != null) throw _error!;
       if (_done) {
-        throw const SocketException('HTTP 代理在返回完整响应前关闭了连接');
+        throw SocketException(st('HTTP 代理在返回完整响应前关闭了连接'));
       }
       await _waitForMore(deadline);
     }
@@ -811,15 +813,15 @@ class _ProxiedSshSocket implements SSHSocket {
 
 String _socks5ReplyMessage(int code) {
   return switch (code) {
-    0x01 => '一般性代理服务器故障',
-    0x02 => '代理规则禁止连接目标地址',
-    0x03 => '目标网络不可达',
-    0x04 => '目标主机不可达',
-    0x05 => '目标主机拒绝连接',
-    0x06 => 'TTL 已过期',
-    0x07 => '代理不支持 CONNECT 命令',
-    0x08 => '代理不支持该地址类型',
-    _ => '错误码 0x${code.toRadixString(16).padLeft(2, '0')}',
+    0x01 => st('一般性代理服务器故障'),
+    0x02 => st('代理规则禁止连接目标地址'),
+    0x03 => st('目标网络不可达'),
+    0x04 => st('目标主机不可达'),
+    0x05 => st('目标主机拒绝连接'),
+    0x06 => st('TTL 已过期'),
+    0x07 => st('代理不支持 CONNECT 命令'),
+    0x08 => st('代理不支持该地址类型'),
+    _ => st('错误码 0x{code}', {'code': code.toRadixString(16).padLeft(2, '0')}),
   };
 }
 
@@ -832,7 +834,7 @@ Future<SSHSocket> connectViaSshProxy(
   Duration timeout = const Duration(seconds: 12),
 }) async {
   if (!proxy.isValid) {
-    throw const FormatException('代理服务器地址或端口无效');
+    throw FormatException(st('代理服务器地址或端口无效'));
   }
   final deadline = DateTime.now().add(timeout);
   final socket = await Socket.connect(
@@ -888,18 +890,18 @@ Future<void> _handshakeSocks5(
   final greetingResp = await reader.readExact(2, deadline);
   if (greetingResp[0] != 0x05) {
     throw SocketException(
-      'SOCKS5 代理协议版本不匹配 (0x${greetingResp[0].toRadixString(16)})',
+      st('SOCKS5 代理协议版本不匹配 (0x{ver})', {'ver': greetingResp[0].toRadixString(16)}),
     );
   }
   final method = greetingResp[1];
   if (method == 0xFF) {
-    throw const SocketException('SOCKS5 代理拒绝了认证方式（可能需要用户名与密码）');
+    throw SocketException(st('SOCKS5 代理拒绝了认证方式（可能需要用户名与密码）'));
   }
   if (method == 0x02) {
     final userBytes = utf8.encode(proxy.username);
     final passBytes = utf8.encode(proxy.password);
     if (userBytes.length > 255 || passBytes.length > 255) {
-      throw const FormatException('SOCKS5 用户名或密码超过 255 字节');
+      throw FormatException(st('SOCKS5 用户名或密码超过 255 字节'));
     }
     final authReq = BytesBuilder(copy: false)
       ..addByte(0x01)
@@ -912,11 +914,11 @@ Future<void> _handshakeSocks5(
 
     final authResp = await reader.readExact(2, deadline);
     if (authResp[1] != 0x00) {
-      throw const SocketException('SOCKS5 代理用户名或密码认证失败');
+      throw SocketException(st('SOCKS5 代理用户名或密码认证失败'));
     }
   } else if (method != 0x00) {
     throw SocketException(
-      'SOCKS5 代理返回了不支持的认证方式 (0x${method.toRadixString(16)})',
+      st('SOCKS5 代理返回了不支持的认证方式 (0x{method})', {'method': method.toRadixString(16)}),
     );
   }
 
@@ -935,7 +937,7 @@ Future<void> _handshakeSocks5(
   } else {
     final hostBytes = utf8.encode(targetHost);
     if (hostBytes.isEmpty || hostBytes.length > 255) {
-      throw const FormatException('目标主机名长度无效');
+      throw FormatException(st('目标主机名长度无效'));
     }
     req.addByte(0x03); // DOMAINNAME (remote DNS resolution)
     req.addByte(hostBytes.length);
@@ -949,10 +951,12 @@ Future<void> _handshakeSocks5(
 
   final header = await reader.readExact(4, deadline);
   if (header[0] != 0x05) {
-    throw const SocketException('SOCKS5 代理响应格式无效');
+    throw SocketException(st('SOCKS5 代理响应格式无效'));
   }
   if (header[1] != 0x00) {
-    throw SocketException('SOCKS5 代理连接失败：${_socks5ReplyMessage(header[1])}');
+    throw SocketException(
+      st('SOCKS5 代理连接失败：{reason}', {'reason': _socks5ReplyMessage(header[1])}),
+    );
   }
 
   final atyp = header[3];
@@ -965,7 +969,7 @@ Future<void> _handshakeSocks5(
     await reader.readExact(lenByte[0] + 2, deadline);
   } else {
     throw SocketException(
-      'SOCKS5 代理返回了未知地址类型 (0x${atyp.toRadixString(16)})',
+      st('SOCKS5 代理返回了未知地址类型 (0x{atyp})', {'atyp': atyp.toRadixString(16)}),
     );
   }
 }
@@ -1003,7 +1007,9 @@ Future<void> _handshakeHttpConnect(
   final code = match != null ? int.tryParse(match.group(1)!) : null;
   if (code == null || code < 200 || code >= 300) {
     throw SocketException(
-      'HTTP 代理 CONNECT 失败：${statusLine.isNotEmpty ? statusLine : '无效响应'}',
+      st('HTTP 代理 CONNECT 失败：{status}', {
+        'status': statusLine.isNotEmpty ? statusLine : st('无效响应'),
+      }),
     );
   }
 }
@@ -1018,11 +1024,11 @@ class SolunarSshClientFactory {
   }) async {
     final host = profile.host.trim();
     if (host.isEmpty) {
-      throw const FormatException('SSH 主机地址不能为空');
+      throw FormatException(st('SSH 主机地址不能为空'));
     }
     final user = profile.username.trim();
     if (user.isEmpty) {
-      throw const FormatException('SSH 用户名不能为空');
+      throw FormatException(st('SSH 用户名不能为空'));
     }
 
     SSHClient? jumpClient;
@@ -1099,7 +1105,7 @@ class SolunarSshClientFactory {
     if (keyPath.isNotEmpty) {
       final keyFile = File(keyPath);
       if (!await keyFile.exists()) {
-        throw FileSystemException('找不到私钥文件', keyPath);
+        throw FileSystemException(st('找不到私钥文件'), keyPath);
       }
       final pem = await keyFile.readAsString();
       final passphrase =
@@ -1257,7 +1263,7 @@ class SolunarSshShellTab {
     if (!connected && !connecting) return;
     connected = false;
     connecting = false;
-    terminal.write('\r\n\x1b[33m[SSH] 会话已结束\x1b[0m\r\n');
+    terminal.write('\r\n\x1b[33m[SSH] ${st('会话已结束')}\x1b[0m\r\n');
     onStateChanged?.call();
   }
 

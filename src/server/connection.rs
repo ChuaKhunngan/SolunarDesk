@@ -383,6 +383,7 @@ pub struct Connection<'a> {
     hash: Hash,
     read_jobs: Vec<fs::TransferJob>,
     transfer_pacer: fs::TransferPacer,
+    is_lan: bool,
     timer: crate::RustDeskInterval,
     file_timer: crate::RustDeskInterval,
     file_transfer: Option<(String, bool)>,
@@ -645,6 +646,7 @@ impl Connection<'_> {
             hash,
             read_jobs: Vec::new(),
             transfer_pacer: fs::TransferPacer::new(fs::TransferNetworkProfile::WanDirect),
+            is_lan: false,
             timer: crate::rustdesk_interval(time::interval(SEC30)),
             file_timer: crate::rustdesk_interval(time::interval(SEC30)),
             file_transfer: None,
@@ -743,6 +745,7 @@ impl Connection<'_> {
         } else {
             fs::TransferNetworkProfile::WanDirect
         };
+        conn.is_lan = is_lan;
         conn.transfer_pacer.set_profile(transfer_profile);
         const FILE_LOG_INTERVAL: Duration = Duration::from_millis(200);
         let mut last_file_log = Instant::now() - FILE_LOG_INTERVAL;
@@ -1276,7 +1279,7 @@ impl Connection<'_> {
                         }
                     }
                     #[cfg(feature = "direct-video-deadlines")]
-                    if is_kcp && conn.is_remote() && conn.authorized && conn.stream.is_secured() {
+                    if is_kcp && conn.is_remote() && conn.authorized && (conn.stream.is_secured() || conn.is_lan) {
                         use super::video_deadline::Decision;
                         if let Some(message::Union::VideoFrame(vf)) = &value.union {
                             let display = vf.display as usize;
@@ -2613,7 +2616,7 @@ impl Connection<'_> {
         if !self.enroll_trusted_device(&mut res).await {
             return false;
         }
-        if self.authorized && self.is_remote() && self.stream.is_secured()
+        if self.authorized && self.is_remote() && (self.stream.is_secured() || self.is_lan)
             && self.lr.direct_input_lane && res.has_peer_info()
         {
             if let Some(sibling) = self.kcp_input.take() {

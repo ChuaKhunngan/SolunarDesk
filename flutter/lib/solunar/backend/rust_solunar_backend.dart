@@ -678,20 +678,26 @@ class RustSolunarBackend extends SolunarBackend {
       final isReady = connectStatus == 1;
       final becameReady = isReady && _lastConnectStatus != 1;
       _lastConnectStatus = connectStatus;
-      final idsChanged = allPeerIds.length != _lastQueriedPeerIds.length ||
-          !allPeerIds.containsAll(_lastQueriedPeerIds);
+      final directIpIds = allPeerIds
+          .where((id) => id.contains('.') || id.contains(':'))
+          .toList(growable: false);
+      final queryIds = isReady
+          ? allPeerIds.toList(growable: false)
+          : directIpIds;
+      final queryIdSet = queryIds.toSet();
+      final idsChanged = queryIdSet.length != _lastQueriedPeerIds.length ||
+          !queryIdSet.containsAll(_lastQueriedPeerIds);
       if (_isWindowForeground &&
-          isReady &&
-          allPeerIds.isNotEmpty &&
+          queryIds.isNotEmpty &&
           (becameReady ||
               idsChanged ||
               _forceOnlineQueryOnce ||
               now.difference(_lastOnlineQuery) >= _foregroundOnlinePollInterval)) {
         _lastOnlineQuery = now;
-        _lastQueriedPeerIds = allPeerIds;
+        _lastQueriedPeerIds = queryIdSet;
         _forceOnlineQueryOnce = false;
         try {
-          bind.queryOnlines(ids: allPeerIds.toList(growable: false));
+          bind.queryOnlines(ids: queryIds);
         } catch (_) {}
       }
       if (now.difference(_lastLanDiscover) >= const Duration(seconds: 60)) {

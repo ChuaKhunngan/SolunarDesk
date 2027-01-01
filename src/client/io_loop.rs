@@ -498,7 +498,7 @@ impl<T: InvokeUiSession> Remote<T> {
                                             self.handler.update_received(true);
                                         }
                                         self.data_count.fetch_add(bytes.len(), Ordering::Relaxed);
-                                        if cfg!(feature = "direct-input-lane") && direct && is_secured
+                                        if cfg!(feature = "direct-input-lane") && direct && (is_secured || is_lan)
                                             && !self.is_connected && conn_type == ConnType::DEFAULT_CONN
                                         {
                                             if let Some(kcp) = &kcp {

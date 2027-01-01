@@ -6679,6 +6679,38 @@ pub mod peer_online {
         ResultType, Stream,
     };
 
+    async fn probe_direct_peers(direct_ids: &[String]) -> (Vec<String>, Vec<String>) {
+        use hbb_common::{
+            config::RELAY_PORT,
+            futures::future::join_all,
+            tokio,
+        };
+        use super::check_port;
+        let probe_timeout = std::time::Duration::from_millis(600);
+        let futs = direct_ids.iter().map(|raw_id| {
+            let id = raw_id.clone();
+            let target = check_port(&id, RELAY_PORT + 1);
+            async move {
+                let online = matches!(
+                    tokio::time::timeout(probe_timeout, tokio::net::TcpStream::connect(&target)).await,
+                    Ok(Ok(_))
+                );
+                (id, online)
+            }
+        });
+        let results = join_all(futs).await;
+        let mut onlines = Vec::new();
+        let mut offlines = Vec::new();
+        for (id, online) in results {
+            if online {
+                onlines.push(id);
+            } else {
+                offlines.push(id);
+            }
+        }
+        (onlines, offlines)
+    }
+
     pub async fn query_online_states<F: FnOnce(Vec<String>, Vec<String>)>(ids: Vec<String>, f: F) {
         let test = false;
         if test {
@@ -6687,19 +6719,47 @@ pub mod peer_online {
             let offlines = onlines.drain((onlines.len() / 2)..).collect();
             f(onlines, offlines)
         } else {
-            let res = if crate::signal_v2_bridge::is_enabled() {
-                let v2_timeout = std::time::Duration::from_millis(8_000);
-                crate::signal_v2_bridge::query_online_states(&ids, v2_timeout).await
-            } else {
-                let query_timeout = std::time::Duration::from_millis(3_000);
-                query_online_states_(&ids, query_timeout).await
+            let mut direct_ids = Vec::new();
+            let mut wan_ids = Vec::new();
+            for id in ids {
+                if hbb_common::is_ip_str(&id) || hbb_common::is_domain_port_str(&id) {
+                    direct_ids.push(id);
+                } else {
+                    wan_ids.push(id);
+                }
+            }
+            let direct_fut = async {
+                if direct_ids.is_empty() {
+                    (Vec::new(), Vec::new())
+                } else {
+                    probe_direct_peers(&direct_ids).await
+                }
             };
-            match res {
-                Ok((onlines, offlines)) => {
-                    f(onlines, offlines);
+            let wan_fut = async {
+                if wan_ids.is_empty() {
+                    Ok((Vec::new(), Vec::new()))
+                } else if crate::signal_v2_bridge::is_enabled() {
+                    let v2_timeout = std::time::Duration::from_millis(8_000);
+                    crate::signal_v2_bridge::query_online_states(&wan_ids, v2_timeout).await
+                } else {
+                    let query_timeout = std::time::Duration::from_millis(3_000);
+                    query_online_states_(&wan_ids, query_timeout).await
+                }
+            };
+            let ((direct_onlines, direct_offlines), wan_res) = hbb_common::tokio::join!(direct_fut, wan_fut);
+            match wan_res {
+                Ok((mut onlines, mut offlines)) => {
+                    onlines.extend(direct_onlines);
+                    offlines.extend(direct_offlines);
+                    if !onlines.is_empty() || !offlines.is_empty() {
+                        f(onlines, offlines);
+                    }
                 }
                 Err(e) => {
-                    log::debug!("query onlines, {}", &e);
+                    log::debug!("query onlines (wan), {}", &e);
+                    if !direct_onlines.is_empty() || !direct_offlines.is_empty() {
+                        f(direct_onlines, direct_offlines);
+                    }
                 }
             }
         }
@@ -6927,13 +6987,13 @@ async fn udp_nat_connect(
 }
 
 /// Lightweight 1-RTT direct-IP UDP/KCP (SLNP) rendezvous with `direct_server`.
-/// Falls back to `None` within ~350ms if the remote host is older or blocks UDP.
+/// Falls back to `None` within ~700ms if the remote host is older or blocks UDP.
 async fn try_direct_ip_udp_kcp(target: SocketAddr) -> Option<(Stream, KcpStream)> {
     const PROBE_MAGIC: &[u8; 12] = b"SLNR_DIR_UDP";
     const ACK_MAGIC: &[u8; 12] = b"SLNR_DIR_ACK";
     let bind_addr = if target.is_ipv6() { "[::]:0" } else { "0.0.0.0:0" };
-    let sock = UdpSocket::bind(bind_addr).await.ok()?;
-    solunar_transport::direct_p2p::bind_udp_to_physical_nic_for(&sock, target);
+    let mut sock = UdpSocket::bind(bind_addr).await.ok()?;
+    let bound_nic = solunar_transport::direct_p2p::bind_udp_to_physical_nic_for(&sock, target);
 
     let nonce: u32 = rand::random();
     let mut req = [0u8; 16];
@@ -6942,11 +7002,29 @@ async fn try_direct_ip_udp_kcp(target: SocketAddr) -> Option<(Stream, KcpStream)
 
     let mut buf = [0u8; 64];
     let mut session_port: Option<u16> = None;
-    for attempt in 0..2 {
-        if sock.send_to(&req, target).await.is_err() {
+    let attempts = if bound_nic.is_some() { 3 } else { 2 };
+    for attempt in 0..attempts {
+        // If physical-NIC binding on the primary interface got no reply (e.g. LAN target
+        // lives on a secondary Ethernet/Thunderbolt NIC), fall back to an OS-routed socket.
+        if attempt == 2 {
+            if let Ok(alt) = UdpSocket::bind(bind_addr).await {
+                sock = alt;
+            } else {
+                break;
+            }
+        }
+        if let Err(err) = sock.send_to(&req, target).await {
+            log::debug!("direct ip udp probe send to {} failed (attempt {}): {}", target, attempt, err);
+            if attempt == 0 && bound_nic.is_some() {
+                continue;
+            }
             return None;
         }
-        let wait_ms = if attempt == 0 { 150 } else { 200 };
+        let wait_ms = match attempt {
+            0 => 200,
+            1 => 250,
+            _ => 250,
+        };
         let deadline = Instant::now() + Duration::from_millis(wait_ms);
         loop {
             let rem = deadline.saturating_duration_since(Instant::now());
@@ -6973,12 +7051,22 @@ async fn try_direct_ip_udp_kcp(target: SocketAddr) -> Option<(Stream, KcpStream)
         }
     }
 
-    let session_addr = SocketAddr::new(target.ip(), session_port?);
-    sock.connect(session_addr).await.ok()?;
-    let (kcp, stream) = KcpStream::connect(Arc::new(sock), Duration::from_millis(2000))
-        .await
-        .ok()?;
-    Some((stream, kcp))
+    let Some(port) = session_port else {
+        log::debug!("direct ip udp probe to {} timed out without SLNR_DIR_ACK; falling back to TCP", target);
+        return None;
+    };
+    let session_addr = SocketAddr::new(target.ip(), port);
+    if let Err(err) = sock.connect(session_addr).await {
+        log::debug!("direct ip udp connect to {} failed: {}", session_addr, err);
+        return None;
+    }
+    match KcpStream::connect(Arc::new(sock), Duration::from_millis(2000)).await {
+        Ok((kcp, stream)) => Some((stream, kcp)),
+        Err(err) => {
+            log::debug!("direct ip KCP handshake with {} failed: {}", session_addr, err);
+            None
+        }
+    }
 }
 
 async fn kcp_connect_only(

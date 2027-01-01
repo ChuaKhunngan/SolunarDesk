@@ -1725,6 +1725,8 @@ fn spawn_direct_udp_server(
             let Ok(session_sock) = tokio::net::UdpSocket::bind(bind_addr).await else {
                 continue;
             };
+            // Ensure LAN/direct KCP session sockets bypass any active proxy TUN.
+            solunar_transport::direct_p2p::bind_udp_to_physical_nic_for(&session_sock, client_addr);
             let Ok(session_port) = session_sock.local_addr().map(|a| a.port()) else {
                 continue;
             };
@@ -1735,9 +1737,15 @@ fn spawn_direct_udp_server(
             ack[..12].copy_from_slice(ACK_MAGIC);
             ack[12..14].copy_from_slice(&session_port.to_be_bytes());
             ack[14..18].copy_from_slice(&nonce);
-            if sock.send_to(&ack, client_addr).await.is_err() {
+            if let Err(err) = sock.send_to(&ack, client_addr).await {
+                log::debug!("Direct UDP/KCP ack to {} failed: {}", client_addr, err);
                 continue;
             }
+            log::debug!(
+                "Direct UDP/KCP probe from {} -> allocated session port {}",
+                client_addr,
+                session_port
+            );
             let server_udp = server.clone();
             tokio::spawn(async move {
                 let kcp_udp = Arc::new(session_sock);

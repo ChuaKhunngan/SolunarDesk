@@ -999,7 +999,7 @@ class _FilesViewState extends State<FilesView> {
         content: Text(
           selected.length == 1
               ? selected.first.name
-              : '${selected.length} items',
+              : st('{n} 项', {'n': '${selected.length}'}),
         ),
         actions: [
           TextButton(
@@ -1020,11 +1020,7 @@ class _FilesViewState extends State<FilesView> {
         final sftp = _sftpClient;
         if (sftp == null) return;
         for (final item in selected) {
-          if (item.isDir) {
-            await sftp.rmdir(item.fullPath);
-          } else {
-            await sftp.remove(item.fullPath);
-          }
+          await _deleteRemoteEntry(sftp, item.fullPath, isDir: item.isDir);
         }
         await _refreshRemote();
       } else {
@@ -1040,6 +1036,35 @@ class _FilesViewState extends State<FilesView> {
     } catch (e) {
       widget.state.showToast('$e');
     }
+  }
+
+  /// Recursively removes a remote SFTP file or directory. Standard SFTP
+  /// `rmdir` rejects non-empty directories, so children must be deleted first.
+  /// Symlinks are unlinked directly without recursing into their targets.
+  Future<void> _deleteRemoteEntry(
+    SftpClient sftp,
+    String fullPath, {
+    required bool isDir,
+  }) async {
+    if (!isDir) {
+      await sftp.remove(fullPath);
+      return;
+    }
+    final entries = await sftp.listdir(fullPath);
+    for (final entry in entries) {
+      final name = entry.filename;
+      if (name == '.' || name == '..') continue;
+      final childPath = fullPath == '/' || fullPath.endsWith('/')
+          ? '$fullPath$name'
+          : '$fullPath/$name';
+      final isLink = entry.attr.isSymbolicLink;
+      if (entry.attr.isDirectory && !isLink) {
+        await _deleteRemoteEntry(sftp, childPath, isDir: true);
+      } else {
+        await sftp.remove(childPath);
+      }
+    }
+    await sftp.rmdir(fullPath);
   }
 
   Future<void> _renameItem(SshFileItem item, {required bool remote}) async {
