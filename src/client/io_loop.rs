@@ -700,11 +700,23 @@ impl<T: InvokeUiSession> Remote<T> {
                                     let short_lived =
                                         session_started_at.elapsed() < Duration::from_secs(60);
                                     if direct_initial_stalled || upgraded || short_lived {
-                                        let stalled_ip = {
+                                        let (stalled_ip, retries, escalate_to_relay) = {
                                             let mut lc = self.handler.lc.write().unwrap();
-                                            lc.set_direct_failure(1);
-                                            lc.session_relay_fallback = true;
-                                            lc.last_direct_peer_ip
+                                            let ip = lc.last_direct_peer_ip;
+                                            let can_rotate_wan = !is_lan
+                                                && ip.is_some()
+                                                && !upgraded
+                                                && lc.direct_egress_retries
+                                                    < client::MAX_WAN_EGRESS_ROTATIONS;
+                                            if can_rotate_wan {
+                                                lc.direct_egress_retries =
+                                                    lc.direct_egress_retries.saturating_add(1);
+                                                (ip, lc.direct_egress_retries, false)
+                                            } else {
+                                                lc.set_direct_failure(1);
+                                                lc.session_relay_fallback = true;
+                                                (ip, lc.direct_egress_retries, true)
+                                            }
                                         };
                                         if !is_lan {
                                             if let Some(ip) = stalled_ip {
@@ -714,13 +726,21 @@ impl<T: InvokeUiSession> Remote<T> {
                                                 );
                                             }
                                         }
-                                        log::info!(
-                                            "p2p: direct link stalled after {}s (initial_blackhole={direct_initial_stalled}, upgraded={upgraded}, peer_ip={stalled_ip:?}); falling back to relay for this session",
-                                            session_started_at.elapsed().as_secs()
-                                        );
-                                        self.handler
-                                            .relay_upgrade_done
-                                            .store(true, Ordering::Release);
+                                        if escalate_to_relay {
+                                            log::info!(
+                                                "p2p: direct link stalled after {}s (initial_blackhole={direct_initial_stalled}, upgraded={upgraded}, peer_ip={stalled_ip:?}, wan_rotations={retries}); falling back to optional relay if configured",
+                                                session_started_at.elapsed().as_secs()
+                                            );
+                                            self.handler
+                                                .relay_upgrade_done
+                                                .store(true, Ordering::Release);
+                                        } else {
+                                            log::info!(
+                                                "p2p: WAN direct egress {stalled_ip:?} stalled after {}s (rotation {retries}/{}); demoting this IP and retrying remaining WAN egresses",
+                                                session_started_at.elapsed().as_secs(),
+                                                client::MAX_WAN_EGRESS_ROTATIONS
+                                            );
+                                        }
                                     }
                                 }
                                 log::info!("Peer stopped answering, reconnecting");
@@ -2225,6 +2245,7 @@ impl<T: InvokeUiSession> Remote<T> {
                             let (is_direct_session, prev_failures, peer_ip) = {
                                 let mut lc = self.handler.lc.write().unwrap();
                                 lc.awaiting_user_auth = false;
+                                lc.direct_egress_retries = 0;
                                 (lc.direct == Some(true), lc.direct_failures, lc.last_direct_peer_ip)
                             };
                             if is_direct_session && !self.handler.is_force_relay() {
@@ -2233,7 +2254,7 @@ impl<T: InvokeUiSession> Remote<T> {
                                     self.handler.lc.write().unwrap().set_direct_failure(0);
                                 }
                                 if let Some(ip) = peer_ip {
-                                    client::clear_stalled_direct_ip(&self.handler.get_id(), ip);
+                                    client::record_verified_direct_ip(&self.handler.get_id(), ip);
                                 }
                             }
                         }

@@ -57,10 +57,24 @@ class SolunarSidebar extends StatelessWidget {
                         ],
                         const SizedBox(height: 14),
                         _ControlSwitchCard(
+                          icon: state.wanMode
+                              ? Icons.public_rounded
+                              : Icons.lan_outlined,
+                          title: state.wanMode ? st('公网模式') : st('局域网模式'),
+                          description: state.wanMode
+                              ? st('已开启 · 启用公网穿透与 9 位设备 ID')
+                              : st('默认局域网直连 · 零云端信令，通过本机 IP 连接'),
+                          value: state.wanMode,
+                          onChanged: state.setWanMode,
+                        ),
+                        const SizedBox(height: 10),
+                        _ControlSwitchCard(
                           icon: Icons.shield_outlined,
                           title: st('允许被控'),
                           description: state.allowControl
-                              ? st('已开启 · 他人可通过本机 ID 发起连接')
+                              ? (state.wanMode
+                                  ? st('已开启 · 他人可通过本机 ID 发起连接')
+                                  : st('已开启 · 同局域网设备可通过本机 IP 发起连接'))
                               : st('已暂停 · 拒绝所有新的远程接入请求'),
                           value: state.allowControl,
                           onChanged: state.setAllowControl,
@@ -162,7 +176,7 @@ class _LocalHostCard extends StatelessWidget {
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Text(st('本机桌面'),
+              Text(state.wanMode ? st('本机桌面 · 公网') : st('本机桌面 · 局域网'),
                   style: TextStyle(
                       fontSize: 11,
                       fontWeight: FontWeight.w600,
@@ -186,7 +200,11 @@ class _LocalHostCard extends StatelessWidget {
                   fit: BoxFit.scaleDown,
                   alignment: Alignment.centerLeft,
                   child: Text(
-                    state.localId,
+                    state.wanMode
+                        ? state.localId
+                        : (state.localLanIp.isNotEmpty
+                            ? state.localLanIp
+                            : st('未检测到局域网 IP')),
                     maxLines: 1,
                     style: TextStyle(
                       fontFamily: SolunarTheme.monoFont,
@@ -203,10 +221,18 @@ class _LocalHostCard extends StatelessWidget {
                 icon: Icons.copy_rounded,
                 size: 26,
                 iconSize: 14,
-                tooltip: st('复制本机 ID'),
+                tooltip: state.wanMode ? st('复制本机 ID') : st('复制本机局域网 IP'),
                 onPressed: () {
-                  Clipboard.setData(ClipboardData(text: state.localId));
-                  state.showToast(st('已复制本机 ID：{id}', {'id': state.localId}));
+                  if (state.wanMode) {
+                    Clipboard.setData(ClipboardData(text: state.localId));
+                    state.showToast(st('已复制本机 ID：{id}', {'id': state.localId}));
+                  } else if (state.localLanIp.isNotEmpty) {
+                    Clipboard.setData(ClipboardData(text: state.localLanIp));
+                    state.showToast(st('已复制局域网 IP：{ip}', {'ip': state.localLanIp}));
+                  } else {
+                    state.refreshLocalLanIp();
+                    state.showToast(st('未检测到局域网 IP'));
+                  }
                 },
               ),
             ],

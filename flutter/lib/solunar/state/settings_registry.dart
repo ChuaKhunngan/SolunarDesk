@@ -37,6 +37,7 @@ class SettingsRegistry {
   static const List<SettingSpec> allSpecs = [
     // --- L1: System / Host / Node / Global Stream Defaults (SolunarDesk2.toml) ---
     SettingSpec(key: 'solunar-theme-mode', layer: SettingStorageLayer.serviceL1),
+    SettingSpec(key: 'solunar-wan-mode', layer: SettingStorageLayer.serviceL1, defaultTrue: false),
     SettingSpec(key: 'solunar-allow-control', layer: SettingStorageLayer.serviceL1, defaultTrue: true),
     SettingSpec(key: 'solunar-auto-mode', layer: SettingStorageLayer.serviceL1, defaultTrue: true),
     SettingSpec(key: 'solunar-net-profile', layer: SettingStorageLayer.serviceL1, autoManaged: true),

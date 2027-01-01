@@ -334,11 +334,8 @@ impl RendezvousMediator {
             direct_server(server_cloned).await;
         });
         crate::signal_v2_bridge::spawn_host_listener(server.clone());
-        #[cfg(target_os = "android")]
-        let start_lan_listening = true;
-        #[cfg(not(any(target_os = "android", target_os = "ios")))]
-        let start_lan_listening = crate::platform::is_installed();
-        if start_lan_listening {
+        #[cfg(not(target_os = "ios"))]
+        {
             std::thread::spawn(move || {
                 allow_err!(super::lan::start_listening());
             });
@@ -349,9 +346,9 @@ impl RendezvousMediator {
             let timeout = Arc::new(RwLock::new(CONNECT_TIMEOUT));
             let conn_start_time = Instant::now();
             *SOLVING_PK_MISMATCH.lock().await = "".to_owned();
-            if crate::signal_v2_bridge::is_enabled() {
-                // Signal v2 mode owns signaling and direct probing; suppress legacy
-                // hbbs/hbbr background polling so it does not compete or chatter.
+            if !crate::signal_v2_bridge::is_wan_mode_enabled() || crate::signal_v2_bridge::is_enabled() {
+                // LAN mode keeps all cloud signaling completely off; WAN Signal v2 mode
+                // owns signaling and direct probing. Suppress legacy hbbs/hbbr polling.
                 tokio::time::sleep(Duration::from_secs(2)).await;
                 continue;
             }
@@ -1791,10 +1788,14 @@ async fn direct_server(server: ServerPtr) {
     let mut udp_task: Option<tokio::task::JoinHandle<()>> = None;
     let mut port = 0;
     loop {
-        let disabled = !option2bool(
-            OPTION_DIRECT_SERVER,
-            &Config::get_option(OPTION_DIRECT_SERVER),
-        ) || option2bool("stop-service", &Config::get_option("stop-service"))
+        let wan_mode = crate::signal_v2_bridge::is_wan_mode_enabled();
+        let direct_enabled = !wan_mode
+            || option2bool(
+                OPTION_DIRECT_SERVER,
+                &Config::get_option(OPTION_DIRECT_SERVER),
+            );
+        let disabled = !direct_enabled
+            || option2bool("stop-service", &Config::get_option("stop-service"))
             || Config::get_option("solunar-allow-control") == "N";
         if !disabled && listener.is_none() {
             port = get_direct_port();

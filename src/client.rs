@@ -184,9 +184,15 @@ lazy_static::lazy_static! {
 /// connection completes the crypto handshake but stalls before delivering
 /// application data (e.g. multi-egress NAT / firewall UDP data blackhole).
 const STALLED_DIRECT_IP_TTL: Duration = Duration::from_secs(10 * 60);
+/// How long a verified-working WAN egress IP stays prioritized for a peer.
+const VERIFIED_DIRECT_IP_TTL: Duration = Duration::from_secs(30 * 60);
+/// Max distinct WAN egress IP rotations on stall before escalating to optional BYOR relay.
+pub(crate) const MAX_WAN_EGRESS_ROTATIONS: u8 = 4;
 
 lazy_static::lazy_static! {
     static ref STALLED_DIRECT_IPS: Mutex<HashMap<(String, std::net::IpAddr), Instant>> =
+        Mutex::new(HashMap::new());
+    static ref VERIFIED_DIRECT_IPS: Mutex<HashMap<String, (std::net::IpAddr, Instant)>> =
         Mutex::new(HashMap::new());
 }
 
@@ -194,10 +200,44 @@ pub(crate) fn record_stalled_direct_ip(peer_id: &str, ip: std::net::IpAddr) {
     if base::fs::is_lan_ip(ip) || ip.is_unspecified() || ip.is_loopback() {
         return;
     }
+    clear_verified_direct_ip(peer_id, ip);
     let now = Instant::now();
     let mut map = STALLED_DIRECT_IPS.lock().unwrap();
     map.retain(|_, recorded_at| now.saturating_duration_since(*recorded_at) < STALLED_DIRECT_IP_TTL);
     map.insert((peer_id.to_owned(), ip), now);
+}
+
+pub(crate) fn record_verified_direct_ip(peer_id: &str, ip: std::net::IpAddr) {
+    if base::fs::is_lan_ip(ip) || ip.is_unspecified() || ip.is_loopback() {
+        return;
+    }
+    clear_stalled_direct_ip(peer_id, ip);
+    let now = Instant::now();
+    let mut map = VERIFIED_DIRECT_IPS.lock().unwrap();
+    map.retain(|_, (_, recorded_at)| now.saturating_duration_since(*recorded_at) < VERIFIED_DIRECT_IP_TTL);
+    map.insert(peer_id.to_owned(), (ip, now));
+}
+
+pub(crate) fn clear_verified_direct_ip(peer_id: &str, ip: std::net::IpAddr) {
+    let mut map = VERIFIED_DIRECT_IPS.lock().unwrap();
+    if let Some((saved_ip, _)) = map.get(peer_id) {
+        if *saved_ip == ip {
+            map.remove(peer_id);
+        }
+    }
+}
+
+pub(crate) fn get_verified_direct_ip(peer_id: &str) -> Option<std::net::IpAddr> {
+    let now = Instant::now();
+    let mut map = VERIFIED_DIRECT_IPS.lock().unwrap();
+    match map.get(peer_id).copied() {
+        Some((ip, recorded_at)) if now.saturating_duration_since(recorded_at) < VERIFIED_DIRECT_IP_TTL => Some(ip),
+        Some(_) => {
+            map.remove(peer_id);
+            None
+        }
+        None => None,
+    }
 }
 
 pub(crate) fn clear_stalled_direct_ip(peer_id: &str, ip: std::net::IpAddr) {
@@ -3851,6 +3891,9 @@ pub struct LoginConfigHandler {
     // In-memory session-only relay fallback armed after a direct link stalls
     // (e.g. post-handshake data blackhole). Never persisted to PeerConfig.
     pub session_relay_fallback: bool,
+    // Count of stalled WAN direct egress IPs demoted in this session before
+    // escalating to optional BYOR relay fallback.
+    pub direct_egress_retries: u8,
     // True while waiting on human input/approval (password, 2FA, remote accept),
     // pausing the post-handshake direct initial-data watchdog.
     pub awaiting_user_auth: bool,
@@ -3988,6 +4031,7 @@ impl LoginConfigHandler {
         self.policy_relay = self.peer_relay || Config::is_proxy();
         self.force_relay = self.policy_relay || use_ws();
         self.session_relay_fallback = false;
+        self.direct_egress_retries = 0;
         self.awaiting_user_auth = false;
         self.last_direct_peer_ip = None;
         if let Some((real_id, server, key)) = &self.other_server {

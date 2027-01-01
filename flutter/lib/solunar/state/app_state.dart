@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 import 'dart:math';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -467,6 +468,11 @@ class SolunarAppState extends ChangeNotifier {
       otpNumericOnly = _decodeBoolOption(otpNumRaw, defaultTrue: false);
     }
 
+    final wanRaw = await backend.readSetting('solunar-wan-mode');
+    if (wanRaw != null) {
+      wanMode = _decodeBoolOption(wanRaw, defaultTrue: false);
+    }
+    unawaited(refreshLocalLanIp());
     final autoRaw = await backend.readSetting('solunar-auto-mode');
     if (autoRaw != null) {
       autoNetworkMode = autoRaw == 'Y';
@@ -783,6 +789,8 @@ class SolunarAppState extends ChangeNotifier {
 
   // Local Host Card & Sidebar Dual Switches
   String localId = '482 910 374';
+  String localLanIp = '';
+  bool wanMode = false;
   bool allowControl = true;
   bool autoNetworkMode = true;
   bool pwVisible = false;
@@ -1604,6 +1612,86 @@ class SolunarAppState extends ChangeNotifier {
     allowControl = value;
     showToast(st(value ? '已开启允许被控' : '已暂停本机被控'));
     backend.setAllowControl(value);
+  }
+
+  void setWanMode(bool value) {
+    if (wanMode == value) return;
+    wanMode = value;
+    if (!value) {
+      unawaited(refreshLocalLanIp());
+    }
+    showToast(st(value ? '已切换至公网模式' : '已切换至局域网模式'));
+    notifyListeners();
+    unawaited(backend.syncSetting('solunar-wan-mode', value));
+  }
+
+  static bool _isVirtualInterface(String name) {
+    final lower = name.toLowerCase();
+    const prefixes = [
+      'utun',
+      'tun',
+      'tap',
+      'wg',
+      'tailscale',
+      'docker',
+      'br-',
+      'bridge',
+      'veth',
+      'lo',
+      'awdl',
+      'llw',
+      'anpi',
+      'vmnet',
+      'vboxnet',
+      'virbr',
+      'feth',
+      'gif',
+      'stf',
+    ];
+    return prefixes.any(lower.startsWith);
+  }
+
+  static int _lanIpPriority(String ip) {
+    final parts = ip.split('.');
+    if (parts.length != 4) return 0;
+    final a = int.tryParse(parts[0]) ?? -1;
+    final b = int.tryParse(parts[1]) ?? -1;
+    // Exclude CGNAT / proxy fake-IP ranges (198.18.0.0/15, 100.64.0.0/10).
+    if (a == 198 && (b == 18 || b == 19)) return 0;
+    if (a == 100 && b >= 64 && b <= 127) return 0;
+    if (a == 192 && b == 168) return 3;
+    if (a == 10) return 2;
+    if (a == 172 && b >= 16 && b <= 31) return 2;
+    return 1;
+  }
+
+  Future<void> refreshLocalLanIp() async {
+    try {
+      final interfaces = await NetworkInterface.list(
+        type: InternetAddressType.IPv4,
+        includeLoopback: false,
+        includeLinkLocal: false,
+      );
+      String bestIp = '';
+      int bestScore = -1;
+      for (final iface in interfaces) {
+        final isVirt = _isVirtualInterface(iface.name);
+        for (final addr in iface.addresses) {
+          final ip = addr.address.trim();
+          final prio = _lanIpPriority(ip);
+          if (prio == 0) continue;
+          final score = (isVirt ? 0 : 10) + prio;
+          if (score > bestScore) {
+            bestScore = score;
+            bestIp = ip;
+          }
+        }
+      }
+      if (bestIp != localLanIp) {
+        localLanIp = bestIp;
+        notifyListeners();
+      }
+    } catch (_) {}
   }
 
   static String _normalizeNetModule(String raw) {

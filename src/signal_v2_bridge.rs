@@ -69,7 +69,7 @@ use solunar_transport::stun::{
 };
 
 use crate::common::{create_symmetric_key_msg, decode_id_pk_dtls};
-use crate::kcp_stream::KcpStream;
+use crate::kcp_stream::{KcpOptions, KcpProfile, KcpStream};
 use crate::net_kernel::{current_profile, NetProfile};
 use crate::server::{ConnectionMeta, ServerPtr};
 
@@ -109,7 +109,7 @@ const SIGNAL_DIRECT_DNS_TIMEOUT: Duration = Duration::from_millis(1200);
 const SIGNAL_DIRECT_TCP_TIMEOUT: Duration = Duration::from_millis(2500);
 const SIGNAL_DIRECT_WS_TIMEOUT: Duration = Duration::from_millis(3000);
 const RELAY_DIRECT_TCP_TIMEOUT: Duration = Duration::from_secs(3);
-const SIGNAL_PERSISTENT_REPLY_TIMEOUT: Duration = Duration::from_secs(8);
+const SIGNAL_PERSISTENT_REPLY_TIMEOUT: Duration = Duration::from_secs(3);
 const SIGNAL_REPLY_TIMEOUT: Duration = Duration::from_secs(10);
 const SIGNAL_REQ_TTL_MS: u32 = 15_000;
 const STUN_PROBE_TIMEOUT: Duration = Duration::from_millis(1200);
@@ -301,9 +301,60 @@ fn normalize_v2_endpoint(raw: &str, default_port: u16) -> String {
     }
 }
 
+pub const OPTION_WAN_MODE: &str = "solunar-wan-mode";
+
+static WAN_MODE_NOTIFY: OnceLock<Arc<tokio::sync::Notify>> = OnceLock::new();
+
+fn wan_mode_notify() -> &'static Arc<tokio::sync::Notify> {
+    WAN_MODE_NOTIFY.get_or_init(|| Arc::new(tokio::sync::Notify::new()))
+}
+
+/// Wake the background host signal listener immediately when the user toggles
+/// between LAN mode (default OFF) and WAN mode (ON).
+pub fn notify_mode_changed() {
+    wan_mode_notify().notify_waiters();
+}
+
+/// Returns true when WAN mode is active; false means pure LAN mode (default).
+pub fn is_wan_mode_enabled() -> bool {
+    if let Ok(v) = std::env::var("SOLUNAR_WAN_MODE") {
+        let t = v.trim();
+        if !t.is_empty() {
+            return !matches!(
+                t.to_ascii_lowercase().as_str(),
+                "0" | "false" | "no" | "off" | "n"
+            );
+        }
+    }
+    if let Ok(v) = std::env::var("SOLUNAR_SIGNAL_V2") {
+        let t = v.trim();
+        if !t.is_empty()
+            && !matches!(
+                t.to_ascii_lowercase().as_str(),
+                "0" | "false" | "no" | "off" | "n"
+            )
+        {
+            return true;
+        }
+    }
+    let opt = Config::get_option(OPTION_WAN_MODE);
+    matches!(
+        opt.trim().to_ascii_uppercase().as_str(),
+        "Y" | "1" | "TRUE" | "ON"
+    )
+}
+
+fn kcp_options_for_peer(peer_addr: SocketAddr) -> KcpOptions {
+    if is_lan_ip(peer_addr.ip()) || peer_addr.ip().is_loopback() {
+        KcpOptions::default()
+    } else {
+        KcpOptions::with_profile(KcpProfile::WeakNetResilient, true)
+    }
+}
+
 impl SignalV2Config {
     pub fn from_env() -> Option<Self> {
-        if current_profile() == NetProfile::RustDeskNative {
+        if !is_wan_mode_enabled() || current_profile() == NetProfile::RustDeskNative {
             return None;
         }
         let opt = |k: &str| {
@@ -2510,7 +2561,8 @@ async fn finish_controller_udp_punch(
         log::warn!("signal_v2: direct {family} UDP connect({peer_addr}) failed: {err}");
         return None;
     }
-    let (kcp, mut conn) = match KcpStream::connect(sock, DIRECT_KCP_HANDSHAKE_TIMEOUT).await {
+    let kcp_opts = kcp_options_for_peer(peer_addr);
+    let (kcp, mut conn) = match KcpStream::connect_with_options(sock, DIRECT_KCP_HANDSHAKE_TIMEOUT, kcp_opts).await {
         Ok(v) => v,
         Err(err) => {
             log::warn!("signal_v2: direct {family} KCP connect({peer_addr}) failed: {err}");
@@ -2829,14 +2881,27 @@ pub async fn try_connect_controller(
     let (reply_payload, host_sign_pk) =
         open_host_reply_for_suite(&client_id, peer, msg_id, &ctrl_kem, &reply)?;
     verify_or_pin_host_pk(peer, &host_sign_pk)?;
-    let (mut tcp_candidates, mut udp_kcp_candidates, mbb_candidates) =
+    let (mut tcp_candidates, mut udp_kcp_candidates, mut mbb_candidates) =
         split_direct_candidates(&reply_payload.direct_endpoints);
+    // WAN mode is strictly decoupled from LAN RFC1918 addresses (loopback is
+    // preserved for local unit tests).
+    udp_kcp_candidates.retain(|a| !is_lan_ip(a.ip()) || a.ip().is_loopback());
+    tcp_candidates.retain(|s| {
+        s.parse::<SocketAddr>()
+            .map(|a| !is_lan_ip(a.ip()) || a.ip().is_loopback())
+            .unwrap_or(true)
+    });
+    mbb_candidates.retain(|s| {
+        s.parse::<SocketAddr>()
+            .map(|a| !is_lan_ip(a.ip()) || a.ip().is_loopback())
+            .unwrap_or(true)
+    });
     let has_relay = reply_payload
         .ticket
         .as_ref()
         .is_some_and(|t| !t.endpoint.trim().is_empty());
     log::info!(
-        "signal_v2: peer {} advertised direct candidates udp={:?} tcp={:?} has_relay={} force_relay={}",
+        "signal_v2: peer {} advertised WAN direct candidates udp={:?} tcp={:?} has_relay={} force_relay={}",
         peer,
         udp_kcp_candidates,
         tcp_candidates,
@@ -2848,12 +2913,10 @@ pub async fn try_connect_controller(
     if !skip_direct {
         let before_udp = udp_kcp_candidates.len();
         let before_tcp = tcp_candidates.len();
-        udp_kcp_candidates.retain(|a| {
-            is_lan_ip(a.ip()) || !crate::client::is_stalled_direct_ip(peer, a.ip())
-        });
+        udp_kcp_candidates.retain(|a| !crate::client::is_stalled_direct_ip(peer, a.ip()));
         tcp_candidates.retain(|s| {
             s.parse::<SocketAddr>()
-                .map(|a| is_lan_ip(a.ip()) || !crate::client::is_stalled_direct_ip(peer, a.ip()))
+                .map(|a| !crate::client::is_stalled_direct_ip(peer, a.ip()))
                 .unwrap_or(true)
         });
         let filtered = (before_udp - udp_kcp_candidates.len()) + (before_tcp - tcp_candidates.len());
@@ -2866,6 +2929,10 @@ pub async fn try_connect_controller(
             if udp_kcp_candidates.is_empty() && tcp_candidates.is_empty() && has_relay {
                 skip_direct = true;
             }
+        }
+        // Prioritize the last verified-working WAN egress IP for this peer.
+        if let Some(verified_ip) = crate::client::get_verified_direct_ip(peer) {
+            udp_kcp_candidates.sort_by_key(|a| if a.ip() == verified_ip { 0u8 } else { 1u8 });
         }
     }
     if skip_direct {
@@ -3032,18 +3099,26 @@ impl Drop for TaskAbortGuard {
 /// (switching Signal server, adding BYOR Relay, or toggling `rustdesk-native`) take
 /// effect automatically without restarting the app.
 pub fn spawn_host_listener(server: ServerPtr) {
-    warm_gateway();
     tokio::spawn(async move {
         const INITIAL_BACKOFF: Duration = Duration::from_secs(1);
         const MAX_BACKOFF: Duration = Duration::from_secs(30);
         const HEALTHY_RESET_SECS: u64 = 30;
         let mut backoff = INITIAL_BACKOFF;
+        let mut gateway_warmed = false;
         loop {
             let Some(cfg) = SignalV2Config::from_env() else {
-                tokio::time::sleep(Duration::from_secs(2)).await;
+                gateway_warmed = false;
+                tokio::select! {
+                    _ = tokio::time::sleep(Duration::from_secs(2)) => {}
+                    _ = wan_mode_notify().notified() => {}
+                }
                 backoff = INITIAL_BACKOFF;
                 continue;
             };
+            if !gateway_warmed {
+                warm_gateway();
+                gateway_warmed = true;
+            }
             let started_at = Instant::now();
             if let Err(err) = run_host_once(&server, &cfg).await {
                 if started_at.elapsed() >= Duration::from_secs(HEALTHY_RESET_SECS) {
@@ -3163,6 +3238,12 @@ async fn run_host_once(server: &ServerPtr, cfg: &SignalV2Config) -> ResultType<(
             .copied()
             .unwrap_or_else(|| Instant::now() + Duration::from_secs(3600));
         tokio::select! {
+            _ = wan_mode_notify().notified() => {
+                if !is_wan_mode_enabled() {
+                    log::info!("signal_v2: WAN mode disabled; closing host signal connection");
+                    return Ok(());
+                }
+            }
             _ = tokio::time::sleep_until(watchdog_deadline.into()), if awaiting_reply_since.is_some() => {
                 bail!(
                     "signal_v2 WSS keepalive/response timeout after {}s",
@@ -3627,10 +3708,11 @@ async fn handle_incoming_host_request(
                         log::warn!("signal_v2: host IPv4 UDP connect({peer_addr}) failed: {err}");
                         return;
                     }
-                    let stream = match KcpStream::accept(
+                    let stream = match KcpStream::accept_with_options(
                         kcp_udp,
                         DIRECT_KCP_HANDSHAKE_TIMEOUT,
                         win.init,
+                        kcp_options_for_peer(peer_addr),
                     )
                     .await
                     {
@@ -3696,10 +3778,11 @@ async fn handle_incoming_host_request(
                         log::warn!("signal_v2: host IPv6 UDP connect({peer_addr}) failed: {err}");
                         return;
                     }
-                    let stream = match KcpStream::accept(
+                    let stream = match KcpStream::accept_with_options(
                         kcp_udp,
                         DIRECT_KCP_HANDSHAKE_TIMEOUT,
                         win.init,
+                        kcp_options_for_peer(peer_addr),
                     )
                     .await
                     {

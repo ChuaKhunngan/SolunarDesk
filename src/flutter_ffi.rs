@@ -1094,9 +1094,13 @@ pub fn main_set_option(key: String, value: String) -> hbb_common::anyhow::Result
         crate::common::test_rendezvous_server();
     } else {
         let is_debug_mode = key == "solunar-debug-mode";
+        let is_wan_mode = key == crate::signal_v2_bridge::OPTION_WAN_MODE;
         set_option(key, value.clone());
         if is_debug_mode {
             hbb_common::set_debug_log_mode(value == "Y");
+        }
+        if is_wan_mode {
+            crate::signal_v2_bridge::notify_mode_changed();
         }
     }
     Ok(())

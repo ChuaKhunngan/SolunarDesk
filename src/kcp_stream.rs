@@ -6,10 +6,8 @@ use hbb_common::{
     tokio::{self, net::UdpSocket, sync::watch},
     ResultType, Stream,
 };
-use solunar_transport::{
-    plugin_loader::{PluginKcpSession, PluginRuntime},
-    KcpOptions,
-};
+pub use solunar_transport::{KcpOptions, KcpProfile};
+use solunar_transport::plugin_loader::{PluginKcpSession, PluginRuntime};
 
 /// Sibling lane opener supporting both built-in `solunar-transport` and external
 /// Mihomo-style C-ABI v4 `libsolunar_net` plugins.
@@ -234,7 +232,15 @@ impl KcpStream {
         timeout: std::time::Duration,
         init_packet: Option<BytesMut>,
     ) -> ResultType<(Self, Stream)> {
-        let opts = Self::options();
+        Self::accept_with_options(udp_socket, timeout, init_packet, Self::options()).await
+    }
+
+    pub async fn accept_with_options(
+        udp_socket: Arc<UdpSocket>,
+        timeout: std::time::Duration,
+        init_packet: Option<BytesMut>,
+        opts: KcpOptions,
+    ) -> ResultType<(Self, Stream)> {
         if let Some(rt) = crate::net_kernel::active_plugin_runtime() {
             return Self::establish_via_plugin(rt, udp_socket, true, timeout, init_packet, opts)
                 .await;
@@ -249,7 +255,14 @@ impl KcpStream {
         udp_socket: Arc<UdpSocket>,
         timeout: std::time::Duration,
     ) -> ResultType<(Self, Stream)> {
-        let opts = Self::options();
+        Self::connect_with_options(udp_socket, timeout, Self::options()).await
+    }
+
+    pub async fn connect_with_options(
+        udp_socket: Arc<UdpSocket>,
+        timeout: std::time::Duration,
+        opts: KcpOptions,
+    ) -> ResultType<(Self, Stream)> {
         if let Some(rt) = crate::net_kernel::active_plugin_runtime() {
             return Self::establish_via_plugin(rt, udp_socket, false, timeout, None, opts).await;
         }
