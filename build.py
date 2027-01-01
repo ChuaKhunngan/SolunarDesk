@@ -329,8 +329,8 @@ def get_features(args):
         features.append('flutter')
     if args.unix_file_copy_paste:
         features.append('unix-file-copy-paste')
-    if args.experimental_direct_transport or (
-        (windows or osx) and os.environ.get('EXPERIMENTAL_DIRECT_TRANSPORT') == 'true'
+    if windows or osx or args.experimental_direct_transport or (
+        os.environ.get('EXPERIMENTAL_DIRECT_TRANSPORT') == 'true'
     ):
         features.extend(['direct-input-lane', 'direct-video-deadlines'])
     # The backend is off at runtime until the user turns on allow-drm-capture, so every Linux

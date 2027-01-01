@@ -562,6 +562,8 @@ class HwndDirectPresenter {
   void SetUnderlayHwnd(HWND underlay) {
     underlay_hwnd_ = underlay;
     last_screen_rect_ = RECT{};
+    last_zoomed_ = (hwnd_ && IsWindow(hwnd_)) ? (IsZoomed(hwnd_) != FALSE) : false;
+    pending_post_zoom_sync_ = false;
   }
 
   HWND TakeUnderlayHwndForDestroy() {
@@ -591,10 +593,13 @@ class HwndDirectPresenter {
   void Clear() {
     pieces_.clear();
     active_ = false;
+    pending_post_zoom_sync_ = false;
     DetachVisualOnly();
   }
 
-  Win32SyncAction BuildSyncAction(bool destroy_underlay = false) {
+  Win32SyncAction BuildSyncAction(bool destroy_underlay = false,
+                                  bool* out_zoomed_changed = nullptr,
+                                  bool* out_size_changed = nullptr) {
     Win32SyncAction act{};
     act.hwnd = hwnd_;
     act.underlay_hwnd =
@@ -602,13 +607,38 @@ class HwndDirectPresenter {
     act.destroy_underlay = destroy_underlay;
     act.want_visible = active_ && visual_attached_ && !destroy_underlay;
     act.want_transparent = act.want_visible;
-    if (act.want_transparent != hwnd_transparent_applied_) {
+    const bool now_zoomed =
+        (hwnd_ && IsWindow(hwnd_)) ? (IsZoomed(hwnd_) != FALSE) : false;
+    const bool zoomed_changed = (now_zoomed != last_zoomed_);
+    const bool post_zoom_followup = pending_post_zoom_sync_ && !zoomed_changed;
+    if (zoomed_changed) {
+      last_zoomed_ = now_zoomed;
+      pending_post_zoom_sync_ = act.want_visible;
+    } else if (post_zoom_followup) {
+      pending_post_zoom_sync_ = false;
+    }
+    if (out_zoomed_changed) *out_zoomed_changed = zoomed_changed;
+    // Re-apply DWM transparency on Normal <-> Maximized transitions because
+    // Windows DWM can drop WCA_ACCENT_POLICY on the first maximize, leaving
+    // an opaque black host backdrop over the DirectComposition underlay.
+    if (act.want_transparent != hwnd_transparent_applied_ ||
+        (act.want_transparent && (zoomed_changed || post_zoom_followup))) {
       act.apply_transparency = true;
       hwnd_transparent_applied_ = act.want_transparent;
     }
+    bool size_changed = false;
     if (act.want_visible && hwnd_ && IsWindow(hwnd_)) {
-      GetHwndClientScreenRect(hwnd_, &last_screen_rect_);
+      RECT new_rc{};
+      if (GetHwndClientScreenRect(hwnd_, &new_rc)) {
+        const LONG old_w = last_screen_rect_.right - last_screen_rect_.left;
+        const LONG old_h = last_screen_rect_.bottom - last_screen_rect_.top;
+        const LONG new_w = new_rc.right - new_rc.left;
+        const LONG new_h = new_rc.bottom - new_rc.top;
+        size_changed = (new_w != old_w) || (new_h != old_h);
+        last_screen_rect_ = new_rc;
+      }
     }
+    if (out_size_changed) *out_size_changed = size_changed || post_zoom_followup;
     return act;
   }
 
@@ -1173,6 +1203,9 @@ class HwndDirectPresenter {
                                                DXGI_FORMAT_UNKNOWN, 0u))) {
         sc_width_ = width;
         sc_height_ = height;
+        if (dcomp_device_) {
+          dcomp_device_->Commit();
+        }
         return true;
       }
     }
@@ -1368,6 +1401,8 @@ class HwndDirectPresenter {
   bool dirty_ = false;
   bool visual_attached_ = false;
   bool hwnd_transparent_applied_ = false;
+  bool last_zoomed_ = false;
+  bool pending_post_zoom_sync_ = false;
 };
 
 class SolunarWinDirectManager {
@@ -1549,16 +1584,32 @@ class SolunarWinDirectManager {
     if (!hwnd) return;
     Win32SyncAction act{};
     bool has_act = false;
+    bool need_deferred_sync = false;
     {
       std::lock_guard<std::mutex> lock(mutex_);
       auto it = presenters_.find(hwnd);
       if (it != presenters_.end() && it->second) {
-        act = it->second->BuildSyncAction(false);
+        bool zoomed_changed = false;
+        bool size_changed = false;
+        act = it->second->BuildSyncAction(false, &zoomed_changed, &size_changed);
         has_act = true;
+        if (it->second->active() && (zoomed_changed || size_changed)) {
+          bool need_sync = false;
+          it->second->RenderAndPresent(tex_to_output_, output_textures_,
+                                       hdr_active_, max_cll_, max_fall_,
+                                       global_sharpness_, &need_sync);
+          if (zoomed_changed || need_sync) {
+            need_deferred_sync = true;
+          }
+        }
       }
     }
     if (has_act) {
       ExecuteWin32SyncOnUiThread(act);
+    }
+    if (need_deferred_sync && IsWindow(hwnd)) {
+      // Schedule one post-transition sync after DWM settles maximize/restore.
+      PostMessageW(hwnd, SOLUNAR_WM_DIRECT_SYNC, 0, 0);
     }
   }
 
