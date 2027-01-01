@@ -478,24 +478,24 @@ write_env_and_service() {
 
     cat > "${ENV_FILE}" <<EOF
 SOLUNAR_MODE=${ROLE}
-SOLUNAR_SIGNAL_LISTEN=${_sig_listen}
-SOLUNAR_SIGNAL_OWNERS_FILE=${OWNERS_FILE}
-SOLUNAR_RELAY_LISTEN=${_rel_listen}
+SOLUNAR_SIGNAL_BIND=${_sig_listen}
+SOLUNAR_SIGNAL_OWNERS_PATH=${OWNERS_FILE}
+SOLUNAR_RELAY_BIND=${_rel_listen}
 SOLUNAR_RELAY_SECRET=${RELAY_SECRET}
 SOLUNAR_RELAY_MAX_SESSIONS=256
-SOLUNAR_STUN_LISTEN=${_stun_listen}
+SOLUNAR_STUN_BIND=${_stun_listen}
 EOF
     chmod 0600 "${ENV_FILE}"
 
     _exec_args="--mode ${ROLE}"
     if has_signal; then
-        _exec_args="${_exec_args} --signal-listen ${_sig_listen} --signal-owners-file ${OWNERS_FILE}"
+        _exec_args="${_exec_args} --signal-bind ${_sig_listen}"
     fi
     if has_relay; then
-        _exec_args="${_exec_args} --relay-listen ${_rel_listen}"
+        _exec_args="${_exec_args} --relay-bind ${_rel_listen}"
     fi
     if has_stun; then
-        _exec_args="${_exec_args} --stun-listen ${_stun_listen}"
+        _exec_args="${_exec_args} --stun-bind ${_stun_listen}"
     fi
 
     if [ "${INIT_SYS}" = "systemd" ]; then
