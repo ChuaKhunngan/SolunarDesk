@@ -1697,11 +1697,20 @@ fn spawn_direct_udp_server(
     tokio::spawn(async move {
         const PROBE_MAGIC: &[u8; 12] = b"SLNR_DIR_UDP";
         const ACK_MAGIC: &[u8; 12] = b"SLNR_DIR_ACK";
-        let sock = match tokio::net::UdpSocket::bind(SocketAddr::from(([0, 0, 0, 0], port))).await {
-            Ok(s) => s,
-            Err(err) => {
-                log::warn!("Direct UDP server failed to bind port {port}: {err}");
-                return;
+        let mut attempts: u32 = 0;
+        let sock = loop {
+            match tokio::net::UdpSocket::bind(SocketAddr::from(([0, 0, 0, 0], port))).await {
+                Ok(s) => break s,
+                Err(err) => {
+                    if attempts == 0 || attempts % 15 == 0 {
+                        log::warn!(
+                            "Direct UDP server failed to bind port {port} (attempt {}): {err}; retrying every 2s",
+                            attempts + 1
+                        );
+                    }
+                    attempts = attempts.saturating_add(1);
+                    sleep(2.).await;
+                }
             }
         };
         log::info!(

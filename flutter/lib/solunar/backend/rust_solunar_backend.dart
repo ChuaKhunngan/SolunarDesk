@@ -722,6 +722,11 @@ class RustSolunarBackend extends SolunarBackend {
         return has;
       }
 
+      final Set<String> lanOnlineIds = {
+        for (final p in gFFI.lanPeersModel.peers)
+          if (p.id.isNotEmpty) p.id,
+      };
+
       for (final p in gFFI.recentPeersModel.peers) {
         final formattedId = _formatId(p.id);
         final displayName =
@@ -731,7 +736,7 @@ class RustSolunarBackend extends SolunarBackend {
           id: formattedId,
           name: displayName,
           os: p.platform.isNotEmpty ? p.platform : 'Desktop',
-          online: p.online,
+          online: p.online || lanOnlineIds.contains(p.id),
           isRecent: true,
           isFavorite: false,
           hasSavedPassword: hasSaved,
@@ -747,7 +752,9 @@ class RustSolunarBackend extends SolunarBackend {
           id: formattedId,
           name: displayName,
           os: p.platform.isNotEmpty ? p.platform : (existing?.os ?? 'Desktop'),
-          online: p.online || (existing?.online ?? false),
+          online: p.online ||
+              lanOnlineIds.contains(p.id) ||
+              (existing?.online ?? false),
           isRecent: existing?.isRecent ?? false,
           isFavorite: true,
           hasSavedPassword: hasSaved,
