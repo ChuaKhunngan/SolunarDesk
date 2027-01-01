@@ -22,7 +22,11 @@ SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
 SCRIPT_SELF="${SCRIPT_DIR}/$(basename -- "$0")"
 ENV_FILE="${INSTALL_DIR}/solunar-server.env"
 SAVED_SCRIPT="${INSTALL_DIR}/install-solunar-server.sh"
+CADDYFILE="${INSTALL_DIR}/Caddyfile"
+OWNERS_FILE="${INSTALL_DIR}/signal-owners.tsv"
+CADDY_SERVICE="solunar-caddy"
 ALL_SERVICES="solunar-server solunar-signal-v2 solunar-relay-v2"
+URI_SEP="://"
 
 ACTION=""
 AUTO_YES=0
@@ -161,6 +165,162 @@ pick_free_port() {
   printf '%s' "$1"
 }
 
+sanitize_host() {
+  h="$1"
+  h="${h#*${URI_SEP}}"
+  h="${h%%/*}"
+  h="$(printf '%s' "${h}" | tr -d ' \t\r\n')"
+  printf '%s' "${h}"
+}
+
+is_domain_name() {
+  h="$1"
+  case "${h}" in
+    ''|'your-vps-ip'|'localhost'|*:*|*' '*)
+      return 1
+      ;;
+    *.*)
+      case "${h}" in
+        *[a-zA-Z]*) return 0 ;;
+        *) return 1 ;;
+      esac
+      ;;
+    *)
+      return 1
+      ;;
+  esac
+}
+
+print_reverse_proxy_guide() {
+  rp_domain="$1"
+  rp_port="$2"
+  echo ""
+  msg "--- Reverse Proxy Config (add to your existing Nginx or Caddy on port 443) ---" "--- 反向代理配置片段（添加到你现有的 Nginx 或 Caddy 443 站点中）---"
+  echo ""
+  msg "Option A: Nginx (inside your 443 server { ... } block for ${rp_domain}):" "方案 A：Nginx（粘贴到 ${rp_domain} 的 443 server { ... } 块内）："
+  cat <<EOF
+  location /v2 {
+      proxy_pass http${URI_SEP}127.0.0.1:${rp_port};
+      proxy_http_version 1.1;
+      proxy_set_header Upgrade \$http_upgrade;
+      proxy_set_header Connection "upgrade";
+      proxy_set_header Host \$host;
+      proxy_read_timeout 86400s;
+      proxy_send_timeout 86400s;
+  }
+EOF
+  echo ""
+  msg "Option B: Caddy (inside your ${rp_domain} { ... } site block):" "方案 B：Caddy（粘贴到 ${rp_domain} { ... } 站点块内）："
+  cat <<EOF
+  handle /v2* {
+      reverse_proxy 127.0.0.1:${rp_port}
+  }
+EOF
+  echo ""
+}
+
+install_caddy_binary() {
+  if command -v caddy >/dev/null 2>&1; then
+    return 0
+  fi
+  msg "[INFO] Caddy not found; installing via system package manager..." "[信息] 未检测到 Caddy，正在通过系统包管理器安装..."
+  had_default_caddy=0
+  if [ -f /etc/systemd/system/caddy.service ] || [ -f /lib/systemd/system/caddy.service ] || [ -f /usr/lib/systemd/system/caddy.service ] || [ -f /etc/init.d/caddy ]; then
+    had_default_caddy=1
+  fi
+  if command -v apt-get >/dev/null 2>&1; then
+    apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq caddy || return 1
+  elif command -v dnf >/dev/null 2>&1; then
+    dnf install -y -q caddy || return 1
+  elif command -v yum >/dev/null 2>&1; then
+    yum install -y -q caddy || return 1
+  elif command -v apk >/dev/null 2>&1; then
+    apk add --no-cache caddy || return 1
+  elif command -v pacman >/dev/null 2>&1; then
+    pacman -Sy --noconfirm caddy || return 1
+  else
+    return 1
+  fi
+  # Stop & disable the distro default caddy service if it was freshly installed,
+  # so it does not compete for port 80/443 with our isolated solunar-caddy unit.
+  if [ "${had_default_caddy}" -eq 0 ]; then
+    if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
+      systemctl stop caddy >/dev/null 2>&1 || true
+      systemctl disable caddy >/dev/null 2>&1 || true
+    elif command -v rc-service >/dev/null 2>&1; then
+      rc-service caddy stop >/dev/null 2>&1 || true
+      rc-update del caddy default >/dev/null 2>&1 || true
+    fi
+  fi
+  command -v caddy >/dev/null 2>&1
+}
+
+setup_solunar_caddy() {
+  cd_domain="$1"
+  cd_sig_port="$2"
+  if ! install_caddy_binary; then
+    msg "[WARN] Failed to auto-install Caddy. Falling back to reverse-proxy mode." "[提示] 自动安装 Caddy 失败，已回退为「现有反代共存」模式。"
+    return 1
+  fi
+  CADDY_BIN="$(command -v caddy)"
+  cat > "${CADDYFILE}" <<EOF
+${cd_domain} {
+    reverse_proxy 127.0.0.1:${cd_sig_port}
+}
+EOF
+  chmod 644 "${CADDYFILE}"
+  if [ "${INIT_SYS}" = "systemd" ]; then
+    CADDY_UNIT="/etc/systemd/system/${CADDY_SERVICE}.service"
+    cat > "${CADDY_UNIT}" <<EOF
+[Unit]
+Description=SolunarDesk v2 Caddy TLS/WSS Proxy (${cd_domain})
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=${INSTALL_DIR}
+ExecStart=${CADDY_BIN} run --config ${CADDYFILE} --adapter caddyfile
+ExecReload=${CADDY_BIN} reload --config ${CADDYFILE} --adapter caddyfile --force
+Restart=always
+RestartSec=3
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target
+EOF
+    chmod 644 "${CADDY_UNIT}"
+    systemctl daemon-reload
+    systemctl enable "${CADDY_SERVICE}" >/dev/null 2>&1 || true
+    systemctl restart "${CADDY_SERVICE}"
+    msg "[OK] systemd service '${CADDY_SERVICE}' started (443 WSS + auto-TLS for ${cd_domain})." "[完成] systemd 服务 '${CADDY_SERVICE}' 已启动（为 ${cd_domain} 自动签发 TLS 证书并代理 443 WSS）。"
+  elif [ "${INIT_SYS}" = "openrc" ]; then
+    CADDY_RC="/etc/init.d/${CADDY_SERVICE}"
+    cat > "${CADDY_RC}" <<EOF
+#!/sbin/openrc-run
+name="${CADDY_SERVICE}"
+description="SolunarDesk v2 Caddy TLS/WSS Proxy (${cd_domain})"
+command="${CADDY_BIN}"
+command_args="run --config ${CADDYFILE} --adapter caddyfile"
+command_background="yes"
+pidfile="/run/${CADDY_SERVICE}.pid"
+directory="${INSTALL_DIR}"
+
+depend() {
+  need net
+}
+EOF
+    chmod 755 "${CADDY_RC}"
+    rc-update add "${CADDY_SERVICE}" default >/dev/null 2>&1 || true
+    rc-service "${CADDY_SERVICE}" restart
+    msg "[OK] OpenRC service '${CADDY_SERVICE}' started (443 WSS + auto-TLS for ${cd_domain})." "[完成] OpenRC 服务 '${CADDY_SERVICE}' 已启动（为 ${cd_domain} 自动签发 TLS 证书并代理 443 WSS）。"
+  else
+    msg "[WARN] No systemd/OpenRC detected. Run Caddy manually:" "[提示] 未检测到 systemd/OpenRC，可手动启动 Caddy："
+    echo "  ${CADDY_BIN} run --config ${CADDYFILE} --adapter caddyfile"
+  fi
+  return 0
+}
+
 gen_secret() {
   if command -v openssl >/dev/null 2>&1; then
     openssl rand -hex 32
@@ -192,7 +352,7 @@ is_installed() {
 
 stop_and_remove_all_services() {
   removed_any=0
-  for svc in ${ALL_SERVICES}; do
+  for svc in ${ALL_SERVICES} ${CADDY_SERVICE}; do
     if [ "${INIT_SYS}" = "systemd" ] || [ -f "/etc/systemd/system/${svc}.service" ]; then
       if command -v systemctl >/dev/null 2>&1; then
         systemctl stop "${svc}" >/dev/null 2>&1 || true
@@ -236,6 +396,8 @@ print_client_summary() {
   sum_stun_port="$5"
   sum_secret="$6"
   sum_svc="$7"
+  sum_sig_mode="${8:-direct_ws}"
+  sum_sig_url="${9:-}"
 
   sum_deploy_sig=0
   sum_deploy_rel=0
@@ -247,7 +409,19 @@ print_client_summary() {
   esac
 
   msg "Open these ports in your firewall / cloud security group:" "请在服务器防火墙与云安全组中放行以下端口："
-  [ "${sum_deploy_sig}" -eq 1 ]  && echo "  - Signal v2 : ${sum_sig_port}/TCP"
+  if [ "${sum_deploy_sig}" -eq 1 ]; then
+    case "${sum_sig_mode}" in
+      caddy_wss)
+        echo "  - Signal v2 : 80/TCP + 443/TCP (WSS + Auto-TLS via ${CADDY_SERVICE} -> 127.0.0.1:${sum_sig_port})"
+        ;;
+      proxy_wss)
+        echo "  - Signal v2 : 443/TCP (via your existing reverse proxy -> 127.0.0.1:${sum_sig_port})"
+        ;;
+      *)
+        echo "  - Signal v2 : ${sum_sig_port}/TCP (WebSocket + Raw TCP auto-detect)"
+        ;;
+    esac
+  fi
   [ "${sum_deploy_rel}" -eq 1 ]  && echo "  - Relay v2  : ${sum_rel_port}/TCP"
   [ "${sum_deploy_stun}" -eq 1 ] && echo "  - STUN      : ${sum_stun_port}/UDP"
   echo ""
@@ -256,7 +430,15 @@ print_client_summary() {
   json_relay=""
   json_relay_key=""
   if [ "${sum_deploy_sig}" -eq 1 ]; then
-    json_signal="${sum_host}:${sum_sig_port}"
+    if [ -n "${sum_sig_url}" ]; then
+      json_signal="${sum_sig_url}"
+    else
+      case "${sum_sig_mode}" in
+        caddy_wss|proxy_wss) json_signal="wss${URI_SEP}${sum_host}/v2" ;;
+        direct_ws)           json_signal="ws${URI_SEP}${sum_host}:${sum_sig_port}/v2" ;;
+        *)                   json_signal="${sum_host}:${sum_sig_port}" ;;
+      esac
+    fi
     echo "  Signal Server : ${json_signal}"
   fi
   if [ "${sum_deploy_rel}" -eq 1 ]; then
@@ -274,9 +456,16 @@ print_client_summary() {
   if [ "${INIT_SYS}" = "systemd" ]; then
     echo "  systemctl status ${sum_svc}"
     echo "  journalctl -u ${sum_svc} -f"
+    if [ "${sum_sig_mode}" = "caddy_wss" ]; then
+      echo "  systemctl status ${CADDY_SERVICE}"
+      echo "  journalctl -u ${CADDY_SERVICE} -f"
+    fi
   elif [ "${INIT_SYS}" = "openrc" ]; then
     echo "  rc-service ${sum_svc} status"
     echo "  rc-service ${sum_svc} restart"
+    if [ "${sum_sig_mode}" = "caddy_wss" ]; then
+      echo "  rc-service ${CADDY_SERVICE} status"
+    fi
   fi
   if [ -f "${SAVED_SCRIPT}" ]; then
     echo ""
@@ -304,6 +493,15 @@ do_status() {
       rc-service "${svc}" status || true
     fi
   fi
+  if service_exists "${CADDY_SERVICE}"; then
+    echo ""
+    msg "Proxy service: ${CADDY_SERVICE} (${INIT_SYS})" "代理服务     : ${CADDY_SERVICE} (${INIT_SYS})"
+    if [ "${INIT_SYS}" = "systemd" ]; then
+      systemctl status "${CADDY_SERVICE}" --no-pager -n 5 || true
+    elif [ "${INIT_SYS}" = "openrc" ]; then
+      rc-service "${CADDY_SERVICE}" status || true
+    fi
+  fi
   echo ""
   if [ -f "${ENV_FILE}" ]; then
     st_mode="$(read_env_val SOLUNAR_MODE)"
@@ -312,12 +510,15 @@ do_status() {
     st_rel_port="$(extract_port "$(read_env_val SOLUNAR_RELAY_BIND)")"
     st_stun_port="$(extract_port "$(read_env_val SOLUNAR_STUN_BIND)")"
     st_secret="$(read_env_val SOLUNAR_RELAY_SECRET)"
+    st_sig_mode="$(read_env_val SOLUNAR_SIGNAL_MODE)"
+    st_sig_url="$(read_env_val SOLUNAR_SIGNAL_URL)"
     [ -z "${st_mode}" ] && st_mode="all"
     [ -z "${st_host}" ] && st_host="your-vps-ip"
     [ -z "${st_sig_port}" ] && st_sig_port="21126"
     [ -z "${st_rel_port}" ] && st_rel_port="21127"
     [ -z "${st_stun_port}" ] && st_stun_port="3478"
-    print_client_summary "${st_mode}" "${st_host}" "${st_sig_port}" "${st_rel_port}" "${st_stun_port}" "${st_secret}" "${svc:-solunar-server}"
+    [ -z "${st_sig_mode}" ] && st_sig_mode="raw_tcp"
+    print_client_summary "${st_mode}" "${st_host}" "${st_sig_port}" "${st_rel_port}" "${st_stun_port}" "${st_secret}" "${svc:-solunar-server}" "${st_sig_mode}" "${st_sig_url}"
   else
     msg "[WARN] Config file not found: ${ENV_FILE}" "[提示] 未找到配置文件：${ENV_FILE}"
   fi
@@ -336,9 +537,17 @@ do_restart() {
   if [ "${INIT_SYS}" = "systemd" ]; then
     systemctl restart "${svc}"
     msg "[OK] Restarted systemd service '${svc}'." "[完成] 已重启 systemd 服务 '${svc}'。"
+    if service_exists "${CADDY_SERVICE}"; then
+      systemctl restart "${CADDY_SERVICE}"
+      msg "[OK] Restarted systemd service '${CADDY_SERVICE}'." "[完成] 已重启 systemd 服务 '${CADDY_SERVICE}'。"
+    fi
   elif [ "${INIT_SYS}" = "openrc" ]; then
     rc-service "${svc}" restart
     msg "[OK] Restarted OpenRC service '${svc}'." "[完成] 已重启 OpenRC 服务 '${svc}'。"
+    if service_exists "${CADDY_SERVICE}"; then
+      rc-service "${CADDY_SERVICE}" restart
+      msg "[OK] Restarted OpenRC service '${CADDY_SERVICE}'." "[完成] 已重启 OpenRC 服务 '${CADDY_SERVICE}'。"
+    fi
   else
     msg "[WARN] No systemd/OpenRC detected; please restart ${BIN_DIR}/solunar-server manually." "[提示] 未检测到 systemd/OpenRC，请手动重启 ${BIN_DIR}/solunar-server。"
   fi
@@ -555,13 +764,71 @@ do_install() {
   if [ -z "${PUBLIC_HOST}" ]; then
     PUBLIC_HOST="${DETECTED_HOST:-your-vps-ip}"
   fi
+  PUBLIC_HOST="$(sanitize_host "${PUBLIC_HOST}")"
+
+  # Signal v2 Transport Mode Wizard (Universal 3-Mode: 443 WSS / Shared Reverse Proxy / Direct WS)
+  SIGNAL_MODE="direct_ws"
+  SIGNAL_BIND_IP="0.0.0.0"
+  SIGNAL_URL=""
+  if [ "${DEPLOY_SIGNAL}" -eq 1 ]; then
+    echo ""
+    if is_domain_name "${PUBLIC_HOST}"; then
+      if ! is_port_busy 443; then
+        msg "Signal v2 transport mode for domain '${PUBLIC_HOST}' (port 443 is free):" "检测到域名 '${PUBLIC_HOST}' 且 443 端口空闲，请选择 Signal v2 接入模式："
+        msg "  1) Auto 443 WSS + TLS via Caddy (recommended: standard HTTPS/WSS, prevents drops)" "  1) 自动配置 443 端口 WSS + TLS 证书 (Caddy，推荐：标准 HTTPS 流量，避免被限流断连)"
+        msg "  2) Behind existing reverse proxy (bind 127.0.0.1:${SIGNAL_PORT}, print Nginx/Caddy snippet)" "  2) 接入已有反向代理（仅监听 127.0.0.1:${SIGNAL_PORT}，输出 Nginx/Caddy 配置片段）"
+        msg "  3) Direct WebSocket ws${URI_SEP}${PUBLIC_HOST}:${SIGNAL_PORT}/v2 (no TLS, also accepts raw TCP)" "  3) 直接暴露明文 WebSocket ws${URI_SEP}${PUBLIC_HOST}:${SIGNAL_PORT}/v2（无 TLS，同时兼容裸 TCP）"
+        prompt "Enter choice [1/2/3] (default: 1): " "请输入选项 [1/2/3] (默认: 1): "
+        read -r SIG_CHOICE || SIG_CHOICE="1"
+        [ -z "${SIG_CHOICE}" ] && SIG_CHOICE="1"
+        case "${SIG_CHOICE}" in
+          1) SIGNAL_MODE="caddy_wss"; SIGNAL_BIND_IP="127.0.0.1"; SIGNAL_URL="wss${URI_SEP}${PUBLIC_HOST}/v2" ;;
+          2) SIGNAL_MODE="proxy_wss"; SIGNAL_BIND_IP="127.0.0.1"; SIGNAL_URL="wss${URI_SEP}${PUBLIC_HOST}/v2" ;;
+          3) SIGNAL_MODE="direct_ws"; SIGNAL_BIND_IP="0.0.0.0";   SIGNAL_URL="ws${URI_SEP}${PUBLIC_HOST}:${SIGNAL_PORT}/v2" ;;
+          *) SIGNAL_MODE="caddy_wss"; SIGNAL_BIND_IP="127.0.0.1"; SIGNAL_URL="wss${URI_SEP}${PUBLIC_HOST}/v2" ;;
+        esac
+      else
+        msg "Signal v2 transport mode for domain '${PUBLIC_HOST}' (port 443 is already in use):" "检测到域名 '${PUBLIC_HOST}'，且 443 端口已被其他服务占用，请选择接入模式："
+        msg "  1) Coexist behind existing 443 reverse proxy (recommended: bind 127.0.0.1:${SIGNAL_PORT})" "  1) 复用现有 443 反向代理（推荐：仅监听 127.0.0.1:${SIGNAL_PORT}，自动打印 Nginx/Caddy 片段）"
+        msg "  2) Direct WebSocket ws${URI_SEP}${PUBLIC_HOST}:${SIGNAL_PORT}/v2 (no TLS, also accepts raw TCP)" "  2) 直接暴露明文 WebSocket ws${URI_SEP}${PUBLIC_HOST}:${SIGNAL_PORT}/v2（无 TLS，同时兼容裸 TCP）"
+        prompt "Enter choice [1/2] (default: 1): " "请输入选项 [1/2] (默认: 1): "
+        read -r SIG_CHOICE || SIG_CHOICE="1"
+        [ -z "${SIG_CHOICE}" ] && SIG_CHOICE="1"
+        case "${SIG_CHOICE}" in
+          2) SIGNAL_MODE="direct_ws"; SIGNAL_BIND_IP="0.0.0.0";   SIGNAL_URL="ws${URI_SEP}${PUBLIC_HOST}:${SIGNAL_PORT}/v2" ;;
+          *) SIGNAL_MODE="proxy_wss"; SIGNAL_BIND_IP="127.0.0.1"; SIGNAL_URL="wss${URI_SEP}${PUBLIC_HOST}/v2" ;;
+        esac
+      fi
+    else
+      msg "No domain entered ('${PUBLIC_HOST}'); using direct WebSocket + raw TCP mode." "未填域名（当前为 '${PUBLIC_HOST}'），使用直连 WebSocket + 裸 TCP 兼容模式："
+      msg "  1) Direct WebSocket ws${URI_SEP}${PUBLIC_HOST}:${SIGNAL_PORT}/v2 (default, recommended for IP/LAN)" "  1) 直连 WebSocket ws${URI_SEP}${PUBLIC_HOST}:${SIGNAL_PORT}/v2（默认，适合纯 IP 或内网）"
+      msg "  2) Legacy raw TCP ${PUBLIC_HOST}:${SIGNAL_PORT}" "  2) 传统裸 TCP ${PUBLIC_HOST}:${SIGNAL_PORT}"
+      prompt "Enter choice [1/2] (default: 1): " "请输入选项 [1/2] (默认: 1): "
+      read -r SIG_CHOICE || SIG_CHOICE="1"
+      [ -z "${SIG_CHOICE}" ] && SIG_CHOICE="1"
+      case "${SIG_CHOICE}" in
+        2) SIGNAL_MODE="raw_tcp";   SIGNAL_BIND_IP="0.0.0.0"; SIGNAL_URL="${PUBLIC_HOST}:${SIGNAL_PORT}" ;;
+        *) SIGNAL_MODE="direct_ws"; SIGNAL_BIND_IP="0.0.0.0"; SIGNAL_URL="ws${URI_SEP}${PUBLIC_HOST}:${SIGNAL_PORT}/v2" ;;
+      esac
+    fi
+  fi
+
+  # If Caddy WSS was selected, configure & start isolated solunar-caddy before writing final summary
+  if [ "${DEPLOY_SIGNAL}" -eq 1 ] && [ "${SIGNAL_MODE}" = "caddy_wss" ]; then
+    if ! setup_solunar_caddy "${PUBLIC_HOST}" "${SIGNAL_PORT}"; then
+      SIGNAL_MODE="proxy_wss"
+    fi
+  fi
 
   # Write Environment File & Register Service
   umask 077
   cat > "${ENV_FILE}" <<EOF
 SOLUNAR_MODE=${MODE}
 SOLUNAR_PUBLIC_HOST=${PUBLIC_HOST}
-SOLUNAR_SIGNAL_BIND=0.0.0.0:${SIGNAL_PORT}
+SOLUNAR_SIGNAL_MODE=${SIGNAL_MODE}
+SOLUNAR_SIGNAL_URL=${SIGNAL_URL}
+SOLUNAR_SIGNAL_OWNERS_PATH=${OWNERS_FILE}
+SOLUNAR_SIGNAL_BIND=${SIGNAL_BIND_IP}:${SIGNAL_PORT}
 SOLUNAR_RELAY_BIND=0.0.0.0:${RELAY_PORT}
 SOLUNAR_STUN_BIND=0.0.0.0:${STUN_PORT}
 SOLUNAR_RELAY_SECRET=${RELAY_SECRET}
@@ -569,7 +836,7 @@ EOF
   chmod 600 "${ENV_FILE}"
 
   EXEC_ARGS="--mode ${MODE}"
-  [ "${DEPLOY_SIGNAL}" -eq 1 ] && EXEC_ARGS="${EXEC_ARGS} --signal-bind 0.0.0.0:${SIGNAL_PORT}"
+  [ "${DEPLOY_SIGNAL}" -eq 1 ] && EXEC_ARGS="${EXEC_ARGS} --signal-bind ${SIGNAL_BIND_IP}:${SIGNAL_PORT}"
   [ "${DEPLOY_RELAY}" -eq 1 ]  && EXEC_ARGS="${EXEC_ARGS} --relay-bind 0.0.0.0:${RELAY_PORT}"
   [ "${DEPLOY_STUN}" -eq 1 ]   && EXEC_ARGS="${EXEC_ARGS} --stun-bind 0.0.0.0:${STUN_PORT}"
 
@@ -638,11 +905,15 @@ EOF
     echo "  set -a && . ${ENV_FILE} && set +a && ${BIN_DIR}/solunar-server ${EXEC_ARGS}"
   fi
 
+  if [ "${DEPLOY_SIGNAL}" -eq 1 ] && [ "${SIGNAL_MODE}" = "proxy_wss" ]; then
+    print_reverse_proxy_guide "${PUBLIC_HOST}" "${SIGNAL_PORT}"
+  fi
+
   echo ""
   echo "================================================================"
   msg "  SolunarDesk v2 Deployment Complete!" "  SolunarDesk v2 部署完成！"
   echo "================================================================"
-  print_client_summary "${MODE}" "${PUBLIC_HOST}" "${SIGNAL_PORT}" "${RELAY_PORT}" "${STUN_PORT}" "${RELAY_SECRET}" "${SERVICE_NAME}"
+  print_client_summary "${MODE}" "${PUBLIC_HOST}" "${SIGNAL_PORT}" "${RELAY_PORT}" "${STUN_PORT}" "${RELAY_SECRET}" "${SERVICE_NAME}" "${SIGNAL_MODE}" "${SIGNAL_URL}"
   echo "================================================================"
 }
 
