@@ -1045,9 +1045,10 @@ async fn connect_ws_bypass_tun(addr: &str) -> ResultType<WsFramedStream> {
         // 1) Try TLS 1.3 ECH first when DNS HTTPS RR published an ECHConfigList
         //    so enterprise SNI filters never see the real signaling domain.
         if let Some(ref ech) = ech_config {
+            let ech_timeout_ms = ws_timeout_ms.min(1500);
             match connect_direct_signal_tcp(target, SIGNAL_DIRECT_TCP_TIMEOUT).await {
                 Ok((tcp, route_desc)) => {
-                    match WsFramedStream::new_with_tcp_ech(addr, tcp, Some(ech), ws_timeout_ms).await {
+                    match WsFramedStream::new_with_tcp_ech(addr, tcp, Some(ech), ech_timeout_ms).await {
                         Ok(ws) => {
                             log::info!(
                                 "signal_v2: WSS connected directly via {route_desc} -> {target} (TLS ECH enabled)"
@@ -2774,7 +2775,13 @@ pub async fn try_connect_controller(
     };
     let ctrl_udp_candidates: Vec<String> = ctrl_udp
         .as_ref()
-        .map(|p| p.all_candidates().iter().map(ToString::to_string).collect())
+        .map(|p| {
+            p.all_candidates()
+                .into_iter()
+                .filter(|a| !is_lan_ip(a.ip()) || a.ip().is_loopback())
+                .map(|a| a.to_string())
+                .collect()
+        })
         .unwrap_or_default();
 
     // Reuse the existing persistent host WSS connection whenever possible (peer != my_id)
@@ -2972,162 +2979,194 @@ pub async fn try_connect_controller(
         );
     }
 
-    // 1) Direct-first race: simultaneous cross-NAT UDP/KCP hole-punch vs LAN/public direct TCP.
-    if !skip_direct {
-        let has_udp_race = ctrl_udp.is_some() && !udp_kcp_candidates.is_empty();
-        let udp_fut = async {
-            match ctrl_udp {
-                Some(prepared) if !udp_kcp_candidates.is_empty() => {
-                    try_connect_direct_udp(peer, prepared, udp_kcp_candidates, &host_sign_pk).await
-                }
-                _ => None,
-            }
-        };
-        let tcp_fut = async {
-            if tcp_candidates.is_empty() {
-                None
-            } else {
-                // Give direct UDP/KCP (SLNP) a short head-start so it wins on LAN
-                // while keeping fast TCP fallback if UDP is blocked.
-                if has_udp_race {
-                    tokio::time::sleep(DIRECT_TCP_HEADSTART_DELAY).await;
-                }
-                try_connect_direct_tcp(peer, &tcp_candidates, &host_sign_pk).await
-            }
-        };
-        tokio::pin!(udp_fut);
-        tokio::pin!(tcp_fut);
+    // Direct-first + Make-Before-Abort Relay race:
+    // - Direct UDP/KCP and direct TCP get an exclusive 4s head-start.
+    // - If a private BYOR Relay v2 is advertised, start dialing it in parallel at t=4s
+    //   WITHOUT cancelling an in-flight direct punch/handshake. If the Relay is healthy,
+    //   it wins cleanly right after 4s; if the Relay is unreachable, direct P2P keeps
+    //   running for its full budget instead of being aborted.
+    let relay_ticket = reply_payload
+        .ticket
+        .filter(|t| !t.endpoint.trim().is_empty());
+    let has_udp_race = !skip_direct && ctrl_udp.is_some() && !udp_kcp_candidates.is_empty();
+    let has_tcp_race = !skip_direct && !tcp_candidates.is_empty();
 
-        let mut udp_done = false;
-        let mut tcp_done = false;
-        let direct_deadline = has_relay.then(|| Instant::now() + WAN_DIRECT_WITH_RELAY_BUDGET);
-        while !udp_done || !tcp_done {
-            let budget_sleep = async {
-                if let Some(dl) = direct_deadline {
-                    tokio::time::sleep_until(dl.into()).await;
-                } else {
-                    std::future::pending::<()>().await;
-                }
-            };
-            tokio::select! {
-                _ = budget_sleep, if direct_deadline.is_some() => {
+    let udp_fut = async {
+        if !has_udp_race {
+            return None;
+        }
+        match ctrl_udp {
+            Some(prepared) => {
+                try_connect_direct_udp(peer, prepared, udp_kcp_candidates, &host_sign_pk).await
+            }
+            None => None,
+        }
+    };
+    let tcp_fut = async {
+        if !has_tcp_race {
+            return None;
+        }
+        if has_udp_race {
+            tokio::time::sleep(DIRECT_TCP_HEADSTART_DELAY).await;
+        }
+        try_connect_direct_tcp(peer, &tcp_candidates, &host_sign_pk).await
+    };
+    let relay_delay = if !skip_direct && (has_udp_race || has_tcp_race) {
+        WAN_DIRECT_WITH_RELAY_BUDGET
+    } else {
+        Duration::ZERO
+    };
+    let relay_fut = async {
+        let Some(ticket) = relay_ticket else {
+            return Err(anyhow!(
+                "signal_v2: direct connection failed for {peer} and no Solunar Relay v2 is configured"
+            ));
+        };
+        if !relay_delay.is_zero() {
+            tokio::time::sleep(relay_delay).await;
+            log::info!(
+                "signal_v2: direct WAN attempt for {} exceeded {}s head-start; racing configured Solunar Relay v2 in parallel",
+                peer,
+                relay_delay.as_secs()
+            );
+        }
+        let relay_target = parse_relay_endpoint(&ticket.endpoint);
+        let mut rel =
+            connect_tcp_bypass_tun_with_fallback(&relay_target, "Solunar Relay v2 (controller)")
+                .await?;
+        rel.write_u8(RELAY_CLIENT_PAIR).await?;
+        rel.write_u16(peer.len() as u16).await?;
+        rel.write_all(peer.as_bytes()).await?;
+        rel.write_u64(ticket.expires_at_ms).await?;
+        rel.write_all(&ticket.token).await?;
+
+        let status = timeout(SIGNAL_REPLY_TIMEOUT, rel.read_u8())
+            .await
+            .context("solunar relay v2 pair timeout")??;
+        if status != RELAY_OK {
+            bail!("solunar relay v2 rejected pair request (status={status})");
+        }
+
+        let local_addr = rel
+            .local_addr()
+            .unwrap_or_else(|_| "0.0.0.0:0".parse().unwrap());
+        let mut conn = Stream::from(rel, local_addr);
+        complete_secure_handshake(peer, &host_sign_pk, &mut conn).await?;
+        Ok((conn, ticket.endpoint))
+    };
+
+    tokio::pin!(udp_fut);
+    tokio::pin!(tcp_fut);
+    tokio::pin!(relay_fut);
+
+    let mut udp_done = !has_udp_race;
+    let mut tcp_done = !has_tcp_race;
+    let mut relay_done = false;
+    let mut relay_err: Option<hbb_common::anyhow::Error> = None;
+
+    while !udp_done || !tcp_done || !relay_done {
+        tokio::select! {
+            res = &mut udp_fut, if !udp_done => {
+                udp_done = true;
+                if let Some((conn, kcp, peer_addr)) = res {
+                    let setup_ms = t_start.elapsed().as_millis().max(1) as u32;
                     log::info!(
-                        "signal_v2: direct WAN attempt for {} exceeded {}s fast budget; switching cleanly to configured Solunar Relay v2",
+                        "signal_v2: connected directly (E2E secured, zero-relay) to {} via udp://{} (setup={}ms)",
                         peer,
-                        WAN_DIRECT_WITH_RELAY_BUDGET.as_secs()
+                        peer_addr,
+                        setup_ms
                     );
-                    break;
+                    let path_label = if is_lan_ip(peer_addr.ip()) {
+                        "Solunar-Direct-UDP-LAN"
+                    } else if peer_addr.is_ipv6() {
+                        "Solunar-Direct-UDP-IPv6"
+                    } else {
+                        "Solunar-Direct-UDP"
+                    };
+                    return Ok(Some((
+                        conn,
+                        cfg.signal_addr,
+                        path_label,
+                        Some(host_sign_pk.0.to_vec()),
+                        Some(kcp),
+                        Some(peer_addr.ip()),
+                    )));
                 }
-                res = &mut udp_fut, if !udp_done => {
-                    udp_done = true;
-                    if let Some((conn, kcp, peer_addr)) = res {
-                        let setup_ms = t_start.elapsed().as_millis().max(1) as u32;
-                        log::info!(
-                            "signal_v2: connected directly (E2E secured, zero-relay) to {} via udp://{} (setup={}ms)",
-                            peer,
-                            peer_addr,
-                            setup_ms
-                        );
-                        let path_label = if is_lan_ip(peer_addr.ip()) {
-                            "Solunar-Direct-UDP-LAN"
-                        } else if peer_addr.is_ipv6() {
-                            "Solunar-Direct-UDP-IPv6"
-                        } else {
-                            "Solunar-Direct-UDP"
-                        };
-                        return Ok(Some((
-                            conn,
-                            cfg.signal_addr,
-                            path_label,
-                            Some(host_sign_pk.0.to_vec()),
-                            Some(kcp),
-                            Some(peer_addr.ip()),
-                        )));
+            }
+            res = &mut tcp_fut, if !tcp_done => {
+                tcp_done = true;
+                if let Some((conn, target)) = res {
+                    let setup_ms = t_start.elapsed().as_millis().max(1) as u32;
+                    log::info!(
+                        "signal_v2: connected directly (E2E secured, zero-relay) to {} via tcp://{} (setup={}ms)",
+                        peer,
+                        target,
+                        setup_ms
+                    );
+                    if !mbb_candidates.is_empty() {
+                        spawn_controller_mbb_probe(peer.to_owned(), mbb_candidates, Some(setup_ms));
                     }
+                    let parsed_target = target.parse::<SocketAddr>().ok();
+                    let path_label = if parsed_target
+                        .map(|a| is_lan_ip(a.ip()))
+                        .unwrap_or(false)
+                    {
+                        "Solunar-Direct-TCP-LAN"
+                    } else if parsed_target.map(|a| a.is_ipv6()).unwrap_or(false) {
+                        "Solunar-Direct-TCP-IPv6"
+                    } else {
+                        "Solunar-Direct-TCP"
+                    };
+                    return Ok(Some((
+                        conn,
+                        cfg.signal_addr,
+                        path_label,
+                        Some(host_sign_pk.0.to_vec()),
+                        None,
+                        parsed_target.map(|a| a.ip()),
+                    )));
                 }
-                res = &mut tcp_fut, if !tcp_done => {
-                    tcp_done = true;
-                    if let Some((conn, target)) = res {
-                        let setup_ms = t_start.elapsed().as_millis().max(1) as u32;
+            }
+            res = &mut relay_fut, if !relay_done => {
+                relay_done = true;
+                match res {
+                    Ok((conn, endpoint)) => {
+                        let relay_rtt_ms = t_start.elapsed().as_millis().max(1) as u32;
                         log::info!(
-                            "signal_v2: connected directly (E2E secured, zero-relay) to {} via tcp://{} (setup={}ms)",
+                            "signal_v2: paired (E2E secured) with {} over Solunar Relay v2 ({}, setup={}ms)",
                             peer,
-                            target,
-                            setup_ms
+                            endpoint,
+                            relay_rtt_ms
                         );
                         if !mbb_candidates.is_empty() {
-                            spawn_controller_mbb_probe(peer.to_owned(), mbb_candidates, Some(setup_ms));
+                            spawn_controller_mbb_probe(peer.to_owned(), mbb_candidates, Some(relay_rtt_ms));
                         }
-                        let parsed_target = target.parse::<SocketAddr>().ok();
-                        let path_label = if parsed_target
-                            .map(|a| is_lan_ip(a.ip()))
-                            .unwrap_or(false)
-                        {
-                            "Solunar-Direct-TCP-LAN"
-                        } else if parsed_target.map(|a| a.is_ipv6()).unwrap_or(false) {
-                            "Solunar-Direct-TCP-IPv6"
-                        } else {
-                            "Solunar-Direct-TCP"
-                        };
                         return Ok(Some((
                             conn,
                             cfg.signal_addr,
-                            path_label,
+                            "Solunar-Relay-v2",
                             Some(host_sign_pk.0.to_vec()),
                             None,
-                            parsed_target.map(|a| a.ip()),
+                            None,
                         )));
+                    }
+                    Err(err) => {
+                        if !udp_done || !tcp_done {
+                            log::warn!(
+                                "signal_v2: Solunar Relay v2 fallback failed for {} ({err:#}); keeping direct WAN punch alive",
+                                peer
+                            );
+                        }
+                        relay_err = Some(err);
                     }
                 }
             }
         }
     }
 
-    // 2) Optional Solunar Relay v2 fallback (only when the host configured a private Relay).
-    let Some(ticket) = reply_payload.ticket.filter(|t| !t.endpoint.trim().is_empty()) else {
-        bail!("signal_v2: direct connection failed for {peer} and no Solunar Relay v2 is configured");
-    };
-    let relay_target = parse_relay_endpoint(&ticket.endpoint);
-
-    let mut rel = connect_tcp_bypass_tun_with_fallback(&relay_target, "Solunar Relay v2 (controller)").await?;
-    rel.write_u8(RELAY_CLIENT_PAIR).await?;
-    rel.write_u16(peer.len() as u16).await?;
-    rel.write_all(peer.as_bytes()).await?;
-    rel.write_u64(ticket.expires_at_ms).await?;
-    rel.write_all(&ticket.token).await?;
-
-    let status = timeout(SIGNAL_REPLY_TIMEOUT, rel.read_u8())
-        .await
-        .context("solunar relay v2 pair timeout")??;
-    if status != RELAY_OK {
-        bail!("solunar relay v2 rejected pair request (status={status})");
-    }
-
-    let local_addr = rel
-        .local_addr()
-        .unwrap_or_else(|_| "0.0.0.0:0".parse().unwrap());
-    let mut conn = Stream::from(rel, local_addr);
-    complete_secure_handshake(peer, &host_sign_pk, &mut conn).await?;
-    let relay_rtt_ms = t_start.elapsed().as_millis().max(1) as u32;
-    log::info!(
-        "signal_v2: paired (E2E secured) with {} over Solunar Relay v2 ({}, setup={}ms)",
-        peer,
-        ticket.endpoint,
-        relay_rtt_ms
-    );
-
-    if !mbb_candidates.is_empty() {
-        spawn_controller_mbb_probe(peer.to_owned(), mbb_candidates, Some(relay_rtt_ms));
-    }
-
-    Ok(Some((
-        conn,
-        cfg.signal_addr,
-        "Solunar-Relay-v2",
-        Some(host_sign_pk.0.to_vec()),
-        None,
-        None,
-    )))
+    Err(relay_err.unwrap_or_else(|| {
+        anyhow!("signal_v2: direct connection failed for {peer} and no Solunar Relay v2 is configured")
+    }))
 }
 
 struct TaskAbortGuard(tokio::task::JoinHandle<()>);
