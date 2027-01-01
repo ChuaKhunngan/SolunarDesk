@@ -134,7 +134,10 @@ fn prefill_cushion_waits_before_drain_and_rebuffers_after_underrun() {
         sample_rate: SAMPLE_RATE,
         channels: CHANNELS,
     };
-    let mut writer = AudioPlaybackWriter::new(config, cons, pending_skip, generation).unwrap();
+    assert_eq!(super::DEFAULT_PREFILL_MS, 0);
+    let mut writer =
+        AudioPlaybackWriter::new_with_prefill_ms(config, cons, pending_skip, generation, 30)
+            .unwrap();
 
     // Push only 10 ms (480 frames) — below the 30 ms prefill threshold.
     let ten_ms_frames = SAMPLE_RATE as usize / 100;

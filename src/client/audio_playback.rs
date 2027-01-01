@@ -5,10 +5,11 @@ use std::sync::{
 };
 
 pub(super) const UNDERRUN_DECLICK_MS: usize = 5;
-/// Initial and post-underrun jitter-buffer prefill cushion (ms).
-/// Absorbs 10 ms Windows WASAPI shared-mode bursts + 10-20 ms Wi-Fi arrival jitter
-/// so the SPSC ring buffer never oscillates at 0-5 ms depth (continuous crackling).
-pub(super) const DEFAULT_PREFILL_MS: usize = 30;
+/// Default jitter-buffer prefill cushion (ms).
+/// Kept at 0 so Gaming 5 ms Opus LowDelay frames and post-silence Zero-Gate
+/// wake-ups play immediately with zero artificial latency; LANE_AUDIO 1-RTT NACK
+/// and the 5 ms declick crossfade handle transient gaps cleanly.
+pub(super) const DEFAULT_PREFILL_MS: usize = 0;
 pub(super) const AUDIO_PLAYBACK_LOG_INTERVAL: std::time::Duration =
     std::time::Duration::from_secs(5);
 const MILLISECONDS_PER_SECOND: usize = 1_000;
