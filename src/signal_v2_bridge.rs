@@ -27,7 +27,6 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use base::message_proto::{message, Message, PublicKey};
 use hbb_common::anyhow::{anyhow, bail, Context};
-use hbb_common::base64::{engine::general_purpose::STANDARD as BASE64_STD, Engine as _};
 use hbb_common::bytes::Bytes;
 use hbb_common::config::{Config, PeerConfig};
 use hbb_common::futures::future::join_all;
@@ -102,7 +101,6 @@ const HOST_REQ_MAX_TRACKED_MSGS: usize = 1024;
 
 pub const RELAY_HOST_REGISTER: u8 = 0x10;
 pub const RELAY_CLIENT_PAIR: u8 = 0x11;
-pub const RELAY_HOST_REGISTER_PK: u8 = 0x12;
 pub const RELAY_OK: u8 = 0x00;
 
 const SIGNAL_CONNECT_TIMEOUT: Duration = Duration::from_secs(12);
@@ -140,7 +138,6 @@ const DIRECT_RESPONDER_MAX_PROBES: usize = 8;
 
 const REPLY_SIG_DOMAIN: &[u8] = b"SOLUNAR_SIG_V2_REPLY:";
 const REPLY_SIG_DOMAIN_AGILE: &[u8] = b"SOLUNAR_SIG_V2_REPLY_AGILE:";
-const RELAY_PK_TICKET_DOMAIN: &[u8] = b"SOLUNAR_RELAY_V2_PK:";
 const REPLY_KEM_MAGIC: [u8; 4] = *b"SRPY";
 const REPLY_KEM_BLOB_LEN: usize = box_::PUBLICKEYBYTES + sign::PUBLICKEYBYTES + sign::SIGNATUREBYTES;
 const V2_REPLY_PLAIN_MAGIC: [u8; 4] = *b"SVR2";
@@ -163,28 +160,7 @@ fn is_reply_envelope(env: &SignalEnvelope) -> bool {
 pub struct SignalV2Config {
     pub signal_addr: String,
     pub relay_addr: String,
-    pub relay_public_key: Option<sign::PublicKey>,
     pub relay_secret: Vec<u8>,
-}
-
-fn parse_ed25519_public_key(raw: &str) -> Option<sign::PublicKey> {
-    let s = raw.trim();
-    if s.is_empty() {
-        return None;
-    }
-    if let Ok(bytes) = BASE64_STD.decode(s) {
-        if let Some(pk) = sign::PublicKey::from_slice(&bytes) {
-            return Some(pk);
-        }
-    }
-    if s.len() == sign::PUBLICKEYBYTES * 2 && s.is_ascii() {
-        let mut out = [0u8; sign::PUBLICKEYBYTES];
-        for i in 0..sign::PUBLICKEYBYTES {
-            out[i] = u8::from_str_radix(&s[i * 2..i * 2 + 2], 16).ok()?;
-        }
-        return sign::PublicKey::from_slice(&out);
-    }
-    None
 }
 
 static SIGNAL_V2_CONNECTED: AtomicBool = AtomicBool::new(false);
@@ -388,10 +364,6 @@ impl SignalV2Config {
             .or_else(|| opt("relay-server"))
             .map(|s| normalize_v2_endpoint(&s, 21127))
             .unwrap_or_default();
-        let relay_public_key = std::env::var("SOLUNAR_RELAY_V2_PUBKEY")
-            .ok()
-            .filter(|s| !s.trim().is_empty())
-            .and_then(|s| parse_ed25519_public_key(&s));
         let relay_secret = std::env::var("SOLUNAR_RELAY_V2_SECRET")
             .ok()
             .filter(|s| !s.trim().is_empty())
@@ -408,14 +380,12 @@ impl SignalV2Config {
         Some(Self {
             signal_addr,
             relay_addr,
-            relay_public_key,
             relay_secret,
         })
     }
 
     pub fn has_relay_auth(&self) -> bool {
-        !self.relay_addr.is_empty()
-            && (self.relay_public_key.is_some() || !self.relay_secret.is_empty())
+        !self.relay_addr.is_empty() && !self.relay_secret.is_empty()
     }
 }
 
@@ -682,24 +652,6 @@ pub fn sign_relay_token(secret: &[u8], device_id: &str, expires_at_ms: u64) -> [
     h.finalize().into()
 }
 
-/// Verify an Ed25519 ticket signed by a self-hosted `Solunar Relay v2` holding the
-/// matching private key (`SOLUNAR_RELAY_V2_KEY` on the host side).
-pub fn verify_relay_pk_ticket(
-    relay_pk: &sign::PublicKey,
-    device_id: &str,
-    expires_at_ms: u64,
-    sig_bytes: &[u8],
-) -> bool {
-    let Ok(sig) = sign::Signature::from_bytes(sig_bytes) else {
-        return false;
-    };
-    let mut msg = Vec::with_capacity(RELAY_PK_TICKET_DOMAIN.len() + 2 + device_id.len() + 8);
-    msg.extend_from_slice(RELAY_PK_TICKET_DOMAIN);
-    msg.extend_from_slice(&(device_id.len() as u16).to_le_bytes());
-    msg.extend_from_slice(device_id.as_bytes());
-    msg.extend_from_slice(&expires_at_ms.to_le_bytes());
-    sign::verify_detached(&sig, &msg, relay_pk)
-}
 
 /// Unified transport for `Solunar Signal v2`:
 /// - `Ws`: standard `wss://` / `ws://` (443, Cloudflare Workers + DO & reverse proxy compatible)
@@ -2845,6 +2797,102 @@ fn parse_relay_endpoint(endpoint: &str) -> String {
         .to_owned()
 }
 
+/// Unified transport for `Solunar Relay v2`:
+/// - `Ws`: standard `wss://` / `ws://` (443 behind Caddy/Nginx/Cloudflare)
+/// - `Tcp`: raw TCP (direct port 21127 / LAN / legacy configs)
+enum RelayConn {
+    Tcp(TcpStream),
+    Ws(WsFramedStream),
+}
+
+impl RelayConn {
+    async fn connect(addr: &str, label: &str) -> ResultType<Self> {
+        if is_ws_endpoint(addr) {
+            if should_try_direct_bypass_tun_wss(addr) {
+                let ws = connect_ws_bypass_tun(addr).await?;
+                return Ok(Self::Ws(ws));
+            }
+            let ws = WsFramedStream::new(addr, None, SIGNAL_CONNECT_TIMEOUT.as_millis() as u64)
+                .await
+                .with_context(|| format!("failed to connect to {label} over WebSocket ({addr})"))?;
+            return Ok(Self::Ws(ws));
+        }
+        let target = parse_relay_endpoint(addr);
+        let tcp = connect_tcp_bypass_tun_with_fallback(&target, label).await?;
+        Ok(Self::Tcp(tcp))
+    }
+
+    async fn send_handshake(
+        &mut self,
+        role: u8,
+        device_id: &str,
+        exp_ms: u64,
+        token: &[u8],
+    ) -> ResultType<()> {
+        match self {
+            Self::Tcp(s) => {
+                s.write_u8(role).await?;
+                s.write_u16(device_id.len() as u16).await?;
+                s.write_all(device_id.as_bytes()).await?;
+                s.write_u64(exp_ms).await?;
+                s.write_all(token).await?;
+                Ok(())
+            }
+            Self::Ws(ws) => {
+                let mut frame = Vec::with_capacity(1 + 2 + device_id.len() + 8 + token.len());
+                frame.push(role);
+                frame.extend_from_slice(&(device_id.len() as u16).to_be_bytes());
+                frame.extend_from_slice(device_id.as_bytes());
+                frame.extend_from_slice(&exp_ms.to_be_bytes());
+                frame.extend_from_slice(token);
+                ws.send_bytes(Bytes::from(frame)).await
+            }
+        }
+    }
+
+    async fn read_status(&mut self, wait: Duration) -> ResultType<u8> {
+        match self {
+            Self::Tcp(s) => Ok(timeout(wait, s.read_u8())
+                .await
+                .context("solunar relay v2 status timeout")??),
+            Self::Ws(ws) => {
+                let deadline = Instant::now() + wait;
+                loop {
+                    let rem = deadline.saturating_duration_since(Instant::now());
+                    if rem.is_zero() {
+                        bail!("solunar relay v2 status timeout");
+                    }
+                    match timeout(rem, ws.next()).await {
+                        Ok(Some(Ok(data))) => {
+                            if let Some(&status) = data.first() {
+                                return Ok(status);
+                            }
+                        }
+                        Ok(Some(Err(err))) => return Err(err.into()),
+                        Ok(None) => bail!("solunar relay v2 closed before status"),
+                        Err(_) => bail!("solunar relay v2 status timeout"),
+                    }
+                }
+            }
+        }
+    }
+
+    fn into_stream(self) -> (Stream, SocketAddr) {
+        match self {
+            Self::Tcp(s) => {
+                let local_addr = s
+                    .local_addr()
+                    .unwrap_or_else(|_| "0.0.0.0:0".parse().unwrap());
+                let peer_addr = s
+                    .peer_addr()
+                    .unwrap_or_else(|_| "127.0.0.1:0".parse().unwrap());
+                (Stream::from(s, local_addr), peer_addr)
+            }
+            Self::Ws(ws) => (Stream::WebSocket(ws), "0.0.0.0:0".parse().unwrap()),
+        }
+    }
+}
+
 /// Controller-side opt-in connect path (direct UDP/KCP + direct TCP first; optional Relay fallback).
 /// Set `allow_relay = false` for background direct-only P2P probes (e.g. one-shot Relay -> Direct
 /// upgrade) so probes never dial the Relay server.
@@ -3239,27 +3287,20 @@ pub async fn try_connect_controller(
                 relay_delay.as_secs()
             );
         }
-        let relay_target = parse_relay_endpoint(&ticket.endpoint);
         let mut rel =
-            connect_tcp_bypass_tun_with_fallback(&relay_target, "Solunar Relay v2 (controller)")
-                .await?;
-        rel.write_u8(RELAY_CLIENT_PAIR).await?;
-        rel.write_u16(peer.len() as u16).await?;
-        rel.write_all(peer.as_bytes()).await?;
-        rel.write_u64(ticket.expires_at_ms).await?;
-        rel.write_all(&ticket.token).await?;
+            RelayConn::connect(&ticket.endpoint, "Solunar Relay v2 (controller)").await?;
+        rel.send_handshake(RELAY_CLIENT_PAIR, peer, ticket.expires_at_ms, &ticket.token)
+            .await?;
 
-        let status = timeout(SIGNAL_REPLY_TIMEOUT, rel.read_u8())
+        let status = rel
+            .read_status(SIGNAL_REPLY_TIMEOUT)
             .await
-            .context("solunar relay v2 pair timeout")??;
+            .context("solunar relay v2 pair timeout")?;
         if status != RELAY_OK {
             bail!("solunar relay v2 rejected pair request (status={status})");
         }
 
-        let local_addr = rel
-            .local_addr()
-            .unwrap_or_else(|_| "0.0.0.0:0".parse().unwrap());
-        let mut conn = Stream::from(rel, local_addr);
+        let (mut conn, _) = rel.into_stream();
         complete_secure_handshake(peer, &host_sign_pk, &mut conn).await?;
         Ok((conn, ticket.endpoint))
     };
@@ -3484,8 +3525,6 @@ async fn run_host_once(server: &ServerPtr, cfg: &SignalV2Config) -> ResultType<(
     let _connected_guard = ConnectedGuard;
     let relay_mode = if !cfg.has_relay_auth() {
         "none (direct-only)"
-    } else if cfg.relay_public_key.is_some() {
-        "pubkey"
     } else {
         "secret"
     };
@@ -3833,46 +3872,25 @@ async fn handle_incoming_host_request(
             if !cfg.has_relay_auth() {
                 return (None, None);
             }
-            let relay_target = parse_relay_endpoint(&cfg.relay_addr);
             let connect_res = timeout(
                 HOST_RELAY_PARK_TIMEOUT,
-                connect_tcp_bypass_tun_with_fallback(&relay_target, "Solunar Relay v2 (host)"),
+                RelayConn::connect(&cfg.relay_addr, "Solunar Relay v2 (host)"),
             )
             .await;
             let Ok(Ok(mut host_rel)) = connect_res else {
                 log::warn!(
-                    "signal_v2: Solunar Relay v2 unreachable/slow ({relay_target}, budget={}ms); continuing direct-only",
+                    "signal_v2: Solunar Relay v2 unreachable/slow ({}, budget={}ms); continuing direct-only",
+                    cfg.relay_addr,
                     HOST_RELAY_PARK_TIMEOUT.as_millis()
                 );
                 return (None, None);
             };
-            let token_res: ResultType<Vec<u8>> = async {
-                if let Some(relay_pk) = cfg.relay_public_key {
-                    host_rel.write_u8(RELAY_HOST_REGISTER_PK).await?;
-                    host_rel.write_u16(my_id.len() as u16).await?;
-                    host_rel.write_all(my_id.as_bytes()).await?;
-                    host_rel.write_u64(exp_ms).await?;
-                    let mut sig_buf = [0u8; sign::SIGNATUREBYTES];
-                    timeout(HOST_RELAY_PARK_TIMEOUT, host_rel.read_exact(&mut sig_buf))
-                        .await
-                        .context("solunar relay v2 pubkey ticket timeout")??;
-                    if !verify_relay_pk_ticket(&relay_pk, &my_id, exp_ms, &sig_buf) {
-                        bail!("relay ticket signature verification failed against SOLUNAR_RELAY_V2_KEY");
-                    }
-                    Ok(sig_buf.to_vec())
-                } else {
-                    let tok = sign_relay_token(&cfg.relay_secret, &my_id, exp_ms);
-                    host_rel.write_u8(RELAY_HOST_REGISTER).await?;
-                    host_rel.write_u16(my_id.len() as u16).await?;
-                    host_rel.write_all(my_id.as_bytes()).await?;
-                    host_rel.write_u64(exp_ms).await?;
-                    host_rel.write_all(&tok).await?;
-                    Ok(tok.to_vec())
-                }
-            }
-            .await;
-            match token_res {
-                Ok(token) => {
+            let tok = sign_relay_token(&cfg.relay_secret, &my_id, exp_ms);
+            match host_rel
+                .send_handshake(RELAY_HOST_REGISTER, &my_id, exp_ms, &tok)
+                .await
+            {
+                Ok(()) => {
                     let ticket = RelayTicket {
                         endpoint: if cfg.relay_addr.contains("://") {
                             cfg.relay_addr.clone()
@@ -3880,7 +3898,7 @@ async fn handle_incoming_host_request(
                             format!("tcp://{}", cfg.relay_addr)
                         },
                         expires_at_ms: exp_ms,
-                        token,
+                        token: tok.to_vec(),
                     };
                     (Some(host_rel), Some(ticket))
                 }
@@ -4161,9 +4179,9 @@ async fn handle_incoming_host_request(
             let peer_id = req.from_id;
             let accepted_relay = accepted;
             tokio::spawn(async move {
-                let status = match timeout(DIRECT_ACCEPT_TTL, host_rel.read_u8()).await {
-                    Ok(Ok(s)) => s,
-                    _ => {
+                let status = match host_rel.read_status(DIRECT_ACCEPT_TTL).await {
+                    Ok(s) => s,
+                    Err(_) => {
                         if !accepted_relay.load(Ordering::SeqCst) {
                             log::warn!("signal_v2: host relay wait timed out for {peer_id}");
                         }
@@ -4177,12 +4195,7 @@ async fn handle_incoming_host_request(
                 if accepted_relay.swap(true, Ordering::SeqCst) {
                     return;
                 }
-                let local_addr: SocketAddr = host_rel
-                    .local_addr()
-                    .unwrap_or_else(|_| "0.0.0.0:0".parse().unwrap());
-                let peer_addr: SocketAddr = host_rel
-                    .peer_addr()
-                    .unwrap_or_else(|_| "127.0.0.1:0".parse().unwrap());
+                let (stream, peer_addr) = host_rel.into_stream();
                 let meta = ConnectionMeta {
                     is_relay: true,
                     ..Default::default()
@@ -4192,7 +4205,7 @@ async fn handle_incoming_host_request(
                 );
                 if let Err(err) = crate::server::create_tcp_connection(
                     server_cloned,
-                    Stream::from(host_rel, local_addr),
+                    stream,
                     peer_addr,
                     true,
                     meta,
@@ -4284,30 +4297,23 @@ mod tests {
     }
 
     #[test]
-    fn relay_pk_ticket_verifies_and_rejects_wrong_key() {
-        let (pk, sk) = sign::gen_keypair();
-        let (wrong_pk, _) = sign::gen_keypair();
-        let device_id = "host-123";
-        let exp = 1_800_000_000_000u64;
-        let mut msg = Vec::new();
-        msg.extend_from_slice(RELAY_PK_TICKET_DOMAIN);
-        msg.extend_from_slice(&(device_id.len() as u16).to_le_bytes());
-        msg.extend_from_slice(device_id.as_bytes());
-        msg.extend_from_slice(&exp.to_le_bytes());
-        let sig = sign::sign_detached(&msg, &sk);
-        assert!(verify_relay_pk_ticket(&pk, device_id, exp, &sig.to_bytes()));
-        assert!(!verify_relay_pk_ticket(&wrong_pk, device_id, exp, &sig.to_bytes()));
-        assert!(!verify_relay_pk_ticket(&pk, "host-999", exp, &sig.to_bytes()));
-    }
-
-    #[test]
-    fn parse_pubkey_supports_base64_and_hex() {
-        let (pk, _) = sign::gen_keypair();
-        let b64 = BASE64_STD.encode(pk.0);
-        assert_eq!(parse_ed25519_public_key(&b64), Some(pk));
-        let hex: String = pk.0.iter().map(|b| format!("{b:02x}")).collect();
-        assert_eq!(parse_ed25519_public_key(&hex), Some(pk));
-        assert_eq!(parse_ed25519_public_key("not-a-key"), None);
+    fn normalize_v2_endpoint_preserves_wss_ws_and_defaults_tcp_port() {
+        assert_eq!(
+            normalize_v2_endpoint("wss://localhost/relay", 21127),
+            "wss://localhost/relay"
+        );
+        assert_eq!(
+            normalize_v2_endpoint("ws://127.0.0.1:21127/relay", 21127),
+            "ws://127.0.0.1:21127/relay"
+        );
+        assert_eq!(
+            normalize_v2_endpoint("127.0.0.1", 21127),
+            "127.0.0.1:21127"
+        );
+        assert_eq!(
+            normalize_v2_endpoint("127.0.0.1:21127", 21127),
+            "127.0.0.1:21127"
+        );
     }
 
     #[test]

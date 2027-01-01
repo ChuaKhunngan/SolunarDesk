@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) 2026 SolunarDesk Contributors (ChuaKhunngan/SolunarDesk)
 
-//! Thin launcher allowing independent deployment (`--mode signal|relay|stun`)
+//! Thin launcher allowing independent deployment (`--mode signal|relay|signal+relay|stun`)
 //! or single-host All-in-One (`--mode all`) without coupling the modules.
 
 use std::net::SocketAddr;
@@ -16,13 +16,18 @@ fn print_help() {
            solunar-server [OPTIONS]\n\
          \n\
          OPTIONS:\n\
-           --mode <signal|relay|stun|all>   Deployment role (default: all)\n\
-           --signal-bind <IP:PORT>          Signal v2 bind address (default: 0.0.0.0:21126)\n\
-           --relay-bind <IP:PORT>           Relay v2 bind address (default: 0.0.0.0:21127)\n\
-           --stun-bind <IP:PORT>            STUN bind address (default: 0.0.0.0:3478)\n\
-           --relay-secret <SECRET>          Relay HMAC secret (or env SOLUNAR_RELAY_SECRET)\n\
-           -h, --help                       Show this help message\n\
-           -V, --version                    Show version",
+           --mode <signal|relay|signal+relay|stun|all>  Deployment role (default: all)\n\
+           --signal-bind <IP:PORT>                      Signal v2 bind address (default: 0.0.0.0:21126)\n\
+           --relay-bind <IP:PORT>                       Relay v2 bind address (default: 0.0.0.0:21127)\n\
+           --stun-bind <IP:PORT>                        STUN bind address (default: 0.0.0.0:3478)\n\
+           --relay-secret <SECRET>                      Relay HMAC secret (or env SOLUNAR_RELAY_SECRET)\n\
+           -h, --help                                   Show this help message\n\
+           -V, --version                                Show version\n\
+         \n\
+         ENVIRONMENT:\n\
+           SOLUNAR_RELAY_SECRET        HMAC secret for BYOR Relay v2\n\
+           SOLUNAR_RELAY_MAX_SESSIONS  Max concurrent relay sessions (default: 256)\n\
+           SOLUNAR_SIGNAL_OWNERS_PATH  Persistent TSV path for Signal ID Ed25519 owners",
         env!("CARGO_PKG_VERSION")
     );
 }
@@ -82,7 +87,7 @@ async fn main() -> std::io::Result<()> {
     match mode.as_str() {
         "signal" => {
             let bound = signal_server::start_signal(signal_addr).await?;
-            println!("solunar-signal v2 listening on {bound}");
+            println!("solunar-signal v2 listening on {bound} (WS + TCP auto-detect)");
         }
         "relay" => {
             assert!(
@@ -90,7 +95,16 @@ async fn main() -> std::io::Result<()> {
                 "set SOLUNAR_RELAY_SECRET or --relay-secret when running relay"
             );
             let bound = relay_server::start_relay(relay_addr, relay_secret.into_bytes()).await?;
-            println!("solunar-relay v2 listening on {bound}");
+            println!("solunar-relay v2 listening on {bound} (WS + TCP auto-detect)");
+        }
+        "signal+relay" => {
+            assert!(
+                !relay_secret.is_empty(),
+                "set SOLUNAR_RELAY_SECRET or --relay-secret when running signal+relay"
+            );
+            let s = signal_server::start_signal(signal_addr).await?;
+            let r = relay_server::start_relay(relay_addr, relay_secret.into_bytes()).await?;
+            println!("solunar-server signal+relay: signal={s} relay={r} (WS + TCP auto-detect)");
         }
         "stun" => {
             let bound = stun_server::start_stun(stun_addr).await?;
@@ -106,7 +120,10 @@ async fn main() -> std::io::Result<()> {
             let u = stun_server::start_stun(stun_addr).await?;
             println!("solunar-server all-in-one: signal={s} relay={r} stun={u}");
         }
-        other => panic!("unknown --mode {other} (expected signal|relay|stun|all)"),
+        other => {
+            eprintln!("unknown --mode {other} (expected signal|relay|signal+relay|stun|all)");
+            std::process::exit(2);
+        }
     }
 
     tokio::signal::ctrl_c().await?;
