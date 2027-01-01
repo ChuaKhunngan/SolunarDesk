@@ -4684,7 +4684,14 @@ impl LoginConfigHandler {
             solunar_transport::OPTION_FRAME_PACING_FIELD,
             frame_pacing_val,
         );
-        let audio_mode_opt = Config::get_option("solunar-audio-mode");
+        let audio_mode_opt = {
+            let local = LocalConfig::get_option("solunar-audio-mode");
+            if !local.is_empty() {
+                local
+            } else {
+                Config::get_option("solunar-audio-mode")
+            }
+        };
         let audio_mode = solunar_transport::audio_mode::AudioChannelMode::from_str_key(&audio_mode_opt);
         msg.special_fields.mut_unknown_fields().add_varint(
             solunar_transport::OPTION_AUDIO_CHANNEL_MODE_FIELD,
