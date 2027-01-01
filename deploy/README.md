@@ -54,7 +54,7 @@ The wizard walks you through:
    - **Automatic 443 WSS via isolated Caddy** *(recommended when port 443 is free)*: routes `/relay*` → Relay and `/v2*` → Signal with automatic Let's Encrypt TLS.
    - **Behind existing reverse proxy**: binds to `127.0.0.1` and prints ready-to-paste Nginx & Caddy snippets.
    - **Direct WS/TCP**: binds directly to `0.0.0.0` without TLS.
-5. **Ports & Relay Secret**: auto-picks free ports (`21126` Signal, `21127` Relay, `3478/UDP` STUN) and generates a 64-char random `SOLUNAR_RELAY_SECRET`.
+5. **Ports & Keys**: auto-picks free ports (`21126` Signal, `21127` Relay, `3478/UDP` STUN), lets you press Enter to auto-generate (or type a custom) `SOLUNAR_SIGNAL_SECRET` (or `none` to leave Signal open) and `SOLUNAR_RELAY_SECRET`.
 
 Non-interactive deployment is also supported:
 
@@ -79,7 +79,7 @@ sudo sh ./install-solunar-server.sh --install -y \
 Open **SolunarDesk → Settings → Network** and either import the one-click JSON printed by the installer or fill in the 4 fields:
 
 1. **Signal Server**: `wss://<domain>/v2` (or leave default if deploying Relay only)
-2. **Signal Key**: *(leave empty)*
+2. **Signal Key**: `<SOLUNAR_SIGNAL_SECRET>` (or leave empty if Signal access key is disabled)
 3. **Relay Server**: `wss://<domain>/relay` (or leave empty if deploying Signal only)
 4. **Relay Key**: `<SOLUNAR_RELAY_SECRET>` (or leave empty if deploying Signal only)
 

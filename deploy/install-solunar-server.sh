@@ -29,6 +29,8 @@ ARG_TRANSPORT=""
 ARG_SIGNAL_PORT=""
 ARG_RELAY_PORT=""
 ARG_STUN_PORT=""
+ARG_SIGNAL_SECRET=""
+ARG_SIGNAL_SECRET_SET=0
 ARG_SECRET=""
 ARG_BIN=""
 
@@ -43,6 +45,7 @@ TRANSPORT="direct" # caddy | proxy | direct
 SIGNAL_PORT="21126"
 RELAY_PORT="21127"
 STUN_PORT="3478"
+SIGNAL_SECRET=""
 RELAY_SECRET=""
 CADDY_BIN=""
 
@@ -437,6 +440,12 @@ load_state() {
         # shellcheck disable=SC1090
         . "${STATE_FILE}" || true
     fi
+    if [ -z "${SIGNAL_SECRET}" ] && [ -r "${ENV_FILE}" ]; then
+        _ssec="$(awk -F= '/^SOLUNAR_SIGNAL_SECRET=/{sub(/^[^=]*=/,""); print; exit}' "${ENV_FILE}" || true)"
+        if [ -n "${_ssec}" ]; then
+            SIGNAL_SECRET="${_ssec}"
+        fi
+    fi
     if [ -z "${RELAY_SECRET}" ] && [ -r "${ENV_FILE}" ]; then
         _sec="$(awk -F= '/^SOLUNAR_RELAY_SECRET=/{sub(/^[^=]*=/,""); print; exit}' "${ENV_FILE}" || true)"
         if [ -n "${_sec}" ]; then
@@ -479,6 +488,7 @@ write_env_and_service() {
     cat > "${ENV_FILE}" <<EOF
 SOLUNAR_MODE=${ROLE}
 SOLUNAR_SIGNAL_BIND=${_sig_listen}
+SOLUNAR_SIGNAL_SECRET=${SIGNAL_SECRET}
 SOLUNAR_SIGNAL_OWNERS_PATH=${OWNERS_FILE}
 SOLUNAR_RELAY_BIND=${_rel_listen}
 SOLUNAR_RELAY_SECRET=${RELAY_SECRET}
@@ -656,6 +666,7 @@ EOF
 # ---------------------------------------------------------------------------
 compute_client_endpoints() {
     CLIENT_SIGNAL=""
+    CLIENT_SIGNAL_KEY=""
     CLIENT_RELAY=""
     CLIENT_KEY=""
 
@@ -665,6 +676,7 @@ compute_client_endpoints() {
         else
             CLIENT_SIGNAL="ws${URI_SEP}${PUBLIC_HOST}:${SIGNAL_PORT}/v2"
         fi
+        CLIENT_SIGNAL_KEY="${SIGNAL_SECRET}"
     fi
 
     if has_relay; then
@@ -775,7 +787,11 @@ print_summary() {
     else
         printf '1. Signal Server (Signal 服务器) : (%s)\n' "$(msg 'keep default or your own Signal server' '保持默认或填你自己的信令服务器')"
     fi
-    printf '2. Signal Key                    : (%s)\n' "$(msg 'leave empty' '留空')"
+    if [ -n "${CLIENT_SIGNAL_KEY}" ]; then
+        printf '2. Signal Key                    : %s\n' "${CLIENT_SIGNAL_KEY}"
+    else
+        printf '2. Signal Key                    : (%s)\n' "$(msg 'leave empty' '留空')"
+    fi
     if [ -n "${CLIENT_RELAY}" ]; then
         printf '3. Relay Server (Relay 服务器)   : %s\n' "${CLIENT_RELAY}"
     else
@@ -789,8 +805,8 @@ print_summary() {
 
     printf '\n'
     msg "--- One-Click Client Import JSON ---" "--- 客户端一键导入 JSON ---"
-    printf '{"signal_server":"%s","signal_key":"","relay_server":"%s","relay_key":"%s"}\n' \
-        "${CLIENT_SIGNAL}" "${CLIENT_RELAY}" "${CLIENT_KEY}"
+    printf '{"signal_server":"%s","signal_key":"%s","relay_server":"%s","relay_key":"%s"}\n' \
+        "${CLIENT_SIGNAL}" "${CLIENT_SIGNAL_KEY}" "${CLIENT_RELAY}" "${CLIENT_KEY}"
 
     printf '\n'
     msg "--- Firewall Ports to Open ---" "--- 防火墙 / 安全组需放行端口 ---"
@@ -966,16 +982,72 @@ run_install() {
         is_valid_port "${STUN_PORT}" || die "Invalid STUN port: ${STUN_PORT}" "无效的 STUN 端口：${STUN_PORT}"
     fi
 
-    # 6. Relay Secret
+    # 6. Signal Key & Relay Key
+    if has_signal; then
+        if [ "${ARG_SIGNAL_SECRET_SET}" = "1" ]; then
+            case "${ARG_SIGNAL_SECRET}" in
+                none|NONE) SIGNAL_SECRET="" ;;
+                *) SIGNAL_SECRET="${ARG_SIGNAL_SECRET}" ;;
+            esac
+        elif [ "${NON_INTERACTIVE}" = "1" ]; then
+            if [ -z "${SIGNAL_SECRET}" ]; then
+                SIGNAL_SECRET="$(generate_secret)"
+            fi
+        else
+            if [ -n "${SIGNAL_SECRET}" ]; then
+                prompt_read "Signal Key (Enter to keep current, 'new' to regenerate, 'none' to disable, or enter custom key)" \
+                    "Signal Key（直接回车沿用当前密钥，输入 new 重新生成，输入 none 不设门禁，或直接输入自定义密钥）" ""
+            else
+                prompt_read "Signal Key (Enter to auto-generate, 'none' to disable, or enter custom key)" \
+                    "Signal Key（直接回车自动生成，输入 none 不设门禁，或直接输入自定义密钥）" ""
+            fi
+            case "${REPLY}" in
+                "")
+                    if [ -z "${SIGNAL_SECRET}" ]; then
+                        SIGNAL_SECRET="$(generate_secret)"
+                    fi
+                    ;;
+                new|NEW)
+                    SIGNAL_SECRET="$(generate_secret)"
+                    ;;
+                none|NONE)
+                    SIGNAL_SECRET=""
+                    ;;
+                *)
+                    SIGNAL_SECRET="${REPLY}"
+                    ;;
+            esac
+        fi
+    fi
+
     if has_relay; then
         if [ -n "${ARG_SECRET}" ]; then
             RELAY_SECRET="${ARG_SECRET}"
-        else
+        elif [ "${NON_INTERACTIVE}" = "1" ]; then
             if [ -z "${RELAY_SECRET}" ]; then
                 RELAY_SECRET="$(generate_secret)"
             fi
-            prompt_read "Relay secret (Key in client UI)" "Relay 认证密钥（客户端填写到 Key 栏）" "${RELAY_SECRET}"
-            RELAY_SECRET="${REPLY}"
+        else
+            if [ -n "${RELAY_SECRET}" ]; then
+                prompt_read "Relay Key (Enter to keep current, 'new' to regenerate, or enter custom key)" \
+                    "Relay Key（直接回车沿用当前密钥，输入 new 重新生成，或直接输入自定义密钥）" ""
+            else
+                prompt_read "Relay Key (Enter to auto-generate, or enter custom key)" \
+                    "Relay Key（直接回车自动生成，或直接输入自定义密钥）" ""
+            fi
+            case "${REPLY}" in
+                "")
+                    if [ -z "${RELAY_SECRET}" ]; then
+                        RELAY_SECRET="$(generate_secret)"
+                    fi
+                    ;;
+                new|NEW)
+                    RELAY_SECRET="$(generate_secret)"
+                    ;;
+                *)
+                    RELAY_SECRET="${REPLY}"
+                    ;;
+            esac
         fi
         if [ -z "${RELAY_SECRET}" ]; then
             die "Relay secret cannot be empty." "Relay 认证密钥不能为空。"
@@ -1058,7 +1130,8 @@ parse_args() {
             --signal-port) shift; ARG_SIGNAL_PORT="${1:-}" ;;
             --relay-port) shift; ARG_RELAY_PORT="${1:-}" ;;
             --stun-port) shift; ARG_STUN_PORT="${1:-}" ;;
-            --secret) shift; ARG_SECRET="${1:-}" ;;
+            --signal-secret) shift; ARG_SIGNAL_SECRET="${1:-}"; ARG_SIGNAL_SECRET_SET=1 ;;
+            --secret|--relay-secret) shift; ARG_SECRET="${1:-}" ;;
             --bin) shift; ARG_BIN="${1:-}" ;;
             -h|--help)
                 cat <<EOF
@@ -1073,7 +1146,8 @@ Usage: sh $0 [OPTIONS]
   --signal-port <port>           Default: 21126
   --relay-port <port>            Default: 21127
   --stun-port <port>             Default: 3478
-  --secret <secret>              Relay HMAC secret (Key)
+  --signal-secret <secret|none>  Optional Signal access key (default: auto-generated; 'none' disables)
+  --secret, --relay-secret <key> Relay HMAC secret (Relay Key)
   --bin <path>                   Explicit path to solunar-server binary
   --en / --zh                    UI language
   -y, --yes                      Non-interactive mode

@@ -16,6 +16,7 @@
 //! Frame format (shared across WebSocket Binary messages and raw TCP):
 //! - `0x08`                                                          : Client requests 32B auth challenge; server replies `0x08` + `32B nonce`.
 //! - `0x01` + `u16 len` + `device_id` + `32B ed25519_pk` + `64B sig` : Authenticated register; server replies `0x09` (OK) or `0x0a` (ERR).
+//! - `0x0b` + `u16 len` + `device_id` + `32B ed25519_pk` + `64B sig` + `32B access_mac` : Access-gated register (required when `SOLUNAR_SIGNAL_SECRET` is set).
 //! - `0x02` + `u32 len` + `SignalEnvelope`                           : Blind-forward E2E envelope to `env.to_id` (`env.from_id` must match registered ID).
 //! - `0x03` + `u16 len` + `device_id (UTF-8)`                        : Server -> client offline notification.
 //! - `0x04`                                                          : Client keepalive ping.
@@ -37,6 +38,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use ring::rand::{SecureRandom, SystemRandom};
 use ring::signature::{UnparsedPublicKey, ED25519};
+use sha2::{Digest, Sha256};
 use solunar_protocol::signal_v2::{SignalEnvelope, MAX_ENVELOPE_BYTES, MAX_ID_BYTES};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::tcp::OwnedReadHalf;
@@ -58,8 +60,10 @@ pub const FRAME_ONLINE_RESULT: u8 = 0x07;
 pub const FRAME_AUTH_CHALLENGE: u8 = 0x08;
 pub const FRAME_REGISTER_OK: u8 = 0x09;
 pub const FRAME_REGISTER_ERR: u8 = 0x0a;
+pub const FRAME_REGISTER_AUTH: u8 = 0x0b;
 
 const REG_SIG_DOMAIN: &[u8] = b"SOLUNAR_SIG_V2_REG:";
+const REG_ACCESS_DOMAIN: &[u8] = b"SOLUNAR_SIG_V2_ACCESS:";
 const AUTH_CHALLENGE_TTL: Duration = Duration::from_secs(15);
 const OWNER_EXPIRY_SECS: u64 = 180 * 86_400;
 const MAX_QUERY_IDS: usize = 64;
@@ -93,19 +97,20 @@ async fn read_tcp_frame(rd: &mut OwnedReadHalf) -> std::io::Result<Option<Incomi
     };
     match tag {
         FRAME_PING | FRAME_AUTH_CHALLENGE => Ok(Some(IncomingMsg::Frame(vec![tag]))),
-        FRAME_REGISTER => {
+        FRAME_REGISTER | FRAME_REGISTER_AUTH => {
             let Ok(Ok(len)) = timeout(FRAME_IO_TIMEOUT, rd.read_u16()).await else {
                 return Ok(None);
             };
             let id_len = len as usize;
             if id_len == 0 || id_len > MAX_ID_BYTES {
                 let mut frame = Vec::with_capacity(3);
-                frame.push(FRAME_REGISTER);
+                frame.push(tag);
                 frame.extend_from_slice(&len.to_be_bytes());
                 return Ok(Some(IncomingMsg::Frame(frame)));
             }
-            let mut frame = vec![0u8; 3 + id_len + 32 + 64];
-            frame[0] = FRAME_REGISTER;
+            let extra_mac = if tag == FRAME_REGISTER_AUTH { 32 } else { 0 };
+            let mut frame = vec![0u8; 3 + id_len + 32 + 64 + extra_mac];
+            frame[0] = tag;
             frame[1..3].copy_from_slice(&len.to_be_bytes());
             if !matches!(
                 timeout(FRAME_IO_TIMEOUT, rd.read_exact(&mut frame[3..])).await,
@@ -279,6 +284,35 @@ pub fn build_register_sig_payload(id: &str, nonce: &[u8; 32], pk: &[u8; 32]) -> 
     out
 }
 
+/// Compute the 32-byte keyed SHA-256 access proof bound to `(secret, device_id, nonce, pk)`.
+pub fn sign_signal_access_token(
+    secret: &[u8],
+    device_id: &str,
+    nonce: &[u8; 32],
+    pk: &[u8; 32],
+) -> [u8; 32] {
+    let mut h = Sha256::new();
+    h.update(REG_ACCESS_DOMAIN);
+    h.update((secret.len() as u32).to_le_bytes());
+    h.update(secret);
+    h.update((device_id.len() as u16).to_le_bytes());
+    h.update(device_id.as_bytes());
+    h.update(nonce);
+    h.update(pk);
+    h.finalize().into()
+}
+
+fn ct_eq_32(a: &[u8], b: &[u8; 32]) -> bool {
+    if a.len() != 32 {
+        return false;
+    }
+    let mut diff = 0u8;
+    for i in 0..32 {
+        diff |= a[i] ^ b[i];
+    }
+    diff == 0
+}
+
 #[derive(Clone)]
 struct PeerEntry {
     conn_id: u64,
@@ -290,6 +324,7 @@ pub struct SignalHub {
     peers: Arc<RwLock<HashMap<String, PeerEntry>>>,
     owners: Arc<RwLock<HashMap<String, ([u8; 32], u64)>>>,
     owners_path: Option<Arc<PathBuf>>,
+    access_secret: Arc<Vec<u8>>,
     next_conn_id: Arc<AtomicU64>,
 }
 
@@ -307,8 +342,14 @@ impl SignalHub {
             peers: Arc::new(RwLock::new(HashMap::new())),
             owners: Arc::new(RwLock::new(loaded)),
             owners_path: Some(Arc::new(path)),
+            access_secret: Arc::new(Vec::new()),
             next_conn_id: Arc::new(AtomicU64::new(0)),
         }
+    }
+
+    pub fn with_access_secret(mut self, secret: Vec<u8>) -> Self {
+        self.access_secret = Arc::new(secret);
+        self
     }
 
     pub async fn run(&self, listener: TcpListener) -> std::io::Result<()> {
@@ -490,25 +531,28 @@ impl SignalHub {
                         break;
                     }
                 }
-                FRAME_REGISTER => {
+                FRAME_REGISTER | FRAME_REGISTER_AUTH => {
+                    let is_auth_frame = frame[0] == FRAME_REGISTER_AUTH;
                     if frame.len() < 3 {
                         let _ = tx.try_send(vec![FRAME_REGISTER_ERR]);
                         break;
                     }
                     let id_len = u16::from_be_bytes([frame[1], frame[2]]) as usize;
-                    if id_len == 0 || id_len > MAX_ID_BYTES || frame.len() != 3 + id_len + 32 + 64 {
+                    let expected_len = 3 + id_len + 32 + 64 + if is_auth_frame { 32 } else { 0 };
+                    if id_len == 0 || id_len > MAX_ID_BYTES || frame.len() != expected_len {
                         let _ = tx.try_send(vec![FRAME_REGISTER_ERR]);
                         break;
                     }
                     let id_end = 3 + id_len;
                     let pk_end = id_end + 32;
+                    let sig_end = pk_end + 64;
                     let Ok(id) = std::str::from_utf8(&frame[3..id_end]) else {
                         let _ = tx.try_send(vec![FRAME_REGISTER_ERR]);
                         break;
                     };
                     let mut pk = [0u8; 32];
                     pk.copy_from_slice(&frame[id_end..pk_end]);
-                    let sig = &frame[pk_end..pk_end + 64];
+                    let sig = &frame[pk_end..sig_end];
 
                     let Some((nonce, issued_at)) = pending_challenge.take() else {
                         let _ = tx.try_send(vec![FRAME_REGISTER_ERR]);
@@ -517,6 +561,19 @@ impl SignalHub {
                     if issued_at.elapsed() > AUTH_CHALLENGE_TTL {
                         let _ = tx.try_send(vec![FRAME_REGISTER_ERR]);
                         break;
+                    }
+
+                    if !self.access_secret.is_empty() {
+                        if !is_auth_frame {
+                            let _ = tx.try_send(vec![FRAME_REGISTER_ERR]);
+                            break;
+                        }
+                        let expected_mac =
+                            sign_signal_access_token(&self.access_secret, id, &nonce, &pk);
+                        if !ct_eq_32(&frame[sig_end..sig_end + 32], &expected_mac) {
+                            let _ = tx.try_send(vec![FRAME_REGISTER_ERR]);
+                            break;
+                        }
                     }
 
                     let payload = build_register_sig_payload(id, &nonce, &pk);
@@ -666,9 +723,16 @@ pub async fn serve(bind: SocketAddr) -> std::io::Result<()> {
 }
 
 pub async fn start_signal(bind: SocketAddr) -> std::io::Result<SocketAddr> {
+    start_signal_with_secret(bind, Vec::new()).await
+}
+
+pub async fn start_signal_with_secret(
+    bind: SocketAddr,
+    secret: Vec<u8>,
+) -> std::io::Result<SocketAddr> {
     let listener = TcpListener::bind(bind).await?;
     let local = listener.local_addr()?;
-    let hub = SignalHub::new();
+    let hub = SignalHub::new().with_access_secret(secret);
     tokio::spawn(async move {
         let _ = hub.run(listener).await;
     });
@@ -893,5 +957,105 @@ mod tests {
         let decoded = SignalEnvelope::decode(&recv_raw).unwrap();
         assert_eq!(decoded.from_id, "peer-ws");
         assert_eq!(decoded.ciphertext, b"hello-from-ws");
+    }
+
+    #[tokio::test]
+    async fn signal_access_secret_gates_ws_and_tcp_registration() {
+        let secret = b"private-signal-gate-2026".to_vec();
+        let addr = start_signal_with_secret("127.0.0.1:0".parse().unwrap(), secret.clone())
+            .await
+            .unwrap();
+        let rng = SystemRandom::new();
+
+        // 1) Raw TCP without Signal Key (0x01) is rejected.
+        let kp1 = Ed25519KeyPair::from_pkcs8(
+            Ed25519KeyPair::generate_pkcs8(&rng).unwrap().as_ref(),
+        )
+        .unwrap();
+        let mut tcp_no_key = TcpStream::connect(addr).await.unwrap();
+        tcp_no_key.write_u8(FRAME_AUTH_CHALLENGE).await.unwrap();
+        assert_eq!(tcp_no_key.read_u8().await.unwrap(), FRAME_AUTH_CHALLENGE);
+        let mut nonce = [0u8; 32];
+        tcp_no_key.read_exact(&mut nonce).await.unwrap();
+        let pk1: [u8; 32] = kp1.public_key().as_ref().try_into().unwrap();
+        let sig1 = kp1.sign(&build_register_sig_payload("peer-no-key", &nonce, &pk1));
+        tcp_no_key.write_u8(FRAME_REGISTER).await.unwrap();
+        tcp_no_key.write_u16("peer-no-key".len() as u16).await.unwrap();
+        tcp_no_key.write_all(b"peer-no-key").await.unwrap();
+        tcp_no_key.write_all(&pk1).await.unwrap();
+        tcp_no_key.write_all(sig1.as_ref()).await.unwrap();
+        assert_eq!(tcp_no_key.read_u8().await.unwrap(), FRAME_REGISTER_ERR);
+
+        // 2) Raw TCP with wrong Signal Key (0x0b) is rejected.
+        let mut tcp_bad = TcpStream::connect(addr).await.unwrap();
+        tcp_bad.write_u8(FRAME_AUTH_CHALLENGE).await.unwrap();
+        assert_eq!(tcp_bad.read_u8().await.unwrap(), FRAME_AUTH_CHALLENGE);
+        tcp_bad.read_exact(&mut nonce).await.unwrap();
+        let sig_bad = kp1.sign(&build_register_sig_payload("peer-bad-key", &nonce, &pk1));
+        let bad_mac = sign_signal_access_token(b"wrong-secret", "peer-bad-key", &nonce, &pk1);
+        tcp_bad.write_u8(FRAME_REGISTER_AUTH).await.unwrap();
+        tcp_bad.write_u16("peer-bad-key".len() as u16).await.unwrap();
+        tcp_bad.write_all(b"peer-bad-key").await.unwrap();
+        tcp_bad.write_all(&pk1).await.unwrap();
+        tcp_bad.write_all(sig_bad.as_ref()).await.unwrap();
+        tcp_bad.write_all(&bad_mac).await.unwrap();
+        assert_eq!(tcp_bad.read_u8().await.unwrap(), FRAME_REGISTER_ERR);
+
+        // 3) Raw TCP with valid Signal Key (0x0b) succeeds.
+        let mut tcp_ok = TcpStream::connect(addr).await.unwrap();
+        tcp_ok.write_u8(FRAME_AUTH_CHALLENGE).await.unwrap();
+        assert_eq!(tcp_ok.read_u8().await.unwrap(), FRAME_AUTH_CHALLENGE);
+        tcp_ok.read_exact(&mut nonce).await.unwrap();
+        let sig_ok = kp1.sign(&build_register_sig_payload("peer-tcp-ok", &nonce, &pk1));
+        let ok_mac = sign_signal_access_token(&secret, "peer-tcp-ok", &nonce, &pk1);
+        tcp_ok.write_u8(FRAME_REGISTER_AUTH).await.unwrap();
+        tcp_ok.write_u16("peer-tcp-ok".len() as u16).await.unwrap();
+        tcp_ok.write_all(b"peer-tcp-ok").await.unwrap();
+        tcp_ok.write_all(&pk1).await.unwrap();
+        tcp_ok.write_all(sig_ok.as_ref()).await.unwrap();
+        tcp_ok.write_all(&ok_mac).await.unwrap();
+        assert_eq!(tcp_ok.read_u8().await.unwrap(), FRAME_REGISTER_OK);
+
+        // 4) WebSocket with valid Signal Key (0x0b) succeeds.
+        let mut ws = TcpStream::connect(addr).await.unwrap();
+        let req = format!(
+            "GET /v2 HTTP/1.1\r\nHost: {addr}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n"
+        );
+        ws.write_all(req.as_bytes()).await.unwrap();
+        let mut hdr = vec![0u8; 512];
+        let n = ws.read(&mut hdr).await.unwrap();
+        assert!(std::str::from_utf8(&hdr[..n]).unwrap().contains("101 Switching Protocols"));
+        send_client_ws_frame(&mut ws, WS_OP_BINARY, &[FRAME_AUTH_CHALLENGE]).await;
+        let (_, ch) = recv_server_ws_frame(&mut ws).await;
+        assert_eq!(ch.len(), 33);
+        nonce.copy_from_slice(&ch[1..33]);
+        let sig_ws = kp1.sign(&build_register_sig_payload("peer-ws-ok", &nonce, &pk1));
+        let ws_mac = sign_signal_access_token(&secret, "peer-ws-ok", &nonce, &pk1);
+        let mut reg_ws = Vec::with_capacity(3 + 10 + 32 + 64 + 32);
+        reg_ws.push(FRAME_REGISTER_AUTH);
+        reg_ws.extend_from_slice(&(10u16).to_be_bytes());
+        reg_ws.extend_from_slice(b"peer-ws-ok");
+        reg_ws.extend_from_slice(&pk1);
+        reg_ws.extend_from_slice(sig_ws.as_ref());
+        reg_ws.extend_from_slice(&ws_mac);
+        send_client_ws_frame(&mut ws, WS_OP_BINARY, &reg_ws).await;
+        let (_, ack) = recv_server_ws_frame(&mut ws).await;
+        assert_eq!(ack, vec![FRAME_REGISTER_OK]);
+
+        // 5) Open server (no secret) accepts 0x0b frames too for forward compatibility.
+        let open_addr = start_signal("127.0.0.1:0".parse().unwrap()).await.unwrap();
+        let mut tcp_open = TcpStream::connect(open_addr).await.unwrap();
+        tcp_open.write_u8(FRAME_AUTH_CHALLENGE).await.unwrap();
+        assert_eq!(tcp_open.read_u8().await.unwrap(), FRAME_AUTH_CHALLENGE);
+        tcp_open.read_exact(&mut nonce).await.unwrap();
+        let sig_open = kp1.sign(&build_register_sig_payload("peer-open-ok", &nonce, &pk1));
+        let open_mac = sign_signal_access_token(b"ignored", "peer-open-ok", &nonce, &pk1);
+        tcp_open.write_u8(FRAME_REGISTER_AUTH).await.unwrap();
+        tcp_open.write_u16("peer-open-ok".len() as u16).await.unwrap();
+        tcp_open.write_all(b"peer-open-ok").await.unwrap();
+        tcp_open.write_all(&pk1).await.unwrap();
+        tcp_open.write_all(sig_open.as_ref()).await.unwrap();
+        tcp_open.write_all(&open_mac).await.unwrap();
+        assert_eq!(tcp_open.read_u8().await.unwrap(), FRAME_REGISTER_OK);
     }
 }

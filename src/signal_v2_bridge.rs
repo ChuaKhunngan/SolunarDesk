@@ -87,7 +87,9 @@ pub const FRAME_ONLINE_RESULT: u8 = 0x07;
 pub const FRAME_AUTH_CHALLENGE: u8 = 0x08;
 pub const FRAME_REGISTER_OK: u8 = 0x09;
 pub const FRAME_REGISTER_ERR: u8 = 0x0a;
+pub const FRAME_REGISTER_AUTH: u8 = 0x0b;
 const REG_SIG_DOMAIN: &[u8] = b"SOLUNAR_SIG_V2_REG:";
+const REG_ACCESS_DOMAIN: &[u8] = b"SOLUNAR_SIG_V2_ACCESS:";
 const MAX_QUERY_ONLINE_IDS: usize = 64;
 
 // Anti-oracle / anti-DoS bounds on incoming host signaling requests.
@@ -159,6 +161,7 @@ fn is_reply_envelope(env: &SignalEnvelope) -> bool {
 #[derive(Clone, Debug)]
 pub struct SignalV2Config {
     pub signal_addr: String,
+    pub signal_secret: Vec<u8>,
     pub relay_addr: String,
     pub relay_secret: Vec<u8>,
 }
@@ -364,6 +367,19 @@ impl SignalV2Config {
             .or_else(|| opt("relay-server"))
             .map(|s| normalize_v2_endpoint(&s, 21127))
             .unwrap_or_default();
+        let signal_secret = std::env::var("SOLUNAR_SIGNAL_V2_SECRET")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| {
+                std::env::var("SOLUNAR_SIGNAL_V2_KEY")
+                    .ok()
+                    .filter(|s| !s.trim().is_empty())
+            })
+            .or_else(|| opt("solunar-signal-v2-key"))
+            .or_else(|| opt("signal-key"))
+            .or_else(|| opt("key"))
+            .map(|s| s.into_bytes())
+            .unwrap_or_default();
         let relay_secret = std::env::var("SOLUNAR_RELAY_V2_SECRET")
             .ok()
             .filter(|s| !s.trim().is_empty())
@@ -374,11 +390,11 @@ impl SignalV2Config {
             })
             .or_else(|| opt("solunar-relay-v2-key"))
             .or_else(|| opt("relay-key"))
-            .or_else(|| opt("key"))
             .map(|s| s.into_bytes())
             .unwrap_or_default();
         Some(Self {
             signal_addr,
+            signal_secret,
             relay_addr,
             relay_secret,
         })
@@ -649,6 +665,24 @@ pub fn sign_relay_token(secret: &[u8], device_id: &str, expires_at_ms: u64) -> [
     h.update((device_id.len() as u16).to_le_bytes());
     h.update(device_id.as_bytes());
     h.update(expires_at_ms.to_le_bytes());
+    h.finalize().into()
+}
+
+/// Compute the 32-byte keyed SHA-256 Signal access proof matching `solunar-server::signal_server`.
+pub fn sign_signal_access_token(
+    secret: &[u8],
+    device_id: &str,
+    nonce: &[u8; 32],
+    pk: &[u8; 32],
+) -> [u8; 32] {
+    let mut h = Sha256::new();
+    h.update(REG_ACCESS_DOMAIN);
+    h.update((secret.len() as u32).to_le_bytes());
+    h.update(secret);
+    h.update((device_id.len() as u16).to_le_bytes());
+    h.update(device_id.as_bytes());
+    h.update(nonce);
+    h.update(pk);
     h.finalize().into()
 }
 
@@ -1240,7 +1274,7 @@ impl SignalConn {
         }
     }
 
-    async fn write_register(&mut self, id: &str) -> ResultType<()> {
+    async fn write_register(&mut self, id: &str, signal_secret: &[u8]) -> ResultType<()> {
         let (sk_bytes, pk_bytes) = Config::get_key_pair();
         let (Some(sk), Some(pk)) = (
             sign::SecretKey::from_slice(&sk_bytes),
@@ -1307,22 +1341,35 @@ impl SignalConn {
         let sig_payload = build_register_sig_payload(id, &nonce, &pk.0);
         let sig = sign::sign_detached(&sig_payload, &sk);
 
-        // 4) Send authenticated FRAME_REGISTER: [0x01][u16 BE id_len][id][32B pk][64B sig].
+        // 4) Send authenticated register frame (0x01 open, or 0x0b + 32B access_mac when Signal Key is configured).
+        let access_mac = (!signal_secret.is_empty())
+            .then(|| sign_signal_access_token(signal_secret, id, &nonce, &pk.0));
+        let reg_tag = if access_mac.is_some() {
+            FRAME_REGISTER_AUTH
+        } else {
+            FRAME_REGISTER
+        };
         match self {
             Self::Tcp(stream) => {
-                stream.write_u8(FRAME_REGISTER).await?;
+                stream.write_u8(reg_tag).await?;
                 stream.write_u16(id.len() as u16).await?;
                 stream.write_all(id.as_bytes()).await?;
                 stream.write_all(&pk.0).await?;
                 stream.write_all(sig.as_ref()).await?;
+                if let Some(mac) = access_mac {
+                    stream.write_all(&mac).await?;
+                }
             }
             Self::Ws(ws) => {
-                let mut frame = Vec::with_capacity(3 + id.len() + 32 + 64);
-                frame.push(FRAME_REGISTER);
+                let mut frame = Vec::with_capacity(3 + id.len() + 32 + 64 + if access_mac.is_some() { 32 } else { 0 });
+                frame.push(reg_tag);
                 frame.extend_from_slice(&(id.len() as u16).to_be_bytes());
                 frame.extend_from_slice(id.as_bytes());
                 frame.extend_from_slice(&pk.0);
                 frame.extend_from_slice(sig.as_ref());
+                if let Some(mac) = access_mac {
+                    frame.extend_from_slice(&mac);
+                }
                 ws.send_bytes(Bytes::from(frame)).await?;
             }
         }
@@ -1337,7 +1384,7 @@ impl SignalConn {
                             FRAME_PONG => continue,
                             FRAME_REGISTER_OK => return Ok(()),
                             FRAME_REGISTER_ERR => bail!(
-                                "signal_v2: server rejected registration for '{id}' (ID owned by another key or invalid signature)"
+                                "signal_v2: server rejected registration for '{id}' (invalid Signal Key, ID owned by another key, or invalid signature)"
                             ),
                             other => bail!("signal_v2 unexpected register status tag: {other:#x}"),
                         }
@@ -3097,7 +3144,7 @@ pub async fn try_connect_controller(
                 SignalConn::connect(&cfg.signal_addr).await?
             }
         };
-        sig.write_register(&client_id).await?;
+        sig.write_register(&client_id, &cfg.signal_secret).await?;
         // Refresh envelope timestamp (within SIGNAL_REQ_TTL_MS) and, if the retry
         // took >5s, refresh local UDP sockets + STUN candidates so short-lived
         // CGNAT mappings have not expired before punching begins.
@@ -3483,7 +3530,7 @@ pub fn spawn_host_listener(server: ServerPtr) {
 async fn run_host_once(server: &ServerPtr, cfg: &SignalV2Config) -> ResultType<()> {
     let my_id = Config::get_id();
     let mut sig = SignalConn::connect(&cfg.signal_addr).await?;
-    sig.write_register(&my_id).await?;
+    sig.write_register(&my_id, &cfg.signal_secret).await?;
     let (mut reader, mut writer) = sig.into_split();
 
     let (frame_tx, mut frame_rx) = mpsc::channel::<ResultType<HostFrame>>(32);
@@ -4297,6 +4344,22 @@ mod tests {
     }
 
     #[test]
+    fn signal_access_token_is_deterministic_and_sensitive_to_inputs() {
+        let secret = b"signal-secret";
+        let nonce = [0x11u8; 32];
+        let pk = [0x22u8; 32];
+        let t1 = sign_signal_access_token(secret, "peer-a", &nonce, &pk);
+        let t2 = sign_signal_access_token(secret, "peer-a", &nonce, &pk);
+        let t3 = sign_signal_access_token(b"other-secret", "peer-a", &nonce, &pk);
+        let t4 = sign_signal_access_token(secret, "peer-b", &nonce, &pk);
+        let t5 = sign_signal_access_token(secret, "peer-a", &[0x33u8; 32], &pk);
+        assert_eq!(t1, t2);
+        assert_ne!(t1, t3);
+        assert_ne!(t1, t4);
+        assert_ne!(t1, t5);
+    }
+
+    #[test]
     fn normalize_v2_endpoint_preserves_wss_ws_and_defaults_tcp_port() {
         assert_eq!(
             normalize_v2_endpoint("wss://localhost/relay", 21127),
@@ -4781,7 +4844,7 @@ mod tests {
             .await
             .expect("physical-NIC TLS ECH WSS handshake failed");
             let mut conn = SignalConn::Ws(ws);
-            conn.write_register("ech-live-smoke-test")
+            conn.write_register("ech-live-smoke-test", &[])
                 .await
                 .expect("Signal v2 register frame failed over ECH WSS");
             eprintln!(
