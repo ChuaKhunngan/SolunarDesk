@@ -23,7 +23,8 @@ fn writing_audio_observes_discard_and_drains_lock_free() {
         channels: CHANNELS,
     };
     let mut writer =
-        AudioPlaybackWriter::new(config, cons, pending_skip, generation.clone()).unwrap();
+        AudioPlaybackWriter::new_with_prefill_ms(config, cons, pending_skip, generation.clone(), 0)
+            .unwrap();
     prod.push_slice(&INPUT);
     generation.store(GENERATION, Ordering::Release);
     let mut output = [0.0_f32; INPUT.len()];
@@ -98,7 +99,8 @@ fn pending_skip_applies_lock_free_with_declick() {
         channels: CHANNELS,
     };
     let mut writer =
-        AudioPlaybackWriter::new(config, cons, pending_skip.clone(), generation.clone()).unwrap();
+        AudioPlaybackWriter::new_with_prefill_ms(config, cons, pending_skip.clone(), generation.clone(), 0)
+            .unwrap();
     prod.push_slice(&ACTIVE_FRAME.repeat(ACTIVE_FRAMES));
     let mut output = vec![0.0; samples];
     writer.write_output(&mut output);
@@ -119,4 +121,48 @@ fn pending_skip_applies_lock_free_with_declick() {
     assert!(maximum_sample_step(&output) <= MAX_SAMPLE_STEP);
     assert_eq!(&output[samples - CHANNELS..], &OPPOSITE_ACTIVE_FRAME);
     assert_eq!(prod.len(), 0);
+}
+
+#[test]
+fn prefill_cushion_waits_before_drain_and_rebuffers_after_underrun() {
+    // 30 ms at 48 kHz stereo = 1440 frames = 2880 samples
+    let capacity = SAMPLE_RATE as usize * CHANNELS; // 1 second ring buffer
+    let (mut prod, cons) = ringbuf::HeapRb::new(capacity).split();
+    let pending_skip = Arc::new(super::AtomicUsize::new(0));
+    let generation = Arc::new(super::AtomicUsize::new(0));
+    let config = AudioPlaybackConfig {
+        sample_rate: SAMPLE_RATE,
+        channels: CHANNELS,
+    };
+    let mut writer = AudioPlaybackWriter::new(config, cons, pending_skip, generation).unwrap();
+
+    // Push only 10 ms (480 frames) — below the 30 ms prefill threshold.
+    let ten_ms_frames = SAMPLE_RATE as usize / 100;
+    prod.push_slice(&ACTIVE_FRAME.repeat(ten_ms_frames));
+    let mut cb_out = vec![0.0_f32; 256 * CHANNELS];
+    crate::audio_resampler::allocation_tests::assert_no_allocations(|| {
+        writer.write_output(&mut cb_out);
+    });
+    // Still priming: output stays silent and samples remain buffered.
+    assert!(cb_out.iter().all(|&s| s == 0.0));
+    assert_eq!(prod.len(), ten_ms_frames * CHANNELS);
+
+    // Push another 25 ms (total 35 ms >= 30 ms prefill) -> playback starts smoothly.
+    prod.push_slice(&ACTIVE_FRAME.repeat(ten_ms_frames * 2 + ten_ms_frames / 2));
+    writer.write_output(&mut cb_out);
+    assert!(cb_out.iter().any(|&s| s != 0.0));
+    assert_eq!(writer.status.underruns.load(Ordering::Relaxed), 0);
+
+    // Drain until underrun occurs -> writer re-enters priming and records 1 underrun.
+    while prod.len() > 0 {
+        writer.write_output(&mut cb_out);
+    }
+    writer.write_output(&mut cb_out);
+    assert!(writer.status.underruns.load(Ordering::Relaxed) >= 1);
+
+    // Pushing a single 5 ms packet after underrun stays in priming instead of oscillating.
+    let five_ms_frames = SAMPLE_RATE as usize / 200;
+    prod.push_slice(&ACTIVE_FRAME.repeat(five_ms_frames));
+    writer.write_output(&mut cb_out);
+    assert_eq!(prod.len(), five_ms_frames * CHANNELS);
 }

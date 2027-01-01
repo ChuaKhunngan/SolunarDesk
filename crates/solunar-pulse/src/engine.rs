@@ -1450,8 +1450,8 @@ impl PulseSession {
                                 let send_ack = if is_input {
                                     true
                                 } else if is_audio {
-                                    rx_lane.unacked_pkts >= 4
-                                        || now.duration_since(rx_lane.last_ack_at) >= Duration::from_millis(20)
+                                    rx_lane.unacked_pkts >= 2
+                                        || now.duration_since(rx_lane.last_ack_at) >= Duration::from_millis(10)
                                 } else {
                                     rx_lane.unacked_pkts >= ack_pkts
                                         || now.duration_since(rx_lane.last_ack_at) >= ack_delay
@@ -1723,6 +1723,32 @@ impl PulseSession {
                             };
                             let _ = send_datagram(&nack_hdr.encode_with_payload(&nack_pay));
                         }
+                        // Surgical 1-RTT NACK emitter for LANE_AUDIO so a single lost Wi-Fi audio
+                        // datagram recovers in ~1 RTT instead of stalling in-order delivery for 60-200ms.
+                        let audio_renack_cooldown = Duration::from_micros(
+                            bbr_shared
+                                .lock()
+                                .map(|b| b.srtt_us.max(10_000))
+                                .unwrap_or(15_000) as u64,
+                        );
+                        let due_audio_nacks = audio_rx.collect_due_nacks(now, audio_renack_cooldown);
+                        if !due_audio_nacks.is_empty() {
+                            let mut nack_pay = Vec::with_capacity(due_audio_nacks.len() * 4);
+                            for s in due_audio_nacks {
+                                nack_pay.extend_from_slice(&s.to_le_bytes());
+                            }
+                            let nack_hdr = SlnpHeader {
+                                pkt_type: PKT_NACK,
+                                lane_id: LANE_AUDIO,
+                                flags: 0,
+                                seq: 0,
+                                msg_id: 0,
+                                frag_idx: 0,
+                                frag_cnt: 0,
+                                ts_us: now_us(epoch),
+                            };
+                            let _ = send_datagram(&nack_hdr.encode_with_payload(&nack_pay));
+                        }
 
                         // Flush delayed ACKs using LinkClass cadence (2ms Wired, 3ms WiFiStrong, 5ms WiFi, 6ms WAN).
                         let (max_ack_delay, use_ext_sack) = bbr_shared
@@ -1737,7 +1763,7 @@ impl PulseSession {
                             let delay_limit = if lane_id == LANE_PRIMARY {
                                 max_ack_delay
                             } else if lane_id == LANE_AUDIO {
-                                Duration::from_millis(20)
+                                Duration::from_millis(10)
                             } else {
                                 Duration::from_millis(2)
                             };
@@ -1854,7 +1880,8 @@ impl PulseSession {
                                 let age = now.duration_since(pkt.sent_at);
                                 let backoff_rto = (rto_dur * (1u32 << pkt.retrans_count.min(2)))
                                     .min(Duration::from_millis(600));
-                                let fast_trigger = pkt.sack_skip_count >= 3 && age >= fast_retx_age;
+                                let fast_skip_threshold = if is_primary { 3 } else { 2 };
+                                let fast_trigger = pkt.sack_skip_count >= fast_skip_threshold && age >= fast_retx_age;
                                 let tlp_trigger = allow_primary_tlp
                                     && !tlp_sent
                                     && pkt.retrans_count == 0

@@ -3320,9 +3320,9 @@ impl AudioHandler {
         let mut config: StreamConfig = config.into();
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         {
-            // Keep callback period ~2.67 ms at both 48 kHz (128 frames) and 96 kHz (256 frames)
-            // to prevent 96 kHz macOS CoreAudio ring-buffer lock contention and declick dips.
-            let frames = if config.sample_rate.0 > 48_000 { 256 } else { 128 };
+            // Keep callback period ~5.33 ms at both 48 kHz (256 frames) and 96 kHz (512 frames)
+            // for comfortable CoreAudio/WASAPI real-time headroom under 120 Hz Metal rendering.
+            let frames = if config.sample_rate.0 > 48_000 { 512 } else { 256 };
             config.buffer_size = cpal::BufferSize::Fixed(frames);
         }
 

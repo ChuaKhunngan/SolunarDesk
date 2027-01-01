@@ -5,6 +5,10 @@ use std::sync::{
 };
 
 pub(super) const UNDERRUN_DECLICK_MS: usize = 5;
+/// Initial and post-underrun jitter-buffer prefill cushion (ms).
+/// Absorbs 10 ms Windows WASAPI shared-mode bursts + 10-20 ms Wi-Fi arrival jitter
+/// so the SPSC ring buffer never oscillates at 0-5 ms depth (continuous crackling).
+pub(super) const DEFAULT_PREFILL_MS: usize = 30;
 pub(super) const AUDIO_PLAYBACK_LOG_INTERVAL: std::time::Duration =
     std::time::Duration::from_secs(5);
 const MILLISECONDS_PER_SECOND: usize = 1_000;
@@ -39,12 +43,14 @@ pub(super) struct AudioPlaybackRecovery {
 
 pub(super) struct AudioPlaybackStatus {
     pub(super) ready: AtomicBool,
+    pub(super) underruns: AtomicUsize,
 }
 
 impl Default for AudioPlaybackStatus {
     fn default() -> Self {
         Self {
             ready: AtomicBool::new(false),
+            underruns: AtomicUsize::new(0),
         }
     }
 }
@@ -53,6 +59,15 @@ impl AudioPlaybackStatus {
     #[inline]
     pub(super) fn report_errors(&self) {
         // Lock-free SPSC ring buffer eliminates mutex contention and poisoning by construction.
+        let count = self.underruns.swap(0, Ordering::Relaxed);
+        if count > 0 {
+            hbb_common::throttled_log!(
+                AUDIO_PLAYBACK_LOG_INTERVAL,
+                debug,
+                "Audio playback underrun/rebuffer count={count} (rebuilding {}ms jitter cushion)",
+                DEFAULT_PREFILL_MS
+            );
+        }
     }
 }
 
@@ -63,6 +78,8 @@ pub(super) struct AudioPlaybackWriter {
     observed_discontinuity_generation: usize,
     buffered_input: Vec<f32>,
     recovery: AudioPlaybackRecovery,
+    prefill_samples: usize,
+    priming: bool,
     pub(super) status: Arc<AudioPlaybackStatus>,
 }
 
@@ -73,9 +90,32 @@ impl AudioPlaybackWriter {
         pending_skip: Arc<AtomicUsize>,
         discontinuity_generation: Arc<AtomicUsize>,
     ) -> Result<Self, AudioPlaybackError> {
+        Self::new_with_prefill_ms(
+            config,
+            consumer,
+            pending_skip,
+            discontinuity_generation,
+            DEFAULT_PREFILL_MS,
+        )
+    }
+
+    pub(super) fn new_with_prefill_ms(
+        config: AudioPlaybackConfig,
+        consumer: ringbuf::HeapConsumer<f32>,
+        pending_skip: Arc<AtomicUsize>,
+        discontinuity_generation: Arc<AtomicUsize>,
+        prefill_ms: usize,
+    ) -> Result<Self, AudioPlaybackError> {
         let recovery = AudioPlaybackRecovery::new(config)?;
         let buffer_capacity = consumer.capacity();
         let observed_discontinuity_generation = discontinuity_generation.load(Ordering::Acquire);
+        let ch = config.channels;
+        let max_prefill = (buffer_capacity / 4 / ch) * ch;
+        let raw_prefill = ((config.sample_rate as usize)
+            .saturating_mul(prefill_ms)
+            / MILLISECONDS_PER_SECOND)
+            .saturating_mul(ch);
+        let prefill_samples = raw_prefill.min(max_prefill);
         Ok(Self {
             consumer,
             pending_skip,
@@ -83,6 +123,8 @@ impl AudioPlaybackWriter {
             observed_discontinuity_generation,
             buffered_input: vec![0.0; buffer_capacity],
             recovery,
+            prefill_samples,
+            priming: prefill_samples > 0,
             status: Default::default(),
         })
     }
@@ -114,8 +156,22 @@ impl AudioPlaybackWriter {
         self.status.ready.store(true, Ordering::Release);
         let requested_samples = output.len().min(self.buffered_input.len());
         let channel_count = self.recovery.channels;
-        let available_samples = self.read_buffer(requested_samples);
-        let available_frames = available_samples / channel_count;
+        let output_frames = output.len() / channel_count;
+        let available_frames = if self.priming {
+            if self.consumer.len() >= self.prefill_samples {
+                self.priming = false;
+                self.read_buffer(requested_samples) / channel_count
+            } else {
+                0
+            }
+        } else {
+            let frames = self.read_buffer(requested_samples) / channel_count;
+            if frames < output_frames && self.prefill_samples > 0 {
+                self.priming = true;
+                self.status.underruns.fetch_add(1, Ordering::Relaxed);
+            }
+            frames
+        };
         for (frame_index, output_frame) in output.chunks_mut(channel_count).enumerate() {
             let input = if frame_index < available_frames {
                 let start = frame_index * channel_count;
