@@ -1,4 +1,4 @@
-# Solunar Pulse (`solunar-pulse` v2.0.0 / SLNP v2.0)
+# Solunar Pulse (`solunar-pulse` v2.0.1 / SLNP v2.0)
 
 **Solunar Pulse** is SolunarDesk's pure-Rust, zero-Head-of-Line-blocking UDP transport engine (**SLNP v2.0** — *Solunar Low-Latency Network Protocol*). Built as a hot-swappable C-ABI v4 network plugin (`cdylib` + `rlib`) with zero C/`libclang` dependencies, it combines **default Hybrid Post-Quantum E2E encryption (`X25519 + ML-KEM-768`, NIST FIPS 203)**, a **4-lane QoS wire protocol**, a **flight-control-inspired 4 Hz congestion controller**, and **GF(256) sliding-window systematic RLNC FEC** to deliver sub-millisecond input responsiveness and stall-free 120–480 Hz desktop streaming over Gigabit LAN, Dual-Wi-Fi, and WAN links.
 

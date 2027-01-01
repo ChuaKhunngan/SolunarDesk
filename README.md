@@ -11,10 +11,10 @@
 
 <p>
   <a href="https://github.com/ChuaKhunngan/SolunarDesk/releases">
-    <img src="https://img.shields.io/badge/release-v1.0.0-6B7CFF?style=flat-square" alt="Release v1.0.0" />
+    <img src="https://img.shields.io/badge/release-v1.0.1-6B7CFF?style=flat-square" alt="Release v1.0.1" />
   </a>&nbsp;
   <a href="crates/solunar-pulse/README.md">
-    <img src="https://img.shields.io/badge/transport-Solunar%20Pulse%20v2.0.0%20(SLNP)-10B981?style=flat-square" alt="Solunar Pulse v2.0.0 SLNP" />
+    <img src="https://img.shields.io/badge/transport-Solunar%20Pulse%20v2.0.1%20(SLNP)-10B981?style=flat-square" alt="Solunar Pulse v2.0.1 SLNP" />
   </a>&nbsp;
   <img src="https://img.shields.io/badge/platforms-Windows%20x64%20%7C%20macOS%20arm64%20%7C%20Linux%20Server-10B981?style=flat-square" alt="Platforms" />&nbsp;
   <a href="LICENSE">
@@ -168,7 +168,7 @@ Every major subsystem is built as an independent module with its own specificati
 | :--- | :---: | :--- | :--- |
 | **GPU Zero-Copy Video Pipeline**<br/>`solunar-hwcodec` | `v1.2.0` | Native 3-vendor Windows D3D11 zero-copy (**NVENC 12.1 + CUVID**, **AMD AMF v1.5.3**, **Intel oneVPL v2.18.0**), **10-bit `4:4:4`** zero-copy, `FP16 → PQ10` (BT.2087 D65), macOS `ScreenCaptureKit` + async `VT_ZC` encode &amp; decoupled native `VTDecompressionSession` decode | [**Docs →**](crates/solunar-hwcodec/README.md) |
 | **Perceptual Frame Control**<br/>`solunar-phase` | `v2.0.0` | Pure-Rust zero-dependency split convex optimizer (`ClientPhasePacer` + `HostPhaseController`), $\text{CVaR}_{95}$ tail jitter, continuous intent simplex + HVS masking, `SessionLinkLearner`, Smith-Predictor VSync PLL (`< 0.014%` CPU @ 480 Hz) | [**Docs →**](crates/solunar-phase/README.md) |
-| **Pure-Rust PQC Transport**<br/>`solunar-pulse` | `v2.0.0`<br/>*(SLNP v2.0)* | Fail-closed **NIST FIPS 203 `X25519 + ML-KEM-768`** single-MTU 1-RTT handshake, stateless `AES-256-GCM`, 4-lane QoS (`PRIMARY`/`INPUT`/`AUDIO`/`VIDEO`), 4 Hz BBRv3 + `dQ/dt` pacing, MBB probing, `260 ms` AWDL guard, `GF(256)` RLNC FEC | [**Docs →**](crates/solunar-pulse/README.md) |
+| **Pure-Rust PQC Transport**<br/>`solunar-pulse` | `v2.0.1`<br/>*(SLNP v2.0)* | Fail-closed **NIST FIPS 203 `X25519 + ML-KEM-768`** single-MTU 1-RTT handshake, stateless `AES-256-GCM`, 4-lane QoS (`PRIMARY`/`INPUT`/`AUDIO`/`VIDEO`), 4 Hz BBRv3 + `dQ/dt` pacing, MBB probing, `260 ms` AWDL guard, `GF(256)` RLNC FEC | [**Docs →**](crates/solunar-pulse/README.md) |
 | **Multi-Display Orchestration**<br/>`SolunarCanvas` | `v1.0.1` | Millimeter-scale physical stage, freeform spanning &amp; Z-order layering, per-window native direct scanout (`CAMetalLayer` + per-screen `CVDisplayLink` / DirectComposition + `ID3D11Fence`), native `CGVirtualDisplay` &amp; Windows VDD | [**Docs →**](flutter/lib/solunar/canvas/README.md) |
 | **Windows Virtual Display Driver**<br/>`SolunarVDD` | `v0.6.11.0` | Built-in `IddCx 1.10+` UMDF driver (forked from `SudoVDA`), **arbitrary custom refresh rates via IOCTL** (480 Hz verified), CTA-861 HDR10 EDID, hardware cursor separation, 90° rotation, hardened lock-screen teardown | [**Docs →**](drivers/solunar_vdd/README.md) |
 
@@ -199,19 +199,19 @@ Every major subsystem is built as an independent module with its own specificati
 
 | Module | Path | Version | ABI / Proto | Role |
 | :--- | :--- | :---: | :---: | :--- |
-| **SolunarDesk Client** | `Cargo.toml` / `flutter/pubspec.yaml` | `1.0.0` *(base `1.5.4`)* | — | Desktop Host &amp; Viewer (Windows x64 Portable/MSIX/Installer, macOS arm64) |
+| **SolunarDesk Client** | `Cargo.toml` / `flutter/pubspec.yaml` | `1.0.1` *(base `1.5.5`)* | — | Desktop Host &amp; Viewer (Windows x64 Portable/MSIX/Installer, macOS arm64) |
 | **solunar-hwcodec** | [`crates/solunar-hwcodec`](crates/solunar-hwcodec/README.md) | `1.2.0` | — | Native 3-vendor Windows D3D11 zero-copy encode/decode, 10-bit 4:4:4 &amp; macOS native `VT_ZC` encode/decode |
 | **solunar-phase** | [`crates/solunar-phase`](crates/solunar-phase/README.md) | `2.0.0` | `Phase API v2` | Split end-to-end convex perceptual optimizer, `SessionLinkLearner`, C-ABI pacer &amp; `phase-sim` |
-| **solunar-pulse** | [`crates/solunar-pulse`](crates/solunar-pulse/README.md) | `2.0.0` | `ABI v4 / SLNP v2.0` | Default pure-Rust PQC (`X25519+ML-KEM-768`) 4-lane transport &amp; 4 Hz congestion engine |
+| **solunar-pulse** | [`crates/solunar-pulse`](crates/solunar-pulse/README.md) | `2.0.1` | `ABI v4 / SLNP v2.0` | Default pure-Rust PQC (`X25519+ML-KEM-768`) 4-lane transport &amp; 4 Hz congestion engine |
 | **SolunarCanvas** | [`flutter/lib/solunar/canvas`](flutter/lib/solunar/canvas/README.md) | `1.0.1` | — | Physical-space multi-display orchestrator, per-window direct scanout &amp; UV-crop planner |
 | **SolunarVDD** | [`drivers/solunar_vdd`](drivers/solunar_vdd/README.md) | `0.6.11.0` | `IddCx 1.10+` | Built-in Windows HDR10 virtual display driver (arbitrary custom Hz, 90° rotation, HW cursor) |
 | **scrap** | `libs/scrap` | `0.5.3` | — | Cross-platform screen capture (`DXGI` / `ScreenCaptureKit`), capability discovery &amp; hot `force_idr` |
 | **solunar-protocol** | `crates/solunar-protocol` | `0.3.0` | `ABI v4 / Proto v1` | Shared wire constants (`OptionMessage`, `TestDelay`, `LANE_INPUT` rumble/gyro) &amp; C-ABI v4 vtable |
-| **solunar-transport** | `crates/solunar-transport` | `0.6.1` | `ABI v4` | Multi-egress NAT punch, Proxy TUN bypass (`172.18/19` + delayed TCP fallback), C-ABI v4 loader |
+| **solunar-transport** | `crates/solunar-transport` | `0.6.2` | `ABI v4` | Multi-egress NAT punch, Proxy TUN bypass (`172.18/19` + delayed TCP fallback), C-ABI v4 loader |
 | **hbb_common** | `libs/hbb_common` | `0.1.2` | — | Shared configuration store, protobuf schema, logging, and runtime utilities |
 | **solunar-net-plugin** | `crates/solunar-net-plugin` | `0.6.1` | `ABI v4` | Optional hot-swappable Hybrid KCP + dual-lane adaptive plugin |
 | **solunar-net-rustdesk** | `crates/solunar-net-rustdesk` | `0.5.1` | `ABI v4` | Optional hot-swappable upstream RustDesk-compatible KCP plugin |
-| **solunar-server** | [`crates/solunar-server`](crates/solunar-server) · [`deploy/README.md`](deploy/README.md) | `2.0.1` | `Signal v2 / Relay v2` | Standalone static Linux server (Signal v2, Relay v2, STUN) + interactive POSIX installer |
+| **solunar-server** | [`crates/solunar-server`](crates/solunar-server) · [`deploy/README.md`](deploy/README.md) | `2.0.2` | `Signal v2 / Relay v2` | Standalone static Linux server (Signal v2, Relay v2, STUN) + interactive POSIX installer |
 
 </details>
 
