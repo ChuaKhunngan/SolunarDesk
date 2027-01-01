@@ -100,7 +100,13 @@ pub mod ports {
 pub mod punch {
     pub const PUNCH_PROBE: [u8; 4] = *b"RDP?";
     pub const PUNCH_ACK: [u8; 4] = *b"RDP!";
+    /// 1200-byte MTU-padded probe/ack used after initial reachability to screen out
+    /// corporate/ISP multi-egress NAT paths that pass tiny UDP probes but blackhole
+    /// full-size KCP/SLNP datagrams.
+    pub const PUNCH_MTU_PROBE: [u8; 4] = *b"RDM?";
+    pub const PUNCH_MTU_ACK: [u8; 4] = *b"RDM!";
     pub const PUNCH_PACKET_LEN: usize = 12;
+    pub const PUNCH_MTU_PACKET_LEN: usize = 1200;
 
     pub fn punch_packet(tag: &[u8; 4], tid: u64) -> [u8; PUNCH_PACKET_LEN] {
         let mut packet = [0u8; PUNCH_PACKET_LEN];
@@ -114,6 +120,23 @@ pub mod punch {
             return None;
         }
         packet[4..].try_into().ok().map(u64::from_le_bytes)
+    }
+
+    pub fn punch_mtu_packet(tag: &[u8; 4], tid: u64) -> Vec<u8> {
+        let mut packet = vec![0u8; PUNCH_MTU_PACKET_LEN];
+        packet[..4].copy_from_slice(tag);
+        packet[4..PUNCH_PACKET_LEN].copy_from_slice(&tid.to_le_bytes());
+        packet
+    }
+
+    pub fn punch_mtu_tid(packet: &[u8], tag: &[u8; 4]) -> Option<u64> {
+        if packet.len() < PUNCH_MTU_PACKET_LEN || packet[..4] != tag[..] {
+            return None;
+        }
+        packet[4..PUNCH_PACKET_LEN]
+            .try_into()
+            .ok()
+            .map(u64::from_le_bytes)
     }
 }
 

@@ -21,7 +21,7 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::{IpAddr, SocketAddr};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -110,8 +110,11 @@ const SIGNAL_DIRECT_DNS_TIMEOUT: Duration = Duration::from_millis(1200);
 const SIGNAL_DIRECT_TCP_TIMEOUT: Duration = Duration::from_millis(2500);
 const SIGNAL_DIRECT_WS_TIMEOUT: Duration = Duration::from_millis(3000);
 const RELAY_DIRECT_TCP_TIMEOUT: Duration = Duration::from_secs(3);
-const SIGNAL_PERSISTENT_REPLY_TIMEOUT: Duration = Duration::from_secs(3);
+const HOST_RELAY_PARK_TIMEOUT: Duration = Duration::from_millis(2200);
+const SIGNAL_PERSISTENT_REPLY_TIMEOUT: Duration = Duration::from_secs(4);
 const SIGNAL_REPLY_TIMEOUT: Duration = Duration::from_secs(10);
+const ECH_FAIL_COOLDOWN_MS: u64 = 10 * 60 * 1000;
+static LAST_ECH_FAIL_MS: AtomicU64 = AtomicU64::new(0);
 const SIGNAL_REQ_TTL_MS: u32 = 15_000;
 const STUN_PROBE_TIMEOUT: Duration = Duration::from_millis(1200);
 const RELAY_TOKEN_TTL_MS: u64 = 60_000;
@@ -1009,9 +1012,11 @@ async fn connect_ws_bypass_tun(addr: &str) -> ResultType<WsFramedStream> {
     let (host, port) = parse_ws_host_port(addr)
         .ok_or_else(|| anyhow!("invalid WSS URL for direct/ECH WSS: {addr}"))?;
     let is_wss = addr.starts_with("wss://");
+    let last_ech_fail = LAST_ECH_FAIL_MS.load(Ordering::Relaxed);
+    let ech_in_cooldown = last_ech_fail > 0 && now_ms().saturating_sub(last_ech_fail) < ECH_FAIL_COOLDOWN_MS;
     let (targets, ech_config): (Vec<SocketAddr>, Option<Vec<u8>>) = if let Ok(ip) = host.parse::<IpAddr>() {
         (vec![SocketAddr::new(ip, port)], None)
-    } else if is_wss {
+    } else if is_wss && !ech_in_cooldown {
         let (ips, ech) = tokio::join!(
             resolve_host_v4_bypass_fake_ip(&host, SIGNAL_DIRECT_DNS_TIMEOUT),
             resolve_host_ech_bypass_fake_ip(&host, SIGNAL_DIRECT_DNS_TIMEOUT),
@@ -1043,21 +1048,23 @@ async fn connect_ws_bypass_tun(addr: &str) -> ResultType<WsFramedStream> {
     let mut last_err = anyhow!("no direct target for {addr}");
     for target in targets {
         // 1) Try TLS 1.3 ECH first when DNS HTTPS RR published an ECHConfigList
-        //    so enterprise SNI filters never see the real signaling domain.
+        //    (unless ECH recently timed out on this ISP, in which case skip straight to standard TLS).
         if let Some(ref ech) = ech_config {
             let ech_timeout_ms = ws_timeout_ms.min(1500);
             match connect_direct_signal_tcp(target, SIGNAL_DIRECT_TCP_TIMEOUT).await {
                 Ok((tcp, route_desc)) => {
                     match WsFramedStream::new_with_tcp_ech(addr, tcp, Some(ech), ech_timeout_ms).await {
                         Ok(ws) => {
+                            LAST_ECH_FAIL_MS.store(0, Ordering::Relaxed);
                             log::info!(
                                 "signal_v2: WSS connected directly via {route_desc} -> {target} (TLS ECH enabled)"
                             );
                             return Ok(ws);
                         }
                         Err(err) => {
+                            LAST_ECH_FAIL_MS.store(now_ms(), Ordering::Relaxed);
                             log::info!(
-                                "signal_v2: direct ECH WSS failed via {route_desc} -> {target}: {err:#}; trying standard TLS"
+                                "signal_v2: direct ECH WSS failed via {route_desc} -> {target}: {err:#}; trying standard TLS (ECH cooldown 10m)"
                             );
                             last_err = anyhow!(
                                 "direct ECH WSS failed via {route_desc} -> {target}: {err:#}"
@@ -1713,7 +1720,7 @@ async fn prepare_direct_udp_punch(
     local_ip: Option<IpAddr>,
     role: &'static str,
 ) -> Option<PreparedUdpPunch> {
-    let primary = match UdpSocket::bind("0.0.0.0:0").await {
+    let mut primary = match UdpSocket::bind("0.0.0.0:0").await {
         Ok(sock) => {
             match require_udp_physical_nic(&sock) {
                 Ok(Some(nic)) => {
@@ -1732,7 +1739,7 @@ async fn prepare_direct_udp_punch(
             return None;
         }
     };
-    let local_port = primary.local_addr().ok()?.port();
+    let mut local_port = primary.local_addr().ok()?.port();
     let mut candidates = Vec::new();
     if let Some(ip) = local_ip {
         if ip.is_ipv4() {
@@ -1790,17 +1797,25 @@ async fn prepare_direct_udp_punch(
         let all_sockets: Vec<Arc<UdpSocket>> = std::iter::once(primary.clone())
             .chain(extras.iter().cloned())
             .collect();
-        let probe_results = join_all(all_sockets.iter().map(|sock| {
+        // Stagger extra sampling sockets slightly (15ms * idx) so CGNAT/router UDP
+        // burst limiters never drop the primary socket's STUN probe.
+        let probe_results = join_all(all_sockets.iter().enumerate().map(|(idx, sock)| {
             let servers = &stun_servers;
-            async move { probe_socket_reflexive_addrs(sock, servers, STUN_PROBE_TIMEOUT).await }
+            async move {
+                if idx > 0 {
+                    tokio::time::sleep(Duration::from_millis((idx as u64) * 15)).await;
+                }
+                probe_socket_reflexive_addrs(sock, servers, STUN_PROBE_TIMEOUT).await
+            }
         }))
         .await;
 
         let mut primary_ports = HashSet::new();
         let mut public_ips = Vec::new();
         let mut primary_mapped_port = 0u16;
+        let mut fallback_extra: Option<(usize, Vec<SocketAddr>)> = None;
         for (idx, addrs) in probe_results.into_iter().enumerate() {
-            for addr in addrs {
+            for &addr in &addrs {
                 note_egress(addr.ip(), addr.port());
                 if !is_lan_ip(addr.ip()) && !public_ips.contains(&addr.ip()) {
                     public_ips.push(addr.ip());
@@ -1811,6 +1826,31 @@ async fn prepare_direct_udp_punch(
                     }
                     primary_ports.insert(addr.port());
                     push_unique_candidate(&mut candidates, addr);
+                }
+            }
+            if idx > 0 && fallback_extra.is_none() && addrs.iter().any(|a| !is_lan_ip(a.ip()) && a.port() > 0) {
+                fallback_extra = Some((idx - 1, addrs));
+            }
+        }
+        // If primary lost its STUN replies under CGNAT jitter while an extra socket
+        // succeeded, promote that working extra socket to primary so we never advertise port=0.
+        if primary_mapped_port == 0 {
+            if let Some((extra_idx, addrs)) = fallback_extra {
+                if extra_idx < extras.len() {
+                    std::mem::swap(&mut primary, &mut extras[extra_idx]);
+                    if let Ok(a) = primary.local_addr() {
+                        local_port = a.port();
+                    }
+                    for addr in addrs {
+                        if primary_mapped_port == 0 && !is_lan_ip(addr.ip()) {
+                            primary_mapped_port = addr.port();
+                        }
+                        primary_ports.insert(addr.port());
+                        push_unique_candidate(&mut candidates, addr);
+                    }
+                    log::info!(
+                        "signal_v2: {role} promoted extra UDP socket #{extra_idx} to primary after STUN recovery (mapped_port={primary_mapped_port})"
+                    );
                 }
             }
         }
@@ -3615,8 +3655,74 @@ async fn handle_incoming_host_request(
 
         let ctrl_udp_candidates = parse_csv_socket_addrs(&req.ciphertext);
 
-        // 2a) Ephemeral UDP sockets (IPv4 + global IPv6) + Fake-IP-proof multi-egress STUN + UPnP.
-        let direct_kcp_udp = prepare_direct_udp_punch(&cfg.signal_addr, local_ip, "host").await;
+        // 2a + 3) Run UDP STUN/UPnP candidate preparation AND optional Relay v2 parking
+        // CONCURRENTLY (with Relay capped at 2.2s) so an unreachable/slow Relay NEVER
+        // blocks the host's signaling reply or causes controller reply timeouts.
+        let exp_ms = now_ms() + RELAY_TOKEN_TTL_MS;
+        let udp_prep_fut = prepare_direct_udp_punch(&cfg.signal_addr, local_ip, "host");
+        let relay_park_fut = async {
+            if !cfg.has_relay_auth() {
+                return (None, None);
+            }
+            let relay_target = parse_relay_endpoint(&cfg.relay_addr);
+            let connect_res = timeout(
+                HOST_RELAY_PARK_TIMEOUT,
+                connect_tcp_bypass_tun_with_fallback(&relay_target, "Solunar Relay v2 (host)"),
+            )
+            .await;
+            let Ok(Ok(mut host_rel)) = connect_res else {
+                log::warn!(
+                    "signal_v2: Solunar Relay v2 unreachable/slow ({relay_target}, budget={}ms); continuing direct-only",
+                    HOST_RELAY_PARK_TIMEOUT.as_millis()
+                );
+                return (None, None);
+            };
+            let token_res: ResultType<Vec<u8>> = async {
+                if let Some(relay_pk) = cfg.relay_public_key {
+                    host_rel.write_u8(RELAY_HOST_REGISTER_PK).await?;
+                    host_rel.write_u16(my_id.len() as u16).await?;
+                    host_rel.write_all(my_id.as_bytes()).await?;
+                    host_rel.write_u64(exp_ms).await?;
+                    let mut sig_buf = [0u8; sign::SIGNATUREBYTES];
+                    timeout(HOST_RELAY_PARK_TIMEOUT, host_rel.read_exact(&mut sig_buf))
+                        .await
+                        .context("solunar relay v2 pubkey ticket timeout")??;
+                    if !verify_relay_pk_ticket(&relay_pk, &my_id, exp_ms, &sig_buf) {
+                        bail!("relay ticket signature verification failed against SOLUNAR_RELAY_V2_KEY");
+                    }
+                    Ok(sig_buf.to_vec())
+                } else {
+                    let tok = sign_relay_token(&cfg.relay_secret, &my_id, exp_ms);
+                    host_rel.write_u8(RELAY_HOST_REGISTER).await?;
+                    host_rel.write_u16(my_id.len() as u16).await?;
+                    host_rel.write_all(my_id.as_bytes()).await?;
+                    host_rel.write_u64(exp_ms).await?;
+                    host_rel.write_all(&tok).await?;
+                    Ok(tok.to_vec())
+                }
+            }
+            .await;
+            match token_res {
+                Ok(token) => {
+                    let ticket = RelayTicket {
+                        endpoint: if cfg.relay_addr.contains("://") {
+                            cfg.relay_addr.clone()
+                        } else {
+                            format!("tcp://{}", cfg.relay_addr)
+                        },
+                        expires_at_ms: exp_ms,
+                        token,
+                    };
+                    (Some(host_rel), Some(ticket))
+                }
+                Err(err) => {
+                    log::warn!("signal_v2: Solunar Relay v2 registration failed ({err}); continuing direct-only");
+                    (None, None)
+                }
+            }
+        };
+        let (direct_kcp_udp, (parked_relay, ticket)) = tokio::join!(udp_prep_fut, relay_park_fut);
+
         if let Some(prepared) = direct_kcp_udp.as_ref() {
             for addr in prepared.all_candidates() {
                 let s = format!("udp://{addr}");
@@ -3626,8 +3732,8 @@ async fn handle_incoming_host_request(
             }
         }
 
-        // 2b) Optional MBB probe responder socket (only needed when Relay fallback is configured).
-        let direct_udp = if cfg.has_relay_auth() {
+        // 2b) Optional MBB probe responder socket (only needed when Relay fallback is active).
+        let direct_udp = if ticket.is_some() {
             match UdpSocket::bind("0.0.0.0:0").await {
                 Ok(sock) => {
                     if let Some(nic) = bind_udp_to_physical_nic(&sock) {
@@ -3639,66 +3745,6 @@ async fn handle_incoming_host_request(
                     Some(sock)
                 }
                 Err(_) => None,
-            }
-        } else {
-            None
-        };
-
-        // 3) Optional Solunar Relay v2 parking (skipped completely when Relay is empty).
-        let exp_ms = now_ms() + RELAY_TOKEN_TTL_MS;
-        let mut parked_relay: Option<TcpStream> = None;
-        let ticket: Option<RelayTicket> = if cfg.has_relay_auth() {
-            let relay_target = parse_relay_endpoint(&cfg.relay_addr);
-            match connect_tcp_bypass_tun_with_fallback(&relay_target, "Solunar Relay v2 (host)").await {
-                Ok(mut host_rel) => {
-                    let token_res: ResultType<Vec<u8>> = async {
-                        if let Some(relay_pk) = cfg.relay_public_key {
-                            host_rel.write_u8(RELAY_HOST_REGISTER_PK).await?;
-                            host_rel.write_u16(my_id.len() as u16).await?;
-                            host_rel.write_all(my_id.as_bytes()).await?;
-                            host_rel.write_u64(exp_ms).await?;
-                            let mut sig_buf = [0u8; sign::SIGNATUREBYTES];
-                            timeout(SIGNAL_REPLY_TIMEOUT, host_rel.read_exact(&mut sig_buf))
-                                .await
-                                .context("solunar relay v2 pubkey ticket timeout")??;
-                            if !verify_relay_pk_ticket(&relay_pk, &my_id, exp_ms, &sig_buf) {
-                                bail!("relay ticket signature verification failed against SOLUNAR_RELAY_V2_KEY");
-                            }
-                            Ok(sig_buf.to_vec())
-                        } else {
-                            let tok = sign_relay_token(&cfg.relay_secret, &my_id, exp_ms);
-                            host_rel.write_u8(RELAY_HOST_REGISTER).await?;
-                            host_rel.write_u16(my_id.len() as u16).await?;
-                            host_rel.write_all(my_id.as_bytes()).await?;
-                            host_rel.write_u64(exp_ms).await?;
-                            host_rel.write_all(&tok).await?;
-                            Ok(tok.to_vec())
-                        }
-                    }
-                    .await;
-                    match token_res {
-                        Ok(token) => {
-                            parked_relay = Some(host_rel);
-                            Some(RelayTicket {
-                                endpoint: if cfg.relay_addr.contains("://") {
-                                    cfg.relay_addr.clone()
-                                } else {
-                                    format!("tcp://{}", cfg.relay_addr)
-                                },
-                                expires_at_ms: exp_ms,
-                                token,
-                            })
-                        }
-                        Err(err) => {
-                            log::warn!("signal_v2: Solunar Relay v2 registration failed ({err}); continuing direct-only");
-                            None
-                        }
-                    }
-                }
-                _ => {
-                    log::warn!("signal_v2: Solunar Relay v2 unreachable ({relay_target}); continuing direct-only");
-                    None
-                }
             }
         } else {
             None

@@ -512,7 +512,8 @@ fn next_stun_tx_id(salt: u16) -> [u8; 12] {
 
 /// Probe `servers` from an existing UDP socket and collect **all** distinct valid
 /// non-Fake-IP reflexive `(ip, port)` replies so multi-egress NAT IP pools are
-/// captured in one pass.
+/// captured in one pass. Retransmits up to twice (at 350ms / 700ms) while no
+/// reply has arrived yet so transient CGNAT / router UDP drops never yield `port=0`.
 pub async fn probe_socket_reflexive_addrs(
     socket: &UdpSocket,
     servers: &[SocketAddr],
@@ -534,29 +535,55 @@ pub async fn probe_socket_reflexive_addrs(
         return Vec::new();
     }
 
+    const STUN_RETRY_INTERVAL: Duration = Duration::from_millis(350);
+    const MAX_STUN_RETRIES: usize = 2;
+
     let mut out = Vec::new();
     let mut buf = [0u8; 512];
     let mut deadline = tokio::time::Instant::now() + wait;
+    let mut next_retry = tokio::time::Instant::now() + STUN_RETRY_INTERVAL;
+    let mut retries = 0usize;
     while let Some(rem) = deadline.checked_duration_since(tokio::time::Instant::now()) {
         if rem.is_zero() {
             break;
         }
-        let Ok(Ok((n, _from))) = timeout(rem, socket.recv_from(&mut buf)).await else {
-            break;
+        let step = if out.is_empty() && retries < MAX_STUN_RETRIES {
+            let until_retry = next_retry.saturating_duration_since(tokio::time::Instant::now());
+            rem.min(until_retry)
+        } else {
+            rem
         };
-        if let Some(mapped) = decode_binding_response(&buf[..n], &tx_id) {
-            if !mapped.ip().is_unspecified() && !is_fake_tun_ip(mapped.ip()) {
-                if out.is_empty() {
-                    let drain_end = tokio::time::Instant::now() + STUN_MULTI_REPLY_DRAIN;
-                    if drain_end < deadline {
-                        deadline = drain_end;
+        match timeout(step, socket.recv_from(&mut buf)).await {
+            Ok(Ok((n, _from))) => {
+                if let Some(mapped) = decode_binding_response(&buf[..n], &tx_id) {
+                    if !mapped.ip().is_unspecified() && !is_fake_tun_ip(mapped.ip()) {
+                        if out.is_empty() {
+                            let drain_end = tokio::time::Instant::now() + STUN_MULTI_REPLY_DRAIN;
+                            if drain_end < deadline {
+                                deadline = drain_end;
+                            }
+                        }
+                        if !out.contains(&mapped) {
+                            out.push(mapped);
+                            if out.len() >= sent {
+                                break;
+                            }
+                        }
                     }
                 }
-                if !out.contains(&mapped) {
-                    out.push(mapped);
-                    if out.len() >= sent {
-                        break;
+            }
+            Ok(Err(_)) => break,
+            Err(_) => {
+                if out.is_empty() && retries < MAX_STUN_RETRIES {
+                    retries += 1;
+                    for &server in servers {
+                        if !is_fake_tun_ip(server.ip()) {
+                            let _ = socket.send_to(&req, server).await;
+                        }
                     }
+                    next_retry = tokio::time::Instant::now() + STUN_RETRY_INTERVAL;
+                } else {
+                    break;
                 }
             }
         }

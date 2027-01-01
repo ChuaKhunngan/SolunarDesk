@@ -1792,14 +1792,20 @@ async fn recv_first(
     (idx, res)
 }
 
-/// Probe `plan` until a punch acknowledgement (connector) or the peer's first
-/// real datagram (listener). Same packet layout as [`crate::punch_packet`].
+/// Probe `plan` until a verified candidate wins (connector) or the peer's first
+/// real datagram arrives (listener). On WAN paths, the connector screens out
+/// small-packet-only blackhole egresses by verifying bidirectional 1200B MTU
+/// delivery (`PUNCH_MTU_PROBE` -> `PUNCH_MTU_ACK`) before nominating a peer,
+/// while continuing to probe all other candidate egresses in parallel.
 pub async fn punch_candidates(
     socket: std::sync::Arc<UdpSocket>,
     plan: &PunchPlan,
     listen: bool,
 ) -> ResultType<PunchWin> {
-    use crate::punch_packet::{punch_packet, punch_tid, PUNCH_ACK, PUNCH_PACKET_LEN, PUNCH_PROBE};
+    use crate::punch_packet::{
+        punch_mtu_packet, punch_mtu_tid, punch_packet, punch_tid, PUNCH_ACK, PUNCH_MTU_ACK,
+        PUNCH_MTU_PROBE, PUNCH_PACKET_LEN, PUNCH_PROBE,
+    };
     use hbb_common::tokio::time::Instant;
 
     if plan.exact.is_empty() && plan.predicted.is_empty() && plan.lan.is_empty() {
@@ -1817,6 +1823,7 @@ pub async fn punch_candidates(
     }
     let tid = ((hbb_common::time_based_rand() as u64) << 32) | hbb_common::time_based_rand() as u64;
     let probe = punch_packet(&PUNCH_PROBE, tid);
+    let mtu_probe = punch_mtu_packet(&PUNCH_MTU_PROBE, tid);
     let mut data = [0u8; 1500];
     let sockets: Vec<std::sync::Arc<UdpSocket>> = std::iter::once(socket.clone())
         .chain(plan.extras.iter().cloned())
@@ -1859,11 +1866,33 @@ pub async fn punch_candidates(
     // Track peers observed via valid PUNCH_PROBE / matching PUNCH_ACK even when their
     // source IP comes from an unsampled corporate multi-egress NAT pool address.
     let mut seen_peers: Vec<SocketAddr> = Vec::new();
+    // WAN candidates that answered the 12B PUNCH_ACK and are undergoing 1200B
+    // bidirectional MTU verification before nomination (ICE-style blackhole screening).
+    const MTU_VERIFY_FALLBACK_WINDOW: Duration = Duration::from_millis(1200);
+    let mut mtu_pending: Vec<(usize, SocketAddr)> = Vec::new();
+    let mut first_small_ack_at: Option<Instant> = None;
 
     loop {
         let now = Instant::now();
         let port_count = plan.lan.len() + plan.exact.len() + plan.predicted.len();
         if now.duration_since(started) >= deadline {
+            if !listen {
+                if let Some(&(best_idx, best_peer)) = mtu_pending.first() {
+                    log::warn!(
+                        "p2p: punch deadline reached during WAN 1200B MTU verify; falling back to small-ACK candidate {best_peer}"
+                    );
+                    return Ok(PunchWin {
+                        path: win_path(&plan, best_peer),
+                        peer: best_peer,
+                        init: None,
+                        probes_sent,
+                        socket: sockets
+                            .get(best_idx)
+                            .cloned()
+                            .unwrap_or_else(|| socket.clone()),
+                    });
+                }
+            }
             bail!(
                 "p2p: UDP punch is timed out, {probes_sent} probes sent across {port_count} ports, {probes_seen} probes received, acked: {acked}"
             );
@@ -1873,11 +1902,48 @@ pub async fn punch_candidates(
         } else {
             LAN_HEAD_START
         };
+        let mtu_fallback_deadline = first_small_ack_at
+            .map(|t| t + MTU_VERIFY_FALLBACK_WINDOW)
+            .unwrap_or_else(|| started + deadline);
         tokio::select! {
             _ = tokio::time::sleep_until(started + deadline) => {
+                if !listen {
+                    if let Some(&(best_idx, best_peer)) = mtu_pending.first() {
+                        log::warn!(
+                            "p2p: punch deadline reached during WAN 1200B MTU verify; falling back to small-ACK candidate {best_peer}"
+                        );
+                        return Ok(PunchWin {
+                            path: win_path(&plan, best_peer),
+                            peer: best_peer,
+                            init: None,
+                            probes_sent,
+                            socket: sockets
+                                .get(best_idx)
+                                .cloned()
+                                .unwrap_or_else(|| socket.clone()),
+                        });
+                    }
+                }
                 bail!(
                     "p2p: UDP punch is timed out, {probes_sent} probes sent across {port_count} ports, {probes_seen} probes received, acked: {acked}"
                 );
+            }
+            _ = tokio::time::sleep_until(mtu_fallback_deadline), if !listen && !mtu_pending.is_empty() => {
+                let (best_idx, best_peer) = mtu_pending[0];
+                log::warn!(
+                    "p2p: WAN 1200B MTU verify timed out across {} candidate(s) (legacy peer or MTU drop); falling back to {best_peer}",
+                    mtu_pending.len()
+                );
+                return Ok(PunchWin {
+                    path: win_path(&plan, best_peer),
+                    peer: best_peer,
+                    init: None,
+                    probes_sent,
+                    socket: sockets
+                        .get(best_idx)
+                        .cloned()
+                        .unwrap_or_else(|| socket.clone()),
+                });
             }
             _ = tokio::time::sleep_until(next_probe) => {
                 let elapsed = started.elapsed();
@@ -1902,6 +1968,13 @@ pub async fn punch_candidates(
                         }
                     }
                 }
+                if !listen {
+                    for &(c_idx, c_peer) in &mtu_pending {
+                        if let Some(sock) = sockets.get(c_idx) {
+                            let _ = sock.send_to(&mtu_probe, c_peer).await;
+                        }
+                    }
+                }
                 retry = std::cmp::min(retry.mul_f64(1.5), max_interval);
                 next_probe = Instant::now() + retry;
             }
@@ -1914,12 +1987,13 @@ pub async fn punch_candidates(
                     let from = normalize_socket_addr(raw_from);
                     let n = bytes.len();
                     let ack = punch_tid(&bytes, &PUNCH_ACK);
-                    if ack == Some(tid) {
+                    let mtu_ack = punch_mtu_tid(&bytes, &PUNCH_MTU_ACK);
+                    if mtu_ack == Some(tid) {
                         if !seen_peers.contains(&from) && seen_peers.len() < 8 {
                             seen_peers.push(from);
                         }
-                        log::info!("p2p: punch candidate won {from}");
                         if !listen {
+                            log::info!("p2p: punch candidate won {from} (1200B bidirectional MTU verified)");
                             return Ok(PunchWin {
                                 path: win_path(&plan, from),
                                 peer: from,
@@ -1929,6 +2003,45 @@ pub async fn punch_candidates(
                             });
                         }
                         acked = true;
+                    } else if let Some(peer_tid) = punch_mtu_tid(&bytes, &PUNCH_MTU_PROBE) {
+                        probes_seen += 1;
+                        if !seen_peers.contains(&from) && seen_peers.len() < 8 {
+                            seen_peers.push(from);
+                        }
+                        if let Some(sock) = sockets.get(idx) {
+                            let mtu_reply = punch_mtu_packet(&PUNCH_MTU_ACK, peer_tid);
+                            let _ = sock.send_to(&mtu_reply, from).await;
+                        }
+                    } else if ack == Some(tid) {
+                        if !seen_peers.contains(&from) && seen_peers.len() < 8 {
+                            seen_peers.push(from);
+                        }
+                        if !listen {
+                            if is_lan_ip(from.ip()) || from.ip().is_loopback() {
+                                log::info!("p2p: punch candidate won {from}");
+                                return Ok(PunchWin {
+                                    path: win_path(&plan, from),
+                                    peer: from,
+                                    init: None,
+                                    probes_sent,
+                                    socket: sockets.get(idx).cloned().unwrap_or_else(|| socket.clone()),
+                                });
+                            }
+                            if !mtu_pending.contains(&(idx, from)) && mtu_pending.len() < 8 {
+                                log::info!(
+                                    "p2p: WAN candidate {from} passed 12B PUNCH_ACK; verifying 1200B bidirectional MTU before nominating"
+                                );
+                                mtu_pending.push((idx, from));
+                                if first_small_ack_at.is_none() {
+                                    first_small_ack_at = Some(Instant::now());
+                                }
+                            }
+                            if let Some(sock) = sockets.get(idx) {
+                                let _ = sock.send_to(&mtu_probe, from).await;
+                            }
+                        } else {
+                            acked = true;
+                        }
                     } else if let Some(peer_tid) = punch_tid(&bytes, &PUNCH_PROBE) {
                         // Accept valid PUNCH_PROBE even from an unsampled multi-egress NAT IP:
                         // reply with PUNCH_ACK + our probe, and record `from` so KCP init is accepted
@@ -1943,7 +2056,7 @@ pub async fn punch_candidates(
                                 .ok();
                             sock.send_to(&probe, from).await.ok();
                         }
-                    } else if ack.is_none() && n > 0 && n != PUNCH_PACKET_LEN {
+                    } else if ack.is_none() && mtu_ack.is_none() && n > 0 && n != PUNCH_PACKET_LEN {
                         if !accepts_from(&plan, from) && !seen_peers.contains(&from) {
                             continue;
                         }
