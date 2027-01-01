@@ -21,7 +21,7 @@ use hbb_common::futures::future::join_all;
 use hbb_common::tokio::{self, net::UdpSocket, time::timeout};
 use solunar_protocol::port_hint::{classify_mappings, MappingClass};
 
-use crate::direct_p2p::{bind_udp_to_physical_nic, is_fake_tun_ip};
+use crate::direct_p2p::{is_fake_tun_ip, require_udp_physical_nic};
 
 const STUN_MAGIC_COOKIE: u32 = 0x2112_A442;
 const STUN_BINDING_REQUEST: u16 = 0x0001;
@@ -295,7 +295,10 @@ pub async fn resolve_host_v4_bypass_fake_ip(host: &str, wait: Duration) -> Vec<I
     let Ok(sock) = UdpSocket::bind("0.0.0.0:0").await else {
         return Vec::new();
     };
-    let _ = bind_udp_to_physical_nic(&sock);
+    if let Err(err) = require_udp_physical_nic(&sock) {
+        hbb_common::log::warn!("{err}");
+        return Vec::new();
+    }
     let mut sent = 0usize;
     for dns in BYPASS_DNS_SERVERS {
         if let Ok(addr) = dns.parse::<SocketAddr>() {
@@ -394,7 +397,10 @@ pub async fn resolve_host_ech_bypass_fake_ip(host: &str, wait: Duration) -> Opti
         & 0xFFFF) as u16;
     let query = encode_dns_https_query(host, tx_id)?;
     let sock = UdpSocket::bind("0.0.0.0:0").await.ok()?;
-    let _ = bind_udp_to_physical_nic(&sock);
+    if let Err(err) = require_udp_physical_nic(&sock) {
+        hbb_common::log::warn!("{err}");
+        return None;
+    }
     let mut sent = 0usize;
     for dns in BYPASS_DNS_SERVERS {
         if let Ok(addr) = dns.parse::<SocketAddr>() {
@@ -601,7 +607,10 @@ pub async fn detect_nat_mapping(servers: &[SocketAddr], wait: Duration) -> NatDi
             "0.0.0.0:0".parse().unwrap()
         };
         let sock = UdpSocket::bind(bind_addr).await.ok()?;
-        let _ = bind_udp_to_physical_nic(&sock);
+        if let Err(err) = require_udp_physical_nic(&sock) {
+            hbb_common::log::warn!("{err}");
+            return None;
+        }
         let mut tx_id = [0u8; 12];
         let seed = (std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)

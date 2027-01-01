@@ -703,9 +703,12 @@ impl<T: InvokeUiSession> Remote<T> {
                                         let (stalled_ip, retries, escalate_to_relay) = {
                                             let mut lc = self.handler.lc.write().unwrap();
                                             let ip = lc.last_direct_peer_ip;
+                                            let has_relay =
+                                                crate::signal_v2_bridge::has_configured_relay();
                                             let can_rotate_wan = !is_lan
                                                 && ip.is_some()
                                                 && !upgraded
+                                                && !has_relay
                                                 && lc.direct_egress_retries
                                                     < client::MAX_WAN_EGRESS_ROTATIONS;
                                             if can_rotate_wan {

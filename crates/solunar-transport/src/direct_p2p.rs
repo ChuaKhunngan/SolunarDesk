@@ -904,6 +904,28 @@ pub fn bind_udp_to_physical_nic_for(socket: &UdpSocket, target: SocketAddr) -> O
     bind_udp_to_physical_nic(socket)
 }
 
+/// Returns true when a proxy TUN is active and strict physical-NIC bypass is enabled
+/// (no explicit SOCKS5 proxy and `solunar-bypass-tun` is not set to `N`).
+/// In strict bypass mode, SolunarDesk MUST NEVER leak UDP, TCP, or WSS traffic into TUN.
+pub fn is_strict_bypass_active() -> bool {
+    is_tun_active()
+        && hbb_common::config::Config::get_socks().is_none()
+        && !hbb_common::config::Config::get_option("solunar-bypass-tun").eq_ignore_ascii_case("N")
+}
+
+/// Bind `socket` to the physical NIC when strict TUN bypass is active.
+/// Returns `Err` if strict bypass is active but physical NIC binding failed, so callers
+/// never silently leak UDP probes/punches/STUN traffic through a VPN/proxy TUN.
+pub fn require_udp_physical_nic(socket: &UdpSocket) -> ResultType<Option<String>> {
+    if !is_strict_bypass_active() {
+        return Ok(None);
+    }
+    match bind_udp_to_physical_nic(socket) {
+        Some(nic) => Ok(Some(nic)),
+        None => bail!("p2p: strict TUN bypass active but failed to bind UDP socket to physical NIC; refusing to leak UDP into TUN"),
+    }
+}
+
 /// Bind a P2P UDP socket directly to the host's physical network interface when a
 /// proxy TUN (FlClash/Mihomo/WinTUN) is active and no explicit SOCKS5 proxy is
 /// configured. This prevents TUN user-space NAT from turning Cone NAT into
@@ -1483,7 +1505,10 @@ pub async fn spawn_birthday_sockets(count: usize) -> Vec<std::sync::Arc<UdpSocke
     for _ in 0..count {
         match UdpSocket::bind("0.0.0.0:0").await {
             Ok(sock) => {
-                bind_udp_to_physical_nic(&sock);
+                if let Err(err) = require_udp_physical_nic(&sock) {
+                    log::warn!("{err}");
+                    return Vec::new();
+                }
                 out.push(std::sync::Arc::new(sock));
             }
             Err(_) => break,

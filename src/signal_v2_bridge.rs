@@ -55,9 +55,10 @@ use solunar_pulse::protocol::{
 };
 use solunar_transport::direct_p2p::{
     advertise_udp, bind_udp_to_physical_nic, bind_udp_to_physical_nic_for,
-    connect_tcp_to_physical_nic, egress_varies, is_fake_tun_ip, is_lan_ip, is_tun_active,
-    local_global_ipv6_addrs, normalize_socket_addr, note_egress, our_direct_info,
-    outbound_lan_ip, punch_candidates, spawn_birthday_sockets, warm_gateway, PortHint, PunchPlan,
+    connect_tcp_to_physical_nic, egress_varies, is_fake_tun_ip, is_lan_ip,
+    is_strict_bypass_active, is_tun_active, local_global_ipv6_addrs, normalize_socket_addr,
+    note_egress, our_direct_info, outbound_lan_ip, punch_candidates, require_udp_physical_nic,
+    spawn_birthday_sockets, warm_gateway, PortHint, PunchPlan,
 };
 use solunar_transport::path_manager::{
     select_connect_route, ConnectRoute, PathDecision, PathManager, RouteContext,
@@ -124,7 +125,8 @@ const ONLINE_QUERY_CACHE_TTL: Duration = Duration::from_secs(20);
 const ONLINE_QUERY_OFFLINE_CACHE_TTL: Duration = Duration::from_secs(5);
 const DIRECT_TCP_HEADSTART_DELAY: Duration = Duration::from_millis(250);
 const DIRECT_TCP_CONNECT_TIMEOUT: Duration = Duration::from_millis(2000);
-const DIRECT_KCP_HANDSHAKE_TIMEOUT: Duration = Duration::from_millis(3500);
+const DIRECT_KCP_HANDSHAKE_TIMEOUT: Duration = Duration::from_millis(5000);
+const WAN_DIRECT_WITH_RELAY_BUDGET: Duration = Duration::from_secs(4);
 const STUN_SAMPLE_EXTRA_SOCKETS: usize = 7;
 const HARD_NAT_EXTRA_BIRTHDAY_SOCKETS: usize = 24;
 const DIRECT_ACCEPT_TTL: Duration = Duration::from_secs(10);
@@ -416,6 +418,10 @@ impl SignalV2Config {
 
 pub fn is_enabled() -> bool {
     SignalV2Config::from_env().is_some()
+}
+
+pub fn has_configured_relay() -> bool {
+    SignalV2Config::from_env().is_some_and(|c| c.has_relay_auth())
 }
 
 fn encode_query_online_frame(ids: &[String]) -> Vec<u8> {
@@ -1153,12 +1159,16 @@ async fn connect_tcp_bypass_tun_with_fallback(target: &str, label: &str) -> Resu
                         }
                     }
                 }
-                log::info!(
-                    "signal_v2: {label} physical-NIC bypass failed ({target}): {last_err:#}; falling back to OS/TUN route"
+                bail!(
+                    "signal_v2: {label} strict physical-NIC bypass failed ({target}): {last_err:#} (TUN fallback disabled while Bypass TUN is ON)"
                 );
             } else if host.parse::<IpAddr>().is_err() {
-                log::info!(
-                    "signal_v2: {label} direct DNS returned no IPv4 for {host}; falling back to OS/TUN route"
+                bail!(
+                    "signal_v2: {label} strict physical-NIC DNS returned no IPv4 for {host} (TUN fallback disabled while Bypass TUN is ON)"
+                );
+            } else {
+                bail!(
+                    "signal_v2: {label} target {target} is not a routable physical-NIC address while strict Bypass TUN is ON"
                 );
             }
         }
@@ -1175,14 +1185,14 @@ impl SignalConn {
     async fn connect(addr: &str) -> ResultType<Self> {
         if is_ws_endpoint(addr) {
             if should_try_direct_bypass_tun_wss(addr) {
-                match connect_ws_bypass_tun(addr).await {
-                    Ok(ws) => return Ok(Self::Ws(ws)),
-                    Err(err) => {
-                        log::info!(
-                            "signal_v2: direct/ECH WSS failed ({addr}): {err:#}; falling back to OS/TUN route"
-                        );
-                    }
-                }
+                return connect_ws_bypass_tun(addr)
+                    .await
+                    .map(Self::Ws)
+                    .map_err(|err| {
+                        anyhow!(
+                            "signal_v2: strict physical-NIC WSS failed ({addr}): {err:#} (TUN fallback disabled while Bypass TUN is ON)"
+                        )
+                    });
             }
             let ws = WsFramedStream::new(addr, None, SIGNAL_CONNECT_TIMEOUT.as_millis() as u64)
                 .await
@@ -1704,8 +1714,15 @@ async fn prepare_direct_udp_punch(
 ) -> Option<PreparedUdpPunch> {
     let primary = match UdpSocket::bind("0.0.0.0:0").await {
         Ok(sock) => {
-            if let Some(nic) = bind_udp_to_physical_nic(&sock) {
-                log::info!("signal_v2: bound {role} direct UDP/KCP to physical NIC {nic}");
+            match require_udp_physical_nic(&sock) {
+                Ok(Some(nic)) => {
+                    log::info!("signal_v2: bound {role} direct UDP/KCP to physical NIC {nic}");
+                }
+                Ok(None) => {}
+                Err(err) => {
+                    log::warn!("signal_v2: {role} {err}");
+                    return None;
+                }
             }
             Arc::new(sock)
         }
@@ -1734,9 +1751,20 @@ async fn prepare_direct_udp_punch(
         if !global_v6.is_empty() {
             match UdpSocket::bind("[::]:0").await {
                 Ok(sock_v6) => {
-                    if let Some(nic) = bind_udp_to_physical_nic(&sock_v6) {
-                        log::info!("signal_v2: bound {role} direct IPv6 UDP/KCP to physical NIC {nic}");
-                    }
+                    let v6_ok = match require_udp_physical_nic(&sock_v6) {
+                        Ok(Some(nic)) => {
+                            log::info!("signal_v2: bound {role} direct IPv6 UDP/KCP to physical NIC {nic}");
+                            true
+                        }
+                        Ok(None) => true,
+                        Err(err) => {
+                            log::warn!("signal_v2: {role} IPv6 {err}");
+                            false
+                        }
+                    };
+                    if !v6_ok {
+                        // Skip IPv6 direct candidate rather than leaking over TUN.
+                    } else
                     if let Ok(v6_local) = sock_v6.local_addr() {
                         let v6_port = v6_local.port();
                         for ip in global_v6 {
@@ -2972,8 +3000,24 @@ pub async fn try_connect_controller(
 
         let mut udp_done = false;
         let mut tcp_done = false;
+        let direct_deadline = has_relay.then(|| Instant::now() + WAN_DIRECT_WITH_RELAY_BUDGET);
         while !udp_done || !tcp_done {
+            let budget_sleep = async {
+                if let Some(dl) = direct_deadline {
+                    tokio::time::sleep_until(dl.into()).await;
+                } else {
+                    std::future::pending::<()>().await;
+                }
+            };
             tokio::select! {
+                _ = budget_sleep, if direct_deadline.is_some() => {
+                    log::info!(
+                        "signal_v2: direct WAN attempt for {} exceeded {}s fast budget; switching cleanly to configured Solunar Relay v2",
+                        peer,
+                        WAN_DIRECT_WITH_RELAY_BUDGET.as_secs()
+                    );
+                    break;
+                }
                 res = &mut udp_fut, if !udp_done => {
                     udp_done = true;
                     if let Some((conn, kcp, peer_addr)) = res {
