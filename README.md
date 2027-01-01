@@ -5,7 +5,7 @@
 <h1>SolunarDesk</h1>
 
 <p>
-  <strong>Parsec-grade 480 Hz GPU zero-copy streaming meets a zero-account, open-source remote workstation.</strong><br />
+  <strong>480 Hz GPU zero-copy remote desktop and open-source workstation — zero accounts, post-quantum by default.</strong><br />
   <sub>10-bit 4:4:4 &amp; HDR10 · Auto Display P3 · Post-Quantum E2E Encryption · Virtual Displays · File Transfer &amp; Native SSH/SFTP</sub>
 </p>
 
@@ -36,7 +36,7 @@
 
 </div>
 
-**SolunarDesk** is a free, open-source remote desktop built from the ground up for modern 64-bit hardware (**Windows 10/11 x64** and **Apple Silicon macOS**, with a companion [**Android**](https://github.com/ChuaKhunngan/SolunarDesk-mobile) viewer). It works out of the box with **zero accounts and zero telemetry**, combining **Moonlight-class GPU zero-copy streaming** (up to **480 Hz / 1000 Mbps**, **10-bit 4:4:4**, **HDR10**, and **automatic Display P3**) with **post-quantum P2P encryption**, **virtual displays**, **file transfer**, and **native SSH/SFTP**.
+**SolunarDesk** is a free, open-source remote desktop engineered for modern 64-bit hardware (**Windows 10/11 x64** and **Apple Silicon macOS**, with a companion [**Android**](https://github.com/ChuaKhunngan/SolunarDesk-mobile) viewer). It works out of the box with **zero accounts and zero telemetry**, combining an **end-to-end GPU zero-copy pipeline** (up to **480 Hz / 1000 Mbps**, **10-bit 4:4:4**, **HDR10**, and **hardware-normalized Display P3**) with **post-quantum P2P encryption**, **virtual displays**, **file transfer**, and **native SSH/SFTP**.
 
 <div align="center">
   <img src="docs/screenshots/01-hero-workspace.png" alt="SolunarDesk — Lunar Dark & Solar Light Workspace" width="100%" />
@@ -52,15 +52,15 @@
 
 <h2 id="why-solunardesk">✨ Why SolunarDesk?</h2>
 
-Most remote tools force a trade-off: game streamers deliver smooth video but lack NAT traversal, file transfer, and multi-monitor workstations; traditional remote desktops work across networks but feel sluggish at 60 Hz 4:2:0 with washed-out colors. SolunarDesk bridges both worlds:
+Each tool below excels at a specific slice of remote access — high-refresh game streaming, Apple-only LAN sharing, or general-purpose remote support. SolunarDesk is engineered to combine GPU zero-copy performance, macOS/Windows color accuracy, and a full zero-account workstation in one open-source stack:
 
-| Capability | ⚡ **SolunarDesk** | Parsec | Moonlight + Sunshine | RustDesk |
-| :--- | :---: | :---: | :---: | :---: |
-| **Open Source &amp; Zero Account** | ✅ AGPL-3.0 · No login | ❌ Closed · Account required | ✅ Open · LAN / VPN setup | ✅ Open · Optional self-host |
-| **480 Hz · 10-bit 4:4:4 · HDR10** | ✅ Full GPU zero-copy | ⚠️ Paid Warp for 4:4:4 / HDR | ✅ Game-stream pipeline | ❌ Standard 8-bit 4:2:0 |
-| **Auto Display P3 (No Mac ICC Drift)** | ✅ Hardware-normalized | ❌ | ❌ | ❌ |
-| **Built-In Virtual Display &amp; Multi-Screen** | ✅ `SolunarVDD` &amp; `CGVD` + Canvas | ⚠️ Paid Warp | ⚠️ 3rd-party VDD required | ⚠️ Basic |
-| **Workstation Tools &amp; P2P NAT Punch** | ✅ Files · Terminal · SSH · PQC P2P | ❌ Streaming only | ❌ Streaming only | ✅ Files · Terminal · P2P |
+| Capability | ⚡ **SolunarDesk** | Apple Screen Sharing | Parsec | Moonlight + Sunshine | RustDesk |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| **Open Source &amp; Zero Account** | ✅ AGPL-3.0 · Zero login | ❌ Closed (macOS built-in) | ❌ Closed · Account required | ✅ Open · Zero login | ✅ Open · Zero login |
+| **Cross-OS &amp; P2P NAT Punch** | ✅ Win · macOS · Android · PQC P2P | ❌ macOS ↔ macOS · LAN / VPN | ✅ Win · macOS · Android · P2P | ⚠️ Cross-OS · LAN / VPN setup | ✅ Cross-OS · P2P |
+| **GPU Zero-Copy (4:4:4 / HDR10)** | ✅ Up to 480 Hz · 10-bit 4:4:4 &amp; HDR10 | ⚠️ High-Perf mode (60 Hz SDR) | ✅ Low-latency GPU (4:4:4 / HDR paid) | ✅ High-Hz HDR &amp; 4:4:4 | ⚠️ Standard 8-bit 4:2:0 |
+| **macOS Pipeline &amp; Display P3** | ✅ Native `VT_ZC` · Auto P3 (no ICC drift) | ⚠️ Leaks ICC on 3rd-party monitors | ❌ No Display P3 pipeline | ⚠️ Windows-first host | ❌ Untagged sRGB / Rec.601 |
+| **Virtual Displays &amp; Workstation** | ✅ `SolunarVDD` &amp; `CGVD` · Files · SSH | ⚠️ Virtual displays · Basic copy | ⚠️ Virtual displays (paid) · Stream only | ⚠️ 3rd-party VDD · Stream only | ✅ Files · Terminal · Basic multi-screen |
 
 ---
 
