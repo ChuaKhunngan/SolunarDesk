@@ -771,25 +771,25 @@ print_summary() {
     msg "--- SolunarDesk Client Settings (Settings -> Network, 4 fields) ---" \
         "--- 客户端填写方式（设置 -> 网络，对应界面 4 行输入框） ---"
     if [ -n "${CLIENT_SIGNAL}" ]; then
-        printf '1. ID Server (ID 服务器)        : %s\n' "${CLIENT_SIGNAL}"
+        printf '1. Signal Server (Signal 服务器) : %s\n' "${CLIENT_SIGNAL}"
     else
-        printf '1. ID Server (ID 服务器)        : (%s)\n' "$(msg 'keep default or your own Signal server' '保持默认或填你自己的信令服务器')"
+        printf '1. Signal Server (Signal 服务器) : (%s)\n' "$(msg 'keep default or your own Signal server' '保持默认或填你自己的信令服务器')"
     fi
+    printf '2. Signal Key                    : (%s)\n' "$(msg 'leave empty' '留空')"
     if [ -n "${CLIENT_RELAY}" ]; then
-        printf '2. Relay Server (中继服务器)    : %s\n' "${CLIENT_RELAY}"
+        printf '3. Relay Server (Relay 服务器)   : %s\n' "${CLIENT_RELAY}"
     else
-        printf '2. Relay Server (中继服务器)    : (%s)\n' "$(msg 'leave empty for direct P2P only' '留空（纯 P2P 直连）')"
+        printf '3. Relay Server (Relay 服务器)   : (%s)\n' "$(msg 'leave empty for direct P2P only' '留空（纯 P2P 直连）')"
     fi
-    printf '3. API Server (API 服务器)      : (%s)\n' "$(msg 'leave empty' '留空')"
     if [ -n "${CLIENT_KEY}" ]; then
-        printf '4. Key                          : %s\n' "${CLIENT_KEY}"
+        printf '4. Relay Key                     : %s\n' "${CLIENT_KEY}"
     else
-        printf '4. Key                          : (%s)\n' "$(msg 'leave empty' '留空')"
+        printf '4. Relay Key                     : (%s)\n' "$(msg 'leave empty' '留空')"
     fi
 
     printf '\n'
     msg "--- One-Click Client Import JSON ---" "--- 客户端一键导入 JSON ---"
-    printf '{"host":"%s","relay":"%s","api":"","key":"%s"}\n' \
+    printf '{"signal_server":"%s","signal_key":"","relay_server":"%s","relay_key":"%s"}\n' \
         "${CLIENT_SIGNAL}" "${CLIENT_RELAY}" "${CLIENT_KEY}"
 
     printf '\n'

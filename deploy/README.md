@@ -78,10 +78,10 @@ sudo sh ./install-solunar-server.sh --install -y \
 
 Open **SolunarDesk → Settings → Network** and either import the one-click JSON printed by the installer or fill in the 4 fields:
 
-1. **ID Server**: `wss://<domain>/v2` (or leave default if deploying Relay only)
-2. **Relay Server**: `wss://<domain>/relay` (or leave empty if deploying Signal only)
-3. **API Server**: *(leave empty)*
-4. **Key**: `<SOLUNAR_RELAY_SECRET>` (or leave empty if deploying Signal only)
+1. **Signal Server**: `wss://<domain>/v2` (or leave default if deploying Relay only)
+2. **Signal Key**: *(leave empty)*
+3. **Relay Server**: `wss://<domain>/relay` (or leave empty if deploying Signal only)
+4. **Relay Key**: `<SOLUNAR_RELAY_SECRET>` (or leave empty if deploying Signal only)
 
 ### 5. Manage, Reconfigure, or Uninstall Anytime
 
