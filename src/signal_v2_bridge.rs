@@ -93,7 +93,7 @@ const MAX_QUERY_ONLINE_IDS: usize = 64;
 // Anti-oracle / anti-DoS bounds on incoming host signaling requests.
 const HOST_REQ_MAX_CONCURRENT: usize = 4;
 const HOST_REQ_RATE_WINDOW: Duration = Duration::from_secs(30);
-const HOST_REQ_MAX_PER_PEER: usize = 4;
+const HOST_REQ_MAX_PER_PEER: usize = 8;
 const HOST_REQ_REPLAY_TTL: Duration = Duration::from_secs(60);
 const HOST_REQ_MAX_CLOCK_SKEW_MS: u64 = 60_000;
 const HOST_REQ_MAX_TTL_MS: u64 = 30_000;
@@ -111,11 +111,12 @@ const SIGNAL_DIRECT_WS_TIMEOUT: Duration = Duration::from_millis(3000);
 const RELAY_DIRECT_TCP_TIMEOUT: Duration = Duration::from_secs(3);
 const SIGNAL_PERSISTENT_REPLY_TIMEOUT: Duration = Duration::from_secs(8);
 const SIGNAL_REPLY_TIMEOUT: Duration = Duration::from_secs(10);
+const SIGNAL_REQ_TTL_MS: u32 = 15_000;
 const STUN_PROBE_TIMEOUT: Duration = Duration::from_millis(1200);
 const RELAY_TOKEN_TTL_MS: u64 = 60_000;
 
-const SIGNAL_KEEPALIVE_INTERVAL: Duration = Duration::from_secs(15);
-const SIGNAL_KEEPALIVE_TIMEOUT: Duration = Duration::from_secs(8);
+const SIGNAL_KEEPALIVE_INTERVAL: Duration = Duration::from_secs(25);
+const SIGNAL_KEEPALIVE_TIMEOUT: Duration = Duration::from_secs(12);
 const SIGNAL_SELF_CHECK_INTERVAL: Duration = Duration::from_secs(300);
 const EGRESS_WARM_SOCKETS: usize = 4;
 const RECONNECT_GRACE_WINDOW: Duration = Duration::from_secs(10);
@@ -2657,7 +2658,8 @@ fn parse_relay_endpoint(endpoint: &str) -> String {
 /// Controller-side opt-in connect path (direct UDP/KCP + direct TCP first; optional Relay fallback).
 pub async fn try_connect_controller(
     peer: &str,
-) -> ResultType<Option<(Stream, String, &'static str, Option<Vec<u8>>, Option<KcpStream>)>> {
+    force_relay: bool,
+) -> ResultType<Option<(Stream, String, &'static str, Option<Vec<u8>>, Option<KcpStream>, Option<IpAddr>)>> {
     let Some(cfg) = SignalV2Config::from_env() else {
         return Ok(None);
     };
@@ -2679,12 +2681,17 @@ pub async fn try_connect_controller(
     let client_id = format!("{my_id}:c:{:x}", msg_id & 0xFFFF_FFFF);
 
     // Pre-bind controller UDP sockets + Fake-IP-proof multi-egress STUN + UPnP for zero-relay P2P.
-    let ctrl_udp = prepare_direct_udp_punch(
-        &cfg.signal_addr,
-        discover_local_ip_for(&cfg.signal_addr),
-        "controller",
-    )
-    .await;
+    // Skip when force_relay / session_relay_fallback is active to avoid wasted STUN probes and punch storms.
+    let ctrl_udp = if force_relay {
+        None
+    } else {
+        prepare_direct_udp_punch(
+            &cfg.signal_addr,
+            discover_local_ip_for(&cfg.signal_addr),
+            "controller",
+        )
+        .await
+    };
     let ctrl_udp_candidates: Vec<String> = ctrl_udp
         .as_ref()
         .map(|p| p.all_candidates().iter().map(ToString::to_string).collect())
@@ -2712,7 +2719,7 @@ pub async fn try_connect_controller(
             from_id: my_id.clone(),
             msg_id,
             ts_ms: msg_id,
-            ttl_ms: 5_000,
+            ttl_ms: SIGNAL_REQ_TTL_MS,
             suite_id: req_suite_id,
             sig_alg: SigAlg::Ed25519,
             kem_blob: req_kem_blob.clone(),
@@ -2789,7 +2796,7 @@ pub async fn try_connect_controller(
             from_id: client_id.clone(),
             msg_id,
             ts_ms: msg_id,
-            ttl_ms: 5_000,
+            ttl_ms: SIGNAL_REQ_TTL_MS,
             suite_id: req_suite_id,
             sig_alg: SigAlg::Ed25519,
             kem_blob: req_kem_blob,
@@ -2822,105 +2829,144 @@ pub async fn try_connect_controller(
     let (reply_payload, host_sign_pk) =
         open_host_reply_for_suite(&client_id, peer, msg_id, &ctrl_kem, &reply)?;
     verify_or_pin_host_pk(peer, &host_sign_pk)?;
-    let (tcp_candidates, udp_kcp_candidates, mbb_candidates) =
+    let (mut tcp_candidates, mut udp_kcp_candidates, mbb_candidates) =
         split_direct_candidates(&reply_payload.direct_endpoints);
+    let has_relay = reply_payload
+        .ticket
+        .as_ref()
+        .is_some_and(|t| !t.endpoint.trim().is_empty());
     log::info!(
-        "signal_v2: peer {} advertised direct candidates udp={:?} tcp={:?} has_relay={}",
+        "signal_v2: peer {} advertised direct candidates udp={:?} tcp={:?} has_relay={} force_relay={}",
         peer,
         udp_kcp_candidates,
         tcp_candidates,
-        reply_payload
-            .ticket
-            .as_ref()
-            .is_some_and(|t| !t.endpoint.trim().is_empty())
+        has_relay,
+        force_relay
     );
 
-    // 1) Direct-first race: simultaneous cross-NAT UDP/KCP hole-punch vs LAN/public direct TCP.
-    let has_udp_race = ctrl_udp.is_some() && !udp_kcp_candidates.is_empty();
-    let udp_fut = async {
-        match ctrl_udp {
-            Some(prepared) if !udp_kcp_candidates.is_empty() => {
-                try_connect_direct_udp(peer, prepared, udp_kcp_candidates, &host_sign_pk).await
+    let mut skip_direct = force_relay && has_relay;
+    if !skip_direct {
+        let before_udp = udp_kcp_candidates.len();
+        let before_tcp = tcp_candidates.len();
+        udp_kcp_candidates.retain(|a| {
+            is_lan_ip(a.ip()) || !crate::client::is_stalled_direct_ip(peer, a.ip())
+        });
+        tcp_candidates.retain(|s| {
+            s.parse::<SocketAddr>()
+                .map(|a| is_lan_ip(a.ip()) || !crate::client::is_stalled_direct_ip(peer, a.ip()))
+                .unwrap_or(true)
+        });
+        let filtered = (before_udp - udp_kcp_candidates.len()) + (before_tcp - tcp_candidates.len());
+        if filtered > 0 {
+            log::info!(
+                "signal_v2: filtered {} recently stalled WAN direct candidate(s) for peer {}",
+                filtered,
+                peer
+            );
+            if udp_kcp_candidates.is_empty() && tcp_candidates.is_empty() && has_relay {
+                skip_direct = true;
             }
-            _ => None,
         }
-    };
-    let tcp_fut = async {
-        if tcp_candidates.is_empty() {
-            None
-        } else {
-            // Give direct UDP/KCP (SLNP) a short head-start so it wins on LAN
-            // while keeping fast TCP fallback if UDP is blocked.
-            if has_udp_race {
-                tokio::time::sleep(DIRECT_TCP_HEADSTART_DELAY).await;
-            }
-            try_connect_direct_tcp(peer, &tcp_candidates, &host_sign_pk).await
-        }
-    };
-    tokio::pin!(udp_fut);
-    tokio::pin!(tcp_fut);
+    }
+    if skip_direct {
+        log::info!(
+            "signal_v2: bypassing direct race for {} (force_relay={}, has_relay={}); using Solunar Relay v2",
+            peer,
+            force_relay,
+            has_relay
+        );
+    }
 
-    let mut udp_done = false;
-    let mut tcp_done = false;
-    while !udp_done || !tcp_done {
-        tokio::select! {
-            res = &mut udp_fut, if !udp_done => {
-                udp_done = true;
-                if let Some((conn, kcp, peer_addr)) = res {
-                    let setup_ms = t_start.elapsed().as_millis().max(1) as u32;
-                    log::info!(
-                        "signal_v2: connected directly (E2E secured, zero-relay) to {} via udp://{} (setup={}ms)",
-                        peer,
-                        peer_addr,
-                        setup_ms
-                    );
-                    let path_label = if is_lan_ip(peer_addr.ip()) {
-                        "Solunar-Direct-UDP-LAN"
-                    } else if peer_addr.is_ipv6() {
-                        "Solunar-Direct-UDP-IPv6"
-                    } else {
-                        "Solunar-Direct-UDP"
-                    };
-                    return Ok(Some((
-                        conn,
-                        cfg.signal_addr,
-                        path_label,
-                        Some(host_sign_pk.0.to_vec()),
-                        Some(kcp),
-                    )));
+    // 1) Direct-first race: simultaneous cross-NAT UDP/KCP hole-punch vs LAN/public direct TCP.
+    if !skip_direct {
+        let has_udp_race = ctrl_udp.is_some() && !udp_kcp_candidates.is_empty();
+        let udp_fut = async {
+            match ctrl_udp {
+                Some(prepared) if !udp_kcp_candidates.is_empty() => {
+                    try_connect_direct_udp(peer, prepared, udp_kcp_candidates, &host_sign_pk).await
                 }
+                _ => None,
             }
-            res = &mut tcp_fut, if !tcp_done => {
-                tcp_done = true;
-                if let Some((conn, target)) = res {
-                    let setup_ms = t_start.elapsed().as_millis().max(1) as u32;
-                    log::info!(
-                        "signal_v2: connected directly (E2E secured, zero-relay) to {} via tcp://{} (setup={}ms)",
-                        peer,
-                        target,
-                        setup_ms
-                    );
-                    if !mbb_candidates.is_empty() {
-                        spawn_controller_mbb_probe(peer.to_owned(), mbb_candidates, Some(setup_ms));
+        };
+        let tcp_fut = async {
+            if tcp_candidates.is_empty() {
+                None
+            } else {
+                // Give direct UDP/KCP (SLNP) a short head-start so it wins on LAN
+                // while keeping fast TCP fallback if UDP is blocked.
+                if has_udp_race {
+                    tokio::time::sleep(DIRECT_TCP_HEADSTART_DELAY).await;
+                }
+                try_connect_direct_tcp(peer, &tcp_candidates, &host_sign_pk).await
+            }
+        };
+        tokio::pin!(udp_fut);
+        tokio::pin!(tcp_fut);
+
+        let mut udp_done = false;
+        let mut tcp_done = false;
+        while !udp_done || !tcp_done {
+            tokio::select! {
+                res = &mut udp_fut, if !udp_done => {
+                    udp_done = true;
+                    if let Some((conn, kcp, peer_addr)) = res {
+                        let setup_ms = t_start.elapsed().as_millis().max(1) as u32;
+                        log::info!(
+                            "signal_v2: connected directly (E2E secured, zero-relay) to {} via udp://{} (setup={}ms)",
+                            peer,
+                            peer_addr,
+                            setup_ms
+                        );
+                        let path_label = if is_lan_ip(peer_addr.ip()) {
+                            "Solunar-Direct-UDP-LAN"
+                        } else if peer_addr.is_ipv6() {
+                            "Solunar-Direct-UDP-IPv6"
+                        } else {
+                            "Solunar-Direct-UDP"
+                        };
+                        return Ok(Some((
+                            conn,
+                            cfg.signal_addr,
+                            path_label,
+                            Some(host_sign_pk.0.to_vec()),
+                            Some(kcp),
+                            Some(peer_addr.ip()),
+                        )));
                     }
-                    let parsed_target = target.parse::<SocketAddr>().ok();
-                    let path_label = if parsed_target
-                        .map(|a| is_lan_ip(a.ip()))
-                        .unwrap_or(false)
-                    {
-                        "Solunar-Direct-TCP-LAN"
-                    } else if parsed_target.map(|a| a.is_ipv6()).unwrap_or(false) {
-                        "Solunar-Direct-TCP-IPv6"
-                    } else {
-                        "Solunar-Direct-TCP"
-                    };
-                    return Ok(Some((
-                        conn,
-                        cfg.signal_addr,
-                        path_label,
-                        Some(host_sign_pk.0.to_vec()),
-                        None,
-                    )));
+                }
+                res = &mut tcp_fut, if !tcp_done => {
+                    tcp_done = true;
+                    if let Some((conn, target)) = res {
+                        let setup_ms = t_start.elapsed().as_millis().max(1) as u32;
+                        log::info!(
+                            "signal_v2: connected directly (E2E secured, zero-relay) to {} via tcp://{} (setup={}ms)",
+                            peer,
+                            target,
+                            setup_ms
+                        );
+                        if !mbb_candidates.is_empty() {
+                            spawn_controller_mbb_probe(peer.to_owned(), mbb_candidates, Some(setup_ms));
+                        }
+                        let parsed_target = target.parse::<SocketAddr>().ok();
+                        let path_label = if parsed_target
+                            .map(|a| is_lan_ip(a.ip()))
+                            .unwrap_or(false)
+                        {
+                            "Solunar-Direct-TCP-LAN"
+                        } else if parsed_target.map(|a| a.is_ipv6()).unwrap_or(false) {
+                            "Solunar-Direct-TCP-IPv6"
+                        } else {
+                            "Solunar-Direct-TCP"
+                        };
+                        return Ok(Some((
+                            conn,
+                            cfg.signal_addr,
+                            path_label,
+                            Some(host_sign_pk.0.to_vec()),
+                            None,
+                            parsed_target.map(|a| a.ip()),
+                        )));
+                    }
                 }
             }
         }
@@ -2969,6 +3015,7 @@ pub async fn try_connect_controller(
         "Solunar-Relay-v2",
         Some(host_sign_pk.0.to_vec()),
         None,
+        None,
     )))
 }
 
@@ -2987,28 +3034,40 @@ impl Drop for TaskAbortGuard {
 pub fn spawn_host_listener(server: ServerPtr) {
     warm_gateway();
     tokio::spawn(async move {
-        let mut backoff = Duration::from_millis(500);
+        const INITIAL_BACKOFF: Duration = Duration::from_secs(1);
+        const MAX_BACKOFF: Duration = Duration::from_secs(30);
+        const HEALTHY_RESET_SECS: u64 = 30;
+        let mut backoff = INITIAL_BACKOFF;
         loop {
             let Some(cfg) = SignalV2Config::from_env() else {
                 tokio::time::sleep(Duration::from_secs(2)).await;
-                backoff = Duration::from_millis(500);
+                backoff = INITIAL_BACKOFF;
                 continue;
             };
             let started_at = Instant::now();
             if let Err(err) = run_host_once(&server, &cfg).await {
-                if started_at.elapsed() >= Duration::from_secs(10) {
-                    backoff = Duration::from_millis(500);
+                if started_at.elapsed() >= Duration::from_secs(HEALTHY_RESET_SECS) {
+                    backoff = INITIAL_BACKOFF;
                 }
+                // Apply +/-20% jitter so multiple devices never thundering-herd the same DO.
+                let rand_bytes = randombytes::randombytes(2);
+                let r = u16::from_le_bytes([rand_bytes[0], rand_bytes[1]]) as u64;
+                let base_ms = backoff.as_millis() as u64;
+                let jitter_span = (base_ms / 5).max(1);
+                let jittered_ms = base_ms
+                    .saturating_sub(jitter_span)
+                    .saturating_add(r % (jitter_span * 2 + 1));
+                let sleep_dur = Duration::from_millis(jittered_ms.max(500));
                 log::warn!(
                     "signal_v2 host listener error: {err}; reconnecting in {}ms",
-                    backoff.as_millis()
+                    sleep_dur.as_millis()
                 );
+                tokio::time::sleep(sleep_dur).await;
+                backoff = (backoff * 2).min(MAX_BACKOFF);
             } else {
-                backoff = Duration::from_millis(500);
+                backoff = INITIAL_BACKOFF;
                 continue;
             }
-            tokio::time::sleep(backoff).await;
-            backoff = (backoff * 2).min(Duration::from_secs(2));
         }
     });
 }
@@ -3087,13 +3146,12 @@ async fn run_host_once(server: &ServerPtr, cfg: &SignalV2Config) -> ResultType<(
     let mut pending_sessions: VecDeque<(String, oneshot::Sender<ResultType<Option<SignalEnvelope>>>)> =
         VecDeque::new();
     let mut awaiting_reply_since: Option<Instant> = None;
-    // Post-register self-checks at +3s and +9s detect & heal silent registry evictions
-    // (e.g. during Windows portable -> installed service handoff when the old portable
-    // process closes its WSS shortly after `--server` registers the same device ID).
+    // Single post-register self-check at +10s detects & heals silent registry evictions
+    // (e.g. during Windows portable -> installed service handoff) without amplifying DO
+    // request counts on flaky short-lived reconnects.
     let now = Instant::now();
     let mut self_check_deadlines: VecDeque<Instant> = VecDeque::from([
-        now + Duration::from_secs(3),
-        now + Duration::from_secs(9),
+        now + Duration::from_secs(10),
     ]);
 
     loop {
@@ -4403,24 +4461,29 @@ mod tests {
             .check_and_record("peer-a:c:1", 10, now_ms, now_ms + 15_000, t0, now_ms)
             .is_err());
         // Rotating ephemeral suffixes under same base ID shares the rate bucket.
+        for i in 2..=HOST_REQ_MAX_PER_PEER {
+            assert!(lim
+                .check_and_record(
+                    &format!("peer-a:c:{i}"),
+                    10 + i as u64,
+                    now_ms,
+                    now_ms + 15_000,
+                    t0,
+                    now_ms
+                )
+                .is_ok());
+        }
+        // Request exceeding HOST_REQ_MAX_PER_PEER within 30s window is blocked.
+        let overflow_id = format!("peer-a:c:{}", HOST_REQ_MAX_PER_PEER + 1);
+        let overflow_msg = 10 + (HOST_REQ_MAX_PER_PEER + 1) as u64;
         assert!(lim
-            .check_and_record("peer-a:c:2", 11, now_ms, now_ms + 15_000, t0, now_ms)
-            .is_ok());
-        assert!(lim
-            .check_and_record("peer-a:c:3", 12, now_ms, now_ms + 15_000, t0, now_ms)
-            .is_ok());
-        assert!(lim
-            .check_and_record("peer-a:c:4", 13, now_ms, now_ms + 15_000, t0, now_ms)
-            .is_ok());
-        // 5th within 30s window is blocked.
-        assert!(lim
-            .check_and_record("peer-a:c:5", 14, now_ms, now_ms + 15_000, t0, now_ms)
+            .check_and_record(&overflow_id, overflow_msg, now_ms, now_ms + 15_000, t0, now_ms)
             .is_err());
         // After window expires, allowed again.
         assert!(lim
             .check_and_record(
-                "peer-a:c:5",
-                14,
+                &overflow_id,
+                overflow_msg,
                 now_ms,
                 now_ms + 15_000,
                 t0 + Duration::from_secs(31),

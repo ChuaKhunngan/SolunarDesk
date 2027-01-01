@@ -511,15 +511,30 @@ impl Client {
         // to-do: remember the port for each peer, so that we can retry easier
         if hbb_common::is_ip_str(peer) {
             let target = check_port(peer, RELAY_PORT + 1);
-            let path_label = if target
-                .parse::<SocketAddr>()
+            let parsed_target = target.parse::<SocketAddr>().ok();
+            let is_lan = parsed_target
                 .map(|a| base::fs::is_lan_ip(a.ip()))
-                .unwrap_or(false)
-            {
-                "LAN/TCP"
-            } else {
-                "TCP"
-            };
+                .unwrap_or(false);
+            if let Some(target_addr) = parsed_target {
+                if crate::net_kernel::prefer_udp_over_tcp() {
+                    if let Some((conn, kcp)) = try_direct_ip_udp_kcp(target_addr).await {
+                        let path_label = if is_lan { "LAN/UDP" } else { "UDP" };
+                        interface.get_lch().write().unwrap().last_direct_peer_ip =
+                            Some(target_addr.ip());
+                        log::info!(
+                            "direct ip: connected via {} (SLNP/KCP) to {}",
+                            path_label,
+                            target_addr
+                        );
+                        return Ok((
+                            (conn, true, None, Some(kcp), path_label),
+                            (0, "".to_owned()),
+                            false,
+                        ));
+                    }
+                }
+            }
+            let path_label = if is_lan { "LAN/TCP" } else { "TCP" };
             return Ok((
                 (
                     connect_tcp_local(target, None, CONNECT_TIMEOUT).await?,
@@ -550,9 +565,13 @@ impl Client {
         // Solunar Signal v2 + optional BYOR Relay v2 route (active by default;
         // bypassed only when the user explicitly switches to `rustdesk-native` profile).
         if crate::signal_v2_bridge::is_enabled() {
-            match crate::signal_v2_bridge::try_connect_controller(peer).await {
-                Ok(Some((conn, sig_addr, path_label, pk, kcp))) => {
+            let force_relay = interface.is_force_relay();
+            match crate::signal_v2_bridge::try_connect_controller(peer, force_relay).await {
+                Ok(Some((conn, sig_addr, path_label, pk, kcp, direct_peer_ip))) => {
                     let is_direct = path_label != "Solunar-Relay-v2";
+                    if is_direct {
+                        interface.get_lch().write().unwrap().last_direct_peer_ip = direct_peer_ip;
+                    }
                     return Ok((
                         (conn, is_direct, pk, kcp, path_label),
                         (0, sig_addr),
@@ -6861,6 +6880,61 @@ async fn udp_nat_connect(
     kcp_connect_only(socket, ms_timeout)
         .await
         .map(|(conn, kcp, _)| (conn, kcp, typ))
+}
+
+/// Lightweight 1-RTT direct-IP UDP/KCP (SLNP) rendezvous with `direct_server`.
+/// Falls back to `None` within ~350ms if the remote host is older or blocks UDP.
+async fn try_direct_ip_udp_kcp(target: SocketAddr) -> Option<(Stream, KcpStream)> {
+    const PROBE_MAGIC: &[u8; 12] = b"SLNR_DIR_UDP";
+    const ACK_MAGIC: &[u8; 12] = b"SLNR_DIR_ACK";
+    let bind_addr = if target.is_ipv6() { "[::]:0" } else { "0.0.0.0:0" };
+    let sock = UdpSocket::bind(bind_addr).await.ok()?;
+    solunar_transport::direct_p2p::bind_udp_to_physical_nic_for(&sock, target);
+
+    let nonce: u32 = rand::random();
+    let mut req = [0u8; 16];
+    req[..12].copy_from_slice(PROBE_MAGIC);
+    req[12..16].copy_from_slice(&nonce.to_be_bytes());
+
+    let mut buf = [0u8; 64];
+    let mut session_port: Option<u16> = None;
+    for attempt in 0..2 {
+        if sock.send_to(&req, target).await.is_err() {
+            return None;
+        }
+        let wait_ms = if attempt == 0 { 150 } else { 200 };
+        let deadline = Instant::now() + Duration::from_millis(wait_ms);
+        loop {
+            let rem = deadline.saturating_duration_since(Instant::now());
+            if rem.is_zero() {
+                break;
+            }
+            match tokio::time::timeout(rem, sock.recv_from(&mut buf)).await {
+                Ok(Ok((n, from))) if n >= 18 && from.ip() == target.ip() && &buf[..12] == ACK_MAGIC => {
+                    let echoed_nonce = u32::from_be_bytes([buf[14], buf[15], buf[16], buf[17]]);
+                    if echoed_nonce == nonce {
+                        let port = u16::from_be_bytes([buf[12], buf[13]]);
+                        if port > 0 {
+                            session_port = Some(port);
+                            break;
+                        }
+                    }
+                }
+                Ok(Ok(_)) => continue,
+                _ => break,
+            }
+        }
+        if session_port.is_some() {
+            break;
+        }
+    }
+
+    let session_addr = SocketAddr::new(target.ip(), session_port?);
+    sock.connect(session_addr).await.ok()?;
+    let (kcp, stream) = KcpStream::connect(Arc::new(sock), Duration::from_millis(2000))
+        .await
+        .ok()?;
+    Some((stream, kcp))
 }
 
 async fn kcp_connect_only(

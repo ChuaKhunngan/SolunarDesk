@@ -1693,8 +1693,102 @@ fn get_direct_port() -> i32 {
     port
 }
 
+fn spawn_direct_udp_server(
+    server: ServerPtr,
+    port: u16,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        const PROBE_MAGIC: &[u8; 12] = b"SLNR_DIR_UDP";
+        const ACK_MAGIC: &[u8; 12] = b"SLNR_DIR_ACK";
+        let sock = match tokio::net::UdpSocket::bind(SocketAddr::from(([0, 0, 0, 0], port))).await {
+            Ok(s) => s,
+            Err(err) => {
+                log::warn!("Direct UDP server failed to bind port {port}: {err}");
+                return;
+            }
+        };
+        log::info!(
+            "Direct UDP/KCP server listening on: {:?}",
+            sock.local_addr()
+        );
+        let mut buf = [0u8; 64];
+        loop {
+            let Ok((n, client_addr)) = sock.recv_from(&mut buf).await else {
+                continue;
+            };
+            if n < 16 || &buf[..12] != PROBE_MAGIC {
+                continue;
+            }
+            let nonce = [buf[12], buf[13], buf[14], buf[15]];
+            let bind_addr = if client_addr.is_ipv6() {
+                "[::]:0"
+            } else {
+                "0.0.0.0:0"
+            };
+            let Ok(session_sock) = tokio::net::UdpSocket::bind(bind_addr).await else {
+                continue;
+            };
+            let Ok(session_port) = session_sock.local_addr().map(|a| a.port()) else {
+                continue;
+            };
+            if session_sock.connect(client_addr).await.is_err() {
+                continue;
+            }
+            let mut ack = [0u8; 18];
+            ack[..12].copy_from_slice(ACK_MAGIC);
+            ack[12..14].copy_from_slice(&session_port.to_be_bytes());
+            ack[14..18].copy_from_slice(&nonce);
+            if sock.send_to(&ack, client_addr).await.is_err() {
+                continue;
+            }
+            let server_udp = server.clone();
+            tokio::spawn(async move {
+                let kcp_udp = Arc::new(session_sock);
+                let stream = match crate::kcp_stream::KcpStream::accept(
+                    kcp_udp,
+                    std::time::Duration::from_secs(3),
+                    None,
+                )
+                .await
+                {
+                    Ok(v) => v,
+                    Err(err) => {
+                        log::debug!(
+                            "Direct UDP/KCP accept from {} failed: {}",
+                            client_addr,
+                            err
+                        );
+                        return;
+                    }
+                };
+                let mut meta = ConnectionMeta {
+                    is_relay: false,
+                    is_kcp: true,
+                    is_lan: base::fs::is_lan_ip(client_addr.ip()),
+                    ..Default::default()
+                };
+                if cfg!(feature = "direct-input-lane") {
+                    meta.kcp_input = Some(stream.0.sibling());
+                }
+                log::info!("direct UDP/KCP access from {}", client_addr);
+                allow_err!(
+                    crate::server::create_tcp_connection(
+                        server_udp,
+                        stream.1,
+                        client_addr,
+                        false,
+                        meta,
+                    )
+                    .await
+                );
+            });
+        }
+    })
+}
+
 async fn direct_server(server: ServerPtr) {
     let mut listener = None;
+    let mut udp_task: Option<tokio::task::JoinHandle<()>> = None;
     let mut port = 0;
     loop {
         let disabled = !option2bool(
@@ -1711,6 +1805,12 @@ async fn direct_server(server: ServerPtr) {
                         "Direct server listening on: {:?}",
                         listener.as_ref().map(|l| l.local_addr())
                     );
+                    if let Some(handle) = udp_task.take() {
+                        handle.abort();
+                    }
+                    if let Ok(p) = u16::try_from(port) {
+                        udp_task = Some(spawn_direct_udp_server(server.clone(), p));
+                    }
                 }
                 Err(err) => {
                     // to-do: pass to ui
@@ -1732,6 +1832,9 @@ async fn direct_server(server: ServerPtr) {
             if disabled || port != get_direct_port() {
                 log::info!("Exit direct access listen");
                 listener = None;
+                if let Some(handle) = udp_task.take() {
+                    handle.abort();
+                }
                 continue;
             }
             if let Ok(Ok((stream, addr))) = hbb_common::timeout(1000, l.accept()).await {
