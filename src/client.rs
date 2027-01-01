@@ -575,14 +575,38 @@ impl Client {
                 }
             }
             let path_label = if is_lan { "LAN/TCP" } else { "TCP" };
+            let tcp_stream = if !is_lan {
+                if let Some(target_addr) = parsed_target {
+                    if solunar_transport::direct_p2p::is_strict_bypass_active()
+                        && !target_addr.ip().is_loopback()
+                    {
+                        let (tcp, nic) =
+                            solunar_transport::direct_p2p::connect_tcp_to_physical_nic(
+                                target_addr,
+                                Duration::from_millis(CONNECT_TIMEOUT),
+                            )
+                            .await?;
+                        let _ = tcp.set_nodelay(true);
+                        let local_addr = tcp
+                            .local_addr()
+                            .unwrap_or_else(|_| "0.0.0.0:0".parse().unwrap());
+                        log::info!(
+                            "direct ip: connected via TCP physical NIC {} -> {} (bypassing TUN)",
+                            nic,
+                            target_addr
+                        );
+                        Stream::from(tcp, local_addr)
+                    } else {
+                        connect_tcp_local(target, None, CONNECT_TIMEOUT).await?
+                    }
+                } else {
+                    connect_tcp_local(target, None, CONNECT_TIMEOUT).await?
+                }
+            } else {
+                connect_tcp_local(target, None, CONNECT_TIMEOUT).await?
+            };
             return Ok((
-                (
-                    connect_tcp_local(target, None, CONNECT_TIMEOUT).await?,
-                    true,
-                    None,
-                    None,
-                    path_label,
-                ),
+                (tcp_stream, true, None, None, path_label),
                 (0, "".to_owned()),
                 false,
             ));

@@ -1,6 +1,6 @@
 [package]
 name = "solunardesk"
-version = "1.5.4"
+version = "1.5.5"
 authors = ["SolunarDesk Contributors"]
 edition = "2021"
 build= "build.rs"

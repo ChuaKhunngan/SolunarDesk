@@ -7947,7 +7947,7 @@ version = "0.3.0"
 
 [[package]]
 name = "solunar-pulse"
-version = "2.0.0"
+version = "2.0.1"
 dependencies = [
  "aes-gcm",
  "bytes",
@@ -7963,7 +7963,7 @@ dependencies = [
 
 [[package]]
 name = "solunar-server"
-version = "2.0.1"
+version = "2.0.2"
 dependencies = [
  "bytes",
  "ring",
@@ -7976,7 +7976,7 @@ dependencies = [
 
 [[package]]
 name = "solunar-transport"
-version = "0.6.1"
+version = "0.6.2"
 dependencies = [
  "default-net",
  "dlopen",
@@ -7989,7 +7989,7 @@ dependencies = [
 
 [[package]]
 name = "solunardesk"
-version = "1.5.4"
+version = "1.5.5"
 dependencies = [
  "android-wakelock",
  "android_logger",

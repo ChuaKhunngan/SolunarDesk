@@ -2120,8 +2120,17 @@ fn spawn_controller_mbb_probe(
                 log::warn!("signal_v2: mbb failed to bind UDP probe socket");
                 return;
             };
-            if let Some(nic) = bind_udp_to_physical_nic_for(&sock, target) {
-                log::info!("signal_v2: mbb bound controller probe UDP to physical NIC {nic}");
+            if !is_fake_tun_ip(target.ip()) {
+                match require_udp_physical_nic(&sock) {
+                    Ok(Some(nic)) => {
+                        log::info!("signal_v2: mbb bound controller probe UDP to physical NIC {nic}");
+                    }
+                    Ok(None) => {}
+                    Err(err) => {
+                        log::warn!("signal_v2: mbb controller {err}");
+                        continue;
+                    }
+                }
             }
             let mut nonce = [0u8; 16];
             randombytes::randombytes_into(&mut nonce);
@@ -2773,7 +2782,13 @@ async fn connect_one_direct_tcp(
         if !sa.ip().is_loopback() {
             match connect_tcp_to_physical_nic(sa, DIRECT_TCP_CONNECT_TIMEOUT).await {
                 Ok((s, _nic)) => s,
-                Err(_) => {
+                Err(phys_err) => {
+                    if is_strict_bypass_active() && !is_lan_ip(sa.ip()) {
+                        log::info!(
+                            "signal_v2: direct TCP candidate {target} physical-NIC bypass failed for {peer} ({phys_err:#}); refusing TUN fallback"
+                        );
+                        return None;
+                    }
                     match timeout(DIRECT_TCP_CONNECT_TIMEOUT, TcpStream::connect(sa)).await {
                         Ok(Ok(s)) => s,
                         _ => {
@@ -2793,6 +2808,10 @@ async fn connect_one_direct_tcp(
             }
         }
     } else {
+        if is_strict_bypass_active() {
+            log::info!("signal_v2: skipping unresolved direct TCP candidate {target} while strict Bypass TUN is ON");
+            return None;
+        }
         match timeout(DIRECT_TCP_CONNECT_TIMEOUT, TcpStream::connect(&target)).await {
             Ok(Ok(s)) => s,
             _ => {
@@ -3969,15 +3988,21 @@ async fn handle_incoming_host_request(
         // 2b) Optional MBB probe responder socket (only needed when Relay fallback is active).
         let direct_udp = if ticket.is_some() {
             match UdpSocket::bind("0.0.0.0:0").await {
-                Ok(sock) => {
-                    if let Some(nic) = bind_udp_to_physical_nic(&sock) {
-                        log::info!("signal_v2: mbb bound host probe UDP to physical NIC {nic}");
+                Ok(sock) => match require_udp_physical_nic(&sock) {
+                    Ok(nic) => {
+                        if let Some(nic) = nic {
+                            log::info!("signal_v2: mbb bound host probe UDP to physical NIC {nic}");
+                        }
+                        if let (Some(ip), Ok(addr)) = (local_ip, sock.local_addr()) {
+                            direct_endpoints.push(SocketAddr::new(ip, addr.port()).to_string());
+                        }
+                        Some(sock)
                     }
-                    if let (Some(ip), Ok(addr)) = (local_ip, sock.local_addr()) {
-                        direct_endpoints.push(SocketAddr::new(ip, addr.port()).to_string());
+                    Err(err) => {
+                        log::warn!("signal_v2: mbb host {err}");
+                        None
                     }
-                    Some(sock)
-                }
+                },
                 Err(_) => None,
             }
         } else {

@@ -138,7 +138,7 @@ class SolunarAppState extends ChangeNotifier {
   StreamSubscription<TelemetrySnapshot>? _telemetrySub;
   Timer? _livePollTimer;
 
-  static const String _fallbackAppVersion = '1.0.0';
+  static const String _fallbackAppVersion = '1.0.1';
   static String _resolvedAppVersion = '';
 
   static String get appVersion {
