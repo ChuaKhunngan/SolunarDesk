@@ -1,6 +1,6 @@
 # Self-Hosting SolunarDesk v2 Server (Linux VPS)
 
-SolunarDesk 1.0+ ships with a built-in default signaling service so you can start immediately, or you can self-host your own **`solunar-server`** (Signal v2 + BYOR Relay v2 + optional RFC 5389 STUN) on any Linux VPS (`x86_64` or `arm64`) using [`install-solunar-server.sh`](./install-solunar-server.sh).
+SolunarDesk 1.0+ ships with a built-in default signaling service so you can start immediately, or you can self-host your own **`solunar-server`** (Signal v2 + BYOR Relay v2 + optional RFC 5389 STUN) on any Linux VPS (`x86_64` or `arm64`) by downloading the pre-built server package attached to each [**GitHub Release**](https://github.com/ChuaKhunngan/SolunarDesk/releases).
 
 > [!CAUTION]
 > # BREAKING CHANGE: SolunarDesk 1.0.0 / Server v2 IS NOT COMPATIBLE WITH v0.7.0 AND EARLIER
@@ -23,15 +23,19 @@ SolunarDesk 1.0+ ships with a built-in default signaling service so you can star
 ## Prerequisites
 
 - A 64-bit Linux VPS (`x86_64` or `aarch64`) with `root` / `sudo` access and a public domain (recommended for 443 WSS) or IP.
-- The `solunar-server-v2-linux-<arch>-musl` package from [**GitHub Releases**](https://github.com/ChuaKhunngan/SolunarDesk/releases) (or GitHub Actions workflow `Build Server v2 (solunar-server)`), containing `solunar-server` and `install-solunar-server.sh`.
+- The matching **`solunar-server-v2-linux-x86_64-musl`** or **`solunar-server-v2-linux-aarch64-musl`** server package from [**GitHub Releases**](https://github.com/ChuaKhunngan/SolunarDesk/releases). Every release ships with the compiled `solunar-server` binary, the matching `install-solunar-server.sh` installer, and `solunar-server.sha256.txt` already bundled together — **do not download `install-solunar-server.sh` separately**.
 
 ## Step-by-Step Deployment
 
-### 1. Prepare the Binary and Script
+### 1. Download & Extract the Server Package
+
+Download `solunar-server-v2-linux-<arch>-musl.zip` (matching your VPS architecture: `x86_64` or `aarch64`) from [**GitHub Releases**](https://github.com/ChuaKhunngan/SolunarDesk/releases), upload it to your VPS, and extract it:
 
 ```sh
 mkdir -p ~/solunar-deploy && cd ~/solunar-deploy
-# Place solunar-server and install-solunar-server.sh in this directory
+unzip /path/to/solunar-server-v2-linux-<arch>-musl.zip
+# Optional: verify checksum
+sha256sum -c solunar-server.sha256.txt
 chmod +x solunar-server install-solunar-server.sh
 ```
 
