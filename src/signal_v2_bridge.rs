@@ -391,7 +391,7 @@ impl SignalV2Config {
             .or_else(|| opt("solunar-relay-v2-key"))
             .or_else(|| opt("relay-key"))
             .map(|s| s.into_bytes())
-            .unwrap_or_default();
+            .unwrap_or_else(|| signal_secret.clone());
         Some(Self {
             signal_addr,
             signal_secret,
@@ -2631,12 +2631,73 @@ fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
+const RELAY_ERR_PREFIX: &str = "relay_err:";
+const CTRL_RELAY_HINT_PREFIX: &str = "relay_hint=";
+
+fn extract_relay_err_marker(endpoints: &[String]) -> Option<String> {
+    endpoints
+        .iter()
+        .find_map(|ep| ep.strip_prefix(RELAY_ERR_PREFIX))
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+}
+
+fn encode_ctrl_relay_hint(cfg: &SignalV2Config, peer: &str) -> Option<String> {
+    if !cfg.has_relay_auth() {
+        return None;
+    }
+    let exp_ms = now_ms() + RELAY_TOKEN_TTL_MS;
+    let tok = sign_relay_token(&cfg.relay_secret, peer, exp_ms);
+    let ticket = RelayTicket {
+        endpoint: if cfg.relay_addr.contains("://") {
+            cfg.relay_addr.clone()
+        } else {
+            format!("tcp://{}", cfg.relay_addr)
+        },
+        expires_at_ms: exp_ms,
+        token: tok.to_vec(),
+    };
+    let raw = ticket.encode().ok()?;
+    Some(format!("{CTRL_RELAY_HINT_PREFIX}{}", crate::encode64(raw)))
+}
+
+fn parse_ctrl_relay_hint(raw: &[u8]) -> Option<RelayTicket> {
+    let s = std::str::from_utf8(raw).ok()?;
+    for part in s.split(',') {
+        let t = part.trim();
+        if let Some(b64) = t.strip_prefix(CTRL_RELAY_HINT_PREFIX) {
+            let bytes = crate::decode64(b64.trim()).ok()?;
+            let ticket = RelayTicket::decode(&bytes).ok()?;
+            if !ticket.endpoint.trim().is_empty()
+                && !ticket.token.is_empty()
+                && ticket.expires_at_ms > now_ms()
+            {
+                return Some(ticket);
+            }
+        }
+    }
+    None
+}
+
+fn build_request_ciphertext(ctrl_udp_candidates: &[String], relay_hint: Option<&str>) -> Vec<u8> {
+    let mut parts: Vec<&str> = ctrl_udp_candidates.iter().map(String::as_str).collect();
+    if let Some(h) = relay_hint {
+        if !h.is_empty() {
+            parts.push(h);
+        }
+    }
+    parts.join(",").into_bytes()
+}
+
 fn split_direct_candidates(endpoints: &[String]) -> (Vec<String>, Vec<SocketAddr>, Vec<String>) {
     let mut tcp = Vec::new();
     let mut udp_kcp = Vec::new();
     let mut mbb = Vec::new();
     for ep in endpoints {
-        if let Some(addr) = ep.strip_prefix("tcp://") {
+        if ep.starts_with(RELAY_ERR_PREFIX) {
+            continue;
+        } else if let Some(addr) = ep.strip_prefix("tcp://") {
             if !addr.is_empty() {
                 tcp.push(addr.to_owned());
             }
@@ -2700,25 +2761,38 @@ async fn finish_controller_udp_punch(
         win.path,
         win.probes_sent
     );
-    if let Err(err) = sock.connect(peer_addr).await {
-        log::warn!("signal_v2: direct {family} UDP connect({peer_addr}) failed: {err}");
-        return None;
-    }
+    let is_wan = !is_lan_ip(peer_addr.ip()) && !peer_addr.ip().is_loopback();
     let kcp_opts = kcp_options_for_peer(peer_addr);
-    let (kcp, mut conn) = match KcpStream::connect_with_options(sock, DIRECT_KCP_HANDSHAKE_TIMEOUT, kcp_opts).await {
+    let kcp_res = if is_wan {
+        KcpStream::connect_with_options_peer(
+            sock.clone(),
+            peer_addr,
+            DIRECT_KCP_HANDSHAKE_TIMEOUT,
+            kcp_opts,
+        )
+        .await
+    } else {
+        if let Err(err) = sock.connect(peer_addr).await {
+            log::warn!("signal_v2: direct {family} UDP connect({peer_addr}) failed: {err}");
+            return None;
+        }
+        KcpStream::connect_with_options(sock.clone(), DIRECT_KCP_HANDSHAKE_TIMEOUT, kcp_opts).await
+    };
+    let (kcp, mut conn) = match kcp_res {
         Ok(v) => v,
         Err(err) => {
             log::warn!("signal_v2: direct {family} KCP connect({peer_addr}) failed: {err}");
-            if !is_lan_ip(peer_addr.ip()) && !peer_addr.ip().is_loopback() {
+            if is_wan {
                 crate::client::record_stalled_direct_ip(peer, peer_addr.ip());
             }
             return None;
         }
     };
+    let final_peer = sock.peer_addr().unwrap_or(peer_addr);
     match complete_secure_handshake(peer, host_sign_pk, &mut conn).await {
-        Ok(()) => Some((conn, kcp, peer_addr)),
+        Ok(()) => Some((conn, kcp, final_peer)),
         Err(err) => {
-            log::warn!("signal_v2: direct {family} UDP/KCP handshake failed on {peer_addr}: {err}");
+            log::warn!("signal_v2: direct {family} UDP/KCP handshake failed on {final_peer}: {err}");
             None
         }
     }
@@ -2967,9 +3041,44 @@ pub async fn try_connect_controller(
     force_relay: bool,
     allow_relay: bool,
 ) -> ResultType<Option<(Stream, String, &'static str, Option<Vec<u8>>, Option<KcpStream>, Option<IpAddr>)>> {
+    let outer_start = Instant::now();
+    match try_connect_controller_once(peer, force_relay, allow_relay).await {
+        Ok(v) => Ok(v),
+        Err(first_err) => {
+            // If a direct-only WAN punch/handshake failed transiently (e.g. multi-egress NAT
+            // race or packet loss causing `code -3`), retry once immediately with fresh signaling.
+            // The failed egress IP has already been marked stalled, so the retry prioritizes
+            // another healthy egress IP from the remaining candidates.
+            let can_fast_retry = !force_relay
+                && outer_start.elapsed() < Duration::from_secs(7)
+                && first_err.to_string().contains("direct connection failed");
+            if can_fast_retry {
+                log::info!(
+                    "signal_v2: direct WAN attempt for {} failed after {}ms ({}); retrying once immediately",
+                    peer,
+                    outer_start.elapsed().as_millis(),
+                    first_err
+                );
+                return try_connect_controller_once(peer, force_relay, allow_relay).await;
+            }
+            Err(first_err)
+        }
+    }
+}
+
+async fn try_connect_controller_once(
+    peer: &str,
+    force_relay: bool,
+    allow_relay: bool,
+) -> ResultType<Option<(Stream, String, &'static str, Option<Vec<u8>>, Option<KcpStream>, Option<IpAddr>)>> {
     let force_relay = force_relay && allow_relay;
     let Some(cfg) = SignalV2Config::from_env() else {
         return Ok(None);
+    };
+    let ctrl_relay_hint = if allow_relay {
+        encode_ctrl_relay_hint(&cfg, peer)
+    } else {
+        None
     };
     let route = select_connect_route(RouteContext {
         is_rustdesk_native_profile: current_profile() == NetProfile::RustDeskNative,
@@ -3037,7 +3146,7 @@ pub async fn try_connect_controller(
             suite_id: req_suite_id,
             sig_alg: SigAlg::Ed25519,
             kem_blob: req_kem_blob.clone(),
-            ciphertext: ctrl_udp_candidates.join(",").into_bytes(),
+            ciphertext: build_request_ciphertext(&ctrl_udp_candidates, ctrl_relay_hint.as_deref()),
         };
         let (reply_tx, reply_rx) = oneshot::channel();
         if tx
@@ -3103,7 +3212,7 @@ pub async fn try_connect_controller(
                 suite_id: req_suite_id,
                 sig_alg: SigAlg::Ed25519,
                 kem_blob: req_kem_blob.clone(),
-                ciphertext: ctrl_udp_candidates.join(",").into_bytes(),
+                ciphertext: build_request_ciphertext(&ctrl_udp_candidates, ctrl_relay_hint.as_deref()),
             };
             if let Ok(req_bytes) = req.encode() {
                 let ipc_timeout_ms = SIGNAL_PERSISTENT_REPLY_TIMEOUT.as_millis() as u64 + 1_500;
@@ -3199,7 +3308,7 @@ pub async fn try_connect_controller(
             suite_id: req_suite_id,
             sig_alg: SigAlg::Ed25519,
             kem_blob: req_kem_blob,
-            ciphertext: ctrl_udp_candidates.join(",").into_bytes(),
+            ciphertext: build_request_ciphertext(&ctrl_udp_candidates, ctrl_relay_hint.as_deref()),
         };
         sig.write_envelope(&req).await?;
         used_client_id = client_id.clone();
@@ -3228,6 +3337,7 @@ pub async fn try_connect_controller(
     let (reply_payload, host_sign_pk) =
         open_host_reply_for_suite(&client_id, peer, msg_id, &ctrl_kem, &reply)?;
     verify_or_pin_host_pk(peer, &host_sign_pk)?;
+    let relay_err_marker = extract_relay_err_marker(&reply_payload.direct_endpoints);
     let (mut tcp_candidates, mut udp_kcp_candidates, mut mbb_candidates) =
         split_direct_candidates(&reply_payload.direct_endpoints);
     // WAN mode is strictly decoupled from LAN RFC1918 addresses (loopback is
@@ -3249,17 +3359,20 @@ pub async fn try_connect_controller(
             .as_ref()
             .is_some_and(|t| !t.endpoint.trim().is_empty());
     log::info!(
-        "signal_v2: peer {} advertised WAN direct candidates udp={:?} tcp={:?} has_relay={} force_relay={} allow_relay={}",
+        "signal_v2: peer {} advertised WAN direct candidates udp={:?} tcp={:?} has_relay={} force_relay={} allow_relay={} relay_err={:?}",
         peer,
         udp_kcp_candidates,
         tcp_candidates,
         has_relay,
         force_relay,
-        allow_relay
+        allow_relay,
+        relay_err_marker
     );
 
     let mut skip_direct = force_relay && has_relay;
     if !skip_direct {
+        let orig_udp = udp_kcp_candidates.clone();
+        let orig_tcp = tcp_candidates.clone();
         let before_udp = udp_kcp_candidates.len();
         let before_tcp = tcp_candidates.len();
         udp_kcp_candidates.retain(|a| !crate::client::is_stalled_direct_ip(peer, a.ip()));
@@ -3270,13 +3383,23 @@ pub async fn try_connect_controller(
         });
         let filtered = (before_udp - udp_kcp_candidates.len()) + (before_tcp - tcp_candidates.len());
         if filtered > 0 {
-            log::info!(
-                "signal_v2: filtered {} recently stalled WAN direct candidate(s) for peer {}",
-                filtered,
-                peer
-            );
-            if udp_kcp_candidates.is_empty() && tcp_candidates.is_empty() && has_relay {
-                skip_direct = true;
+            if udp_kcp_candidates.is_empty() && tcp_candidates.is_empty() && !has_relay {
+                log::info!(
+                    "signal_v2: all {} WAN direct candidate(s) for peer {} were recently stalled and no relay is available; retaining candidates for retry",
+                    filtered,
+                    peer
+                );
+                udp_kcp_candidates = orig_udp;
+                tcp_candidates = orig_tcp;
+            } else {
+                log::info!(
+                    "signal_v2: filtered {} recently stalled WAN direct candidate(s) for peer {}",
+                    filtered,
+                    peer
+                );
+                if udp_kcp_candidates.is_empty() && tcp_candidates.is_empty() && has_relay {
+                    skip_direct = true;
+                }
             }
         }
         // Prioritize the last verified-working WAN egress IP for this peer.
@@ -3334,6 +3457,7 @@ pub async fn try_connect_controller(
     } else {
         Duration::ZERO
     };
+    let ctrl_has_relay = cfg.has_relay_auth();
     let relay_fut = async {
         let Some(ticket) = relay_ticket else {
             if !allow_relay {
@@ -3341,9 +3465,24 @@ pub async fn try_connect_controller(
                     "signal_v2: direct-only probe failed for {peer}"
                 ));
             }
-            return Err(anyhow!(
-                "signal_v2: direct connection failed for {peer} and no Solunar Relay v2 is configured"
-            ));
+            let msg = match relay_err_marker.as_deref() {
+                Some("unreachable") => format!(
+                    "signal_v2: direct connection failed for {peer}; Solunar Relay v2 was unreachable/timed out from host"
+                ),
+                Some("auth") => format!(
+                    "signal_v2: direct connection failed for {peer}; Solunar Relay v2 registration/auth failed on host"
+                ),
+                Some(other) => format!(
+                    "signal_v2: direct connection failed for {peer}; Solunar Relay v2 failed on host ({other})"
+                ),
+                None if ctrl_has_relay => format!(
+                    "signal_v2: direct connection failed for {peer}; peer has no Solunar Relay v2 configured (update peer to enable controller relay fallback)"
+                ),
+                None => format!(
+                    "signal_v2: direct connection failed for {peer} and no Solunar Relay v2 is configured"
+                ),
+            };
+            return Err(anyhow!(msg));
         };
         if !relay_delay.is_zero() {
             tokio::time::sleep(relay_delay).await;
@@ -3928,53 +4067,71 @@ async fn handle_incoming_host_request(
         };
 
         let ctrl_udp_candidates = parse_csv_socket_addrs(&req.ciphertext);
+        let ctrl_relay_hint = parse_ctrl_relay_hint(&req.ciphertext);
 
         // 2a + 3) Run UDP STUN/UPnP candidate preparation AND optional Relay v2 parking
         // CONCURRENTLY (with Relay capped at 2.2s) so an unreachable/slow Relay NEVER
         // blocks the host's signaling reply or causes controller reply timeouts.
+        // If the host has no local relay configured, fall back to a signed short-lived
+        // `RelayTicket` hint provided by the controller (never transmitting `relay_secret`).
         let exp_ms = now_ms() + RELAY_TOKEN_TTL_MS;
         let udp_prep_fut = prepare_direct_udp_punch(&cfg.signal_addr, local_ip, "host");
         let relay_park_fut = async {
-            if !cfg.has_relay_auth() {
-                return (None, None);
-            }
+            let (relay_endpoint, park_exp_ms, park_token, from_ctrl_hint) = if cfg.has_relay_auth() {
+                let ep = if cfg.relay_addr.contains("://") {
+                    cfg.relay_addr.clone()
+                } else {
+                    format!("tcp://{}", cfg.relay_addr)
+                };
+                let tok = sign_relay_token(&cfg.relay_secret, &my_id, exp_ms).to_vec();
+                (ep, exp_ms, tok, false)
+            } else if let Some(hint) = ctrl_relay_hint {
+                log::info!(
+                    "signal_v2: host has no local relay configured; using controller-supplied Relay v2 hint ({})",
+                    hint.endpoint
+                );
+                (hint.endpoint, hint.expires_at_ms, hint.token, true)
+            } else {
+                return (None, None, None);
+            };
             let connect_res = timeout(
                 HOST_RELAY_PARK_TIMEOUT,
-                RelayConn::connect(&cfg.relay_addr, "Solunar Relay v2 (host)"),
+                RelayConn::connect(&relay_endpoint, "Solunar Relay v2 (host)"),
             )
             .await;
             let Ok(Ok(mut host_rel)) = connect_res else {
                 log::warn!(
-                    "signal_v2: Solunar Relay v2 unreachable/slow ({}, budget={}ms); continuing direct-only",
-                    cfg.relay_addr,
+                    "signal_v2: Solunar Relay v2 unreachable/slow ({}, ctrl_hint={}, budget={}ms); continuing direct-only",
+                    relay_endpoint,
+                    from_ctrl_hint,
                     HOST_RELAY_PARK_TIMEOUT.as_millis()
                 );
-                return (None, None);
+                return (None, None, Some("unreachable"));
             };
-            let tok = sign_relay_token(&cfg.relay_secret, &my_id, exp_ms);
             match host_rel
-                .send_handshake(RELAY_HOST_REGISTER, &my_id, exp_ms, &tok)
+                .send_handshake(RELAY_HOST_REGISTER, &my_id, park_exp_ms, &park_token)
                 .await
             {
                 Ok(()) => {
                     let ticket = RelayTicket {
-                        endpoint: if cfg.relay_addr.contains("://") {
-                            cfg.relay_addr.clone()
-                        } else {
-                            format!("tcp://{}", cfg.relay_addr)
-                        },
-                        expires_at_ms: exp_ms,
-                        token: tok.to_vec(),
+                        endpoint: relay_endpoint,
+                        expires_at_ms: park_exp_ms,
+                        token: park_token,
                     };
-                    (Some(host_rel), Some(ticket))
+                    (Some(host_rel), Some(ticket), None)
                 }
                 Err(err) => {
                     log::warn!("signal_v2: Solunar Relay v2 registration failed ({err}); continuing direct-only");
-                    (None, None)
+                    (None, None, Some("auth"))
                 }
             }
         };
-        let (direct_kcp_udp, (parked_relay, ticket)) = tokio::join!(udp_prep_fut, relay_park_fut);
+        let (direct_kcp_udp, (parked_relay, ticket, relay_err_reason)) =
+            tokio::join!(udp_prep_fut, relay_park_fut);
+
+        if let Some(reason) = relay_err_reason {
+            direct_endpoints.push(format!("{RELAY_ERR_PREFIX}{reason}"));
+        }
 
         if let Some(prepared) = direct_kcp_udp.as_ref() {
             for addr in prepared.all_candidates() {
@@ -4092,43 +4249,56 @@ async fn handle_incoming_host_request(
                         win.path,
                         win.probes_sent
                     );
-                    if let Err(err) = kcp_udp.connect(peer_addr).await {
-                        log::warn!("signal_v2: host IPv4 UDP connect({peer_addr}) failed: {err}");
-                        return;
-                    }
-                    let stream = match KcpStream::accept_with_options(
-                        kcp_udp,
-                        DIRECT_KCP_HANDSHAKE_TIMEOUT,
-                        win.init,
-                        kcp_options_for_peer(peer_addr),
-                    )
-                    .await
-                    {
+                    let is_wan = !is_lan_ip(peer_addr.ip()) && !peer_addr.ip().is_loopback();
+                    let accept_res = if is_wan {
+                        KcpStream::accept_with_options_peer(
+                            kcp_udp.clone(),
+                            peer_addr,
+                            DIRECT_KCP_HANDSHAKE_TIMEOUT,
+                            win.init,
+                            kcp_options_for_peer(peer_addr),
+                        )
+                        .await
+                    } else {
+                        if let Err(err) = kcp_udp.connect(peer_addr).await {
+                            log::warn!("signal_v2: host IPv4 UDP connect({peer_addr}) failed: {err}");
+                            return;
+                        }
+                        KcpStream::accept_with_options(
+                            kcp_udp.clone(),
+                            DIRECT_KCP_HANDSHAKE_TIMEOUT,
+                            win.init,
+                            kcp_options_for_peer(peer_addr),
+                        )
+                        .await
+                    };
+                    let stream = match accept_res {
                         Ok(v) => v,
                         Err(err) => {
                             log::warn!("signal_v2: host IPv4 KCP accept({peer_addr}) failed: {err}");
                             return;
                         }
                     };
+                    let final_peer = kcp_udp.peer_addr().unwrap_or(peer_addr);
                     if accepted_udp.swap(true, Ordering::SeqCst) {
                         return;
                     }
                     let mut meta = ConnectionMeta {
                         is_relay: false,
                         is_kcp: true,
-                        is_lan: is_lan_ip(peer_addr.ip()),
+                        is_lan: is_lan_ip(final_peer.ip()),
                         ..Default::default()
                     };
                     if cfg!(feature = "direct-input-lane") {
                         meta.kcp_input = Some(stream.0.sibling());
                     }
                     log::info!(
-                        "signal_v2: accepting direct IPv4 UDP/KCP (E2E secured, zero-relay) session from {peer_id_udp} ({peer_addr})"
+                        "signal_v2: accepting direct IPv4 UDP/KCP (E2E secured, zero-relay) session from {peer_id_udp} ({final_peer})"
                     );
                     if let Err(err) = crate::server::create_tcp_connection(
                         server_udp,
                         stream.1,
-                        peer_addr,
+                        final_peer,
                         true,
                         meta,
                     )
@@ -4162,43 +4332,56 @@ async fn handle_incoming_host_request(
                         win.path,
                         win.probes_sent
                     );
-                    if let Err(err) = kcp_udp.connect(peer_addr).await {
-                        log::warn!("signal_v2: host IPv6 UDP connect({peer_addr}) failed: {err}");
-                        return;
-                    }
-                    let stream = match KcpStream::accept_with_options(
-                        kcp_udp,
-                        DIRECT_KCP_HANDSHAKE_TIMEOUT,
-                        win.init,
-                        kcp_options_for_peer(peer_addr),
-                    )
-                    .await
-                    {
+                    let is_wan = !is_lan_ip(peer_addr.ip()) && !peer_addr.ip().is_loopback();
+                    let accept_res = if is_wan {
+                        KcpStream::accept_with_options_peer(
+                            kcp_udp.clone(),
+                            peer_addr,
+                            DIRECT_KCP_HANDSHAKE_TIMEOUT,
+                            win.init,
+                            kcp_options_for_peer(peer_addr),
+                        )
+                        .await
+                    } else {
+                        if let Err(err) = kcp_udp.connect(peer_addr).await {
+                            log::warn!("signal_v2: host IPv6 UDP connect({peer_addr}) failed: {err}");
+                            return;
+                        }
+                        KcpStream::accept_with_options(
+                            kcp_udp.clone(),
+                            DIRECT_KCP_HANDSHAKE_TIMEOUT,
+                            win.init,
+                            kcp_options_for_peer(peer_addr),
+                        )
+                        .await
+                    };
+                    let stream = match accept_res {
                         Ok(v) => v,
                         Err(err) => {
                             log::warn!("signal_v2: host IPv6 KCP accept({peer_addr}) failed: {err}");
                             return;
                         }
                     };
+                    let final_peer = kcp_udp.peer_addr().unwrap_or(peer_addr);
                     if accepted_udp.swap(true, Ordering::SeqCst) {
                         return;
                     }
                     let mut meta = ConnectionMeta {
                         is_relay: false,
                         is_kcp: true,
-                        is_lan: is_lan_ip(peer_addr.ip()),
+                        is_lan: is_lan_ip(final_peer.ip()),
                         ..Default::default()
                     };
                     if cfg!(feature = "direct-input-lane") {
                         meta.kcp_input = Some(stream.0.sibling());
                     }
                     log::info!(
-                        "signal_v2: accepting direct IPv6 UDP/KCP (E2E secured, zero-relay) session from {peer_id_udp} ({peer_addr})"
+                        "signal_v2: accepting direct IPv6 UDP/KCP (E2E secured, zero-relay) session from {peer_id_udp} ({final_peer})"
                     );
                     if let Err(err) = crate::server::create_tcp_connection(
                         server_udp,
                         stream.1,
-                        peer_addr,
+                        final_peer,
                         true,
                         meta,
                     )
@@ -4982,5 +5165,46 @@ mod tests {
         assert!(verify_or_pin_host_pk(&peer_id, &pk2).is_err());
         // Cleanup test peer config file.
         PeerConfig::remove(&peer_id);
+    }
+
+    #[test]
+    fn ctrl_relay_hint_roundtrip_and_csv_backward_compat() {
+        let cfg = SignalV2Config {
+            signal_addr: DEFAULT_SIGNAL_V2_URL.to_owned(),
+            signal_secret: Vec::new(),
+            relay_addr: "127.0.0.1:21127".to_owned(),
+            relay_secret: b"unit-test-relay-key".to_vec(),
+        };
+        let hint = encode_ctrl_relay_hint(&cfg, "866473352").expect("hint should encode");
+        assert!(hint.starts_with(CTRL_RELAY_HINT_PREFIX));
+        assert!(!hint.contains("unit-test-relay-key"));
+
+        let cands = vec!["27.42.89.31:1655".to_owned(), "27.42.89.31:53738".to_owned()];
+        let wire = build_request_ciphertext(&cands, Some(&hint));
+        // Older hosts only call `parse_csv_socket_addrs` and must cleanly ignore `relay_hint=`.
+        let parsed_addrs = parse_csv_socket_addrs(&wire);
+        assert_eq!(parsed_addrs.len(), 2);
+
+        let parsed_hint = parse_ctrl_relay_hint(&wire).expect("hint should decode");
+        assert_eq!(parsed_hint.endpoint, "tcp://127.0.0.1:21127");
+        assert_eq!(parsed_hint.token.len(), 32);
+        assert!(parsed_hint.expires_at_ms > now_ms());
+    }
+
+    #[test]
+    fn relay_err_marker_is_extracted_and_excluded_from_mbb_candidates() {
+        let eps = vec![
+            "udp://202.86.172.227:58218".to_owned(),
+            "relay_err:unreachable".to_owned(),
+            "192.168.0.10:51234".to_owned(),
+        ];
+        assert_eq!(
+            extract_relay_err_marker(&eps).as_deref(),
+            Some("unreachable")
+        );
+        let (tcp, udp, mbb) = split_direct_candidates(&eps);
+        assert!(tcp.is_empty());
+        assert_eq!(udp.len(), 1);
+        assert_eq!(mbb, vec!["192.168.0.10:51234"]);
     }
 }

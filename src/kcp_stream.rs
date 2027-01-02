@@ -93,11 +93,15 @@ impl KcpStream {
         timeout: std::time::Duration,
         init_packet: Option<BytesMut>,
         options: KcpOptions,
+        initial_peer: Option<SocketAddr>,
     ) -> ResultType<(Self, Stream)> {
         solunar_transport::kcp_stream::tune_udp_socket_buffers(&udp_socket);
         let local_addr = udp_socket.local_addr().ok();
-        let peer_addr = udp_socket.peer_addr().ok();
+        let already_connected = udp_socket.peer_addr().is_ok();
+        let peer_addr = udp_socket.peer_addr().ok().or(initial_peer);
         let use_dtls_wan = dtls_carrier::is_wan_peer(peer_addr);
+        let active_peer = Arc::new(std::sync::Mutex::new(peer_addr));
+        let peer_connected = Arc::new(std::sync::atomic::AtomicBool::new(already_connected));
         let mut carrier_rx = dtls_carrier::DtlsCarrierRx::new();
         let init_unwrapped: Option<Vec<u8>> = init_packet
             .as_deref()
@@ -117,7 +121,11 @@ impl KcpStream {
         //   drained in batches of up to 32 packets via `sendmsg_x` (macOS) / `sendmmsg` (Linux).
         // - On WAN links, outgoing SLNP datagrams are framed inside standard RFC 6347
         //   DTLS 1.2 records (with <= 625B handshake fragmentation for PQC ClientHello/ServerHello).
+        // - While unconnected during WAN handshake, sends via `send_to(active_peer)` so
+        //   peer-reflexive multi-egress NAT IP drift can migrate cleanly before pinning.
         let udp_tx = udp_socket.clone();
+        let tx_peer = active_peer.clone();
+        let tx_connected = peer_connected.clone();
         tokio::spawn(async move {
             let mut carrier_tx = dtls_carrier::DtlsCarrierTx::new(use_dtls_wan);
             let mut batch: Vec<hbb_common::bytes::Bytes> = Vec::with_capacity(36);
@@ -132,6 +140,12 @@ impl KcpStream {
                         Some(d) => d,
                         None => break,
                     }
+                };
+                let is_conn = tx_connected.load(std::sync::atomic::Ordering::Acquire);
+                let current_peer = if is_conn {
+                    None
+                } else {
+                    *tx_peer.lock().unwrap()
                 };
                 batch.clear();
                 let is_voice_pkt = |p: &[u8]| -> bool {
@@ -154,15 +168,27 @@ impl KcpStream {
                             first_inner_len,
                             voice_scratch.len(),
                             voice_scratch.first().map(|b| b.len()).unwrap_or(0),
-                            udp_tx.peer_addr().ok()
+                            udp_tx.peer_addr().ok().or(current_peer)
                         );
                     }
                     for pkt in voice_scratch.drain(..) {
-                        if solunar_transport::direct_p2p::send_udp_voice(&udp_tx, &pkt).is_err() {
-                            if let Err(err) = udp_tx.send(&pkt).await {
+                        if is_conn {
+                            if solunar_transport::direct_p2p::send_udp_voice(&udp_tx, &pkt).is_err()
+                            {
+                                if let Err(err) = udp_tx.send(&pkt).await {
+                                    if !tx_err_logged {
+                                        tx_err_logged = true;
+                                        log::warn!("kcp plugin udp_tx voice send failed: {err}");
+                                    }
+                                }
+                            }
+                        } else if let Some(target) = current_peer {
+                            if let Err(err) = udp_tx.send_to(&pkt, target).await {
                                 if !tx_err_logged {
                                     tx_err_logged = true;
-                                    log::warn!("kcp plugin udp_tx voice send failed: {err}");
+                                    log::warn!(
+                                        "kcp plugin udp_tx voice send_to({target}) failed: {err}"
+                                    );
                                 }
                             }
                         }
@@ -177,7 +203,7 @@ impl KcpStream {
                             first_inner_len,
                             batch.len(),
                             batch.first().map(|b| b.len()).unwrap_or(0),
-                            udp_tx.peer_addr().ok()
+                            udp_tx.peer_addr().ok().or(current_peer)
                         );
                     }
                 }
@@ -188,10 +214,16 @@ impl KcpStream {
                                 voice_scratch.clear();
                                 carrier_tx.wrap_into(p, &mut voice_scratch);
                                 for pkt in voice_scratch.drain(..) {
-                                    if solunar_transport::direct_p2p::send_udp_voice(&udp_tx, &pkt)
+                                    if is_conn {
+                                        if solunar_transport::direct_p2p::send_udp_voice(
+                                            &udp_tx, &pkt,
+                                        )
                                         .is_err()
-                                    {
-                                        let _ = udp_tx.send(&pkt).await;
+                                        {
+                                            let _ = udp_tx.send(&pkt).await;
+                                        }
+                                    } else if let Some(target) = current_peer {
+                                        let _ = udp_tx.send_to(&pkt, target).await;
                                     }
                                 }
                             } else {
@@ -202,19 +234,35 @@ impl KcpStream {
                     }
                 }
                 if !batch.is_empty() {
-                    let sent = solunar_transport::direct_p2p::send_udp_batch(&udp_tx, &batch);
-                    for rem in &batch[sent..] {
-                        if let Err(err) = udp_tx.send(rem).await {
-                            if !tx_err_logged {
-                                tx_err_logged = true;
-                                log::warn!(
-                                    "kcp plugin udp_tx send failed (len={}, peer={:?}): {err}",
-                                    rem.len(),
-                                    udp_tx.peer_addr().ok()
-                                );
+                    if is_conn {
+                        let sent = solunar_transport::direct_p2p::send_udp_batch(&udp_tx, &batch);
+                        for rem in &batch[sent..] {
+                            if let Err(err) = udp_tx.send(rem).await {
+                                if !tx_err_logged {
+                                    tx_err_logged = true;
+                                    log::warn!(
+                                        "kcp plugin udp_tx send failed (len={}, peer={:?}): {err}",
+                                        rem.len(),
+                                        udp_tx.peer_addr().ok()
+                                    );
+                                }
+                                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                                break;
                             }
-                            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-                            break;
+                        }
+                    } else if let Some(target) = current_peer {
+                        for pkt in &batch {
+                            if let Err(err) = udp_tx.send_to(pkt, target).await {
+                                if !tx_err_logged {
+                                    tx_err_logged = true;
+                                    log::warn!(
+                                        "kcp plugin udp_tx send_to({target}) failed (len={}): {err}",
+                                        pkt.len()
+                                    );
+                                }
+                                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                                break;
+                            }
                         }
                     }
                 }
@@ -223,7 +271,11 @@ impl KcpStream {
 
         // Host UDP RX pump: unwraps optional RFC 6347 DTLS 1.2 framing (or passes raw
         // SLNP datagrams through unchanged) and feeds into the plugin's C-ABI session.
-        let udp_rx = udp_socket;
+        // Before handshake completes on an unconnected WAN socket, accepts valid DTLS/SLNP
+        // datagrams from peer-reflexive multi-egress NAT addresses and updates `active_peer`.
+        let udp_rx = udp_socket.clone();
+        let rx_peer = active_peer.clone();
+        let rx_connected = peer_connected.clone();
         let session_rx = session.clone();
         tokio::spawn(async move {
             let mut buf = vec![0u8; 2048];
@@ -234,7 +286,23 @@ impl KcpStream {
                     r = udp_rx.recv_from(&mut buf) => r,
                 };
                 match res {
-                    Ok((n, _)) => {
+                    Ok((n, raw_from)) => {
+                        if !rx_connected.load(std::sync::atomic::Ordering::Acquire) {
+                            if !dtls_carrier::is_valid_dtls_or_slnp_packet(&buf[..n]) {
+                                continue;
+                            }
+                            if dtls_carrier::is_wan_peer(Some(raw_from)) {
+                                let mut guard = rx_peer.lock().unwrap();
+                                if *guard != Some(raw_from) {
+                                    log::info!(
+                                        "kcp plugin: peer-reflexive WAN migration {:?} -> {}",
+                                        *guard,
+                                        raw_from
+                                    );
+                                    *guard = Some(raw_from);
+                                }
+                            }
+                        }
                         if let Some(inner) = carrier_rx.unwrap(&buf[..n]) {
                             if session_rx.feed_datagram(inner).is_err() {
                                 break;
@@ -256,6 +324,24 @@ impl KcpStream {
             rt_hs.session_handshake(&sess_hs, is_server, timeout_ms)
         })
         .await??;
+
+        // Pin socket to the verified handshake peer so data-plane TX switches to
+        // zero-overhead `sendmsg_x` / `sendmmsg` batching and `AC_VO` voice marking.
+        if !already_connected {
+            let final_peer = *active_peer.lock().unwrap();
+            if let Some(final_peer) = final_peer {
+                match udp_socket.connect(final_peer).await {
+                    Ok(()) => {
+                        peer_connected.store(true, std::sync::atomic::Ordering::Release);
+                    }
+                    Err(err) => {
+                        log::warn!(
+                            "kcp plugin: post-handshake udp connect({final_peer}) failed ({err}); continuing via send_to"
+                        );
+                    }
+                }
+            }
+        }
 
         let stream = lane.into_framed_stream(runtime.clone(), local_addr);
         let kinfo = crate::net_kernel::get_net_kernel_info();
@@ -304,8 +390,44 @@ impl KcpStream {
         opts: KcpOptions,
     ) -> ResultType<(Self, Stream)> {
         if let Some(rt) = crate::net_kernel::active_plugin_runtime() {
-            return Self::establish_via_plugin(rt, udp_socket, true, timeout, init_packet, opts)
-                .await;
+            return Self::establish_via_plugin(
+                rt,
+                udp_socket,
+                true,
+                timeout,
+                init_packet,
+                opts,
+                None,
+            )
+            .await;
+        }
+        let (inner, stream) =
+            solunar_transport::KcpStream::accept_with_options(udp_socket, timeout, init_packet, opts)
+                .await?;
+        Ok((Self::Builtin(inner), stream))
+    }
+
+    pub async fn accept_with_options_peer(
+        udp_socket: Arc<UdpSocket>,
+        peer_addr: SocketAddr,
+        timeout: std::time::Duration,
+        init_packet: Option<BytesMut>,
+        opts: KcpOptions,
+    ) -> ResultType<(Self, Stream)> {
+        if let Some(rt) = crate::net_kernel::active_plugin_runtime() {
+            return Self::establish_via_plugin(
+                rt,
+                udp_socket,
+                true,
+                timeout,
+                init_packet,
+                opts,
+                Some(peer_addr),
+            )
+            .await;
+        }
+        if udp_socket.peer_addr().is_err() {
+            udp_socket.connect(peer_addr).await?;
         }
         let (inner, stream) =
             solunar_transport::KcpStream::accept_with_options(udp_socket, timeout, init_packet, opts)
@@ -326,7 +448,34 @@ impl KcpStream {
         opts: KcpOptions,
     ) -> ResultType<(Self, Stream)> {
         if let Some(rt) = crate::net_kernel::active_plugin_runtime() {
-            return Self::establish_via_plugin(rt, udp_socket, false, timeout, None, opts).await;
+            return Self::establish_via_plugin(rt, udp_socket, false, timeout, None, opts, None)
+                .await;
+        }
+        let (inner, stream) =
+            solunar_transport::KcpStream::connect_with_options(udp_socket, timeout, opts).await?;
+        Ok((Self::Builtin(inner), stream))
+    }
+
+    pub async fn connect_with_options_peer(
+        udp_socket: Arc<UdpSocket>,
+        peer_addr: SocketAddr,
+        timeout: std::time::Duration,
+        opts: KcpOptions,
+    ) -> ResultType<(Self, Stream)> {
+        if let Some(rt) = crate::net_kernel::active_plugin_runtime() {
+            return Self::establish_via_plugin(
+                rt,
+                udp_socket,
+                false,
+                timeout,
+                None,
+                opts,
+                Some(peer_addr),
+            )
+            .await;
+        }
+        if udp_socket.peer_addr().is_err() {
+            udp_socket.connect(peer_addr).await?;
         }
         let (inner, stream) =
             solunar_transport::KcpStream::connect_with_options(udp_socket, timeout, opts).await?;
@@ -386,6 +535,20 @@ mod dtls_carrier {
                     || is_link_local)
             }
         }
+    }
+
+    pub(super) fn is_valid_dtls_or_slnp_packet(pkt: &[u8]) -> bool {
+        if pkt.len() >= 4 && pkt[0..4] == SLNP_MAGIC {
+            return true;
+        }
+        if pkt.len() < DTLS_RECORD_HEADER_LEN || pkt[1..3] != DTLS_VERSION_1_2 {
+            return false;
+        }
+        if pkt[0] != DTLS_CONTENT_HANDSHAKE && pkt[0] != DTLS_CONTENT_APP_DATA {
+            return false;
+        }
+        let record_len = u16::from_be_bytes([pkt[11], pkt[12]]) as usize;
+        record_len == pkt.len() - DTLS_RECORD_HEADER_LEN
     }
 
     pub(super) struct DtlsCarrierTx {
