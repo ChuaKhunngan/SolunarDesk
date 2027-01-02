@@ -1,0 +1,163 @@
+name: Promote Release (Nightly -> Versioned Tag)
+
+# Copies built assets from an existing GitHub Release (default: `nightly`)
+# directly into a versioned Release (e.g. `v1.0.1`) on GitHub's runner without
+# rebuilding or downloading/re-uploading packages locally.
+
+on:
+  workflow_dispatch:
+    inputs:
+      target_tag:
+        description: "Target release tag (e.g. v1.0.1)"
+        type: string
+        required: true
+      source_tag:
+        description: "Source release tag to copy assets from"
+        type: string
+        default: "nightly"
+      release_name:
+        description: "Release title (optional; defaults to 'SolunarDesk <target_tag>')"
+        type: string
+        default: ""
+      draft:
+        description: "Create as Draft release first (review/edit notes before publishing)"
+        type: boolean
+        default: true
+      prerelease:
+        description: "Mark as pre-release"
+        type: boolean
+        default: false
+      make_latest:
+        description: "Mark as Latest release (when not draft/prerelease)"
+        type: boolean
+        default: true
+      generate_notes:
+        description: "Auto-generate release notes from commits since previous tag"
+        type: boolean
+        default: true
+      create_tag_if_missing:
+        description: "Create and push target_tag at source_tag's commit if it does not exist yet"
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+jobs:
+  promote:
+    name: Promote ${{ inputs.source_tag }} -> ${{ inputs.target_tag }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          fetch-depth: 0
+
+      - name: Validate tags and ensure target_tag exists
+        shell: bash
+        env:
+          TARGET_TAG: ${{ inputs.target_tag }}
+          SOURCE_TAG: ${{ inputs.source_tag }}
+          CREATE_IF_MISSING: ${{ inputs.create_tag_if_missing }}
+        run: |
+          set -euo pipefail
+          if [ -z "${TARGET_TAG}" ]; then
+            echo "::error::target_tag must not be empty."
+            exit 1
+          fi
+          if [ "${TARGET_TAG}" = "${SOURCE_TAG}" ]; then
+            echo "::error::target_tag and source_tag must be different."
+            exit 1
+          fi
+
+          git fetch --force --tags origin
+
+          if ! git rev-parse -q --verify "refs/tags/${SOURCE_TAG}" > /dev/null; then
+            echo "::error::Source tag '${SOURCE_TAG}' not found on origin."
+            exit 1
+          fi
+          SOURCE_SHA="$(git rev-list -n 1 "refs/tags/${SOURCE_TAG}")"
+          echo "SOURCE_SHA=${SOURCE_SHA}" >> "$GITHUB_ENV"
+
+          if ! git rev-parse -q --verify "refs/tags/${TARGET_TAG}" > /dev/null; then
+            if [ "${CREATE_IF_MISSING}" = "true" ]; then
+              git config user.name "github-actions[bot]"
+              git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+              git tag -a "${TARGET_TAG}" "${SOURCE_SHA}" -m "Release ${TARGET_TAG}"
+              git push origin "refs/tags/${TARGET_TAG}"
+              echo "Created and pushed tag ${TARGET_TAG} at ${SOURCE_SHA}"
+            else
+              echo "::error::Target tag '${TARGET_TAG}' does not exist and create_tag_if_missing is false."
+              exit 1
+            fi
+          else
+            TARGET_SHA="$(git rev-list -n 1 "refs/tags/${TARGET_TAG}")"
+            echo "Using existing tag ${TARGET_TAG} at ${TARGET_SHA}"
+          fi
+
+      - name: Download assets from source release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_TAG: ${{ inputs.source_tag }}
+        run: |
+          set -euo pipefail
+          mkdir -p ./promoted-assets
+          gh release download "${SOURCE_TAG}" --dir ./promoted-assets
+          if [ -z "$(ls -A ./promoted-assets)" ]; then
+            echo "::error::No assets found on source release '${SOURCE_TAG}'."
+            exit 1
+          fi
+          if [ -f ./promoted-assets/SHA256SUMS.txt ]; then
+            (cd ./promoted-assets && sha256sum -c SHA256SUMS.txt)
+          else
+            (cd ./promoted-assets && sha256sum * > SHA256SUMS.txt)
+          fi
+          ls -lh ./promoted-assets
+
+      - name: Create or update target GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET_TAG: ${{ inputs.target_tag }}
+          SOURCE_TAG: ${{ inputs.source_tag }}
+          RELEASE_NAME: ${{ inputs.release_name }}
+          IS_DRAFT: ${{ inputs.draft }}
+          IS_PRERELEASE: ${{ inputs.prerelease }}
+          MAKE_LATEST: ${{ inputs.make_latest }}
+          GENERATE_NOTES: ${{ inputs.generate_notes }}
+        run: |
+          set -euo pipefail
+          TITLE="${RELEASE_NAME:-SolunarDesk ${TARGET_TAG}}"
+
+          if gh release view "${TARGET_TAG}" > /dev/null 2>&1; then
+            echo "Release '${TARGET_TAG}' already exists; uploading assets with --clobber..."
+            gh release upload "${TARGET_TAG}" ./promoted-assets/* --clobber
+            exit 0
+          fi
+
+          ARGS=(
+            "${TARGET_TAG}"
+            ./promoted-assets/*
+            --title "${TITLE}"
+          )
+          if [ "${IS_DRAFT}" = "true" ]; then
+            ARGS+=(--draft)
+          fi
+          if [ "${IS_PRERELEASE}" = "true" ]; then
+            ARGS+=(--prerelease)
+          fi
+          if [ "${IS_DRAFT}" != "true" ] && [ "${IS_PRERELEASE}" != "true" ]; then
+            if [ "${MAKE_LATEST}" = "true" ]; then
+              ARGS+=(--latest)
+            else
+              ARGS+=(--latest=false)
+            fi
+          fi
+          if [ "${GENERATE_NOTES}" = "true" ]; then
+            ARGS+=(--generate-notes)
+          else
+            ARGS+=(--notes "Promoted from \`${SOURCE_TAG}\` (\`${SOURCE_SHA:0:7}\`).")
+          fi
+
+          gh release create "${ARGS[@]}"
