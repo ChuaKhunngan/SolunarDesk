@@ -3181,16 +3181,30 @@ Future<bool> canBeBlocked() async {
 }
 
 // to-do: web not implemented
+const _kRemoteMouseBlockWindowMs = 500;
+final Expando<int> _lastRemoteBlockCheckMs = Expando<int>();
+
 Future<void> shouldBeBlocked(RxBool block, WhetherUseRemoteBlock? use) async {
   if (use != null && !await use()) {
     block.value = false;
     return;
   }
-  var time0 = DateTime.now().millisecondsSinceEpoch;
   await bind.mainCheckMouseTime();
-  Timer(const Duration(milliseconds: 120), () async {
-    var d = time0 - await bind.mainGetMouseTime();
-    if (d < 120) {
+  // Fast path: if the cached/in-process remote mouse timestamp is already fresh,
+  // engage the block immediately before the 80ms IPC confirmation tick.
+  final fastNow = DateTime.now().millisecondsSinceEpoch;
+  final fastMouse = await bind.mainGetMouseTime();
+  if (fastMouse > 0 && (fastNow - fastMouse).abs() < _kRemoteMouseBlockWindowMs) {
+    block.value = true;
+  }
+  Timer(const Duration(milliseconds: 80), () async {
+    if (use != null && !await use()) {
+      block.value = false;
+      return;
+    }
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final mouseTime = await bind.mainGetMouseTime();
+    if (mouseTime > 0 && (now - mouseTime).abs() < _kRemoteMouseBlockWindowMs) {
       block.value = true;
     } else {
       block.value = false;
@@ -3204,22 +3218,37 @@ Widget buildRemoteBlock(
     required RxBool block,
     required bool mask,
     WhetherUseRemoteBlock? use}) {
-  return Obx(() => MouseRegion(
-        onEnter: (_) async {
-          await shouldBeBlocked(block, use);
-        },
-        onExit: (event) => block.value = false,
-        child: Stack(children: [
-          // scope block tab
-          preventMouseKeyBuilder(child: child, block: block.value),
-          // mask block click, cm not block click and still use check_click_time to avoid block local click
-          if (mask)
-            Offstage(
-                offstage: !block.value,
-                child: Container(
-                  color: Colors.black.withOpacity(0.5),
-                )),
-        ]),
+  void triggerThrottledCheck({bool force = false}) {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final last = _lastRemoteBlockCheckMs[block] ?? 0;
+    if (!force && now - last < 120) {
+      return;
+    }
+    _lastRemoteBlockCheckMs[block] = now;
+    shouldBeBlocked(block, use);
+  }
+
+  return Obx(() => Listener(
+        behavior: HitTestBehavior.translucent,
+        onPointerDown: (_) => triggerThrottledCheck(force: true),
+        child: MouseRegion(
+          onEnter: (_) => triggerThrottledCheck(force: true),
+          onHover: (_) => triggerThrottledCheck(),
+          onExit: (event) => block.value = false,
+          child: Stack(children: [
+            // scope block tab
+            preventMouseKeyBuilder(child: child, block: block.value),
+            // mask block click, cm not block click and still use check_click_time to avoid block local click
+            if (mask)
+              Positioned.fill(
+                child: Offstage(
+                    offstage: !block.value,
+                    child: Container(
+                      color: Colors.black.withOpacity(0.5),
+                    )),
+              ),
+          ]),
+        ),
       ));
 }
 

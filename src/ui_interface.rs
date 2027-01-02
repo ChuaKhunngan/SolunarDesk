@@ -740,7 +740,9 @@ pub fn is_installed_lower_version() -> bool {
 #[inline]
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub fn get_mouse_time() -> f64 {
-    UI_STATUS.lock().unwrap().mouse_time as f64
+    let ipc_time = UI_STATUS.lock().unwrap().mouse_time;
+    let local_time = crate::server::MOUSE_MOVE_TIME.load(std::sync::atomic::Ordering::SeqCst);
+    ipc_time.max(local_time) as f64
 }
 
 #[inline]
@@ -1658,6 +1660,8 @@ async fn check_connect_status_(reconnect: bool, rx: mpsc::UnboundedReceiver<ipc:
                         c.send(&ipc::Data::Config(("temporary-password".to_owned(), None))).await.ok();
                         #[cfg(feature = "flutter")]
                         c.send(&ipc::Data::VideoConnCount(None)).await.ok();
+                        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+                        c.send(&ipc::Data::MouseMoveTime(0)).await.ok();
                         c.send(&ipc::Data::ControlPermissionsRemoteModify(None)).await.ok();
                         #[cfg(target_os = "windows")]
                         c.send(&ipc::Data::FileTransferEnabledState(None)).await.ok();

@@ -128,6 +128,11 @@ pub const RENDEZVOUS_PORT: i32 = 21116;
 pub const RELAY_PORT: i32 = 21117;
 pub const WS_RENDEZVOUS_PORT: i32 = 21118;
 pub const WS_RELAY_PORT: i32 = 21119;
+/// SolunarDesk native default direct-IP access port (TCP + UDP/KCP),
+/// decoupled from RustDesk's 21115–21119 range to avoid co-install and firewall conflicts.
+pub const DIRECT_ACCESS_PORT: i32 = 24118;
+/// Legacy direct-IP port used by pre-1.0.2 hosts, kept for client-side fallback only.
+pub const LEGACY_DIRECT_ACCESS_PORT: i32 = 21118;
 
 #[inline]
 pub fn is_service_ipc_postfix(postfix: &str) -> bool {

@@ -550,66 +550,93 @@ impl Client {
         }
         // to-do: remember the port for each peer, so that we can retry easier
         if hbb_common::is_ip_str(peer) {
-            let target = check_port(peer, RELAY_PORT + 1);
-            let parsed_target = target.parse::<SocketAddr>().ok();
-            let is_lan = parsed_target
-                .map(|a| base::fs::is_lan_ip(a.ip()))
-                .unwrap_or(false);
-            if let Some(target_addr) = parsed_target {
-                if crate::net_kernel::prefer_udp_over_tcp() {
-                    if let Some((conn, kcp)) = try_direct_ip_udp_kcp(target_addr).await {
-                        let path_label = if is_lan { "LAN/UDP" } else { "UDP" };
-                        interface.get_lch().write().unwrap().last_direct_peer_ip =
-                            Some(target_addr.ip());
-                        log::info!(
-                            "direct ip: connected via {} (SLNP/KCP) to {}",
-                            path_label,
-                            target_addr
-                        );
-                        return Ok((
-                            (conn, true, None, Some(kcp), path_label),
-                            (0, "".to_owned()),
-                            false,
-                        ));
+            let target = check_port(peer, config::DIRECT_ACCESS_PORT);
+            let legacy_target = check_port(peer, config::LEGACY_DIRECT_ACCESS_PORT);
+            let has_explicit_port = target == legacy_target;
+            let targets: Vec<String> = if has_explicit_port {
+                vec![target]
+            } else {
+                vec![target, legacy_target]
+            };
+            let mut last_err = None;
+            for (idx, candidate) in targets.iter().enumerate() {
+                let parsed_target = candidate.parse::<SocketAddr>().ok();
+                let is_lan = parsed_target
+                    .map(|a| base::fs::is_lan_ip(a.ip()))
+                    .unwrap_or(false);
+                if let Some(target_addr) = parsed_target {
+                    if crate::net_kernel::prefer_udp_over_tcp() {
+                        if let Some((conn, kcp)) = try_direct_ip_udp_kcp(target_addr).await {
+                            let path_label = if is_lan { "LAN/UDP" } else { "UDP" };
+                            interface.get_lch().write().unwrap().last_direct_peer_ip =
+                                Some(target_addr.ip());
+                            log::info!(
+                                "direct ip: connected via {} (SLNP/KCP) to {}",
+                                path_label,
+                                target_addr
+                            );
+                            return Ok((
+                                (conn, true, None, Some(kcp), path_label),
+                                (0, "".to_owned()),
+                                false,
+                            ));
+                        }
                     }
                 }
-            }
-            let path_label = if is_lan { "LAN/TCP" } else { "TCP" };
-            let tcp_stream = if !is_lan {
-                if let Some(target_addr) = parsed_target {
-                    if solunar_transport::direct_p2p::is_strict_bypass_active()
-                        && !target_addr.ip().is_loopback()
-                    {
-                        let (tcp, nic) =
+                let path_label = if is_lan { "LAN/TCP" } else { "TCP" };
+                let tcp_res = if !is_lan {
+                    if let Some(target_addr) = parsed_target {
+                        if solunar_transport::direct_p2p::is_strict_bypass_active()
+                            && !target_addr.ip().is_loopback()
+                        {
                             solunar_transport::direct_p2p::connect_tcp_to_physical_nic(
                                 target_addr,
                                 Duration::from_millis(CONNECT_TIMEOUT),
                             )
-                            .await?;
-                        let _ = tcp.set_nodelay(true);
-                        let local_addr = tcp
-                            .local_addr()
-                            .unwrap_or_else(|_| "0.0.0.0:0".parse().unwrap());
-                        log::info!(
-                            "direct ip: connected via TCP physical NIC {} -> {} (bypassing TUN)",
-                            nic,
-                            target_addr
-                        );
-                        Stream::from(tcp, local_addr)
+                            .await
+                            .map(|(tcp, nic)| {
+                                let _ = tcp.set_nodelay(true);
+                                let local_addr = tcp
+                                    .local_addr()
+                                    .unwrap_or_else(|_| "0.0.0.0:0".parse().unwrap());
+                                log::info!(
+                                    "direct ip: connected via TCP physical NIC {} -> {} (bypassing TUN)",
+                                    nic,
+                                    target_addr
+                                );
+                                Stream::from(tcp, local_addr)
+                            })
+                        } else {
+                            connect_tcp_local(candidate.clone(), None, CONNECT_TIMEOUT).await
+                        }
                     } else {
-                        connect_tcp_local(target, None, CONNECT_TIMEOUT).await?
+                        connect_tcp_local(candidate.clone(), None, CONNECT_TIMEOUT).await
                     }
                 } else {
-                    connect_tcp_local(target, None, CONNECT_TIMEOUT).await?
+                    connect_tcp_local(candidate.clone(), None, CONNECT_TIMEOUT).await
+                };
+                match tcp_res {
+                    Ok(tcp_stream) => {
+                        return Ok((
+                            (tcp_stream, true, None, None, path_label),
+                            (0, "".to_owned()),
+                            false,
+                        ));
+                    }
+                    Err(err) => {
+                        if idx + 1 < targets.len() {
+                            log::debug!(
+                                "direct ip: {} failed ({}), falling back to legacy port {}",
+                                candidate,
+                                err,
+                                targets[idx + 1]
+                            );
+                        }
+                        last_err = Some(err);
+                    }
                 }
-            } else {
-                connect_tcp_local(target, None, CONNECT_TIMEOUT).await?
-            };
-            return Ok((
-                (tcp_stream, true, None, None, path_label),
-                (0, "".to_owned()),
-                false,
-            ));
+            }
+            return Err(last_err.unwrap_or_else(|| anyhow!("Failed to connect direct IP peer")));
         }
         // Allow connect to {domain}:{port}
         if hbb_common::is_domain_port_str(peer) {
@@ -6742,7 +6769,7 @@ pub mod peer_online {
 
     async fn probe_direct_peers(direct_ids: &[String]) -> (Vec<String>, Vec<String>) {
         use hbb_common::{
-            config::RELAY_PORT,
+            config::{DIRECT_ACCESS_PORT, LEGACY_DIRECT_ACCESS_PORT},
             futures::future::join_all,
             tokio,
         };
@@ -6750,12 +6777,20 @@ pub mod peer_online {
         let probe_timeout = std::time::Duration::from_millis(600);
         let futs = direct_ids.iter().map(|raw_id| {
             let id = raw_id.clone();
-            let target = check_port(&id, RELAY_PORT + 1);
+            let target = check_port(&id, DIRECT_ACCESS_PORT);
+            let legacy_target = check_port(&id, LEGACY_DIRECT_ACCESS_PORT);
+            let has_explicit_port = target == legacy_target;
             async move {
-                let online = matches!(
+                let mut online = matches!(
                     tokio::time::timeout(probe_timeout, tokio::net::TcpStream::connect(&target)).await,
                     Ok(Ok(_))
                 );
+                if !online && !has_explicit_port {
+                    online = matches!(
+                        tokio::time::timeout(probe_timeout, tokio::net::TcpStream::connect(&legacy_target)).await,
+                        Ok(Ok(_))
+                    );
+                }
                 (id, online)
             }
         });

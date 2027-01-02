@@ -1685,9 +1685,30 @@ fn get_direct_port() -> i32 {
         .parse::<i32>()
         .unwrap_or(0);
     if port <= 0 {
-        port = RENDEZVOUS_PORT + 2;
+        port = config::DIRECT_ACCESS_PORT;
     }
     port
+}
+
+static DIRECT_SERVER_SUSPENDED: AtomicBool = AtomicBool::new(false);
+static DIRECT_SERVER_SUSPEND_NOTIFY: Notify = Notify::const_new();
+
+pub fn set_direct_server_suspended(suspended: bool) {
+    DIRECT_SERVER_SUSPENDED.store(suspended, Ordering::SeqCst);
+    DIRECT_SERVER_SUSPEND_NOTIFY.notify_waiters();
+}
+
+pub fn is_direct_server_suspended() -> bool {
+    DIRECT_SERVER_SUSPENDED.load(Ordering::SeqCst)
+}
+
+fn direct_udp_retry_delay_secs(attempt_zero_based: u32) -> f32 {
+    match attempt_zero_based {
+        0..=4 => 2.0,
+        5..=14 => 5.0,
+        15..=29 => 15.0,
+        _ => 60.0,
+    }
 }
 
 fn spawn_direct_udp_server(
@@ -1702,14 +1723,25 @@ fn spawn_direct_udp_server(
             match tokio::net::UdpSocket::bind(SocketAddr::from(([0, 0, 0, 0], port))).await {
                 Ok(s) => break s,
                 Err(err) => {
-                    if attempts == 0 || attempts % 15 == 0 {
+                    let retry_secs = direct_udp_retry_delay_secs(attempts);
+                    let attempt_num = attempts.saturating_add(1);
+                    if attempt_num == 1
+                        || attempt_num == 5
+                        || attempt_num == 15
+                        || (attempt_num > 15 && attempt_num % 60 == 0)
+                    {
+                        let hint = if err.kind() == std::io::ErrorKind::AddrInUse {
+                            " (port in use by another process; WAN/Signal v2 P2P is unaffected)"
+                        } else {
+                            ""
+                        };
                         log::warn!(
-                            "Direct UDP server failed to bind port {port} (attempt {}): {err}; retrying every 2s",
-                            attempts + 1
+                            "Direct UDP server failed to bind port {port} (attempt {attempt_num}): {err}{hint}; retrying in {}s",
+                            retry_secs as u32
                         );
                     }
-                    attempts = attempts.saturating_add(1);
-                    sleep(2.).await;
+                    attempts = attempt_num;
+                    sleep(retry_secs).await;
                 }
             }
         };
@@ -1811,7 +1843,8 @@ async fn direct_server(server: ServerPtr) {
                 OPTION_DIRECT_SERVER,
                 &Config::get_option(OPTION_DIRECT_SERVER),
             );
-        let disabled = !direct_enabled
+        let disabled = is_direct_server_suspended()
+            || !direct_enabled
             || option2bool("stop-service", &Config::get_option("stop-service"))
             || Config::get_option("solunar-allow-control") == "N";
         if !disabled && listener.is_none() {
@@ -1838,7 +1871,7 @@ async fn direct_server(server: ServerPtr) {
                         err
                     );
                     loop {
-                        if port != get_direct_port() {
+                        if port != get_direct_port() || is_direct_server_suspended() {
                             break;
                         }
                         sleep(1.).await;
@@ -1855,30 +1888,40 @@ async fn direct_server(server: ServerPtr) {
                 }
                 continue;
             }
-            if let Ok(Ok((stream, addr))) = hbb_common::timeout(1000, l.accept()).await {
-                stream.set_nodelay(true).ok();
-                log::info!("direct access from {}", addr);
-                let local_addr = stream
-                    .local_addr()
-                    .unwrap_or(Config::get_any_listen_addr(true));
-                let server = server.clone();
-                tokio::spawn(async move {
-                    allow_err!(
-                        crate::server::create_tcp_connection(
-                            server,
-                            hbb_common::Stream::from(stream, local_addr),
-                            addr,
-                            false,
-                            ConnectionMeta::default(), // Direct connections don't have server-side user context.
-                        )
-                        .await
-                    );
-                });
-            } else {
-                sleep(0.1).await;
+            select! {
+                _ = DIRECT_SERVER_SUSPEND_NOTIFY.notified() => {
+                    continue;
+                }
+                res = hbb_common::timeout(1000, l.accept()) => {
+                    if let Ok(Ok((stream, addr))) = res {
+                        stream.set_nodelay(true).ok();
+                        log::info!("direct access from {}", addr);
+                        let local_addr = stream
+                            .local_addr()
+                            .unwrap_or(Config::get_any_listen_addr(true));
+                        let server = server.clone();
+                        tokio::spawn(async move {
+                            allow_err!(
+                                crate::server::create_tcp_connection(
+                                    server,
+                                    hbb_common::Stream::from(stream, local_addr),
+                                    addr,
+                                    false,
+                                    ConnectionMeta::default(), // Direct connections don't have server-side user context.
+                                )
+                                .await
+                            );
+                        });
+                    } else {
+                        sleep(0.1).await;
+                    }
+                }
             }
         } else {
-            sleep(1.).await;
+            select! {
+                _ = DIRECT_SERVER_SUSPEND_NOTIFY.notified() => {}
+                _ = sleep(1.) => {}
+            }
         }
     }
 }

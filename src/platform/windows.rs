@@ -2094,14 +2094,21 @@ copy /Y \"{tmp_path}\\Uninstall {app_name}.lnk\" \"{path}\\\"
         copy_exe = copy_exe_cmd(&src_exe, &exe, &path)?,
         import_config = get_import_config(&exe),
     );
-    run_cmds(
+    crate::rendezvous_mediator::set_direct_server_suspended(true);
+    // Give the portable server's direct TCP/UDP and LAN discovery listeners a moment
+    // to release their ports before the elevated script starts the Windows service.
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    if let Err(err) = run_cmds(
         InstallCommands {
             script: cmds,
             files: vec![mk_shortcut_file, uninstall_shortcut_file, tray_shortcut_file],
         },
         debug,
         "install",
-    )?;
+    ) {
+        crate::rendezvous_mediator::set_direct_server_suspended(false);
+        return Err(err);
+    }
     run_after_run_cmds(silent);
     Ok(())
 }
@@ -2135,12 +2142,23 @@ fn get_before_uninstall(kill_self: bool) -> ResultType<String> {
     } else {
         format!(" /FI \"PID ne {}\"", get_current_pid())
     };
+    let mut kill_portable_exe = String::new();
+    if let Ok(cur_exe) = std::env::current_exe() {
+        if let Some(cur_name) = cur_exe.file_name().and_then(|n| n.to_str()) {
+            let default_name = format!("{app_name}.exe");
+            if !cur_name.eq_ignore_ascii_case(&default_name)
+                && validate_install_value(cur_name).is_ok()
+            {
+                kill_portable_exe = format!("\r\n    taskkill /F /IM \"{cur_name}\"{filter}");
+            }
+        }
+    }
     Ok(format!(
         "
     chcp 65001
     {remove_service}
     taskkill /F /IM {broker_exe}
-    taskkill /F /IM {app_name}.exe{filter}
+    taskkill /F /IM {app_name}.exe{filter}{kill_portable_exe}
     reg delete HKEY_CLASSES_ROOT\\.{ext} /f
     reg delete HKEY_CLASSES_ROOT\\{ext} /f
     netsh advfirewall firewall delete rule name=\"{app_name} Service\"

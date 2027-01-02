@@ -3673,10 +3673,10 @@ impl Connection<'_> {
                     }
                     #[cfg(not(any(target_os = "android", target_os = "ios")))]
                     if self.peer_keyboard_enabled() {
+                        let now_ms = get_time();
+                        MOUSE_MOVE_TIME.store(now_ms, Ordering::SeqCst);
                         if is_left_up(&me) {
-                            CLICK_TIME.store(get_time(), Ordering::SeqCst);
-                        } else {
-                            MOUSE_MOVE_TIME.store(get_time(), Ordering::SeqCst);
+                            CLICK_TIME.store(now_ms, Ordering::SeqCst);
                         }
                         #[cfg(target_os = "macos")]
                         if !self.multi_ui_session {

@@ -26,12 +26,46 @@ type Message = RendezvousMessage;
 #[cfg(not(target_os = "ios"))]
 pub(super) fn start_listening() -> ResultType<()> {
     let addr = SocketAddr::from(([0, 0, 0, 0], get_broadcast_port()));
-    let socket = std::net::UdpSocket::bind(addr)?;
-    socket.set_read_timeout(Some(std::time::Duration::from_millis(1000)))?;
-    log::info!("lan discovery listener started");
+    let mut bind_attempts: u32 = 0;
     loop {
-        let mut buf = [0; 2048];
-        if let Ok((len, addr)) = socket.recv_from(&mut buf) {
+        if crate::rendezvous_mediator::is_direct_server_suspended() {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            continue;
+        }
+        let socket = match std::net::UdpSocket::bind(addr) {
+            Ok(s) => {
+                bind_attempts = 0;
+                s
+            }
+            Err(err) => {
+                let delay_secs = match bind_attempts {
+                    0..=4 => 1,
+                    5..=14 => 3,
+                    _ => 15,
+                };
+                if bind_attempts == 0 || bind_attempts == 5 || bind_attempts % 60 == 0 {
+                    log::warn!(
+                        "lan discovery listener failed to bind {} (attempt {}): {}; retrying in {}s",
+                        addr,
+                        bind_attempts + 1,
+                        err,
+                        delay_secs
+                    );
+                }
+                bind_attempts = bind_attempts.saturating_add(1);
+                std::thread::sleep(std::time::Duration::from_secs(delay_secs));
+                continue;
+            }
+        };
+        socket.set_read_timeout(Some(std::time::Duration::from_millis(500)))?;
+        log::info!("lan discovery listener started");
+        loop {
+            if crate::rendezvous_mediator::is_direct_server_suspended() {
+                log::info!("lan discovery listener suspended");
+                break;
+            }
+            let mut buf = [0; 2048];
+            if let Ok((len, addr)) = socket.recv_from(&mut buf) {
             if let Ok(msg_in) = Message::parse_from_bytes(&buf[0..len]) {
                 match msg_in.union {
                     Some(rendezvous_message::Union::PeerDiscovery(p)) => {
@@ -69,6 +103,7 @@ pub(super) fn start_listening() -> ResultType<()> {
                     _ => {}
                 }
             }
+        }
         }
     }
 }

@@ -982,6 +982,7 @@ impl PulseSession {
                                         ts_us: now_us(epoch),
                                     };
                                     let _ = send_datagram(&hdr.encode_with_payload(hello_payload));
+                                    last_hello_at = Instant::now();
                                 } else {
                                     pending_handshake = Some(reply);
                                     last_hello_at = Instant::now();
@@ -1345,6 +1346,9 @@ impl PulseSession {
                                 }
                             }
                             PKT_NACK => {
+                                if !handshake_done {
+                                    continue;
+                                }
                                 // Surgical 1-RTT retransmit of ONLY the exact missing seqs requested by peer!
                                 if hdr.lane_id == LANE_PRIMARY && !payload.is_empty() {
                                     if let Ok(mut bbr) = bbr_shared.lock() {
@@ -1380,6 +1384,9 @@ impl PulseSession {
                                 }
                             }
                             PKT_ACK => {
+                                if !handshake_done {
+                                    continue;
+                                }
                                 if let Some(sack) = SackPayload::decode(payload) {
                                     let rtt_us = now_us(epoch).wrapping_sub(sack.echo_ts_us);
                                     let tx_lane = match hdr.lane_id {
@@ -1407,6 +1414,9 @@ impl PulseSession {
                                 }
                             }
                             PKT_DATA => {
+                                if !handshake_done {
+                                    continue;
+                                }
                                 let is_input = hdr.lane_id == LANE_INPUT;
                                 let is_audio = hdr.lane_id == LANE_AUDIO;
                                 let rx_lane = if is_input {
@@ -1522,6 +1532,9 @@ impl PulseSession {
                                 }
                             }
                             PKT_FEC => {
+                                if !handshake_done {
+                                    continue;
+                                }
                                 if hdr.lane_id == LANE_PRIMARY {
                                     primary_rx.rx_bytes_window += raw.len() as u64;
                                     if let Some(parity) = FecParityPacket::decode(payload) {
@@ -2457,5 +2470,174 @@ mod tests {
         assert_eq!(path_a_pkts.lock().unwrap().len(), a_before);
 
         let _ = sess.cmd_tx.send(EngineCmd::Shutdown);
+    }
+
+    #[test]
+    fn client_handshake_does_not_immediately_duplicate_hello() {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+
+        let hello_count = Arc::new(AtomicU32::new(0));
+        let hello_count_c = hello_count.clone();
+        let cli_sess = PulseSession::spawn(
+            &rt,
+            None,
+            Arc::new(StdMutex::new(PulseBbrState::new(25_000))),
+            move |pkt| {
+                if let Some((hdr, _)) = SlnpHeader::decode(pkt) {
+                    if hdr.pkt_type == PKT_HELLO {
+                        hello_count_c.fetch_add(1, Ordering::Relaxed);
+                    }
+                }
+                true
+            },
+        );
+
+        let (cli_tx, _cli_rx) = oneshot::channel();
+        cli_sess
+            .cmd_tx
+            .send(EngineCmd::Handshake {
+                is_server: false,
+                reply: cli_tx,
+            })
+            .unwrap();
+
+        // Within 25ms (< 50ms retry interval), only the initial PKT_HELLO must be sent.
+        std::thread::sleep(Duration::from_millis(25));
+        assert_eq!(
+            hello_count.load(Ordering::Relaxed),
+            1,
+            "client must not fire a duplicate PKT_HELLO on the 1ms tick immediately after Handshake"
+        );
+
+        // After > 50ms total without HELLO_ACK, the normal retry should fire.
+        std::thread::sleep(Duration::from_millis(55));
+        assert!(
+            hello_count.load(Ordering::Relaxed) >= 2,
+            "client should retry PKT_HELLO after 50ms when no HELLO_ACK is received"
+        );
+
+        let _ = cli_sess.cmd_tx.send(EngineCmd::Shutdown);
+    }
+
+    #[test]
+    fn early_data_before_hello_ack_is_ignored_and_recovered_after_handshake() {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+
+        let srv_in_slot: Arc<StdMutex<Option<mpsc::UnboundedSender<Bytes>>>> =
+            Arc::new(StdMutex::new(None));
+        let cli_in_slot: Arc<StdMutex<Option<mpsc::UnboundedSender<Bytes>>>> =
+            Arc::new(StdMutex::new(None));
+        let hello_acks_seen = Arc::new(AtomicU32::new(0));
+        let early_client_acks = Arc::new(AtomicU32::new(0));
+
+        let srv_in_for_cli = srv_in_slot.clone();
+        let hello_acks_for_cli = hello_acks_seen.clone();
+        let early_acks_for_cli = early_client_acks.clone();
+        let cli_sess = PulseSession::spawn(
+            &rt,
+            None,
+            Arc::new(StdMutex::new(PulseBbrState::new(25_000))),
+            move |pkt| {
+                if let Some((hdr, _)) = SlnpHeader::decode(pkt) {
+                    if hdr.pkt_type == PKT_ACK && hello_acks_for_cli.load(Ordering::Acquire) < 2 {
+                        early_acks_for_cli.fetch_add(1, Ordering::Relaxed);
+                    }
+                }
+                srv_in_for_cli
+                    .lock()
+                    .unwrap()
+                    .as_ref()
+                    .map(|tx| tx.send(Bytes::copy_from_slice(pkt)).is_ok())
+                    .unwrap_or(false)
+            },
+        );
+        *cli_in_slot.lock().unwrap() = Some(cli_sess.datagram_in.clone());
+
+        let cli_in_for_srv = cli_in_slot.clone();
+        let hello_acks_for_srv = hello_acks_seen.clone();
+        let srv_sess = PulseSession::spawn(
+            &rt,
+            None,
+            Arc::new(StdMutex::new(PulseBbrState::new(25_000))),
+            move |pkt| {
+                if let Some((hdr, _)) = SlnpHeader::decode(pkt) {
+                    if hdr.pkt_type == PKT_HELLO_ACK {
+                        let n = hello_acks_for_srv.fetch_add(1, Ordering::AcqRel) + 1;
+                        if n == 1 {
+                            // Drop the first PKT_HELLO_ACK so the server's initial PKT_DATA
+                            // ("SignedId") arrives at the client before handshake completes.
+                            return true;
+                        }
+                    }
+                }
+                cli_in_for_srv
+                    .lock()
+                    .unwrap()
+                    .as_ref()
+                    .map(|tx| tx.send(Bytes::copy_from_slice(pkt)).is_ok())
+                    .unwrap_or(false)
+            },
+        );
+        *srv_in_slot.lock().unwrap() = Some(srv_sess.datagram_in.clone());
+
+        let (srv_tx, srv_rx) = oneshot::channel();
+        let (cli_tx, cli_rx) = oneshot::channel();
+        srv_sess
+            .cmd_tx
+            .send(EngineCmd::Handshake {
+                is_server: true,
+                reply: srv_tx,
+            })
+            .unwrap();
+        cli_sess
+            .cmd_tx
+            .send(EngineCmd::Handshake {
+                is_server: false,
+                reply: cli_tx,
+            })
+            .unwrap();
+
+        // Server completes handshake on PKT_HELLO #1 and immediately sends SignedId.
+        let srv_primary = rt
+            .block_on(async { tokio::time::timeout(Duration::from_secs(2), srv_rx).await })
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        let signed_id = b"SIGNED-ID-FIRST-HANDSHAKE-PAYLOAD";
+        assert!(srv_primary.send(Bytes::from_static(signed_id)));
+
+        // Client completes handshake on the 50ms retry (PKT_HELLO_ACK #2) and MUST still
+        // receive the server's first message cleanly via server TLP/RTO retransmission.
+        let cli_primary = rt
+            .block_on(async { tokio::time::timeout(Duration::from_secs(2), cli_rx).await })
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            early_client_acks.load(Ordering::Relaxed),
+            0,
+            "client must not ACK pre-handshake PKT_DATA"
+        );
+
+        let got = rt
+            .block_on(async {
+                tokio::time::timeout(Duration::from_secs(2), cli_primary.rx.lock().unwrap().recv())
+                    .await
+            })
+            .expect("client timed out waiting for SignedId after early-data race")
+            .unwrap()
+            .unwrap();
+        assert_eq!(&got[..], signed_id);
+
+        let _ = cli_sess.cmd_tx.send(EngineCmd::Shutdown);
+        let _ = srv_sess.cmd_tx.send(EngineCmd::Shutdown);
     }
 }
