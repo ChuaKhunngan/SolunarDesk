@@ -67,7 +67,7 @@ Defined in [`src/protocol.rs`](src/protocol.rs), SLNP v2.0 uses a compact **24-b
 | :---: | :--- | :--- | :--- |
 | `0` | `LANE_PRIMARY` | Standard paced stream | General control/video stream when single-lane or fallback mode is used |
 | `1` | `LANE_INPUT` | **Priority-0 (Unpaced)** | Bypasses video pacing queue; optional **2× redundant duplication** (`+2 ms`) under loss/jitter/WAN |
-| `2` | `LANE_AUDIO` | **Priority-1 (Independent, Unpaced)** | Isolated from video bursts; coalesced ACK every `4 pkts` or `20 ms` |
+| `2` | `LANE_AUDIO` | **Priority-1 (Independent, Unpaced)** | Isolated from video bursts; coalesced ACK every `2 pkts` or `10 ms` with 1-RTT NACK recovery |
 | `3` | `LANE_VIDEO` | **Paced + GOP-Safe** | Supports IDR fast-forward and discardable-frame drops without stalling input or audio |
 
 ### 2.3 Zero-Overhead `Solunar-Phase 2.0` Telemetry (`PKT_PONG`)

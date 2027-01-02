@@ -89,7 +89,7 @@ Each tool below excels at a specific slice of remote access — high-refresh gam
 <details>
 <summary><strong>🌐 Advanced: Proxy TUN / VPN Bypass &amp; Self-Hosting</strong></summary>
 
-- **Clash / Mihomo / Surge TUN vs. Tailscale / WireGuard**: Full-stack **Proxy TUN Bypass** is enabled by default — Signal v2 (with native TLS 1.3 ECH), STUN, Direct P2P, and Solunar Relay v2 all bind directly to the physical NIC with automatic OS/TUN fallback (zero manual proxy rules required). To route traffic through **Tailscale / WireGuard** or your system proxy TUN, disable **Settings → Network → Bypass Proxy TUN**.
+- **Clash / Mihomo / Surge TUN vs. Tailscale / WireGuard**: Full-stack **Proxy TUN Bypass** is enabled by default — Signal v2, STUN, Direct P2P, and Solunar Relay v2 bind directly to the physical NIC while enabled (zero manual proxy rules required). To route traffic through **Tailscale / WireGuard** or your system proxy TUN, disable **Settings → Network → Bypass Proxy TUN**.
 - **Self-Hosting (Linux)**: Deploy your own static **`solunar-server v2`** (`x86_64` / `aarch64`) using the interactive POSIX `sh` installer in [`deploy/README.md`](deploy/README.md).
 - **Platform Scope**: Legacy 32-bit Windows and Intel x86 macOS are intentionally unsupported so the entire video and display pipeline targets modern GPU zero-copy APIs. Headless Linux servers are already supported via built-in **Native SSH / SFTP**; Linux desktop streaming (PipeWire / Wayland / DMA-BUF) is planned for **v1.x**.
 
@@ -141,7 +141,7 @@ Even Apple's native macOS Screen Sharing leaks host monitor ICC profiles when a 
 <br />
 
 <div align="center">
-  <img src="docs/screenshots/08-pulse-engine.png" alt="Solunar Pulse v2.0.0 — Flight-Control-Inspired 4Hz Congestion Engine" width="100%" />
+  <img src="docs/screenshots/08-pulse-engine.png" alt="Solunar Pulse v2.0.1 — Flight-Control-Inspired 4Hz Congestion Engine" width="100%" />
   <br />
   <sub>Pure-Rust 4-lane QoS transport with default <code>X25519 + ML-KEM-768</code> PQC E2E encryption, 3-zone continuous pacing up to 1000 Mbps, AWDL scan shielding, MBB path probing, and GF(256) RLNC FEC — <a href="crates/solunar-pulse/README.md"><strong>Solunar Pulse Docs →</strong></a></sub>
 </div>
@@ -244,17 +244,18 @@ Every major subsystem is built as an independent module with its own specificati
 
 | Milestone | Scope | Status |
 | :--- | :--- | :---: |
-| **v1.0.0** | Protocol v2 (zero-knowledge Signal v2 + Ed25519 TOFU, fail-closed PQC, BYOR Relay v2, STUN, MBB), `solunar-hwcodec v1.2.0` (10-bit 4:4:4 NVENC/NVDEC, decoupled macOS `VTDecompressionSession` zero-copy, `FP16 → PQ10`), Full-Stack Bypass-TUN + TLS 1.3 ECH, Native SSH/SFTP, and static `solunar-server v2` | 🟢 Current |
+| **v1.0.1** | WAN direct connection &amp; parallel Relay v2 fallback stability, strict TUN bypass refinements, audio/video &amp; input fixes, restored remote-configuration guard, Windows installer port-conflict fix, and unified WSS `solunar-server v2` installer | 🟢 Current |
 | **v1.x** | Modern Linux desktop streaming (PipeWire / Wayland / DMA-BUF) · Mac App Store release &amp; unified `SolunarVDD` on Microsoft Store | 🔵 Planned |
 | **v2.0+** | Open C-ABI v4 network kernel plugin SDK &amp; public transport benchmark sandbox | ⚪ Future |
 
 <details>
-<summary><strong>📜 Completed Milestones History (v0.1 – v0.7.0)</strong></summary>
+<summary><strong>📜 Completed Milestones History (v0.1 – v1.0.0)</strong></summary>
 
 <br />
 
 | Milestone | Scope |
 | :--- | :--- |
+| **v1.0.0** | Protocol v2 (zero-knowledge Signal v2 + Ed25519 TOFU, fail-closed PQC, BYOR Relay v2, STUN, MBB), `solunar-hwcodec v1.2.0` (10-bit 4:4:4 NVENC/NVDEC, decoupled macOS `VTDecompressionSession` zero-copy, `FP16 → PQ10`), Full-Stack Bypass-TUN + TLS 1.3 ECH, Native SSH/SFTP, and static `solunar-server v2` |
 | **v0.7.0** | **Solunar-Phase 2.0 (`2.0.0`)** split convex frame-to-eye optimizer, online weak-Wi-Fi/AWDL learner, Smith-Predictor VSync PLL, 4 scene presets; default **NIST FIPS 203 `X25519 + ML-KEM-768`** PQC E2E encryption in `Solunar Pulse v1.8.0`; lock-free SPSC audio (`ringbuf 0.3`) &amp; session-scoped host mute |
 | **v0.6.12** | Native 3-vendor Windows D3D11 zero-copy encode/decode (**NVENC 12.1 + CUVID**, **AMD AMF v1.5.3**, **Intel oneVPL v2.18.0**), `solunar-phase 1.0.0`, standalone 10-bit/8-bit SDR toggle, D3D12 UMA &amp; IDD proxy adapter filtering, live macOS Metal/VT probing |
 | **v0.6.11** | **SolunarCanvas 1.0.0** physical-space multi-display orchestration &amp; per-window native direct scanout, macOS async zero-copy `VT_ZC`, `SolunarVDD 0.6.11.0` 90° rotation, 5.1/7.1 Opus Multistream surround audio, fullscreen raw mouse, gamepad rumble/gyro |
