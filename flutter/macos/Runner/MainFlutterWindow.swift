@@ -3618,8 +3618,20 @@ final class SolunarRawInputBridge {
             let btn: UInt32 = event.buttonNumber == 2 ? 3 : (event.buttonNumber == 3 ? 4 : 5)
             return (buttonFn?(btn, 0, rx, ry, mods) == 1) ? nil : event
         case .scrollWheel:
-            let dx = Int32((event.scrollingDeltaX * (event.hasPreciseScrollingDeltas ? 1.0 : 12.0)).rounded())
-            let dy = Int32((event.scrollingDeltaY * (event.hasPreciseScrollingDeltas ? 1.0 : 12.0)).rounded())
+            // Let Flutter's InputModel handle trackpad scrolling (PointerPanZoomUpdate ->
+            // MOUSE_TYPE_TRACKPAD with user trackpad-speed scaling, axis lock, and
+            // sub-pixel accumulation) as well as normal desktop wheel events.
+            // Previously, forwarding raw pixel deltas into `solunar_raw_mouse_wheel`
+            // sent them as MOUSE_TYPE_WHEEL, which multiplied every pixel by WHEEL_DELTA
+            // (120) on Windows and looped N line-scrolls on macOS while bypassing
+            // trackpad-speed completely.
+            if !cfg.relativeMode || event.hasPreciseScrollingDeltas {
+                return event
+            }
+            let rawX = event.scrollingDeltaX
+            let rawY = event.scrollingDeltaY
+            let dx: Int32 = rawX > 0 ? 1 : (rawX < 0 ? -1 : 0)
+            let dy: Int32 = rawY > 0 ? 1 : (rawY < 0 ? -1 : 0)
             if (dx != 0 || dy != 0), wheelFn?(dx, dy, mods) == 1 {
                 return nil
             }
