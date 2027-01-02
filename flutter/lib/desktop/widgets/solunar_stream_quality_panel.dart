@@ -386,7 +386,10 @@ class _SolunarStreamQualityPanelState extends State<SolunarStreamQualityPanel> {
         _hdr10ReasonCode = hdr10ReasonCode;
         _sdr10ReasonCode = sdr10ReasonCode;
         _i444ReasonCode = i444ReasonCode;
-        _i444 = i444 && (tierI444Any > 0 || scenePolicy == 'editing');
+        _i444 = i444 &&
+            (tierI444Any > 0 ||
+                scenePolicy == 'editing' ||
+                scenePolicy == 'office');
         _hdr10 = hdr10 && tierHdr10 > 0;
         _sdr10bit = sdr10bit && tierSdr10 > 0;
         _framePacing = framePacing;
@@ -430,8 +433,10 @@ class _SolunarStreamQualityPanelState extends State<SolunarStreamQualityPanel> {
 
     // Enforce 4-scene 4:4:4 & HDR10 negotiation contract on preset switch.
     if (wantI444 && _tierI444Any == 0) {
-      if (spec.id == 'editing') {
-        notice = st('剪辑模式当前无 4:4:4 硬件编解码，已启用 VP9 4:4:4 CPU 软编解（色彩准确度优先）');
+      if (spec.id == 'editing' || spec.id == 'office') {
+        notice = st('{scene}模式当前无 4:4:4 硬件编解码，已启用 VP9 4:4:4 CPU 软编解（文字与色彩锐度优先）', {
+          'scene': _sceneDisplayName(spec.id),
+        });
         noticeColor = _kTierSoftwareColor;
       } else {
         wantI444 = false;
@@ -447,8 +452,7 @@ class _SolunarStreamQualityPanelState extends State<SolunarStreamQualityPanel> {
       }
     }
     if (wantI444 && wantHdr10 && !_canCoexistHdr10I444) {
-      final i444Wins =
-          spec.id == 'editing' || (spec.id == 'office' && _tierI444Any > 0);
+      final i444Wins = spec.id == 'editing' || spec.id == 'office';
       if (i444Wins) {
         wantHdr10 = false;
         notice = st('{scene}模式优先 4:4:4 色彩准确度，当前无法与 HDR10 同时开启，已自动关闭 HDR10', {
@@ -657,10 +661,9 @@ class _SolunarStreamQualityPanelState extends State<SolunarStreamQualityPanel> {
     Color noticeColor = _colorForTier(_tierHdr10);
 
     if (value && _i444 && !_canCoexistHdr10I444) {
-      final i444Wins = _scenePolicy == 'editing' ||
-          (_scenePolicy == 'office' && _tierI444Any > 0);
+      final i444Wins = _scenePolicy == 'editing' || _scenePolicy == 'office';
       if (i444Wins) {
-        // 4:4:4 wins in Editing / Office(HW 4:4:4): bounce HDR10 back off.
+        // 4:4:4 wins in Editing / Office: bounce HDR10 back off.
         setState(() {
           _hdr10 = false;
           _policyNotice = st('{scene}模式优先 4:4:4 色彩准确度，当前无法与 HDR10 同时开启', {
@@ -765,13 +768,16 @@ class _SolunarStreamQualityPanelState extends State<SolunarStreamQualityPanel> {
   Future<void> _toggleI444(bool value) async {
     if (_i444 == value) return;
 
-    if (value && _tierI444Any == 0 && _scenePolicy != 'editing') {
-      // Non-editing scenes disallow SW VP9 4:4:4 fallback -> bounce off with hint.
+    if (value &&
+        _tierI444Any == 0 &&
+        _scenePolicy != 'editing' &&
+        _scenePolicy != 'office') {
+      // Cinema / Gaming disallow SW VP9 4:4:4 fallback -> bounce off with hint.
       final i444ReasonText =
           _localizedReason(_i444ReasonCode, '4:4:4', _i444Reason);
       setState(() {
         _i444 = false;
-        _policyNotice = st('{reason}；{scene}模式不启用 CPU 4:4:4，可切换至「剪辑」模式使用 VP9 4:4:4', {
+        _policyNotice = st('{reason}；{scene}模式不启用 CPU 4:4:4，可切换至「办公」或「剪辑」模式使用 VP9 4:4:4', {
           'reason': i444ReasonText.isNotEmpty
               ? i444ReasonText
               : st('两端暂不支持 4:4:4 硬件编解码'),
@@ -789,8 +795,7 @@ class _SolunarStreamQualityPanelState extends State<SolunarStreamQualityPanel> {
 
     if (value) {
       if (_hdr10 && !_canCoexistHdr10I444) {
-        final i444Wins = _scenePolicy == 'editing' ||
-            (_scenePolicy == 'office' && _tierI444Any > 0);
+        final i444Wins = _scenePolicy == 'editing' || _scenePolicy == 'office';
         if (!i444Wins) {
           // Cinema / Gaming: HDR10 wins -> bounce 4:4:4 off.
           setState(() {
@@ -802,7 +807,7 @@ class _SolunarStreamQualityPanelState extends State<SolunarStreamQualityPanel> {
           });
           return;
         }
-        // Editing / Office(HW 4:4:4): 4:4:4 wins -> auto-bounce HDR10 off.
+        // Editing / Office: 4:4:4 wins -> auto-bounce HDR10 off.
         nextHdr10 = false;
         notice = st('{scene}模式优先 4:4:4 色彩准确度，已自动关闭 HDR10', {
           'scene': _sceneDisplayName(_scenePolicy),

@@ -1636,6 +1636,7 @@ class InputModel {
   void onPointerPanZoomStart(PointerPanZoomStartEvent e) {
     _lastScale = 1.0;
     _stopFling = true;
+    _trackpadScrollUnsent = Offset.zero;
     if (isViewOnly) return;
     if (isViewCamera) return;
     if (peerPlatform == kPeerPlatformAndroid) {
@@ -1668,23 +1669,15 @@ class InputModel {
     delta = _filterTrackpadDeltaAxis(delta);
     _trackpadLastDelta = delta;
 
-    var x = delta.dx.toInt();
-    var y = delta.dy.toInt();
-    if (peerPlatform == kPeerPlatformLinux) {
-      _trackpadScrollUnsent += (delta * _trackpadAdjustPeerLinux);
-      x = _trackpadScrollUnsent.dx.truncate();
-      y = _trackpadScrollUnsent.dy.truncate();
-      _trackpadScrollUnsent -= Offset(x.toDouble(), y.toDouble());
-    } else {
-      if (x == 0 && y == 0) {
-        final thr = 0.1;
-        if (delta.dx.abs() > delta.dy.abs()) {
-          x = delta.dx > thr ? 1 : (delta.dx < -thr ? -1 : 0);
-        } else {
-          y = delta.dy > thr ? 1 : (delta.dy < -thr ? -1 : 0);
-        }
-      }
-    }
+    // Accumulate sub-pixel remainders across all platforms so slow glides map
+    // 1:1 to real distance instead of snapping every micro-delta to +/-1.
+    final scaledDelta = peerPlatform == kPeerPlatformLinux
+        ? (delta * _trackpadAdjustPeerLinux)
+        : delta;
+    _trackpadScrollUnsent += scaledDelta;
+    final x = _trackpadScrollUnsent.dx.truncate();
+    final y = _trackpadScrollUnsent.dy.truncate();
+    _trackpadScrollUnsent -= Offset(x.toDouble(), y.toDouble());
     if (x != 0 || y != 0) {
       if (peerPlatform == kPeerPlatformAndroid) {
         handlePointerEvent('touch', kMouseEventTypePanUpdate,
@@ -1781,18 +1774,18 @@ class InputModel {
             PointerEventToRust(kPointerEventKindTouch, 'scale', 0).toJson()));
 
     waitLastFlingDone();
-    _stopFling = false;
-
-    // 2.0 is an experience value
-    double minFlingValue = 2.0 * _trackpadSpeedInner;
-    if (isMacOS && peerPlatform == kPeerPlatformWindows) {
-      minFlingValue *= _trackpadAdjustMacToWin;
-    }
-    if (_trackpadLastDelta.dx.abs() > minFlingValue ||
-        _trackpadLastDelta.dy.abs() > minFlingValue) {
-      _fling = true;
-      _scheduleFling(
-          _trackpadLastDelta.dx, _trackpadLastDelta.dy, _flingBaseDelay);
+    _trackpadScrollUnsent = Offset.zero;
+    if (!isMacOS) {
+      // macOS already delivers native trackpad inertia through pan/zoom updates;
+      // running the synthetic 0.97-decay fling timer on top doubles momentum.
+      _stopFling = false;
+      double minFlingValue = 2.0 * _trackpadSpeedInner;
+      if (_trackpadLastDelta.dx.abs() > minFlingValue ||
+          _trackpadLastDelta.dy.abs() > minFlingValue) {
+        _fling = true;
+        _scheduleFling(
+            _trackpadLastDelta.dx, _trackpadLastDelta.dy, _flingBaseDelay);
+      }
     }
     _trackpadLastDelta = Offset.zero;
   }

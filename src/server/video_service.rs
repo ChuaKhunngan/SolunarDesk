@@ -889,6 +889,10 @@ fn run(vs: VideoService) -> ResultType<()> {
     #[cfg(any(feature = "vram", feature = "hwcodec"))]
     let mut last_phase_applied_ctrl: Option<(u32, i32, u32, u32, Option<u8>, Option<u8>)> = None;
     #[cfg(any(feature = "vram", feature = "hwcodec"))]
+    let mut last_phase_ctrl_applied_at: Option<Instant> = None;
+    #[cfg(any(feature = "vram", feature = "hwcodec"))]
+    let mut last_phase_applied_cap: Option<u32> = None;
+    #[cfg(any(feature = "vram", feature = "hwcodec"))]
     let mut phase_ctrl_backoff_until: Option<Instant> = None;
     let capture_width = c.width;
     let capture_height = c.height;
@@ -963,6 +967,8 @@ fn run(vs: VideoService) -> ResultType<()> {
         EncoderCfg::HWRAM(cfg) => (true, cfg.max_bitrate_kbps),
         #[cfg(feature = "vram")]
         EncoderCfg::VRAM(cfg) => (false, cfg.max_bitrate_kbps),
+        EncoderCfg::VPX(cfg) => (false, cfg.max_bitrate_kbps),
+        EncoderCfg::AOM(cfg) => (false, cfg.max_bitrate_kbps),
         _ => (false, None),
     };
 
@@ -1392,6 +1398,8 @@ fn run(vs: VideoService) -> ResultType<()> {
                                     && last_phase_applied_ctrl
                                         .map(|(_, prev_fps, _, _, _, _)| prev_fps != target_fps)
                                         .unwrap_or(true);
+                                let is_win_hw = cfg!(windows) && encoder.is_hardware();
+                                let phase_cap_changed = last_max_bitrate_kbps != last_phase_applied_cap;
                                 let should_apply = match last_phase_applied_ctrl {
                                     None => true,
                                     Some((
@@ -1404,12 +1412,34 @@ fn run(vs: VideoService) -> ResultType<()> {
                                     )) => {
                                         let br_diff = prev_br.abs_diff(next_tuple.0);
                                         let mfb_diff = prev_mfb.abs_diff(next_tuple.3);
-                                        br_diff * 50 >= prev_br.max(1)
-                                            || (sync_phase_fps && prev_fps != next_tuple.1)
-                                            || prev_vbv != next_tuple.2
-                                            || mfb_diff * 20 >= prev_mfb.max(1)
-                                            || prev_min_q != next_tuple.4
-                                            || prev_max_q != next_tuple.5
+                                        if is_win_hw {
+                                            // Windows HW encoders (notably Intel QSV) may Reset/Reinit
+                                            // and emit an IDR on runtime control changes, causing
+                                            // periodic blur/recovery flashes at low bitrates. Gate
+                                            // routine updates behind wider thresholds and a 1.5s cooldown.
+                                            let big_drop = next_tuple.0 < prev_br
+                                                && br_diff * 5 >= prev_br.max(1);
+                                            let cooldown_ok = last_phase_ctrl_applied_at
+                                                .map_or(true, |t| t.elapsed() >= Duration::from_millis(1500));
+                                            let qp_diff_ge_3 = |a: Option<u8>, b: Option<u8>| match (a, b) {
+                                                (Some(x), Some(y)) => x.abs_diff(y) >= 3,
+                                                (None, None) => false,
+                                                _ => true,
+                                            };
+                                            let significant_change = phase_cap_changed
+                                                || br_diff * 10 >= prev_br.max(1)
+                                                || qp_diff_ge_3(prev_min_q, next_tuple.4)
+                                                || qp_diff_ge_3(prev_max_q, next_tuple.5);
+                                            significant_change && (cooldown_ok || phase_cap_changed || big_drop)
+                                        } else {
+                                            phase_cap_changed
+                                                || br_diff * 50 >= prev_br.max(1)
+                                                || (sync_phase_fps && prev_fps != next_tuple.1)
+                                                || prev_vbv != next_tuple.2
+                                                || mfb_diff * 20 >= prev_mfb.max(1)
+                                                || prev_min_q != next_tuple.4
+                                                || prev_max_q != next_tuple.5
+                                        }
                                     }
                                 };
                                 let backoff_ready = phase_ctrl_backoff_until
@@ -1435,10 +1465,14 @@ fn run(vs: VideoService) -> ResultType<()> {
                                                 .unwrap()
                                                 .store_bitrate(encoder.bitrate());
                                             last_phase_applied_ctrl = Some(next_tuple);
+                                            last_phase_ctrl_applied_at = Some(Instant::now());
+                                            last_phase_applied_cap = last_max_bitrate_kbps;
                                             phase_ctrl_backoff_until = None;
                                         }
                                         Err(_) => {
                                             last_phase_applied_ctrl = Some(next_tuple);
+                                            last_phase_ctrl_applied_at = Some(Instant::now());
+                                            last_phase_applied_cap = last_max_bitrate_kbps;
                                             phase_ctrl_backoff_until =
                                                 Some(Instant::now() + Duration::from_millis(500));
                                         }
@@ -1819,6 +1853,7 @@ fn setup_vp9_fallback_encoder(
         quality,
         codec: VpxVideoCodecId::VP9,
         keyframe_interval,
+        max_bitrate_kbps: VIDEO_QOS.lock().unwrap().effective_max_bitrate_kbps(),
     });
     Encoder::set_fallback(&encoder_cfg);
     let codec_format = CodecFormat::VP9;
@@ -1941,6 +1976,7 @@ fn get_encoder_config(
                 quality,
                 codec: VpxVideoCodecId::VP9,
                 keyframe_interval,
+                max_bitrate_kbps: VIDEO_QOS.lock().unwrap().effective_max_bitrate_kbps(),
             })
         }
         format @ (CodecFormat::VP8 | CodecFormat::VP9) => EncoderCfg::VPX(VpxEncoderConfig {
@@ -1953,6 +1989,7 @@ fn get_encoder_config(
                 VpxVideoCodecId::VP9
             },
             keyframe_interval,
+            max_bitrate_kbps: VIDEO_QOS.lock().unwrap().effective_max_bitrate_kbps(),
         }),
         CodecFormat::AV1 => {
             #[cfg(windows)]
@@ -2022,6 +2059,7 @@ fn get_encoder_config(
                 height: c.height as _,
                 quality,
                 keyframe_interval,
+                max_bitrate_kbps: VIDEO_QOS.lock().unwrap().effective_max_bitrate_kbps(),
             })
         }
         _ => EncoderCfg::VPX(VpxEncoderConfig {
@@ -2030,6 +2068,7 @@ fn get_encoder_config(
             quality,
             codec: VpxVideoCodecId::VP9,
             keyframe_interval,
+            max_bitrate_kbps: VIDEO_QOS.lock().unwrap().effective_max_bitrate_kbps(),
         }),
     }
 }

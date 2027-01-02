@@ -2455,8 +2455,8 @@ class _StreamPaneState extends State<_StreamPane> {
         _SettingCard(
           children: [
             _SettingRow(
-              title: '默认触控板速度 (Default trackpad speed)',
-              hint: '调整远程会话中触控板滚动与移动灵敏度',
+              title: '触控板滚动速度 (Trackpad scroll speed)',
+              hint: '调整远程会话中触控板双指滚动倍率（100% 为原生 1:1）',
               trailing: SizedBox(
                 width: 280,
                 child: Row(

@@ -51,6 +51,7 @@ pub struct VpxEncoder {
     id: VpxVideoCodecId,
     i444: bool,
     yuvfmt: EncodeYuvFormat,
+    max_bitrate_kbps: Option<u32>,
 }
 
 pub struct VpxDecoder {
@@ -100,8 +101,12 @@ impl EncoderApi for VpxEncoder {
                 let (q_min, q_max) = Self::calc_q_values(config.quality);
                 c.rc_min_quantizer = q_min;
                 c.rc_max_quantizer = q_max;
-                c.rc_target_bitrate =
+                let mut target_br =
                     Self::bitrate(config.width as _, config.height as _, config.quality);
+                if let Some(cap) = config.max_bitrate_kbps {
+                    target_br = target_br.min(cap).max(100);
+                }
+                c.rc_target_bitrate = target_br;
                 // https://chromium.googlesource.com/webm/libvpx/+/refs/heads/main/vp9/common/vp9_enums.h#29
                 // https://chromium.googlesource.com/webm/libvpx/+/refs/heads/main/vp8/vp8_cx_iface.c#282
                 c.g_profile = if i444 && config.codec == VpxVideoCodecId::VP9 {
@@ -198,6 +203,7 @@ impl EncoderApi for VpxEncoder {
                     id: config.codec,
                     i444,
                     yuvfmt: Self::get_yuvfmt(config.width, config.height, i444),
+                    max_bitrate_kbps: config.max_bitrate_kbps,
                 })
             }
             _ => Err(anyhow!("encoder type mismatch")),
@@ -241,7 +247,49 @@ impl EncoderApi for VpxEncoder {
         let (q_min, q_max) = Self::calc_q_values(ratio);
         c.rc_min_quantizer = q_min;
         c.rc_max_quantizer = q_max;
-        c.rc_target_bitrate = Self::bitrate(self.width as _, self.height as _, ratio);
+        let mut target_br = Self::bitrate(self.width as _, self.height as _, ratio);
+        if let Some(cap) = self.max_bitrate_kbps {
+            target_br = target_br.min(cap).max(100);
+        }
+        c.rc_target_bitrate = target_br;
+        call_vpx!(vpx_codec_enc_config_set(&mut self.ctx, &c));
+        Ok(())
+    }
+
+    fn set_max_bitrate_kbps(&mut self, max_bitrate_kbps: Option<u32>) {
+        self.max_bitrate_kbps = max_bitrate_kbps;
+        if let Some(cap) = max_bitrate_kbps {
+            let mut c = unsafe { *self.ctx.config.enc.to_owned() };
+            if c.rc_target_bitrate > cap {
+                c.rc_target_bitrate = cap.max(100);
+                let _ = unsafe { vpx_codec_enc_config_set(&mut self.ctx, &c) };
+            }
+        }
+    }
+
+    #[cfg(any(feature = "vram", feature = "hwcodec"))]
+    fn apply_runtime_control(
+        &mut self,
+        params: &crate::codec::EncoderControlParams,
+    ) -> ResultType<()> {
+        let mut c = unsafe { *self.ctx.config.enc.to_owned() };
+        if let Some(br) = params.kbitrate {
+            let mut target_br = (br.max(100)) as u32;
+            if let Some(cap) = self.max_bitrate_kbps {
+                target_br = target_br.min(cap).max(100);
+            }
+            c.rc_target_bitrate = target_br;
+        }
+        if let Some(min_q_opt) = params.min_qp {
+            if let Some(q) = min_q_opt {
+                c.rc_min_quantizer = ((q as u32) * 63 / 51).clamp(0, 62);
+            }
+        }
+        if let Some(max_q_opt) = params.max_qp {
+            if let Some(q) = max_q_opt {
+                c.rc_max_quantizer = ((q as u32) * 63 / 51).clamp(c.rc_min_quantizer.max(4), 63);
+            }
+        }
         call_vpx!(vpx_codec_enc_config_set(&mut self.ctx, &c));
         Ok(())
     }
@@ -434,6 +482,8 @@ pub struct VpxEncoderConfig {
     pub codec: VpxVideoCodecId,
     /// keyframe interval
     pub keyframe_interval: Option<usize>,
+    /// Optional hard bitrate cap in kbps (synced from user bitrate slider).
+    pub max_bitrate_kbps: Option<u32>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -657,6 +707,7 @@ mod tests {
                 quality: 1.0,
                 codec: VpxVideoCodecId::VP9,
                 keyframe_interval: None,
+                max_bitrate_kbps: None,
             }),
             true,
         )

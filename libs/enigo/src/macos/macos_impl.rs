@@ -87,6 +87,7 @@ extern "C" {
         wheel1: i32,
         ...
     ) -> *mut MyCGEvent;
+    fn CGEventSetIntegerValueField(event: *mut MyCGEvent, field: u32, value: i64);
     fn CGEventSourceKeyState(stateID: i32, key: u16) -> bool;
 }
 
@@ -873,26 +874,60 @@ impl Enigo {
 
     #[inline]
     fn mouse_scroll_impl(&mut self, length: i32, is_track_pad: bool, is_horizontal: bool) {
-        let mut scroll_direction = -1; // 1 left -1 right;
-        let mut length = length;
-
-        if length < 0 {
-            length *= -1;
-            scroll_direction *= -1;
+        if length == 0 {
+            return;
         }
+        // kCGScrollWheelEventIsContinuous (CoreGraphics/CGEventTypes.h)
+        const K_CG_SCROLL_WHEEL_EVENT_IS_CONTINUOUS: u32 = 88;
 
         if let Some(src) = self.event_source.as_ref() {
-            for _ in 0..length {
+            if is_track_pad {
+                // Emit a single continuous pixel scroll event with the exact signed delta
+                // instead of looping N separate 1-pixel events, which triggers macOS
+                // nonlinear wheel acceleration and makes trackpad scrolling uncontrollable.
+                let signed_delta = length.saturating_neg();
                 unsafe {
-                    let units = if is_track_pad {
-                        ScrollUnit::Pixel
-                    } else {
-                        ScrollUnit::Line
-                    };
                     let mouse_ev = if is_horizontal {
                         CGEventCreateScrollWheelEvent(
                             &src,
-                            units,
+                            ScrollUnit::Pixel,
+                            2, // CGWheelCount 1 = y 2 = xy 3 = xyz
+                            0,
+                            signed_delta,
+                        )
+                    } else {
+                        CGEventCreateScrollWheelEvent(
+                            &src,
+                            ScrollUnit::Pixel,
+                            1, // CGWheelCount 1 = y 2 = xy 3 = xyz
+                            signed_delta,
+                        )
+                    };
+                    if !mouse_ev.is_null() {
+                        CGEventSetIntegerValueField(
+                            mouse_ev,
+                            K_CG_SCROLL_WHEEL_EVENT_IS_CONTINUOUS,
+                            1,
+                        );
+                        CGEventPost(CGEventTapLocation::HID, mouse_ev);
+                        CFRelease(mouse_ev as *const std::ffi::c_void);
+                    }
+                }
+                return;
+            }
+
+            let mut scroll_direction = -1; // 1 left -1 right;
+            let mut count = length;
+            if count < 0 {
+                count = count.saturating_neg();
+                scroll_direction *= -1;
+            }
+            for _ in 0..count {
+                unsafe {
+                    let mouse_ev = if is_horizontal {
+                        CGEventCreateScrollWheelEvent(
+                            &src,
+                            ScrollUnit::Line,
                             2, // CGWheelCount 1 = y 2 = xy 3 = xyz
                             0,
                             scroll_direction,
@@ -900,14 +935,15 @@ impl Enigo {
                     } else {
                         CGEventCreateScrollWheelEvent(
                             &src,
-                            units,
+                            ScrollUnit::Line,
                             1, // CGWheelCount 1 = y 2 = xy 3 = xyz
                             scroll_direction,
                         )
                     };
-
-                    CGEventPost(CGEventTapLocation::HID, mouse_ev);
-                    CFRelease(mouse_ev as *const std::ffi::c_void);
+                    if !mouse_ev.is_null() {
+                        CGEventPost(CGEventTapLocation::HID, mouse_ev);
+                        CFRelease(mouse_ev as *const std::ffi::c_void);
+                    }
                 }
             }
         }

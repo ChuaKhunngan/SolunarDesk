@@ -563,6 +563,7 @@ class HwndDirectPresenter {
     underlay_hwnd_ = underlay;
     last_screen_rect_ = RECT{};
     last_zoomed_ = (hwnd_ && IsWindow(hwnd_)) ? (IsZoomed(hwnd_) != FALSE) : false;
+    last_style_ = (hwnd_ && IsWindow(hwnd_)) ? GetWindowLongPtrW(hwnd_, GWL_STYLE) : 0;
     pending_post_zoom_sync_ = false;
   }
 
@@ -609,23 +610,20 @@ class HwndDirectPresenter {
     act.want_transparent = act.want_visible;
     const bool now_zoomed =
         (hwnd_ && IsWindow(hwnd_)) ? (IsZoomed(hwnd_) != FALSE) : false;
+    const LONG_PTR now_style =
+        (hwnd_ && IsWindow(hwnd_)) ? GetWindowLongPtrW(hwnd_, GWL_STYLE) : 0;
     const bool zoomed_changed = (now_zoomed != last_zoomed_);
-    const bool post_zoom_followup = pending_post_zoom_sync_ && !zoomed_changed;
-    if (zoomed_changed) {
+    const bool style_changed = (now_style != last_style_);
+    const bool layout_transition = zoomed_changed || style_changed;
+    const bool post_zoom_followup = pending_post_zoom_sync_ && !layout_transition;
+    if (layout_transition) {
       last_zoomed_ = now_zoomed;
+      last_style_ = now_style;
       pending_post_zoom_sync_ = act.want_visible;
     } else if (post_zoom_followup) {
       pending_post_zoom_sync_ = false;
     }
-    if (out_zoomed_changed) *out_zoomed_changed = zoomed_changed;
-    // Re-apply DWM transparency on Normal <-> Maximized transitions because
-    // Windows DWM can drop WCA_ACCENT_POLICY on the first maximize, leaving
-    // an opaque black host backdrop over the DirectComposition underlay.
-    if (act.want_transparent != hwnd_transparent_applied_ ||
-        (act.want_transparent && (zoomed_changed || post_zoom_followup))) {
-      act.apply_transparency = true;
-      hwnd_transparent_applied_ = act.want_transparent;
-    }
+    if (out_zoomed_changed) *out_zoomed_changed = layout_transition;
     bool size_changed = false;
     if (act.want_visible && hwnd_ && IsWindow(hwnd_)) {
       RECT new_rc{};
@@ -637,6 +635,15 @@ class HwndDirectPresenter {
         size_changed = (new_w != old_w) || (new_h != old_h);
         last_screen_rect_ = new_rc;
       }
+    }
+    // Re-apply DWM transparency on Normal <-> Maximized / Fullscreen style or
+    // size transitions because Windows DWM can drop WCA_ACCENT_POLICY on first
+    // fullscreen entry, leaving an opaque black host backdrop over the underlay.
+    if (act.want_transparent != hwnd_transparent_applied_ ||
+        (act.want_transparent &&
+         (layout_transition || post_zoom_followup || size_changed))) {
+      act.apply_transparency = true;
+      hwnd_transparent_applied_ = act.want_transparent;
     }
     if (out_size_changed) *out_size_changed = size_changed || post_zoom_followup;
     return act;
@@ -1402,6 +1409,7 @@ class HwndDirectPresenter {
   bool visual_attached_ = false;
   bool hwnd_transparent_applied_ = false;
   bool last_zoomed_ = false;
+  LONG_PTR last_style_ = 0;
   bool pending_post_zoom_sync_ = false;
 };
 
@@ -1505,6 +1513,7 @@ class SolunarWinDirectManager {
 
     std::vector<Win32SyncAction> sync_actions;
     int result_ok = 0;
+    bool post_deferred_sync = false;
     {
       std::lock_guard<std::mutex> lock(mutex_);
       PruneDeadWindowsLocked(sync_actions);
@@ -1537,8 +1546,17 @@ class SolunarWinDirectManager {
           presenter->RenderAndPresent(tex_to_output_, output_textures_,
                                       hdr_active_, max_cll_, max_fall_,
                                       global_sharpness_, &need_sync);
-          sync_actions.push_back(presenter->BuildSyncAction(false));
-          result_ok = 1;
+          if (presenter->visual_attached()) {
+            sync_actions.push_back(presenter->BuildSyncAction(false));
+            result_ok = 1;
+            if (need_sync) {
+              post_deferred_sync = true;
+            }
+          } else {
+            presenter->Clear();
+            sync_actions.push_back(presenter->BuildSyncAction(false));
+            result_ok = 0;
+          }
         }
       }
     }
@@ -1553,6 +1571,9 @@ class SolunarWinDirectManager {
     // 2. Apply Win32 Z-order, visibility, and DWM transparency OUTSIDE mutex_.
     for (const auto& act : sync_actions) {
       ExecuteWin32SyncOnUiThread(act);
+    }
+    if (post_deferred_sync && IsWindow(hwnd)) {
+      PostMessageW(hwnd, SOLUNAR_WM_DIRECT_SYNC, 0, 0);
     }
     return result_ok;
   }
@@ -1598,7 +1619,7 @@ class SolunarWinDirectManager {
           it->second->RenderAndPresent(tex_to_output_, output_textures_,
                                        hdr_active_, max_cll_, max_fall_,
                                        global_sharpness_, &need_sync);
-          if (zoomed_changed || need_sync) {
+          if (zoomed_changed || size_changed || need_sync) {
             need_deferred_sync = true;
           }
         }

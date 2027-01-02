@@ -457,7 +457,7 @@ private:
     enc_params_.mfx.InitialDelayInKB = static_cast<mfxU16>(init_delay_kb);
 
     enc_params_.mfx.GopPicSize =
-        (gop_ > 0 && gop_ < 0xFFFF) ? static_cast<mfxU16>(gop_) : 0;
+        (gop_ > 0 && gop_ < 0xFFFF) ? static_cast<mfxU16>(gop_) : 0xFFFF;
     enc_params_.mfx.GopRefDist = 1; // Zero B-frames for ultra-low latency
     enc_params_.mfx.NumRefFrame = 1;
     enc_params_.mfx.IdrInterval = (format_ == H265) ? 1 : 0;

@@ -1558,25 +1558,48 @@ class SolunarAppState extends ChangeNotifier {
       SolunarDirectMetalBridge.disable();
     }
     if (isRemoteFullscreen == fullscreen) return;
-    isRemoteFullscreen = fullscreen;
+    if (fullscreen) {
+      // Complete native fullscreen window style/frame transition before
+      // flipping UI state so DirectComposition underlay does not attach
+      // over a mid-transition window and leave a black backdrop on first entry.
+      try {
+        await _hostChannel.invokeMethod('setFullscreenMode', true);
+      } catch (_) {}
+      try {
+        await windowManager.setFullScreen(true);
+      } catch (_) {
+        try {
+          await _windowChannel.invokeMethod('setFullScreen', true);
+        } catch (_) {}
+      }
+      isRemoteFullscreen = true;
+      if (notifyToast) {
+        showToast(st('已进入全屏控制（按 Esc 退出）'));
+      } else {
+        notifyListeners();
+      }
+      _onFullscreenTransition(true);
+      return;
+    }
+    isRemoteFullscreen = false;
     if (notifyToast) {
-      showToast(fullscreen ? st('已进入全屏控制（按 Esc 退出）') : st('已退出全屏模式'));
+      showToast(st('已退出全屏模式'));
     } else {
       notifyListeners();
     }
     unawaited(
       _hostChannel
-          .invokeMethod('setFullscreenMode', fullscreen)
+          .invokeMethod('setFullscreenMode', false)
           .catchError((_) => null),
     );
     try {
-      await windowManager.setFullScreen(fullscreen);
+      await windowManager.setFullScreen(false);
     } catch (_) {
       try {
-        await _windowChannel.invokeMethod('setFullScreen', fullscreen);
+        await _windowChannel.invokeMethod('setFullScreen', false);
       } catch (_) {}
     }
-    _onFullscreenTransition(fullscreen);
+    _onFullscreenTransition(false);
   }
 
   Future<void> toggleRemoteFullscreen() =>
@@ -2522,7 +2545,7 @@ class SolunarAppState extends ChangeNotifier {
   void setTrackpadSpeed(double v) {
     trackpadSpeed = v;
     backend.syncSetting('trackpad-speed', v.round().toString());
-    showToast(st('触控板速度：{value}%', {'value': '${v.round()}'}));
+    showToast(st('触控板滚动速度：{value}%', {'value': '${v.round()}'}));
   }
 
   void setKeyboardMode(String v) {
@@ -2760,8 +2783,8 @@ class SolunarAppState extends ChangeNotifier {
         targetFps = 60;
         maxBitrateMbps = 4;
         hdr10Enabled = false;
-        chroma444Enabled = false;
-        showToast(st('已切换「办公」：VFR · 60fps · 4Mbps'));
+        chroma444Enabled = true;
+        showToast(st('已切换「办公」：VFR · 60fps · 4Mbps · 4:4:4'));
       case StreamPreset.editing:
         fpsMode = FpsMode.vfr;
         targetFps = 60;

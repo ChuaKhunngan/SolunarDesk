@@ -46,6 +46,7 @@ pub struct AomEncoderConfig {
     pub height: u32,
     pub quality: f32,
     pub keyframe_interval: Option<usize>,
+    pub max_bitrate_kbps: Option<u32>,
 }
 
 pub struct AomEncoder {
@@ -54,6 +55,7 @@ pub struct AomEncoder {
     height: usize,
     i444: bool,
     yuvfmt: EncodeYuvFormat,
+    max_bitrate_kbps: Option<u32>,
 }
 
 // https://webrtc.googlesource.com/src/+/refs/heads/main/modules/video_coding/codecs/av1/libaom_av1_encoder.cc
@@ -116,7 +118,11 @@ mod webrtc {
         let (q_min, q_max) = AomEncoder::calc_q_values(cfg.quality);
         c.rc_min_quantizer = q_min;
         c.rc_max_quantizer = q_max;
-        c.rc_target_bitrate = AomEncoder::bitrate(cfg.width as _, cfg.height as _, cfg.quality);
+        let mut target_br = AomEncoder::bitrate(cfg.width as _, cfg.height as _, cfg.quality);
+        if let Some(cap) = cfg.max_bitrate_kbps {
+            target_br = target_br.min(cap).max(100);
+        }
+        c.rc_target_bitrate = target_br;
         c.rc_undershoot_pct = 50;
         c.rc_overshoot_pct = 50;
         c.rc_buf_initial_sz = 600;
@@ -228,6 +234,7 @@ impl EncoderApi for AomEncoder {
                     height: config.height as _,
                     i444,
                     yuvfmt: Self::get_yuvfmt(config.width, config.height, i444),
+                    max_bitrate_kbps: config.max_bitrate_kbps,
                 })
             }
             _ => Err(anyhow!("encoder type mismatch")),
@@ -263,7 +270,49 @@ impl EncoderApi for AomEncoder {
         let (q_min, q_max) = Self::calc_q_values(ratio);
         c.rc_min_quantizer = q_min;
         c.rc_max_quantizer = q_max;
-        c.rc_target_bitrate = Self::bitrate(self.width as _, self.height as _, ratio);
+        let mut target_br = Self::bitrate(self.width as _, self.height as _, ratio);
+        if let Some(cap) = self.max_bitrate_kbps {
+            target_br = target_br.min(cap).max(100);
+        }
+        c.rc_target_bitrate = target_br;
+        call_aom!(aom_codec_enc_config_set(&mut self.ctx, &c));
+        Ok(())
+    }
+
+    fn set_max_bitrate_kbps(&mut self, max_bitrate_kbps: Option<u32>) {
+        self.max_bitrate_kbps = max_bitrate_kbps;
+        if let Some(cap) = max_bitrate_kbps {
+            let mut c = unsafe { *self.ctx.config.enc.to_owned() };
+            if c.rc_target_bitrate > cap {
+                c.rc_target_bitrate = cap.max(100);
+                let _ = unsafe { aom_codec_enc_config_set(&mut self.ctx, &c) };
+            }
+        }
+    }
+
+    #[cfg(any(feature = "vram", feature = "hwcodec"))]
+    fn apply_runtime_control(
+        &mut self,
+        params: &crate::codec::EncoderControlParams,
+    ) -> ResultType<()> {
+        let mut c = unsafe { *self.ctx.config.enc.to_owned() };
+        if let Some(br) = params.kbitrate {
+            let mut target_br = (br.max(100)) as u32;
+            if let Some(cap) = self.max_bitrate_kbps {
+                target_br = target_br.min(cap).max(100);
+            }
+            c.rc_target_bitrate = target_br;
+        }
+        if let Some(min_q_opt) = params.min_qp {
+            if let Some(q) = min_q_opt {
+                c.rc_min_quantizer = ((q as u32) * 63 / 51).clamp(0, 62);
+            }
+        }
+        if let Some(max_q_opt) = params.max_qp {
+            if let Some(q) = max_q_opt {
+                c.rc_max_quantizer = ((q as u32) * 63 / 51).clamp(c.rc_min_quantizer.max(4), 63);
+            }
+        }
         call_aom!(aom_codec_enc_config_set(&mut self.ctx, &c));
         Ok(())
     }

@@ -322,6 +322,7 @@ mod tests {
             quality: BR_BALANCED,
             codec: VpxVideoCodecId::VP9,
             keyframe_interval: None,
+            max_bitrate_kbps: None,
         });
         StaticRefresh::new(
             source,

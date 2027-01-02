@@ -1058,15 +1058,18 @@ impl HostPhaseController {
         let max_frame_bytes = (nominal_frame_bytes * burst_mul).round().max(4_096.0) as u32;
 
         let (min_qp, eff_max_qp) = match self.scene {
-            // Office: crisp static text (max_qp=28), strong HVS relaxation (+10) during scroll/drag to save bits.
+            // Office: crisp static text (min_qp=12, max_qp=28), strong HVS relaxation (+10) during scroll/drag to save bits.
             ScenePolicy::Office => {
                 let max_q = (28.0 + 10.0 * hvs_mask).round().clamp(26.0, 42.0) as u8;
-                (18u8, max_q)
+                (12u8, max_q)
             }
-            // Editing: near-lossless min_qp (8) and strict max_qp (20-24) to preserve
-            // 10-bit 4:4:4 color accuracy, fine timeline text, and pixel sharpness.
+            // Editing: near-lossless min_qp (8) and strict max_qp (20-24) at high bitrates,
+            // relaxing max_qp smoothly when user caps bitrate below 20 Mbps so low-cap sliders hold.
             ScenePolicy::Editing => {
-                let max_q = (20.0 + 2.0 * hvs_mask).round().clamp(20.0, 24.0) as u8;
+                let t = ((20_000.0 - self.constraints.max_bitrate_kbps as f32) / 17_000.0)
+                    .clamp(0.0, 1.0);
+                let base_max = 20.0 + 24.0 * t;
+                let max_q = (base_max + 2.0 * hvs_mask).round().clamp(20.0, 46.0) as u8;
                 (8u8, max_q)
             }
             // Cinema (Balanced): lower min_qp to 13 for richer dark-scene gradients and film detail.

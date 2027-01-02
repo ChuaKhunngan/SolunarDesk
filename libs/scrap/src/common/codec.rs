@@ -78,7 +78,7 @@ pub fn prefer_10bit_sdr() -> bool {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
 pub enum CodecScenePolicy {
-    /// 办公 (Office): disallows SW 4:4:4; 4:4:4 wins over HDR10 only when HW 4:4:4 is available.
+    /// 办公 (Office): text sharpness first — allows VP9 4:4:4 SW fallback, 4:4:4 wins over HDR10.
     Office = 1,
     /// 电影 / 均衡 (Cinema / Balanced, default): disallows SW 4:4:4; HDR10 wins over 4:4:4.
     Cinema = 2,
@@ -102,15 +102,14 @@ impl CodecScenePolicy {
     /// Whether this scene permits falling back to software VP9 4:4:4 when HW 4:4:4 is unavailable.
     #[inline]
     pub fn allows_sw_i444(self) -> bool {
-        matches!(self, Self::Editing)
+        matches!(self, Self::Editing | Self::Office)
     }
 
     /// Whether 4:4:4 takes precedence over HDR10 when 10-bit 4:4:4 coexistence is unavailable.
     #[inline]
-    pub fn prioritize_i444_over_hdr10(self, has_hw_i444: bool) -> bool {
+    pub fn prioritize_i444_over_hdr10(self, _has_hw_i444: bool) -> bool {
         match self {
-            Self::Editing => true,
-            Self::Office => has_hw_i444,
+            Self::Editing | Self::Office => true,
             Self::Cinema | Self::Gaming => false,
         }
     }
@@ -535,9 +534,8 @@ impl Encoder {
             PreferCodec::Auto => auto_codec,
         };
         // Per-scene 4:4:4 & HDR10 negotiation matrix:
-        // - Editing: color accuracy first; allows VP9 4:4:4 SW fallback when HW 4:4:4
-        //   is unavailable, and prioritizes 4:4:4 over HDR10 when 10-bit 4:4:4 cannot coexist.
-        // - Office: disallows SW 4:4:4; 4:4:4 wins over HDR10 only when HW 4:4:4 is available.
+        // - Editing / Office: color/text sharpness first; allows VP9 4:4:4 SW fallback when
+        //   HW 4:4:4 is unavailable, and prioritizes 4:4:4 over HDR10 when 10-bit 4:4:4 cannot coexist.
         // - Cinema / Gaming: disallows SW 4:4:4; HDR10 wins over 4:4:4 when non-coexisting.
         let policy = scene_policy();
         let all_prefer_i444 = !decodings.is_empty()
@@ -2870,6 +2868,7 @@ pub fn test_av1() {
                     height,
                     quality,
                     keyframe_interval,
+                    max_bitrate_kbps: None,
                 }),
                 i444,
             ) else {
@@ -3027,19 +3026,18 @@ mod hw_caps_cache_tests {
 
     #[test]
     fn scene_policy_four_scene_conflict_matrix() {
-        // Only Editing permits SW VP9 4:4:4 fallback on Tier 0.
-        assert!(!CodecScenePolicy::Office.allows_sw_i444());
+        // Editing and Office permit SW VP9 4:4:4 fallback on Tier 0 for crisp text/color.
+        assert!(CodecScenePolicy::Office.allows_sw_i444());
         assert!(!CodecScenePolicy::Cinema.allows_sw_i444());
         assert!(CodecScenePolicy::Editing.allows_sw_i444());
         assert!(!CodecScenePolicy::Gaming.allows_sw_i444());
 
         // HDR10 vs 4:4:4 conflict when 10-bit 4:4:4 coexistence is unavailable:
-        // - Editing: 4:4:4 always wins (even SW).
+        // - Editing & Office: 4:4:4 always wins (even SW).
         assert!(CodecScenePolicy::Editing.prioritize_i444_over_hdr10(true));
         assert!(CodecScenePolicy::Editing.prioritize_i444_over_hdr10(false));
-        // - Office: 4:4:4 wins only when HW 4:4:4 is available.
         assert!(CodecScenePolicy::Office.prioritize_i444_over_hdr10(true));
-        assert!(!CodecScenePolicy::Office.prioritize_i444_over_hdr10(false));
+        assert!(CodecScenePolicy::Office.prioritize_i444_over_hdr10(false));
         // - Cinema & Gaming: HDR10 always wins.
         assert!(!CodecScenePolicy::Cinema.prioritize_i444_over_hdr10(true));
         assert!(!CodecScenePolicy::Cinema.prioritize_i444_over_hdr10(false));

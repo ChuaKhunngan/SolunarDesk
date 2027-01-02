@@ -1158,8 +1158,18 @@ impl VideoQoS {
             Quality::Low | Quality::Custom(_) => BR_MIN_HIGH_RESOLUTION,
         };
         match self.effective_scene_policy() {
-            // Editing protects 4:4:4 sharpness floor; Gaming lets bitrate yield first to hold 120fps.
-            ScenePolicy::Editing => base_min.max(BR_BALANCED * 0.75),
+            // Editing protects 4:4:4 sharpness floor unless user explicitly caps bitrate below 20 Mbps;
+            // Gaming lets bitrate yield first to hold 120fps.
+            ScenePolicy::Editing => {
+                if self
+                    .effective_max_bitrate_kbps()
+                    .is_some_and(|cap| cap < 20_000)
+                {
+                    base_min
+                } else {
+                    base_min.max(BR_BALANCED * 0.75)
+                }
+            }
             ScenePolicy::Gaming => BR_MIN_HIGH_RESOLUTION,
             ScenePolicy::Office | ScenePolicy::Balanced => base_min,
         }
