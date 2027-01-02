@@ -824,6 +824,7 @@ pub struct CheckIfRestart {
     rendezvous_servers: Vec<String>,
     custom_rendezvous_server: String,
     net_profile: String,
+    wan_mode: String,
     relay_server: String,
     key: String,
     relay_key: String,
@@ -842,6 +843,7 @@ impl CheckIfRestart {
             rendezvous_servers: Config::get_rendezvous_servers(),
             custom_rendezvous_server: Config::get_option("custom-rendezvous-server"),
             net_profile: Config::get_option("solunar-net-profile"),
+            wan_mode: Config::get_option(crate::signal_v2_bridge::OPTION_WAN_MODE),
             relay_server: Config::get_option("relay-server"),
             key: Config::get_option("key"),
             relay_key: Config::get_option("relay-key"),
@@ -873,6 +875,7 @@ impl Drop for CheckIfRestart {
         let server_or_key_changed = self.rendezvous_servers != Config::get_rendezvous_servers()
             || self.custom_rendezvous_server != Config::get_option("custom-rendezvous-server")
             || profile_changes_signal
+            || self.wan_mode != Config::get_option(crate::signal_v2_bridge::OPTION_WAN_MODE)
             || self.relay_server != Config::get_option("relay-server")
             || self.key != Config::get_option("key")
             || self.relay_key != Config::get_option("relay-key");

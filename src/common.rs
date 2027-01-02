@@ -927,6 +927,27 @@ pub fn run_me<T: AsRef<std::ffi::OsStr>>(args: Vec<T>) -> std::io::Result<std::p
             return std::process::Command::new(appimage_cmd).args(&args).spawn();
         }
     }
+    #[cfg(target_os = "macos")]
+    let cmd = {
+        let cur = std::env::current_exe()?;
+        let cur_str = cur.to_string_lossy();
+        let app_name = crate::get_app_name();
+        let canonical = std::path::PathBuf::from(format!(
+            "/Applications/{}.app/Contents/MacOS/{}",
+            app_name, app_name
+        ));
+        let looks_installed_or_stale = cur_str
+            .starts_with(&format!("/Applications/{}.app/", app_name))
+            || cur_str.contains("/.Trashes/")
+            || cur_str.contains("/AppTranslocation/")
+            || !cur.exists();
+        if looks_installed_or_stale && canonical.exists() {
+            canonical
+        } else {
+            cur
+        }
+    };
+    #[cfg(not(target_os = "macos"))]
     let cmd = std::env::current_exe()?;
     let mut cmd = std::process::Command::new(cmd);
     #[cfg(windows)]
@@ -2176,7 +2197,11 @@ pub fn handle_url_scheme(url: String) {
     #[cfg(not(target_os = "ios"))]
     if let Err(err) = crate::ipc::send_url_scheme(url.clone()) {
         log::debug!("Send the url to the existing flutter process failed, {}. Let's open a new program to handle this.", err);
-        let _ = crate::run_me(vec![url]);
+        if url.is_empty() {
+            let _ = crate::run_me::<&str>(vec![]);
+        } else {
+            let _ = crate::run_me(vec![url]);
+        }
     }
 }
 

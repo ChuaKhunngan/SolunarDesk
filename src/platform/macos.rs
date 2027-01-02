@@ -1031,10 +1031,159 @@ pub fn lock_screen() {
     .ok();
 }
 
+/// Watches the canonical `/Applications/<AppName>.app/Contents/MacOS/<watched_binary_name>`
+/// binary for in-place replacement (e.g. when a user drags a newer DMG into `/Applications/`
+/// to overwrite the bundle). Once the new binary is stable on disk, exits cleanly with code 0
+/// so `launchd` (`KeepAlive = true`, `ThrottleInterval = 1`) automatically restarts the
+/// LaunchDaemon (`service`) or LaunchAgent (`--server` / tray) from the updated bundle without
+/// requiring an admin password prompt.
+pub fn spawn_binary_replacement_watcher(watched_binary_name: &str) {
+    use std::os::unix::fs::MetadataExt;
+    use std::path::PathBuf;
+    use std::time::Duration;
+
+    let app_name = crate::get_app_name();
+    let canonical = PathBuf::from(format!(
+        "/Applications/{}.app/Contents/MacOS/{}",
+        app_name, watched_binary_name
+    ));
+
+    let Ok(cur_exe) = std::env::current_exe() else {
+        return;
+    };
+    let cur_str = cur_exe.to_string_lossy();
+    let in_installed_bundle =
+        cur_str.starts_with(&format!("/Applications/{}.app/", app_name));
+    if !in_installed_bundle {
+        return;
+    }
+
+    let Ok(init_meta) = std::fs::metadata(&canonical).or_else(|_| std::fs::metadata(&cur_exe))
+    else {
+        return;
+    };
+    let initial_sig = (init_meta.dev(), init_meta.ino(), init_meta.mtime());
+
+    let _ = std::thread::Builder::new()
+        .name("solunar-bin-watch".to_owned())
+        .spawn(move || loop {
+            std::thread::sleep(Duration::from_secs(5));
+            let Ok(meta) = std::fs::metadata(&canonical) else {
+                continue;
+            };
+            let sig = (meta.dev(), meta.ino(), meta.mtime());
+            if sig == initial_sig {
+                continue;
+            }
+            // Wait briefly and confirm the new binary has stabilized (Finder copy finished).
+            let mut prev = sig;
+            let mut stable = false;
+            for _ in 0..10 {
+                std::thread::sleep(Duration::from_secs(2));
+                match std::fs::metadata(&canonical) {
+                    Ok(m) => {
+                        let cur = (m.dev(), m.ino(), m.mtime());
+                        if cur == prev {
+                            stable = cur != initial_sig;
+                            break;
+                        }
+                        prev = cur;
+                    }
+                    Err(_) => break,
+                }
+            }
+            if stable {
+                log::info!(
+                    "Detected updated app binary at {:?}; exiting so launchd relaunches the new version",
+                    canonical
+                );
+                std::process::exit(0);
+            }
+        });
+}
+
+/// Called when the macOS GUI launches from `/Applications/<AppName>.app`.
+/// If the background LaunchAgent (`--server` / tray) is still running from an older or trashed
+/// bundle (e.g. immediately after a DMG drag-replace), restarts it via `launchctl kickstart -k`
+/// (no root privileges needed for the user LaunchAgent).
+pub fn restart_stale_launch_agent_if_needed() {
+    use hbb_common::sysinfo::System;
+    use std::os::unix::fs::MetadataExt;
+    use std::path::PathBuf;
+
+    if !is_installed_daemon(false) {
+        return;
+    }
+    let app_name = crate::get_app_name();
+    let canonical = PathBuf::from(format!(
+        "/Applications/{}.app/Contents/MacOS/{}",
+        app_name, app_name
+    ));
+    let Ok(cur_exe) = std::env::current_exe() else {
+        return;
+    };
+    if cur_exe != canonical {
+        return;
+    }
+    let Ok(cur_meta) = std::fs::metadata(&canonical) else {
+        return;
+    };
+    let cur_mtime = cur_meta.mtime();
+    let self_pid = std::process::id();
+    let app_name_lower = app_name.to_lowercase();
+
+    let mut sys = System::new();
+    sys.refresh_processes();
+    let mut found_stale = false;
+    for (pid, proc_info) in sys.processes() {
+        if pid.as_u32() == self_pid {
+            continue;
+        }
+        let has_server_arg = proc_info.cmd().iter().any(|a| a == "--server");
+        if !has_server_arg {
+            continue;
+        }
+        let proc_exe = proc_info.exe();
+        let proc_exe_lower = proc_exe.to_string_lossy().to_lowercase();
+        let proc_name_lower = proc_info.name().to_lowercase();
+        if !proc_exe_lower.contains(&app_name_lower) && !proc_name_lower.contains(&app_name_lower) {
+            continue;
+        }
+        let started_before_update =
+            proc_info.start_time() > 0 && (proc_info.start_time() as i64) < cur_mtime;
+        let path_mismatch = proc_exe != canonical.as_path();
+        if path_mismatch || started_before_update {
+            log::info!(
+                "Found stale macOS --server process (pid={}, exe={:?}, start_time={}, current_mtime={})",
+                pid.as_u32(),
+                proc_exe,
+                proc_info.start_time(),
+                cur_mtime
+            );
+            found_stale = true;
+            break;
+        }
+    }
+
+    if found_stale {
+        if let Some(uid) = current_gui_uid() {
+            let target = format!("gui/{}/{}_server", uid, crate::get_full_name());
+            log::info!(
+                "Restarting stale macOS LaunchAgent via launchctl kickstart -k {}",
+                target
+            );
+            let _ = Command::new("/bin/launchctl")
+                .args(["kickstart", "-k", &target])
+                .status();
+        }
+    }
+}
+
 /// Starts the macOS system service IPC listener and the background
 /// silent auto-update thread.
 pub fn start_os_service() {
     log::info!("Username: {}", crate::username());
+    spawn_binary_replacement_watcher("service");
     // Silent auto-update — runs as root via LaunchDaemon, no osascript dialog needed
     crate::updater::start_auto_update_macos();
     if let Err(err) = crate::ipc::start("_service") {

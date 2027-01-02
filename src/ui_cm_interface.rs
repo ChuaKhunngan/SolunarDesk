@@ -860,6 +860,76 @@ impl<T: InvokeUiCM> IpcTaskRunner<T> {
     }
 }
 
+/// In-process file-transfer fallback for environments where spawning the separate `--cm`
+/// user-session process is blocked (e.g. Microsoft Store MSIX running its service as
+/// `LocalSystem`). Handles all `ipc::FS` actions and pumps `read_jobs` directly over the
+/// existing `rx_to_cm` / `tx_from_cm` channels.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub async fn run_in_process_fs_fallback(
+    mut rx_to_cm: mpsc::UnboundedReceiver<Data>,
+    tx_from_cm: UnboundedSender<Data>,
+    mut conn_id: i32,
+) {
+    use hbb_common::tokio::time::{self, Duration, Instant};
+    const SEC30: Duration = Duration::from_secs(30);
+    const MILLI1: Duration = Duration::from_millis(1);
+
+    let mut write_jobs: Vec<fs::TransferJob> = Vec::new();
+    let mut read_jobs: Vec<fs::TransferJob> = Vec::new();
+    let mut transfer_pacer = fs::TransferPacer::new(fs::TransferNetworkProfile::LanDirect);
+    let mut file_timer = crate::rustdesk_interval(time::interval_at(Instant::now() + SEC30, SEC30));
+
+    loop {
+        tokio::select! {
+            msg = rx_to_cm.recv() => {
+                match msg {
+                    Some(Data::Login { id, .. }) => {
+                        conn_id = id;
+                    }
+                    Some(Data::FS(fs_action)) => {
+                        handle_fs(
+                            fs_action,
+                            &mut write_jobs,
+                            &mut read_jobs,
+                            &tx_from_cm,
+                            None,
+                            conn_id,
+                        )
+                        .await;
+                        if !read_jobs.is_empty() {
+                            file_timer = crate::rustdesk_interval(time::interval(MILLI1));
+                        }
+                    }
+                    Some(Data::Close) | None => {
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+            _ = file_timer.tick() => {
+                if !read_jobs.is_empty() {
+                    if let Err(e) = handle_read_jobs_tick(
+                        &mut read_jobs,
+                        &tx_from_cm,
+                        conn_id,
+                        &mut transfer_pacer,
+                    )
+                    .await
+                    {
+                        log::error!("In-process FS fallback read job error: {}", e);
+                    }
+                } else {
+                    file_timer = crate::rustdesk_interval(time::interval_at(
+                        Instant::now() + SEC30,
+                        SEC30,
+                    ));
+                }
+            }
+        }
+    }
+    log::debug!("in-process FS fallback loop end");
+}
+
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 #[tokio::main(flavor = "current_thread")]
 pub async fn start_ipc<T: InvokeUiCM>(cm: ConnectionManager<T>) {
@@ -1689,7 +1759,21 @@ async fn read_dir(dir: &str, include_hidden: bool, tx: &UnboundedSender<Data>) {
             #[cfg(target_os = "android")]
             let home = fs::get_path(&fs::get_home_as_string());
             #[cfg(not(target_os = "android"))]
-            let home = Config::get_home();
+            let home = {
+                #[cfg(windows)]
+                {
+                    if crate::platform::is_root() {
+                        crate::platform::get_active_user_home()
+                            .unwrap_or_else(Config::get_home)
+                    } else {
+                        Config::get_home()
+                    }
+                }
+                #[cfg(not(windows))]
+                {
+                    Config::get_home()
+                }
+            };
             home
         } else {
             fs::get_path(dir)

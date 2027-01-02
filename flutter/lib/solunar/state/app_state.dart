@@ -1968,7 +1968,7 @@ class SolunarAppState extends ChangeNotifier {
 
   DateTime? _lastNetworkPushAt;
 
-  void applyServerConfig({
+  Future<void> applyServerConfig({
     required String idServer,
     required String relayServer,
     String apiServer = '',
@@ -1976,7 +1976,7 @@ class SolunarAppState extends ChangeNotifier {
     String relayKey = '',
     String? proxy,
     String? toastMessage,
-  }) {
+  }) async {
     idServerAddr = idServer.trim();
     relayServerAddr = relayServer.trim();
     apiServerAddr = apiServer.trim();
@@ -1985,28 +1985,41 @@ class SolunarAppState extends ChangeNotifier {
     if (proxy != null) {
       proxyAddr = proxy.trim();
     }
-    _pushNetworkConfig();
+    notifyListeners();
+    final res = await _pushNetworkConfig();
+    if (res != null && res.isError) {
+      showToast(res.message ?? st('保存服务器配置失败'));
+      return;
+    }
     showToast(toastMessage ?? st('服务器配置已保存并热重连'));
   }
 
-  void _pushNetworkConfig() {
-    if (!backend.isSupported(BackendFeature.networkHotSwap)) return;
+  Future<BackendResult<void>?> _pushNetworkConfig() async {
+    if (!backend.isSupported(BackendFeature.networkHotSwap)) return null;
     _lastNetworkPushAt = DateTime.now();
-    backend.applyNetworkConfig(
-      NetworkConfigPayload(
-        autoMode: autoNetworkMode,
-        activeModuleId: activeNetModule,
-        idServer: idServerAddr,
-        relayServer: relayServerAddr,
-        apiServer: apiServerAddr,
-        publicKey: serverPublicKey,
-        relayKey: relayPublicKey,
-        proxyAddr: proxyAddr,
-        useWebSocket: netUseWebSocket,
-        insecureTls: netInsecureTls,
-        disableUdp: netDisableUdp,
-      ),
-    );
+    try {
+      final res = await backend.applyNetworkConfig(
+        NetworkConfigPayload(
+          autoMode: autoNetworkMode,
+          activeModuleId: activeNetModule,
+          idServer: idServerAddr,
+          relayServer: relayServerAddr,
+          apiServer: apiServerAddr,
+          publicKey: serverPublicKey,
+          relayKey: relayPublicKey,
+          proxyAddr: proxyAddr,
+          useWebSocket: netUseWebSocket,
+          insecureTls: netInsecureTls,
+          disableUdp: netDisableUdp,
+        ),
+      );
+      _lastNetworkPushAt = null;
+      await _syncFromBackend();
+      return res;
+    } catch (e) {
+      _lastNetworkPushAt = null;
+      return BackendResult.error(e.toString());
+    }
   }
 
   Future<void> removeRecentDevice(String peerId, String peerName) async {
@@ -2542,10 +2555,18 @@ class SolunarAppState extends ChangeNotifier {
     showToast(st('默认编解码器：{value}', {'value': st(v)}));
   }
 
+  void previewTrackpadSpeed(double v) {
+    final clamped = v.clamp(10.0, 500.0);
+    if (trackpadSpeed == clamped) return;
+    trackpadSpeed = clamped;
+    notifyListeners();
+  }
+
   void setTrackpadSpeed(double v) {
-    trackpadSpeed = v;
-    backend.syncSetting('trackpad-speed', v.round().toString());
-    showToast(st('触控板滚动速度：{value}%', {'value': '${v.round()}'}));
+    final clamped = v.clamp(10.0, 500.0);
+    trackpadSpeed = clamped;
+    backend.syncSetting('trackpad-speed', clamped.round().toString());
+    showToast(st('触控板滚动速度：{value}%', {'value': '${clamped.round()}'}));
   }
 
   void setKeyboardMode(String v) {

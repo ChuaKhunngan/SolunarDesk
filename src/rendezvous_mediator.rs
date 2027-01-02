@@ -309,6 +309,7 @@ impl RendezvousMediator {
         SHOULD_EXIT.store(true, Ordering::SeqCst);
         MANUAL_RESTARTED.store(true, Ordering::SeqCst);
         MANUAL_RESTART_NOTIFY.notify_waiters();
+        crate::signal_v2_bridge::notify_mode_changed();
         log::info!("server restart");
     }
 

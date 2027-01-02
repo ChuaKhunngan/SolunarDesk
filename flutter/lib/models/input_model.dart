@@ -436,8 +436,13 @@ class InputModel {
   Timer? _flingTimer;
   final _flingBaseDelay = 30;
   final _trackpadAdjustPeerLinux = 0.06;
-  // This is an experience value.
-  final _trackpadAdjustMacToWin = 2.50;
+  // Baseline multipliers for macOS two-finger trackpad scroll (at 100% user
+  // setting). macOS already delivers accelerated logical-pixel deltas + native
+  // momentum via PointerPanZoomUpdateEvent; scaling Mac->Win by 2.5x made
+  // Windows scroll ~10+ wheel notches per swipe, and posting continuous pixel
+  // events into a remote macOS HID tap applies acceleration a second time.
+  final _trackpadAdjustMacToWin = 1.0;
+  final _trackpadAdjustMacToMac = 0.55;
   // Ignore directional locking for very small deltas on both axes (including
   // tiny single-axis movement) to avoid over-filtering near zero.
   static const double _trackpadAxisNoiseThreshold = 0.2;
@@ -620,7 +625,25 @@ class InputModel {
   /// - Minimum: `kMinTrackpadSpeed`
   /// - Maximum: `kMaxTrackpadSpeed`
   /// - Default: `kDefaultTrackpadSpeed`
+  bool _syncTrackpadSpeedFromUserDefaultSync() {
+    try {
+      final raw = bind.mainGetUserDefaultOption(key: kKeyTrackpadSpeed).trim();
+      final parsed = int.tryParse(raw);
+      if (parsed != null &&
+          parsed >= kMinTrackpadSpeed &&
+          parsed <= kMaxTrackpadSpeed) {
+        _trackpadSpeed = parsed;
+        _trackpadSpeedInner = _trackpadSpeed / 100.0;
+        return true;
+      }
+    } catch (_) {}
+    return false;
+  }
+
   Future<void> updateTrackpadSpeed() async {
+    if (_syncTrackpadSpeedFromUserDefaultSync()) {
+      return;
+    }
     _trackpadSpeed =
         (await bind.sessionGetTrackpadSpeed(sessionId: sessionId) ??
             kDefaultTrackpadSpeed);
@@ -1637,6 +1660,7 @@ class InputModel {
     _lastScale = 1.0;
     _stopFling = true;
     _trackpadScrollUnsent = Offset.zero;
+    _syncTrackpadSpeedFromUserDefaultSync();
     if (isViewOnly) return;
     if (isViewCamera) return;
     if (peerPlatform == kPeerPlatformAndroid) {
@@ -1665,6 +1689,8 @@ class InputModel {
     var delta = e.panDelta * _trackpadSpeedInner;
     if (isMacOS && peerPlatform == kPeerPlatformWindows) {
       delta *= _trackpadAdjustMacToWin;
+    } else if (isMacOS && peerPlatform == kPeerPlatformMacOS) {
+      delta *= _trackpadAdjustMacToMac;
     }
     delta = _filterTrackpadDeltaAxis(delta);
     _trackpadLastDelta = delta;

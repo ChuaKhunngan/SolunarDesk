@@ -121,6 +121,10 @@ pub fn core_main() -> Option<CoreMainAction> {
             hbb_common::allow_err!(crate::run_me(vec!["--tray"]));
         }
     }
+    #[cfg(target_os = "macos")]
+    if args.is_empty() {
+        crate::platform::macos::restart_stale_launch_agent_if_needed();
+    }
     #[cfg(not(debug_assertions))]
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     register_breakdown_handler(breakdown_callback);
@@ -427,6 +431,7 @@ pub fn core_main() -> Option<CoreMainAction> {
             }
             #[cfg(target_os = "macos")]
             {
+                crate::platform::macos::spawn_binary_replacement_watcher(&crate::get_app_name());
                 let handler = std::thread::spawn(move || crate::start_server(true, false));
                 crate::tray::start_tray();
                 // prevent server exit when encountering errors from tray

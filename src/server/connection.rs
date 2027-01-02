@@ -7387,10 +7387,16 @@ async fn start_ipc(
     }
     if stream.is_none() {
         let args = vec!["--cm"];
+        #[cfg(windows)]
+        let is_msix = crate::platform::is_msix_packaged();
+        #[cfg(not(windows))]
+        let is_msix = false;
         let run_done;
+        let mut cm_spawn_failed_msix = false;
         if crate::platform::is_root() {
+            let max_attempts = if is_msix { 2 } else { 10 };
             let mut res = Ok(None);
-            for _ in 0..10 {
+            for _ in 0..max_attempts {
                 #[cfg(not(any(target_os = "linux")))]
                 {
                     log::debug!("Start cm");
@@ -7405,10 +7411,23 @@ async fn start_ipc(
                     break;
                 }
                 log::error!("Failed to run cm: {res:?}");
-                sleep(1.).await;
+                sleep(if is_msix { 0.5 } else { 1. }).await;
             }
-            if let Some(task) = res? {
-                super::CHILD_PROCESS.lock().unwrap().push(task);
+            match res {
+                Ok(Some(task)) => {
+                    super::CHILD_PROCESS.lock().unwrap().push(task);
+                }
+                Ok(None) => {}
+                Err(err) => {
+                    if is_msix {
+                        log::warn!(
+                            "MSIX: run_as_user(--cm) failed ({err}); falling back to in-process FS handler"
+                        );
+                        cm_spawn_failed_msix = true;
+                    } else {
+                        return Err(err);
+                    }
+                }
             }
             run_done = true;
         } else {
@@ -7416,20 +7435,39 @@ async fn start_ipc(
         }
         if !run_done {
             log::debug!("Start cm");
-            super::CHILD_PROCESS
-                .lock()
-                .unwrap()
-                .push(crate::run_me(args)?);
+            match crate::run_me(args) {
+                Ok(child) => {
+                    super::CHILD_PROCESS.lock().unwrap().push(child);
+                }
+                Err(err) if is_msix => {
+                    log::warn!(
+                        "MSIX: run_me(--cm) failed ({err}); falling back to in-process FS handler"
+                    );
+                    cm_spawn_failed_msix = true;
+                }
+                Err(err) => return Err(err.into()),
+            }
         }
-        for _ in 0..30 {
-            sleep(0.3).await;
-            if let Ok(s) = crate::ipc::connect(1000, "_cm").await {
-                stream = Some(s);
-                break;
+        if !cm_spawn_failed_msix {
+            let connect_attempts = if is_msix { 10 } else { 30 };
+            for _ in 0..connect_attempts {
+                sleep(0.3).await;
+                if let Ok(s) = crate::ipc::connect(1000, "_cm").await {
+                    stream = Some(s);
+                    break;
+                }
             }
         }
     }
     if stream.is_none() {
+        #[cfg(windows)]
+        if crate::platform::is_msix_packaged() {
+            log::warn!(
+                "MSIX: --cm IPC unavailable; running in-process file transfer fallback"
+            );
+            crate::ui_cm_interface::run_in_process_fs_fallback(rx_to_cm, tx_from_cm, 0).await;
+            return Ok(());
+        }
         bail!("Failed to connect to connection manager");
     }
 

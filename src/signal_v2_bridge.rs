@@ -158,7 +158,7 @@ fn is_reply_envelope(env: &SignalEnvelope) -> bool {
         || (env.suite_id == SuiteId::X25519 && env.kem_blob.len() == REPLY_KEM_BLOB_LEN)
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SignalV2Config {
     pub signal_addr: String,
     pub signal_secret: Vec<u8>,
@@ -3675,8 +3675,15 @@ pub fn spawn_host_listener(server: ServerPtr) {
                     "signal_v2 host listener error: {err}; reconnecting in {}ms",
                     sleep_dur.as_millis()
                 );
-                tokio::time::sleep(sleep_dur).await;
-                backoff = (backoff * 2).min(MAX_BACKOFF);
+                tokio::select! {
+                    _ = tokio::time::sleep(sleep_dur) => {
+                        backoff = (backoff * 2).min(MAX_BACKOFF);
+                    }
+                    _ = wan_mode_notify().notified() => {
+                        log::info!("signal_v2: config/mode changed during backoff; reconnecting immediately");
+                        backoff = INITIAL_BACKOFF;
+                    }
+                }
             } else {
                 backoff = INITIAL_BACKOFF;
                 continue;
@@ -3775,9 +3782,16 @@ async fn run_host_once(server: &ServerPtr, cfg: &SignalV2Config) -> ResultType<(
             .unwrap_or_else(|| Instant::now() + Duration::from_secs(3600));
         tokio::select! {
             _ = wan_mode_notify().notified() => {
-                if !is_wan_mode_enabled() {
-                    log::info!("signal_v2: WAN mode disabled; closing host signal connection");
-                    return Ok(());
+                match SignalV2Config::from_env() {
+                    None => {
+                        log::info!("signal_v2: WAN mode disabled or switched; closing host signal connection");
+                        return Ok(());
+                    }
+                    Some(latest) if latest != *cfg => {
+                        log::info!("signal_v2: server or key config changed; reconnecting host signal immediately");
+                        return Ok(());
+                    }
+                    _ => {}
                 }
             }
             _ = tokio::time::sleep_until(watchdog_deadline.into()), if awaiting_reply_since.is_some() => {
@@ -3825,9 +3839,9 @@ async fn run_host_once(server: &ServerPtr, cfg: &SignalV2Config) -> ResultType<(
                         log::info!("signal_v2: disabled or switched to rustdesk-native; closing host listener");
                         return Ok(());
                     }
-                    Some(latest) if latest.signal_addr != cfg.signal_addr => {
+                    Some(latest) if latest != *cfg => {
                         log::info!(
-                            "signal_v2: signal_addr changed ({} -> {}); reconnecting immediately",
+                            "signal_v2: server or key config changed ({} -> {}); reconnecting immediately",
                             cfg.signal_addr,
                             latest.signal_addr
                         );

@@ -2465,9 +2465,11 @@ class _StreamPaneState extends State<_StreamPane> {
                       child: Slider(
                         min: 10,
                         max: 500,
+                        divisions: 98,
                         value: state.trackpadSpeed,
                         activeColor: c.accentPrimary,
-                        onChanged: state.setTrackpadSpeed,
+                        onChanged: state.previewTrackpadSpeed,
+                        onChangeEnd: state.setTrackpadSpeed,
                       ),
                     ),
                     SizedBox(
