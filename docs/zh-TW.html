@@ -2250,7 +2250,7 @@
   /* Download Cards */
   .dl-grid {
     display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 20px;
   }
   .dl-card {
@@ -4707,7 +4707,7 @@
       純 Rust 打造的 P2P 遠端串流，最高支援 480 Hz 與 1000 Mbps —— 帶來完全自由的多螢幕畫布、Solunar Pulse 4Hz 擁塞引擎、GPU 零拷貝管線與自動 Display P3 色彩。
     </p>
     <div class="hero-actions">
-      <a class="cta-btn primary lg" href="#download" onclick="goToDownload(event)">下載 Windows / macOS</a>
+      <a class="cta-btn primary lg" href="#download" onclick="goToDownload(event)">下載 Windows / macOS / Android</a>
       <a class="cta-btn ghost lg" href="https://apps.microsoft.com/detail/9pd71brt505f?ocid=webpdpshare" target="_blank" rel="noopener">從 Microsoft Store 取得</a>
       <a class="cta-btn ghost lg" href="https://github.com/ChuaKhunngan/SolunarDesk" target="_blank" rel="noopener">在 GitHub 檢視原始碼</a>
     </div>
@@ -6565,6 +6565,17 @@ drwxr-xr-x 2 root root 4096 Dec 18 11:04 <span class="t-ind">.</span>
 
       <div class="dl-card">
         <div>
+          <div class="dl-os">Android（APK）</div>
+          <div class="dl-sub">在 Android 手機與平板上遠端控制 Windows / macOS，支援硬體解碼、觸控手勢與完整 Solunar 協定。</div>
+        </div>
+        <div class="dl-links">
+          <a class="cta-btn primary" id="androidDirectDownload" href="https://github.com/ChuaKhunngan/SolunarDesk-mobile" target="_blank" rel="noopener">下載 Android 安裝檔 (.apk)</a>
+          <a class="cta-btn ghost" href="https://github.com/ChuaKhunngan/SolunarDesk-mobile" target="_blank" rel="noopener">GitHub</a>
+        </div>
+      </div>
+
+      <div class="dl-card">
+        <div>
           <div class="dl-os">自建部署伺服器 (Linux)</div>
           <div class="dl-sub">使用一鍵安裝腳本，數分鐘內即可部署獨立的 <code>solunar-signal</code> 信令與 <code>solunar-relay</code> 中繼節點。</div>
         </div>
@@ -6785,6 +6796,25 @@ function toggleHostBg() {
         const winLink = document.getElementById('winDirectDownload');
         if (winAsset && winLink) {
           winLink.href = winAsset.browser_download_url;
+        }
+      }
+    } catch (_) {}
+    try {
+      const androidLink = document.getElementById('androidDirectDownload');
+      const mobileRepo = "https://github.com/ChuaKhunngan/SolunarDesk-mobile";
+      if (androidLink) {
+        androidLink.href = mobileRepo + "/releases";
+      }
+      const mRes = await fetch(apiBase + "-mobile/releases/latest", { headers: { Accept: "application/vnd.github+json" } });
+      if (mRes.ok) {
+        const mData = await mRes.json();
+        if (mData && Array.isArray(mData.assets)) {
+          const apkAsset =
+            mData.assets.find(a => /\.apk$/i.test(a.name) && /arm64|aarch64|universal/i.test(a.name)) ||
+            mData.assets.find(a => /\.apk$/i.test(a.name));
+          if (apkAsset && androidLink) {
+            androidLink.href = apkAsset.browser_download_url;
+          }
         }
       }
     } catch (_) {}

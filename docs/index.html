@@ -2250,7 +2250,7 @@
   /* Download Cards */
   .dl-grid {
     display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 20px;
   }
   .dl-card {
@@ -4707,7 +4707,7 @@
       Pure-Rust P2P streaming up to 480 Hz and 1000 Mbps — featuring a unified Multi-Display Virtual Canvas, Solunar Pulse's 4Hz congestion engine, zero-copy GPU pipelines, and automatic Display P3 color.
     </p>
     <div class="hero-actions">
-      <a class="cta-btn primary lg" href="#download" onclick="goToDownload(event)">Download Windows / macOS</a>
+      <a class="cta-btn primary lg" href="#download" onclick="goToDownload(event)">Download Windows / macOS / Android</a>
       <a class="cta-btn ghost lg" href="https://apps.microsoft.com/detail/9pd71brt505f?ocid=webpdpshare" target="_blank" rel="noopener">Get on Microsoft Store</a>
       <a class="cta-btn ghost lg" href="https://github.com/ChuaKhunngan/SolunarDesk" target="_blank" rel="noopener">View on GitHub</a>
     </div>
@@ -6569,6 +6569,17 @@ drwxr-xr-x 2 root root 4096 Dec 18 11:04 <span class="t-ind">.</span>
 
       <div class="dl-card">
         <div>
+          <div class="dl-os">Android (APK)</div>
+          <div class="dl-sub">Remote control Windows &amp; macOS from your Android phone or tablet with hardware decode, touch gestures, and full Solunar protocol support.</div>
+        </div>
+        <div class="dl-links">
+          <a class="cta-btn primary" id="androidDirectDownload" href="https://github.com/ChuaKhunngan/SolunarDesk-mobile" target="_blank" rel="noopener">Download Android (.apk)</a>
+          <a class="cta-btn ghost" href="https://github.com/ChuaKhunngan/SolunarDesk-mobile" target="_blank" rel="noopener">GitHub</a>
+        </div>
+      </div>
+
+      <div class="dl-card">
+        <div>
           <div class="dl-os">Self-Hosted Server (Linux)</div>
           <div class="dl-sub">Run your own decoupled <code>solunar-signal</code> and <code>solunar-relay</code> nodes in minutes with the one-click installer.</div>
         </div>
@@ -6789,6 +6800,25 @@ function toggleHostBg() {
         const winLink = document.getElementById('winDirectDownload');
         if (winAsset && winLink) {
           winLink.href = winAsset.browser_download_url;
+        }
+      }
+    } catch (_) {}
+    try {
+      const androidLink = document.getElementById('androidDirectDownload');
+      const mobileRepo = "https://github.com/ChuaKhunngan/SolunarDesk-mobile";
+      if (androidLink) {
+        androidLink.href = mobileRepo + "/releases";
+      }
+      const mRes = await fetch(apiBase + "-mobile/releases/latest", { headers: { Accept: "application/vnd.github+json" } });
+      if (mRes.ok) {
+        const mData = await mRes.json();
+        if (mData && Array.isArray(mData.assets)) {
+          const apkAsset =
+            mData.assets.find(a => /\.apk$/i.test(a.name) && /arm64|aarch64|universal/i.test(a.name)) ||
+            mData.assets.find(a => /\.apk$/i.test(a.name));
+          if (apkAsset && androidLink) {
+            androidLink.href = apkAsset.browser_download_url;
+          }
         }
       }
     } catch (_) {}
